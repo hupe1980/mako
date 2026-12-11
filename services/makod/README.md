@@ -8,7 +8,9 @@ API-Webdienste Strom.
 Eight modules register **84 workflows** over 494 Prüfidentifikatoren; which
 ones run is decided by `[deployment] rollen`.
 
-makod answers detected format violations with APERAK Z35. Coded AHB findings use Z29 for a missing mandatory field and Z39 for an inadmissible code. Check an outbound file with `makotest validate outbound.edi --on YYYY-MM-DD --for-sending`.
+A queued CONTRL identifies each reportable syntax fault by its original UNH identity and position.
+
+Makod answers detected format violations with APERAK Z35. Coded AHB findings use Z29 for a missing mandatory field and Z39 for an inadmissible code. Check an outbound file with `makotest validate outbound.edi --on YYYY-MM-DD --for-sending`.
 
 The process history shows the original market reference, receipt and deadlines.
 Use its `market_reference` to select the transaction when a Modell-2, 21029 or
@@ -27,6 +29,43 @@ equipment commissioning, billing offers and formula dispatch. [Operator guide](.
 
 Inbound AHB checks use the roles and sectors of the NAD parties from `[[party]]` and the tenant’s partner directory. Unknown facts appear in the validation report.
 
+## Run independent supplier-switch participants
+
+From the repository root, `cargo run -p makod --example supplier_switch_pki -- target/supplier-switch`
+creates fresh local test identities. Start all three participants with
+`docker compose -f deploy/supplier-switch/compose.yaml up --build --wait`.
+Their operator ports are 18801 (LFN), 18802 (NB) and 18803 (LFA), bound to
+localhost. Their tokens are `dev-lfn-operator`, `dev-nb-operator` and
+`dev-lfa-operator`. Each has its own tenant, keys and persistent store.
+The NB's master-data service uses port 18804. The [supplier-switch guide](https://hupe1980.github.io/mako/docs/services/makod/#run-a-three-participant-switch)
+shows how to drive the six signed market exchanges and capture the original EDIFACT.
+
+## Read an exchanged market message
+
+A verified AS4 exchange publishes one `de.mako.message.sent` at the sender
+and one `de.mako.message.received` at the receiver for each parsed EDI@Energy
+member. The sender records transmission time. The receiver uses its signed
+receipt time. Use `data.from`, `data.to` and the UNH `data.reference` to
+identify the member. Each instance supplies its own process UUID in
+`correlationid` when it can identify the process.
+
+Use the local `data.archive_id` at `GET /api/v1/market-messages/{archive_id}`
+to retrieve the full EDIFACT interchange. The default conservative policy
+grants `ReadMarketMessage` to `erp-operator`. Raw bytes can include names and
+addresses. The event carries neither.
+
+## Simulate a deadline
+
+For a development instance, set `[development]` with
+`clock = "simulated:2026-12-11T08:00:00Z"`. On its authenticated HTTP port,
+`GET /api/v1/dev/clock` reads the frozen instant. Send `{"hours": 24}` to
+`POST /api/v1/dev/clock/advance` or `{"now": "2026-12-14T08:00:00Z"}`
+to `PUT /api/v1/dev/clock`. The instant persists in the instance's store.
+The deadline scheduler, GPKE command timestamps and direct EDIFACT intake
+use that time. A signed AS4 receipt retains its physical timestamp.
+The conservative policy grants `ManageDevClock` to `erp-operator`.
+
+
 ## Run
 
 ```bash
@@ -42,7 +81,7 @@ a credential on the HTTP port (`auth_keys` or `[oidc]`), and without a path for
 outbound EDIFACT (`[party.as4]` key material, `[erp] edifact_outbox_webhook_url`
 or `[as4] allow_no_signing`).
 
-With local storage, the daemon, `--check` and `migrate` take the same writer lock before opening SlateDB. Use `--check-config` to inspect configuration while the daemon is running. An operating-system process exit releases the lock. Keep `.makod.lock` in place. The configured data directory may be a symlink to the real directory. Its managed `db/` must stay inside that directory.
+With local storage, the daemon, `--check` and `migrate` take the same writer lock before opening SlateDB. Use `--probe-ready` to check a running daemon and `--check-config` to inspect its configuration. An operating-system process exit releases the lock. Keep `.makod.lock` in place. The configured data directory may be a symlink to the real directory. Its managed `db/` must stay inside that directory.
 
 For a local Strom NB rehearsal, `makod shadow` opens its own SlateDB and captures workflow effects. Use the reconciled example to compare its validated reply with an independent expectation. [Operator guide](https://hupe1980.github.io/mako/docs/services/makod/#shadow-capture)
 
@@ -61,7 +100,7 @@ Use the original Anmeldung ID to retry their Aufhebungen.
 | `POST /edifact` | Raw EDIFACT interchange |
 | `POST /as4/inbox/<MP-ID>` (`:4080`) | AS4 inbox per `[[party]]`, signed and encrypted |
 | `GET /api/v1/format-candidates/{fv}/impact` | Compare a consultation profile with the operator’s local archive. JSON and CSV distinguish assessed messages, affected messages, individual findings and skipped input. |
-| `GET /api/v1/invoic/{process_id}/rechnung` | BO4E billing data of an INVOIC process |
+| `GET /api/v1/invoic/{process_id}/rechnung` | BO4E invoice data, with each unambiguous line price adjusted for its Korrekturfaktor |
 | `/admin/partners`, `/admin/malo`, `/admin/migrations` | Partner registry, MaLo cache, live format-version migration |
 | `GET /admin/einrichtung`, `GET /api/v1/policy` | Configuration findings and policy report |
 | `GET /api/v1/openapi.json` | OpenAPI 3.1 |
@@ -84,6 +123,8 @@ default) requires:
   `[[as4.partner]] quirks` and `[as4] lenient_receipts` are refused at load.
 
 Pass the Gas application’s process ID when several Anmeldungen share a MaLo. For a Strom 55038 or Gas 44038, `get_process_history` returns the displaced assignment, its verified earlier Anmeldung and the delivery evidence for that specific notice when available.
+
+For an FMS control order, `get_process_history` returns the admitted SR limit in whole watts or the release, its original transaction UUID and Mako’s receipt time.
 
 For a Gas Lieferbeginn, `get_process_history` returns the 44037 recipient, exclusive end date and available delivery receipt on the originating Anmeldung.
 

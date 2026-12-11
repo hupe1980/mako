@@ -5,7 +5,15 @@
 # Compiled artefacts — do not send gigabytes of build cache to the daemon.
 target/
 fuzz/target/
-desk/node_modules/
+**/node_modules/
+**/.venv/
+site/public/
+.specify/
+.agents/
+.claude/
+specs/
+concepts/
+deploy/dev/.data/
 desk/dist/
 
 # Developer tooling
@@ -28,6 +36,8 @@ Thumbs.db
 *.crt
 # Allow docs/pdfs — excluded separately because PDFs can be large.
 docs/pdfs/
+regulatories/**
+!regulatories/bdew-mako/manifest.json
 
 # Test fixtures and corpus — not needed in production image.
 fuzz/corpus/

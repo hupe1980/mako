@@ -147,9 +147,9 @@ const SITES: &[Site] = &[
     },
     Site {
         path: "services/makod/src/transport/as4_clients.rs",
-        count: 2,
+        count: 1,
         why: Why::Target,
-        reason: "`build_with_http` and `build_with_resolve` are the integration tests' loopback and socket-bound TLS seams: used through the library target, dead in the binary target",
+        reason: "integration tests inject loopback HTTP through the library's build_with_http method",
     },
     Site {
         path: "services/makod/src/transport/as4_evidence.rs",

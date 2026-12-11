@@ -23,7 +23,7 @@ just dev    # the whole estate, einsd on deploy/demo/einsd.toml, seeded
 EINSD_CONFIG=deploy/demo/einsd.toml cargo run -p einsd -- --check-config
 ```
 
-`just test-einsd-db` runs the PostgreSQL suite.
+Run `just test-einsd-db` with Docker. Each database-backed settlement test connects to its own PostgreSQL container. A setup failure fails the test.
 
 ## API
 
@@ -40,10 +40,13 @@ EINSD_CONFIG=deploy/demo/einsd.toml cargo run -p einsd -- --check-config
 | `GET /api/v1/anlagen/ohne-mastr` · `/anlagen/unabgerechnet/{year}/{month}` · `/settlements/{year}/{month}/erklaerung` | the reads the Anlage page needs, each also an MCP tool answering the same type |
 | `GET /api/v1/openapi.json` | the OpenAPI 3.1 document of every `/api/v1` route, committed as `openapi.json` |
 
+Feed-in charges identify the registered `feed_in_contract`, or the plant’s TR-ID for statutory settlement. Corrections retain the original month’s reference.
+
 The full list with each Cedar action is the guide's
 [Endpoints](https://hupe1980.github.io/mako/docs/services/einsd/#endpoints).
 
 Tender settlement requires the awarded round (`gebotstermin`) for the § 51 cohort.
+Automatic spot-price settlement requires metered intervals of exactly 15 minutes.
 Hourly § 51 settlement checks adjacent spot prices when a run crosses the
 billing month. For § 51b biogas tenders, the receipt shows feed-in at spot prices
 ≤ 2 ct/kWh separately. Settlement requires a complete metered month and spot curve.

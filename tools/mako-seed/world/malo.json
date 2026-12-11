@@ -9,10 +9,10 @@
     "netzgebietsnr": "DE-D-NB9900357000004",
     "lokationsadresse": {
       "_typ": "ADRESSE",
-      "strasse": "Musterstraße",
+      "strasse": "Musterstr.",
       "hausnummer": "1",
-      "postleitzahl": "10115",
-      "ort": "Berlin",
+      "postleitzahl": "12345",
+      "ort": "Musterstadt",
       "landescode": "DE"
     }
   },

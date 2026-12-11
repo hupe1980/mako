@@ -402,7 +402,7 @@ fn mscons_with_periods(periods: &[(&str, &str)]) -> edi_energy::EdiEnergyReport 
         ));
     }
     let message = format!("{}{body}", &head[head.find("UNH+").unwrap()..]);
-    let count = message.matches('\'').count() - message.matches("?'").count() + 1;
+    let count = super::count_segments(&message) + 1;
     let wire = format!(
         "{}{message}UNT+{count}+1'UNZ+1+1'",
         &head[..head.find("UNH+").unwrap()]

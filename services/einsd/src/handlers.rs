@@ -119,34 +119,16 @@ pub(crate) async fn biogas_feed_in(
     );
     anyhow::ensure!(feed.coverage_pct >= 100.0, "Incomplete metering coverage");
     let prices = crate::pg::fetch_spot_prices(pool, from, to).await?;
-    let intervals = negativpreis_intervalle(&feed.intervals, &prices)?;
+    let intervals = priced_feed_in_intervals(&feed.intervals, &prices)?;
     // The join requires an aligned, unique reading and an in-window price per slot.
     anyhow::ensure!(
         i64::try_from(intervals.len())? == (to - from).whole_minutes() / 15,
         "Incomplete quarter-hour coverage"
     );
-    let mut total = Decimal::ZERO;
-    let mut low = Decimal::ZERO;
-    for (interval, reading) in intervals.iter().zip(&feed.intervals) {
-        use time::format_description::well_known::Rfc3339;
-        let end = reading
-            .end
-            .as_deref()
-            .ok_or_else(|| anyhow::anyhow!("Missing feed-in interval end"))?;
-        anyhow::ensure!(
-            OffsetDateTime::parse(end, &Rfc3339)? == OffsetDateTime::from(interval.start.next()),
-            "Feed-in interval must span one quarter-hour"
-        );
-        anyhow::ensure!(interval.feed_in_kwh >= Decimal::ZERO, "Negative feed-in");
-        total = total
-            .checked_add(interval.feed_in_kwh)
-            .ok_or_else(|| anyhow::anyhow!("Metered feed-in overflow"))?;
-        if interval.spot_price <= eeg_billing::negativpreis::BIOGAS_ZERO_AW_LIMIT {
-            low = low
-                .checked_add(interval.feed_in_kwh)
-                .ok_or_else(|| anyhow::anyhow!("Low-price feed-in overflow"))?;
-        }
-    }
+    let low = eeg_billing::negativpreis::biogas_low_price_kwh(&intervals)?;
+    let total = intervals.iter().try_fold(Decimal::ZERO, |sum, interval| {
+        billing::exact::add(sum, interval.feed_in_kwh)
+    })?;
     Ok((total, low))
 }
 
@@ -236,7 +218,9 @@ pub async fn derive_negativpreis_from_edmd(
         return Negativpreis::Unbekannt;
     }
 
-    let padding = adjacent_price_window(regime, range_from);
+    let Some(padding) = adjacent_price_window(regime, range_from) else {
+        return Negativpreis::Unbekannt;
+    };
     let spot =
         match crate::pg::fetch_spot_prices(pool, range_from - padding, range_to + padding).await {
             Ok(spot) => spot,
@@ -277,13 +261,15 @@ pub async fn derive_negativpreis_from_edmd(
 fn adjacent_price_window(
     regime: eeg_billing::NegativpreisRegime,
     from: OffsetDateTime,
-) -> time::Duration {
-    let year = mako_fristen::berlin_date(from - time::Duration::HOUR).year();
+) -> Option<time::Duration> {
+    let day = mako_fristen::berlin_date(from - time::Duration::HOUR)
+        .try_into()
+        .ok()?;
     let quarters = regime
-        .minimum_run_quarters(year)
+        .minimum_run_quarters(day)
         .unwrap_or(0)
         .saturating_sub(4);
-    time::Duration::minutes(15 * i64::try_from(quarters).expect("EEG thresholds fit in i64"))
+    Some(time::Duration::minutes(15 * i64::try_from(quarters).ok()?))
 }
 
 fn monthly_price_overlay(
@@ -297,7 +283,7 @@ fn monthly_price_overlay(
     let (billed, adjacent): (Vec<_>, Vec<_>) = spot
         .into_iter()
         .partition(|(at, _)| (from..to).contains(at));
-    let mut intervals = negativpreis_intervalle(feed, &billed)?;
+    let mut intervals = priced_feed_in_intervals(feed, &billed)?;
     intervals.sort_unstable_by_key(|iv| iv.start);
     if !matches!(
         regime,
@@ -326,7 +312,7 @@ fn monthly_price_overlay(
 }
 
 /// Join billable feed-in to one spot price per delivery instant.
-fn negativpreis_intervalle(
+fn priced_feed_in_intervals(
     intervals: &[FeedInInterval],
     spot: &[(OffsetDateTime, Decimal)],
 ) -> anyhow::Result<Vec<eeg_billing::NegativpreisInterval>> {
@@ -352,6 +338,16 @@ fn negativpreis_intervalle(
                 .map_err(|e| anyhow::anyhow!("Invalid feed-in start {}: {e}", iv.start))?;
             let quarter = eeg_billing::negativpreis::QuarterHour::try_from(start)
                 .map_err(|e| anyhow::anyhow!("Invalid feed-in quarter at {start}: {e}"))?;
+            let end = iv
+                .end
+                .as_deref()
+                .ok_or_else(|| anyhow::anyhow!("Missing feed-in interval end at {start}"))?;
+            let end = OffsetDateTime::parse(end, &Rfc3339)
+                .map_err(|e| anyhow::anyhow!("Invalid feed-in interval end at {start}: {e}"))?;
+            anyhow::ensure!(
+                end == OffsetDateTime::from(quarter.next()),
+                "Feed-in interval at {start} must span one quarter-hour"
+            );
             let feed_in_kwh = iv
                 .kwh
                 .parse::<Decimal>()
@@ -541,7 +537,7 @@ pub async fn enqueue_batch_due_ce(
     post,
     path = "/api/v1/anlagen",
     tag = "anlagen",
-    request_body(content = serde_json::Value, description = "`AnlageUpsertRequest`: the plant to register or replace"),
+    request_body(content = serde_json::Value, description = "`AnlageUpsertRequest`: the plant to register or replace, with an optional qualified `feed_in_contract`"),
     responses(
         (status = 201, description = "Registered"),
         (status = 403, description = "Cedar `write-anlage` refused", body = ApiError),
@@ -580,7 +576,7 @@ pub async fn post_anlage(
     params(
         ("tr_id" = String, Path, description = "TechnischeRessource ID of the plant"),
     ),
-    request_body(content = serde_json::Value, description = "`AnlageUpsertRequest`: the plant's new state; the path's `tr_id` wins over the body's"),
+    request_body(content = serde_json::Value, description = "`AnlageUpsertRequest`: the plant’s replacement state, including its optional `feed_in_contract`; the path supplies `tr_id`"),
     responses(
         (status = 204, description = "Updated"),
         (status = 403, description = "Cedar `write-anlage` refused", body = ApiError),
@@ -3693,14 +3689,18 @@ fn pflichtverstoss_write_error(
 
 #[cfg(test)]
 mod edmd_interval_tests {
-    use super::{FeedInInterval, negativpreis_intervalle, summe_einspeisung};
+    use super::{FeedInInterval, priced_feed_in_intervals, summe_einspeisung};
     use rust_decimal::dec;
     use time::macros::datetime;
 
     fn iv(start: &str, kwh: &str) -> FeedInInterval {
+        use time::format_description::well_known::Rfc3339;
+        let end = time::OffsetDateTime::parse(start, &Rfc3339)
+            .ok()
+            .map(|at| (at + time::Duration::minutes(15)).format(&Rfc3339).unwrap());
         FeedInInterval {
             start: start.to_owned(),
-            end: None,
+            end,
             kwh: kwh.to_owned(),
         }
     }
@@ -3750,10 +3750,13 @@ mod edmd_interval_tests {
         use time::{Duration, format_description::well_known::Rfc3339};
         let (from, to) = super::billing_month_range(2026, 3).unwrap();
         let regime = Regime::Eeg2023Gestaffelt;
-        assert_eq!(super::adjacent_price_window(regime, from), Duration::HOUR);
+        assert_eq!(
+            super::adjacent_price_window(regime, from).unwrap(),
+            Duration::HOUR
+        );
         let (january, _) = super::billing_month_range(2026, 1).unwrap();
         assert_eq!(
-            super::adjacent_price_window(regime, january),
+            super::adjacent_price_window(regime, january).unwrap(),
             Duration::hours(2)
         );
         let mut feed = Vec::new();
@@ -3785,6 +3788,40 @@ mod edmd_interval_tests {
         assert!(calculate(prices.clone()).is_err());
         prices.retain(|(at, _)| *at != to);
         assert!(calculate(prices).is_err());
+    }
+
+    #[test]
+    fn priced_feed_in_requires_one_elapsed_quarter() {
+        let start = datetime!(2026-10-25 00:45 UTC);
+        let prices = vec![(start, dec!(-1))];
+        let calculate = |end: Option<&str>| {
+            let reading = FeedInInterval {
+                start: "2026-10-25T02:45:00+02:00".to_owned(),
+                end: end.map(str::to_owned),
+                kwh: "4".to_owned(),
+            };
+            super::monthly_price_overlay(
+                &[reading],
+                prices.clone(),
+                eeg_billing::NegativpreisRegime::Solarspitzen,
+                start,
+                start + time::Duration::HOUR,
+            )
+        };
+        for end in [
+            None,
+            Some("bad"),
+            Some("2026-10-25T00:45:00Z"),
+            Some("2026-10-25T00:50:00Z"),
+            Some("2026-10-25T01:45:00Z"),
+        ] {
+            assert!(calculate(end).is_err(), "{end:?}");
+        }
+        let result = calculate(Some("2026-10-25T02:00:00+01:00")).unwrap();
+        assert_eq!(
+            (result.negative_quarter_hours, result.kwh_during_negative),
+            (1, dec!(4))
+        );
     }
 
     #[test]
@@ -3822,7 +3859,7 @@ mod edmd_interval_tests {
                 "Invalid feed-in kWh",
             ),
         ] {
-            let error = negativpreis_intervalle(&readings, &prices).unwrap_err();
+            let error = priced_feed_in_intervals(&readings, &prices).unwrap_err();
             assert!(error.to_string().contains(reason), "{error}");
         }
     }
@@ -3839,7 +3876,7 @@ mod edmd_interval_tests {
             iv("2026-06-01T00:15:00Z", "11"),
             iv("2026-06-01T00:30:00Z", "12.5"),
         ];
-        let nonnegative = negativpreis_intervalle(&feed[..2], &prices).unwrap();
+        let nonnegative = priced_feed_in_intervals(&feed[..2], &prices).unwrap();
         assert_eq!(
             eeg_billing::derive_negativpreis(
                 &nonnegative,
@@ -3847,9 +3884,9 @@ mod edmd_interval_tests {
             ),
             Ok(eeg_billing::NegativpreisResult::default())
         );
-        let missing = negativpreis_intervalle(&feed, &prices[1..]).unwrap_err();
+        let missing = priced_feed_in_intervals(&feed, &prices[1..]).unwrap_err();
         assert!(missing.to_string().contains("Missing spot price"));
-        let lifted = negativpreis_intervalle(&feed, &prices).unwrap();
+        let lifted = priced_feed_in_intervals(&feed, &prices).unwrap();
         let actual: Vec<_> = lifted
             .iter()
             .map(|iv| iv.spot_price.as_ct_per_kwh())

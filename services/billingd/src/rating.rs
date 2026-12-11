@@ -25,6 +25,55 @@ fn money(value: Decimal) -> Value {
     json!({"currency": "EUR", "value": value, "scale": value.scale()})
 }
 
+const INTERVAL_TRACE: &str = "quantity_trace";
+
+pub(crate) fn delivery_lines(lines: &[Value]) -> Vec<Value> {
+    lines.iter().map(delivery_line).collect()
+}
+
+pub(crate) fn delivery_line(line: &Value) -> Value {
+    let mut public = line.clone();
+    if let Some(energy) = public
+        .pointer_mut("/extensions/energy")
+        .and_then(Value::as_object_mut)
+    {
+        energy.remove(INTERVAL_TRACE);
+    }
+    public
+}
+
+pub(crate) fn evidence_document(line: &Value) -> Value {
+    let mut content = delivery_line(line);
+    if let Some(fields) = content.as_object_mut() {
+        fields.remove("rating_evidence_digest");
+    }
+    let mut evidence = json!({"profile":"de.mako.rating-evidence@1","content":content});
+    if let Some(trace) = line.pointer("/extensions/energy/quantity_trace") {
+        evidence["trace"] = trace.clone();
+    }
+    evidence
+}
+
+pub(crate) fn attach_sharing_trace(line: &mut Value, input: &Value) -> anyhow::Result<()> {
+    let mut trace = input.clone();
+    let mut sum = Decimal::ZERO;
+    for value in trace["values"]
+        .as_array_mut()
+        .ok_or_else(|| anyhow::anyhow!("missing sharing values"))?
+    {
+        let signed = -decimal(value)?;
+        sum = billing::exact::add(sum, signed)?;
+        *value = json!(signed.normalize().to_string());
+    }
+    anyhow::ensure!(
+        sum == decimal(&line["quantity"]["value"])? && trace["unit"] == line["quantity"]["unit"],
+        "sharing trace does not explain the rated quantity"
+    );
+    line["extensions"]["energy"][INTERVAL_TRACE] = trace;
+    line["rating_evidence_digest"] = json!(evidence_digest(line)?);
+    Ok(())
+}
+
 fn evidence_digest(content: &Value) -> anyhow::Result<String> {
     fn exact(value: &Value) -> bool {
         match value {
@@ -38,7 +87,7 @@ fn evidence_digest(content: &Value) -> anyhow::Result<String> {
         exact(content),
         "rating evidence contains an inexact JSON number"
     );
-    let evidence = json!({"profile":"de.mako.rating-evidence@1","content":content});
+    let evidence = evidence_document(content);
     Ok(format!("sha256:{}", crate::nachrechnen::seal(&evidence)?))
 }
 
@@ -188,6 +237,16 @@ fn adjustment(
         .as_object_mut()
         .expect("stored line is an object")
         .remove("rating_evidence_digest");
+    if let Some(mut trace) = original
+        .pointer("/extensions/energy/quantity_trace")
+        .cloned()
+        && new_quantity == Some(Decimal::ZERO)
+        && corrected.get("quantity").is_some()
+        && let Some(values) = trace["values"].as_array_mut()
+    {
+        values.fill(json!("0"));
+        corrected["extensions"]["energy"][INTERVAL_TRACE] = trace;
+    }
     corrected["rating_evidence_digest"] = json!(evidence_digest(&corrected)?);
     Ok(corrected)
 }
@@ -268,7 +327,11 @@ impl ChargeBasis {
         let (net, qty) = if let Some(line) = next {
             let net = amount(line)?;
             let qty = quantity(line)?;
-            if net == amount(&self.valuation)? && qty == quantity(&self.valuation)? {
+            if net == amount(&self.valuation)?
+                && qty == quantity(&self.valuation)?
+                && line.pointer("/extensions/energy/quantity_trace")
+                    == self.valuation.pointer("/extensions/energy/quantity_trace")
+            {
                 return Ok(None);
             }
             (net, qty)
@@ -285,10 +348,19 @@ impl ChargeBasis {
             delta["client_reference"],
             next.map(|line| &line["rating_evidence_digest"])
         ]))?;
+        let replacement_trace = match next {
+            Some(line) => line.pointer("/extensions/energy/quantity_trace").cloned(),
+            None => delta.pointer("/extensions/energy/quantity_trace").cloned(),
+        };
         delta["extensions"] = json!({"energy": {
             "previous_evidence_digest": self.valuation["rating_evidence_digest"],
             "replacement_evidence_digest": next.map(|v| &v["rating_evidence_digest"])
         }});
+        if let Some(trace) = replacement_trace
+            && delta.get("quantity").is_some()
+        {
+            delta["extensions"]["energy"][INTERVAL_TRACE] = trace;
+        }
         delta["corrects"] = json!(self.booked);
         delta["client_reference"] = json!(format!("sha256:{identity}"));
         delta
@@ -329,6 +401,15 @@ fn same_booking(old: &Value, new: &Value) -> anyhow::Result<bool> {
             "a category O charge carries a nonzero VAT rate"
         );
         Ok(rate)
+    }
+    // A changed metered credit opens a new fully evidenced line. Each future cancellation
+    // can then zero the exact trace of the immutable booking konto knows.
+    if old.pointer("/extensions/energy/quantity_trace").is_some()
+        && (old.pointer("/extensions/energy/quantity_trace")
+            != new.pointer("/extensions/energy/quantity_trace")
+            || old.get("unit_price") != new.get("unit_price"))
+    {
+        return Ok(false);
     }
     Ok(old["tax_category"] == new["tax_category"]
         && rate(old)? == rate(new)?
@@ -391,6 +472,36 @@ mod tests {
         BillingContext, BillingPeriod, BillingPosition, PositionCategory, RatedPeriod,
     };
     use energy_billing::{EnergyShareMeterInput, GridInput, MeterInput, Product, Quantities};
+
+    #[test]
+    fn issued_sharing_evidence_binds_the_signed_quarters_and_reverses_the_full_trace() {
+        let mut line = json!({"client_reference":"r1","extensions":{"energy":{}},"tax_category":"S","tax_rate":"0.19",
+            "quantity":{"unit":"KWH","value":"-3"},"unit_price":money(Decimal::ONE),"net_amount":money(Decimal::from(-3))});
+        let input = json!({"from":"2026-07-01T22:00:00Z","step_minutes":15,"unit":"KWH","values":["1","2"]});
+        attach_sharing_trace(&mut line, &input).unwrap();
+        let evidence = evidence_document(&line);
+        assert_eq!(evidence["trace"]["values"], json!(["-1", "-2"]));
+        assert_eq!(
+            line["rating_evidence_digest"],
+            format!("sha256:{}", crate::nachrechnen::seal(&evidence).unwrap())
+        );
+        assert!(
+            delivery_line(&line)
+                .pointer("/extensions/energy/quantity_trace")
+                .is_none()
+        );
+        let reversal = reverse(&line, "cancel").unwrap();
+        assert_eq!(
+            evidence_document(&reversal)["trace"]["values"],
+            json!(["0", "0"])
+        );
+        assert_eq!(reversal["quantity"]["value"], "3");
+        let mut recomputed = line.clone();
+        let mut input = input;
+        input["values"] = json!(["2", "1"]);
+        attach_sharing_trace(&mut recomputed, &input).unwrap();
+        assert!(!same_booking(&line, &recomputed).unwrap());
+    }
 
     #[derive(serde::Deserialize)]
     struct Inputs {

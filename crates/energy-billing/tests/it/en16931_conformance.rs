@@ -492,7 +492,12 @@ fn the_statutory_disclosures_reach_bt22_notes() {
         rechnungsnummer: "R-EN16931-CO2".to_owned(),
         period: BillingPeriod::new(date!(2026 - 01 - 01), date!(2026 - 01 - 31)).unwrap(),
         invoice_type: InvoiceType::Initial,
-        regulatory_rates: RegulatoryRates::default(),
+        regulatory_rates: RegulatoryRates {
+            behg_gas_ct_per_kwh: Ok(
+                energy_billing::behg_ct_per_kwh_from_price(dec!(60), 2026).unwrap()
+            ),
+            ..RegulatoryRates::default()
+        },
         ..Default::default()
     };
     let quantities = Quantities {

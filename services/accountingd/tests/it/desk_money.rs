@@ -38,7 +38,7 @@ async fn account(pool: &sqlx::PgPool) {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_unreadable_issuer_account_refuses_the_advances_read() {
-    let (app, pool, _pg) = dev_app().await.expect("PostgreSQL is required");
+    let (app, pool, _pg) = dev_app().await;
     account(&pool).await;
     // Leave the advance register readable while the issuer account cannot be decoded.
     sqlx::query("ALTER TABLE accounts RENAME COLUMN billing_day TO unavailable_fixture_day")
@@ -57,9 +57,7 @@ async fn an_unreadable_issuer_account_refuses_the_advances_read() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_unmatched_bank_line_is_kept_until_it_is_assigned_once() {
-    let Some((app, pool, _pg)) = dev_app().await else {
-        return;
-    };
+    let (app, pool, _pg) = dev_app().await;
     account(&pool).await;
     let line = json!([{
         "iban": "DE89370400440532013000",
@@ -124,9 +122,7 @@ async fn an_unmatched_bank_line_is_kept_until_it_is_assigned_once() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_assignment_to_no_account_is_refused() {
-    let Some((app, _pool, _pg)) = dev_app().await else {
-        return;
-    };
+    let (app, _pool, _pg) = dev_app().await;
     let line = json!([{
         "iban": "DE89370400440532013000",
         "amount_eur": "10.00",
@@ -185,7 +181,7 @@ fn invoice_event(id: &str, rechnungsnummer: &str, zu_zahlen: &str, extra: Value)
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_invoice_uses_its_deployment_source_and_explicit_issuer() {
-    let (app, pool, _pg) = dev_app().await.expect("PostgreSQL is required");
+    let (app, pool, _pg) = dev_app().await;
     let mut event = invoice_event("ce-issuer", "RE-2026-000042", "-42.17", json!({}));
     for source in [
         mako_service::source("billingd", "other-tenant"),
@@ -235,7 +231,7 @@ async fn an_invoice_uses_its_deployment_source_and_explicit_issuer() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn invoice_amounts_must_fit_both_postings_before_any_money_is_booked() {
-    let (app, pool, _pg) = dev_app().await.expect("PostgreSQL is required");
+    let (app, pool, _pg) = dev_app().await;
     let mut event = invoice_event(
         "ce-amount",
         "RE-2026-000043",
@@ -286,9 +282,7 @@ async fn invoice_amounts_must_fit_both_postings_before_any_money_is_booked() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn credit_payout_is_raised_once_per_invoice() {
-    let Some((app, _pool, _pg)) = dev_app().await else {
-        return;
-    };
+    let (app, _pool, _pg) = dev_app().await;
     for ce in ["ce-schluss-1", "ce-schluss-1-redelivered"] {
         let (status, body) = call(
             app.clone(),
@@ -343,9 +337,7 @@ async fn credit_payout_is_raised_once_per_invoice() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_credit_payout_is_paid_out_once() {
-    let Some((app, _pool, _pg)) = dev_app().await else {
-        return;
-    };
+    let (app, _pool, _pg) = dev_app().await;
     call(
         app.clone(),
         post(
@@ -391,9 +383,7 @@ async fn a_credit_payout_is_paid_out_once() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_eeg_payouts_answer_their_documented_shape() {
-    let Some((app, _pool, _pg)) = dev_app().await else {
-        return;
-    };
+    let (app, _pool, _pg) = dev_app().await;
     let (status, body) = call(app, get("/api/v1/eeg/payouts?tr_id=E0000000001")).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(

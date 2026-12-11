@@ -193,6 +193,20 @@ async fn e2e_wim_steuerungsauftrag_konfiguration_positive() {
         _ => panic!("expected Received; got: {state:?}"),
     }
 
+    let missing = SteuerungsauftragCommand::SendEndantwortPositiv {
+        reference_id: " ".into(),
+    };
+    assert!(
+        msb.process
+            .run(missing, RunOptions::system())
+            .await
+            .is_err()
+    );
+    assert!(matches!(
+        msb.state().await,
+        SteuerungsauftragState::Received(_)
+    ));
+
     msb.send_endantwort_positiv("REF-EXEC-001").await;
 
     let state = msb.state().await;

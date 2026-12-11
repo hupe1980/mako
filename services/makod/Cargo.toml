@@ -48,7 +48,7 @@ mako-redispatch  = { path = "../../crates/mako-redispatch" }
 # EDIFACT). makod is the only crate depending on both halves; the canonical
 # DocumentType → RedispatchDocumentKind mapping lives in redispatch_xml_ingest.
 redispatch-xml   = { path = "../../crates/redispatch-xml" }
-edifact          = { workspace = true }
+edifact          = { workspace = true, features = ["serde"] }
 mako-as4     = { path = "../../crates/mako-as4" }
 energy-api   = { path = "../../crates/energy-api", features = ["server", "client"] }
 rubo4e       = { workspace = true }
@@ -108,13 +108,12 @@ http-body      = "1"
 http-body-util = "0.1"
 
 [dev-dependencies]
-entsoe-edi = { workspace = true }
+mako-test-support.workspace = true
+entsoe = { version = "0.1", default-features = false, features = ["schedule"] }
 marktd = { path = "../marktd" }
 # Exercise the WiM sender and each recipient through the processd PostgreSQL projection.
 processd = { path = "../processd", default-features = false }
 sqlx = { workspace = true }
-testcontainers = { workspace = true }
-testcontainers-modules = { workspace = true }
 # Adds the "testing" feature on top of the production "slatedb" dep,
 # enabling InMemoryEventStore, NoopDeadLetterSink, InMemoryInboxStore.
 # Must never appear in a production build.

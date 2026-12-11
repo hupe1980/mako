@@ -49,6 +49,29 @@ impl Daemon for Netzbilanzd {
     /// window is still open, and so is a missing or too-short Zahlungsziel.
     fn validate(cfg: &NetzbilanzConfig) -> Vec<mako_service::Befund> {
         let mut out = cfg.mabis_befunde();
+        if let Some(h) = &cfg.hydrogen {
+            for (key, value) in [
+                ("hydrogen.sender", &h.sender),
+                ("hydrogen.recipient", &h.recipient),
+            ] {
+                if !hydrogen_market_messages::partner_code(value) {
+                    out.push(mako_service::Befund::blockiert(
+                        key,
+                        "Expected a 13-digit hydrogen market partner code",
+                    ));
+                }
+            }
+            if cfg
+                .oidc
+                .as_ref()
+                .is_none_or(|o| o.mode != mako_service::oidc::OidcMode::Production)
+            {
+                out.push(mako_service::Befund::blockiert(
+                    "oidc",
+                    "Hydrogen imports require production OIDC and authenticated BKV claims",
+                ));
+            }
+        }
         out.extend(cfg.zahlungsziel_befunde());
         if let Err(e) = cfg.check_auth_posture() {
             out.push(
@@ -127,7 +150,6 @@ impl Daemon for Netzbilanzd {
                 &cfg.tenant,
             ),
             policy: ctx.einrichtung.policy.clone(),
-            subscriptions: subs.clone(),
         });
 
         spawn_workers(&pool, &cfg, &shutdown);
@@ -138,12 +160,12 @@ impl Daemon for Netzbilanzd {
         if let Some(state) = mabis_state(&pool, &cfg, &shutdown) {
             app = app.merge(mabis_api().split_for_parts().0.with_state(state));
         }
+        let doc = openapi_document(doc);
         let app = app
-            .merge(mako_service::openapi::serve(openapi_document(doc)))
+            .merge(mako_service::openapi::serve(doc.clone()))
             // Read-only: GET /admin/einrichtung (Cedar `read-config`) and
             // GET /api/v1/policy (Cedar `read-policy`), from the boot report.
             .merge(mako_service::setup::router(ctx.einrichtung.clone()))
-            .merge(mcp_server::router(mcp_state, shutdown))
             .layer(Extension(mako_service::oidc::ExpectedTenant(
                 cfg.tenant.clone(),
             )))
@@ -156,7 +178,8 @@ impl Daemon for Netzbilanzd {
             .layer(Extension(pool));
 
         info!(tenant = %cfg.tenant, "netzbilanzd router built");
-        Ok(app)
+        let mcp = mcp_server::router(mcp_state, &app, &doc)?;
+        Ok(app.merge(mcp))
     }
 }
 
@@ -210,6 +233,8 @@ fn mabis_state(
 /// document entry, and the subscription routes of `subs`.
 pub fn api(subs: &Subscriptions) -> OpenApiRouter {
     OpenApiRouter::with_openapi(ApiDoc::openapi())
+        .routes(routes!(crate::hydrogen::import))
+        .routes(routes!(crate::hydrogen::get))
         // ── Netznutzungs- and MMM-Abrechnung ──────────────────────────────────
         .routes(routes!(handlers::run_billing))
         .routes(routes!(handlers::list_drafts))

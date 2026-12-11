@@ -1,46 +1,22 @@
-//! Handler- and SQL-level tests for `einsd`, against a real PostgreSQL.
-//!
-//! The defects these guard against do not live in the settlement arithmetic —
-//! that is covered exhaustively by the pure `eeg-billing` tests. They live in
-//! the seams the pure tests cannot reach: a column named in a query but absent
-//! from the schema, an `ON CONFLICT` that cannot match a partial index, a state
-//! written without recording the transition, an audit field accepted from the
-//! caller and then dropped. Each of those compiles and passes the pure tests,
-//! and shows only when the query runs.
-//!
-//! PostgreSQL is self-managed via testcontainers (only a Docker daemon is
-//! required); the tests skip gracefully when Docker is unavailable:
-//!
-//! ```bash
-//! just test-einsd-db
-//! ```
-//!
-//! Every test provisions its own schema, so they leave nothing behind.
-#![expect(
-    clippy::disallowed_methods,
-    reason = "a test connects straight to its throwaway container; pool sizing and lifetimes are a deployment concern"
-)]
+//! Settlement SQL and HTTP tests. Run `just test-einsd-db` with Docker available.
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use mako_test_support::postgres::{Database, postgres};
 use sqlx::PgPool;
 use tower::ServiceExt as _;
 
 const SCHEMA: &str = include_str!("../../migrations/0001_schema.sql");
 
-/// A fresh throwaway PostgreSQL with the schema applied, or `None` when Docker is
-/// unavailable. The returned container guard **must** be held by the test — it
-/// removes the container on drop (no leak).
-async fn test_pool(_test_name: &str) -> Option<(PgPool, PgContainer)> {
-    let (url, container) = pg_container().await?;
-    let pool = PgPool::connect(&url).await.ok()?;
+async fn test_pool() -> Database {
+    let (pool, container) = postgres(10).await;
     sqlx::raw_sql(SCHEMA)
         .execute(&pool)
         .await
         .expect("apply schema");
     // Every plant needs an operator to be settled — see `regelbesteuert`.
     seed_operator(&pool, "EB-1", "REGELBESTEUERUNG").await;
-    Some((pool, container))
+    (pool, container)
 }
 
 /// Insert an Anlagenbetreiber directly.
@@ -173,6 +149,42 @@ fn anlage_json(tr_id: &str) -> serde_json::Value {
     })
 }
 
+#[tokio::test]
+#[ignore = "requires Docker"]
+async fn onshore_pilot_status_requires_wind_on_registration_and_direct_writes() {
+    let (pool, _db) = test_pool().await;
+    let app = test_router(pool.clone());
+    let mut plant = anlage_json("TR-PILOT");
+    plant["pilot_wind_basis"] = "ONSHORE_RESEARCH".into();
+    let (status, body) = post_json(&app, "/api/v1/anlagen", plant.clone()).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("WIND_ONSHORE"));
+    plant["erzeugungsart"] = "WIND_ONSHORE".into();
+    let (status, body) = post_json(&app, "/api/v1/anlagen", plant).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let mut replacement = anlage_json("TR-PILOT");
+    replacement["erzeugungsart"] = "WIND_OFFSHORE".into();
+    replacement["pilot_wind_basis"] = "ONSHORE_PROTOTYPE".into();
+    let uri = "/api/v1/anlagen/TR-PILOT";
+    let (status, body) = put_json(&app, uri, replacement.clone()).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    replacement["pilot_wind_basis"] = "OFFSHORE_PILOT".into();
+    let (status, body) = put_json(&app, uri, replacement).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let error = sqlx::query(
+        "UPDATE eeg_anlagen SET erzeugungsart = 'SOLAR_AUFDACH' WHERE tenant = $1 AND tr_id = $2",
+    )
+    .bind(TENANT)
+    .bind("TR-PILOT")
+    .execute(&pool)
+    .await
+    .unwrap_err();
+    assert_eq!(
+        error.as_database_error().and_then(|e| e.constraint()),
+        Some("pilot_wind_technology")
+    );
+}
+
 async fn router_with_metering(
     pool: &PgPool,
     energy: serde_json::Value,
@@ -276,17 +288,11 @@ async fn seed_plant(pool: &PgPool, tr_id: &str, tenant: &str, extra_cols: &str, 
 
 // ── Schema ↔ code agreement ───────────────────────────────────────────────────
 
-/// Every column a query names must exist.
-///
-/// `get_compliance_status` selected `kwk_max_kwh`, which is derived
-/// (`kwk_foerderdauer_h × leistung_kwp`) and has never been a column. The tool
-/// failed for every plant, and nothing caught it because no test ran the query.
+/// The compliance projection reads the stored factors for the CHP energy limit.
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn compliance_status_query_names_only_real_columns() {
-    let Some((pool, _pg)) = test_pool("compliance_cols").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     seed_plant(&pool, "P1", TENANT, ", kwk_foerderdauer_h", ", 30000").await;
 
     // The exact projection the MCP tool issues.
@@ -315,9 +321,7 @@ async fn compliance_status_query_names_only_real_columns() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn receipt_upsert_matches_the_partial_unique_index() {
-    let Some((pool, _pg)) = test_pool("upsert_partial").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     seed_plant(&pool, "P1", TENANT, "", "").await;
 
     let upsert = r"INSERT INTO settlement_receipts
@@ -351,9 +355,7 @@ async fn receipt_upsert_matches_the_partial_unique_index() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_correction_may_coexist_with_the_receipt_it_corrects() {
-    let Some((pool, _pg)) = test_pool("correction_coexist").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     seed_plant(&pool, "P1", TENANT, "", "").await;
 
     let original = uuid::Uuid::new_v4();
@@ -405,9 +407,7 @@ async fn a_correction_may_coexist_with_the_receipt_it_corrects() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_state_change_records_the_transition_it_came_from() {
-    let Some((pool, _pg)) = test_pool("state_transition").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     seed_plant(&pool, "P1", TENANT, ", settlement_state", ", 'aktiv'").await;
 
     let previous: Option<String> = sqlx::query_scalar(
@@ -456,9 +456,7 @@ async fn a_state_change_records_the_transition_it_came_from() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_mastr_violation_clock_starts_once_and_clears_on_confirmation() {
-    let Some((pool, _pg)) = test_pool("mastr_clock").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let app = test_router(pool.clone());
 
     let violation_start = async |tr_id: &str| -> Option<time::Date> {
@@ -511,9 +509,7 @@ async fn the_mastr_violation_clock_starts_once_and_clears_on_confirmation() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_registered_plant_is_readable_over_http() {
-    let Some((pool, _pg)) = test_pool("http_roundtrip").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let app = test_router(pool);
 
     let (status, body) = post_json(&app, "/api/v1/anlagen", anlage_json("P-HTTP")).await;
@@ -539,9 +535,7 @@ async fn a_registered_plant_is_readable_over_http() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn registration_derives_the_foerderende_from_the_commissioning_date() {
-    let Some((pool, _pg)) = test_pool("foerderende").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let app = test_router(pool.clone());
     let (status, body) = post_json(&app, "/api/v1/anlagen", anlage_json("P-FD")).await;
     assert!(status.is_success(), "{status} {body}");
@@ -568,9 +562,7 @@ async fn registration_derives_the_foerderende_from_the_commissioning_date() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_operators_ust_status_drives_the_gutschrift_vat_for_all_its_plants() {
-    let Some((pool, _pg)) = test_pool("ust_status").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let app = test_router(pool.clone());
 
     // One operator, two plants.
@@ -667,9 +659,7 @@ async fn settle_and_read_steuer(
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_plant_over_100_kw_on_the_einspeiseverguetung_has_no_claim() {
-    let Some((pool, _pg)) = test_pool("kein_anspruch").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let app = test_router(pool.clone());
     seed_operator(&pool, "EB-1", "REGELBESTEUERUNG").await;
 
@@ -722,9 +712,7 @@ async fn a_plant_over_100_kw_on_the_einspeiseverguetung_has_no_claim() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_plant_cannot_be_registered_without_an_operator() {
-    let Some((pool, _pg)) = test_pool("no_operator").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let app = test_router(pool.clone());
 
     let mut body = anlage_json("P-ORPHAN");
@@ -748,9 +736,7 @@ async fn a_plant_cannot_be_registered_without_an_operator() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn settling_an_unknown_plant_is_not_found() {
-    let Some((pool, _pg)) = test_pool("settle_404").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let app = test_router(pool);
     let (status, _) = post_json(
         &app,
@@ -848,9 +834,7 @@ fn the_policy_denies_cross_tenant_access() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_same_plant_id_in_two_tenants_is_two_plants() {
-    let Some((pool, _pg)) = test_pool("tenant_isolation").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     for tenant in ["T1", "T2"] {
         seed_plant(&pool, "SHARED", tenant, "", "").await;
     }
@@ -867,9 +851,7 @@ async fn the_same_plant_id_in_two_tenants_is_two_plants() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_statutory_rate_table_is_seeded_by_the_schema() {
-    let Some((pool, _pg)) = test_pool("rates_seeded").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM eeg_verguetungssaetze")
         .fetch_one(&pool)
         .await
@@ -892,9 +874,7 @@ async fn the_statutory_rate_table_is_seeded_by_the_schema() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn auction_metadata_survives_registration() {
-    let Some((pool, _pg)) = test_pool("auction_meta").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let app = test_router(pool.clone());
 
     let mut body = anlage_json("P-AUCTION");
@@ -970,9 +950,7 @@ async fn auction_metadata_survives_registration() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_incomplete_year_is_provisional_and_names_the_gaps() {
-    let Some((pool, _pg)) = test_pool("ja_incomplete").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     seed_plant(&pool, "P1", TENANT, "", "").await;
 
     // Settle January, February and April — March and May..December are missing.
@@ -1013,9 +991,7 @@ async fn an_incomplete_year_is_provisional_and_names_the_gaps() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_complete_year_is_final() {
-    let Some((pool, _pg)) = test_pool("ja_complete").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     seed_plant(&pool, "P1", TENANT, "", "").await;
 
     for month in 1i16..=12 {
@@ -1051,9 +1027,7 @@ async fn a_complete_year_is_final() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_correction_does_not_double_count_its_month() {
-    let Some((pool, _pg)) = test_pool("ja_correction").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     seed_plant(&pool, "P1", TENANT, "", "").await;
 
     let original = uuid::Uuid::new_v4();
@@ -1090,9 +1064,7 @@ async fn a_correction_does_not_double_count_its_month() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn rerunning_replaces_the_stored_statement() {
-    let Some((pool, _pg)) = test_pool("ja_rerun").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     seed_plant(&pool, "P1", TENANT, "", "").await;
 
     for _ in 0..2 {
@@ -1116,9 +1088,7 @@ async fn rerunning_replaces_the_stored_statement() {
 async fn spot_prices_upsert_and_range_fetch() {
     use rust_decimal::dec;
     use time::macros::datetime;
-    let Some((pool, _pg)) = test_pool("spot_prices").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let base = datetime!(2026-06-01 00:00 UTC);
     let prices: Vec<einsd::pg::SpotPrice> = (0..8)
         .map(|n| einsd::pg::SpotPrice {
@@ -1166,9 +1136,7 @@ async fn spot_prices_upsert_and_range_fetch() {
 async fn an_hourly_spot_row_covers_all_four_of_its_quarter_hours() {
     use rust_decimal::dec;
     use time::macros::datetime;
-    let Some((pool, _pg)) = test_pool("spot_hourly").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let base = datetime!(2026-06-01 00:00 UTC);
     let prices: Vec<einsd::pg::SpotPrice> = (0..2)
         .map(|n| einsd::pg::SpotPrice {
@@ -1221,9 +1189,7 @@ async fn an_hourly_spot_row_covers_all_four_of_its_quarter_hours() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn re_settling_a_month_does_not_accrue_the_counters_twice() {
     use rust_decimal::dec;
-    let Some((pool, _pg)) = test_pool("resettle_accrual").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     seed_plant(&pool, "TR-RESETTLE", TENANT, "", "").await;
 
     let settle = |qh: u64| {
@@ -1305,9 +1271,7 @@ async fn re_settling_a_month_does_not_accrue_the_counters_twice() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_price_missing_receipt_leaves_the_plant_unsettled() {
-    let Some((pool, _pg)) = test_pool("unsettled_retry").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     seed_plant(&pool, "TR-RETRY", TENANT, "", "").await;
     seed_plant(&pool, "TR-DONE", TENANT, "", "").await;
 
@@ -1338,9 +1302,7 @@ async fn a_price_missing_receipt_leaves_the_plant_unsettled() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn wind_reevaluation_records_and_flags_reconciliation() {
     use rust_decimal::dec;
-    let Some((pool, _pg)) = test_pool("wind_reeval").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     seed_plant(
         &pool,
         "W1",
@@ -1377,27 +1339,6 @@ async fn wind_reevaluation_records_and_flags_reconciliation() {
     .expect("fetch reevals");
     assert_eq!(json.as_array().map(Vec::len), Some(2));
 }
-/// The Postgres container guard a test holds until it ends — dropping it removes
-/// the container (testcontainers cleans up on `Drop`; there is no leak and no
-/// reliance on an external reaper).
-type PgContainer = testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>;
-
-/// Start a fresh throwaway `postgres:17-alpine` and return its URL plus the
-/// container guard. `None` when Docker is unavailable (tests skip gracefully).
-async fn pg_container() -> Option<(String, PgContainer)> {
-    use testcontainers::ImageExt;
-    use testcontainers::runners::AsyncRunner;
-    use testcontainers_modules::postgres::Postgres;
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .ok()?;
-    let port = container.get_host_port_ipv4(5432).await.ok()?;
-    let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-    Some((url, container))
-}
-
 /// §§53b–53c EEG 2023 — the recorded facts cut the anzulegender Wert, and the
 /// schema refuses amounts the statutes do not provide for.
 ///
@@ -1408,9 +1349,7 @@ async fn pg_container() -> Option<(String, PgContainer)> {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn statutory_aw_cuts_are_driven_by_recorded_facts_not_stored_rates() {
-    let Some((pool, _pg)) = test_pool("aw_cuts").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let app = test_router(pool.clone());
 
     // Baseline: 500 kWh × 8.11 ct = 40.55 EUR.
@@ -1518,9 +1457,7 @@ async fn statutory_aw_cuts_are_driven_by_recorded_facts_not_stored_rates() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_merger_outside_sect24_is_refused() {
-    let Some((pool, _pg)) = test_pool("sect24").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let app = test_router(pool.clone());
 
     // Two rooftop PV plants, same site, three months apart → §24 fuses them.
@@ -1619,9 +1556,7 @@ async fn a_merger_outside_sect24_is_refused() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn aw_reduction_facts_are_recorded_inspected_and_lapse_correctly() {
-    let Some((pool, _pg)) = test_pool("aw_api").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let app = test_router(pool.clone());
 
     let (status, body) = post_json(&app, "/api/v1/anlagen", anlage_json("P-API")).await;
@@ -1766,9 +1701,7 @@ async fn aw_reduction_facts_are_recorded_inspected_and_lapse_correctly() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_sect51_regime_follows_the_commissioning_date() {
     use rust_decimal::dec;
-    let Some((pool, _pg)) = test_pool("sect51_regime").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
 
     let settle = |tr_id: &'static str, ibn: &'static str| {
         let pool = pool.clone();
@@ -1852,15 +1785,13 @@ async fn the_sect51_regime_follows_the_commissioning_date() {
 async fn tender_settlement_requires_the_round_and_uses_it_for_metered_and_supplied_quantities() {
     use rust_decimal::dec;
     use time::{Duration, format_description::well_known::Rfc3339};
-    let Some((pool, _pg)) = test_pool("tender_cohort").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let (from, to) = einsd::handlers::billing_month_range(2026, 6).unwrap();
     let mut at = from;
     let mut readings = Vec::new();
     let mut prices = Vec::new();
     while at < to {
-        readings.push(serde_json::json!({"start": at.format(&Rfc3339).unwrap(), "kwh": "1"}));
+        readings.push(serde_json::json!({"start": at.format(&Rfc3339).unwrap(), "end": (at + Duration::minutes(15)).format(&Rfc3339).unwrap(), "kwh": "1"}));
         prices.push(einsd::pg::SpotPrice {
             delivery_start: at,
             resolution_min: 15,
@@ -1963,9 +1894,7 @@ async fn tender_settlement_requires_the_round_and_uses_it_for_metered_and_suppli
 async fn biogas_tender_reconciles_slots_before_issuing_a_receipt() {
     use rust_decimal::{Decimal, dec};
     use time::{Duration, format_description::well_known::Rfc3339};
-    let (pool, _pg) = test_pool("biogas_slots")
-        .await
-        .expect("PostgreSQL for settlement evidence");
+    let (pool, _pg) = test_pool().await;
     let (from, to) = einsd::handlers::billing_month_range(2026, 10).unwrap();
     let mut readings = Vec::new();
     let mut prices = Vec::new();
@@ -2067,9 +1996,7 @@ async fn biogas_tender_reconciles_slots_before_issuing_a_receipt() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_correction_without_sect51_figures_keeps_the_accrual() {
     use rust_decimal::dec;
-    let Some((pool, _pg)) = test_pool("correction_accrual").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     sqlx::query(
         "INSERT INTO eeg_anlagen
            (tr_id, tenant, malo_id, eeg_gesetz, inbetriebnahme, leistung_kwp,
@@ -2177,9 +2104,7 @@ async fn a_correction_without_sect51_figures_keeps_the_accrual() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn volleinspeisung_rates_survive_the_seed_and_are_selectable() {
     use rust_decimal::dec;
-    let Some((pool, _pg)) = test_pool("volleinspeisung").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
 
     let ueberschuss = einsd::pg::lookup_verguetungssatz(
         &pool,
@@ -2223,9 +2148,7 @@ async fn volleinspeisung_rates_survive_the_seed_and_are_selectable() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_hour_capped_kwkg_plant_has_no_calendar_foerderende() {
-    let Some((pool, _pg)) = test_pool("kwkg_foerderende").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let app = test_router(pool.clone());
     // Every plant names its Anlagenbetreiber (§ 7 Abs. 1 EEG 2023: the claim is
     // the operator's, not the installation's), so the register refuses one
@@ -2271,9 +2194,7 @@ async fn an_hour_capped_kwkg_plant_has_no_calendar_foerderende() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_foerderende_alert_is_emitted_once_per_plant() {
-    let Some((pool, _pg)) = test_pool("alert_once").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     sqlx::query(
         "INSERT INTO eeg_anlagen
            (tr_id, tenant, malo_id, eeg_gesetz, inbetriebnahme, leistung_kwp,
@@ -2326,9 +2247,7 @@ async fn the_foerderende_alert_is_emitted_once_per_plant() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_sect100_optin_starts_running_after_the_imsys_year() {
     use rust_decimal::dec;
-    let Some((pool, _pg)) = test_pool("sect100_optin").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     // A 2019 plant: EEG 2017 regime, 6-hour rule, 500 kW exemption. At 300 kWp it
     // would never be reduced — until it opts in.
     sqlx::query(
@@ -2417,9 +2336,7 @@ async fn the_sect100_optin_starts_running_after_the_imsys_year() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_sixty_percent_cap_is_not_a_sect52_violation() {
     use rust_decimal::dec;
-    let Some((pool, _pg)) = test_pool("sect9_bands").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
 
     // Each plant is commissioned after 24.02.2025: § 100 Abs. 3b EEG 2023 spares
     // one commissioned from 01.01.2023 up to that day the cap question at all.
@@ -2558,9 +2475,7 @@ async fn the_sixty_percent_cap_is_not_a_sect52_violation() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_ausfallverguetung_is_reduced_and_time_limited() {
     use rust_decimal::dec;
-    let Some((pool, _pg)) = test_pool("ausfallverguetung").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     sqlx::query(
         "INSERT INTO eeg_anlagen
            (tr_id, tenant, malo_id, eeg_gesetz, inbetriebnahme, leistung_kwp,
@@ -2654,9 +2569,7 @@ async fn the_ausfallverguetung_is_reduced_and_time_limited() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_unnotified_veraeusserungsform_switch_is_charged() {
     use rust_decimal::dec;
-    let Some((pool, _pg)) = test_pool("sect21c_unnotified").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     sqlx::query(
         "INSERT INTO eeg_anlagen
            (tr_id, tenant, malo_id, eeg_gesetz, inbetriebnahme, leistung_kwp,
@@ -2727,9 +2640,7 @@ async fn an_unnotified_veraeusserungsform_switch_is_charged() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_marktwert_series_follows_the_plants_vintage() {
     use rust_decimal::dec;
-    let Some((pool, _pg)) = test_pool("marktwert_serie").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     sqlx::query(
         "INSERT INTO eeg_anlagen
            (tr_id, tenant, malo_id, eeg_gesetz, inbetriebnahme, leistung_kwp,
@@ -2865,9 +2776,7 @@ async fn the_marktwert_series_follows_the_plants_vintage() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_zuschlag_date_decides_and_the_other_series_is_not_a_fallback() {
     use rust_decimal::dec;
-    let Some((pool, _pg)) = test_pool("marktwert_zuschlag").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     sqlx::query(
         "INSERT INTO eeg_anlagen
            (tr_id, tenant, malo_id, eeg_gesetz, inbetriebnahme, leistung_kwp,
@@ -2952,9 +2861,7 @@ async fn the_zuschlag_date_decides_and_the_other_series_is_not_a_fallback() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_solar_plant_takes_no_spot_mean_as_its_monatsmarktwert() {
     use rust_decimal::dec;
-    let Some((pool, _pg)) = test_pool("mw_solar_spot").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     sqlx::query(
         "INSERT INTO eeg_anlagen
            (tr_id, tenant, malo_id, eeg_gesetz, inbetriebnahme, leistung_kwp,
@@ -3050,9 +2957,7 @@ async fn a_solar_plant_takes_no_spot_mean_as_its_monatsmarktwert() {
 async fn the_sect53c_figure_is_one_per_day_and_one_per_month() {
     use rust_decimal::dec;
     use time::macros::date;
-    let Some((pool, _pg)) = test_pool("sect53c_unique").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     seed_plant(&pool, "P-SST", TENANT, "", "").await;
     let record = |ct, von, bis| {
         let pool = pool.clone();
@@ -3176,9 +3081,7 @@ async fn the_sect53c_figure_is_one_per_day_and_one_per_month() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_sect44b_quote_spares_a_sect44_plant_and_no_other() {
     use rust_decimal::dec;
-    let Some((pool, _pg)) = test_pool("sect44b_limbs").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     for (tr_id, brennstoff, guelle, leistung, modell, zuschlag) in [
         (
             "TR-GUELLE",
@@ -3301,9 +3204,7 @@ async fn the_sect44b_quote_spares_a_sect44_plant_and_no_other() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_sect39i_cap_reads_the_gebotstermin_and_the_award_year() {
     use rust_decimal::dec;
-    let Some((pool, _pg)) = test_pool("sect39i_dates").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     for (tr_id, gebotstermin, zuschlag) in [
         ("TR-NR3", Some("2025-10-01"), "2025-12-10"),
         ("TR-OHNE", None, "2025-12-10"),
@@ -3367,9 +3268,7 @@ async fn the_sect39i_cap_reads_the_gebotstermin_and_the_award_year() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_sect51b_plant_is_refused_for_the_month_of_the_approval() {
     use rust_decimal::dec;
-    let Some((pool, _pg)) = test_pool("sect51b_month").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     // 100 kW keeps the plant below the § 44b 45 %-Quote (Satz 1: „mehr als 100
     // Kilowatt"), so September is refused by the engine's § 51b gate alone.
     sqlx::query(
@@ -3455,9 +3354,7 @@ async fn a_sect51b_plant_is_refused_for_the_month_of_the_approval() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_fassung_inputs_are_refused_when_missing_or_overstated() {
     use rust_decimal::dec;
-    let Some((pool, _pg)) = test_pool("sect101_inputs").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     sqlx::query(
         "INSERT INTO eeg_anlagen
            (tr_id, tenant, malo_id, eeg_gesetz, inbetriebnahme, leistung_kwp,
@@ -3538,9 +3435,7 @@ async fn the_fassung_inputs_are_refused_when_missing_or_overstated() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_pflichtverstoss_register_drives_the_sect52_charge() {
     use rust_decimal::dec;
-    let Some((pool, _pg)) = test_pool("sect52_register").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     // 100 kW so the §21 Abs. 1 Satz 1 Nr. 1 ceiling is not crossed and the plant
     // settles normally; §9 is satisfied, so the only breach is the recorded one.
     sqlx::query(
@@ -3664,9 +3559,7 @@ async fn the_pflichtverstoss_register_drives_the_sect52_charge() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_sect52_claim_reaches_the_cloudevent_as_a_running_total() {
     use rust_decimal::dec;
-    let Some((pool, _pg)) = test_pool("sect52_ce").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     sqlx::query(
         "INSERT INTO eeg_anlagen
            (tr_id, tenant, malo_id, eeg_gesetz, inbetriebnahme, leistung_kwp,
@@ -3733,9 +3626,7 @@ async fn the_sect52_claim_reaches_the_cloudevent_as_a_running_total() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_running_sect52_claim_is_set_off_one_month_at_a_time() {
     use rust_decimal::{Decimal, dec};
-    let Some((pool, _pg)) = test_pool("sect52_netting").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     for tr_id in ["TR-AUF", "TR-GES"] {
         sqlx::query(
             "INSERT INTO eeg_anlagen
@@ -3856,9 +3747,7 @@ async fn a_running_sect52_claim_is_set_off_one_month_at_a_time() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_cure_reduces_only_the_four_nummern_abs3_names() {
     use rust_decimal::dec;
-    let Some((pool, _pg)) = test_pool("sect52_abs3_scope").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     sqlx::query(
         "INSERT INTO eeg_anlagen
            (tr_id, tenant, malo_id, eeg_gesetz, inbetriebnahme, leistung_kwp,
@@ -3949,9 +3838,7 @@ async fn a_cure_reduces_only_the_four_nummern_abs3_names() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn sect52_nr4_charges_a_sect10b_breach_not_a_plant_over_100_kw() {
     use rust_decimal::dec;
-    let Some((pool, _pg)) = test_pool("sect10b_breach").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     sqlx::query(
         "INSERT INTO eeg_anlagen
            (tr_id, tenant, malo_id, eeg_gesetz, inbetriebnahme, leistung_kwp,
@@ -4057,9 +3944,7 @@ async fn sect52_nr4_charges_a_sect10b_breach_not_a_plant_over_100_kw() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_lapsed_zuschlag_stops_the_settlement_on_its_date() {
     use rust_decimal::dec;
-    let Some((pool, _pg)) = test_pool("zuschlag_erloeschen").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     sqlx::query(
         "INSERT INTO eeg_anlagen
            (tr_id, tenant, malo_id, eeg_gesetz, inbetriebnahme, leistung_kwp,
@@ -4127,9 +4012,7 @@ async fn a_lapsed_zuschlag_stops_the_settlement_on_its_date() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_unreported_negative_period_cuts_the_ausfallverguetung() {
     use rust_decimal::dec;
-    let Some((pool, _pg)) = test_pool("sect51_abs3").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     sqlx::query(
         "INSERT INTO eeg_anlagen
            (tr_id, tenant, malo_id, eeg_gesetz, inbetriebnahme, leistung_kwp,
@@ -4204,12 +4087,15 @@ async fn an_unreported_negative_period_cuts_the_ausfallverguetung() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_unsettleable_registration_is_refused_with_the_field_named() {
-    let Some((pool, _pg)) = test_pool("registration_validation").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let app = test_router(pool.clone());
 
-    let cases: [(&str, serde_json::Value, &str); 5] = [
+    let cases: [(&str, serde_json::Value, &str); 6] = [
+        (
+            "unqualified contract",
+            serde_json::json!({"feed_in_contract":"GEN-1"}),
+            "feed_in_contract",
+        ),
         (
             "Direktvermarktung without an AW",
             serde_json::json!({ "settlement_model": "DIREKTVERMARKTUNG" }),
@@ -4279,9 +4165,7 @@ async fn an_unsettleable_registration_is_refused_with_the_field_named() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_annual_statement_follows_the_corrections() {
     use rust_decimal::dec;
-    let Some((pool, _pg)) = test_pool("jahresabrechnung_korrektur").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     // Commissioned in November, so only November and December are owed.
     sqlx::query(
         "INSERT INTO eeg_anlagen
@@ -4367,9 +4251,7 @@ async fn the_annual_statement_follows_the_corrections() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_corrected_away_kwkg_month_releases_the_counter() {
     use rust_decimal::dec;
-    let Some((pool, _pg)) = test_pool("kwkg_release").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     seed_plant(
         &pool,
         "TR-KWK",
@@ -4463,9 +4345,7 @@ async fn a_corrected_away_kwkg_month_releases_the_counter() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_kwk_verwendung_decides_the_sect7_ladder() {
     use rust_decimal::dec;
-    let Some((pool, _pg)) = test_pool("kwk_verwendung").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     seed_plant(
         &pool,
         "TR-KWKV",
@@ -4578,9 +4458,7 @@ async fn the_kwk_verwendung_decides_the_sect7_ladder() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn overlapping_settlements_cannot_overspend_the_kwkg_contingent() {
     use rust_decimal::dec;
-    let Some((pool, _pg)) = test_pool("kwkg_overspend").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     seed_plant(
         &pool,
         "TR-RACE",
@@ -4673,9 +4551,7 @@ async fn overlapping_settlements_cannot_overspend_the_kwkg_contingent() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn corrections_do_not_duplicate_the_untouched_original_in_the_audit_trail() {
     use rust_decimal::dec;
-    let Some((pool, _pg)) = test_pool("history_dupes").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     seed_plant(&pool, "TR-HIST", TENANT, "", "").await;
 
     let settle = |kwh: rust_decimal::Decimal, correction: bool| {
@@ -4764,9 +4640,7 @@ async fn corrections_do_not_duplicate_the_untouched_original_in_the_audit_trail(
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_award_expiry_over_a_settled_month_is_snapshotted_and_accrues_nothing() {
     use rust_decimal::dec;
-    let Some((pool, _pg)) = test_pool("award_expiry_history").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     seed_plant(&pool, "TR-EXPIRY", TENANT, "", "").await;
 
     let settle = |award_expired: bool| {
@@ -4855,9 +4729,7 @@ async fn an_award_expiry_over_a_settled_month_is_snapshotted_and_accrues_nothing
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_settlements_query_filters_by_year_and_month() {
-    let Some((pool, _pg)) = test_pool("settlements_filter").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
 
     for (year, month) in [(2025i16, 3i16), (2025, 4), (2026, 3)] {
         sqlx::query(
@@ -4910,9 +4782,7 @@ async fn the_settlements_query_filters_by_year_and_month() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_settlements_endpoint_honours_year_and_month() {
-    let Some((pool, _pg)) = test_pool("settlements_filter_http").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     for (year, month) in [(2025i16, 3i16), (2026, 7)] {
         sqlx::query(
             "INSERT INTO settlement_receipts
@@ -4962,9 +4832,7 @@ async fn the_settlements_endpoint_honours_year_and_month() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_january_2027_payment_is_refused_under_the_beihilfevorbehalt() {
-    let Some((pool, _pg)) = test_pool("beihilfevorbehalt").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let app = test_router(pool.clone());
     let (status, body) = post_json(&app, "/api/v1/anlagen", anlage_json("P-BV")).await;
     assert!(status.is_success(), "{status} {body}");
@@ -5000,9 +4868,7 @@ async fn a_january_2027_payment_is_refused_under_the_beihilfevorbehalt() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_approval_or_the_vorbehalt_policy_opens_january_2027() {
-    let Some((pool, _pg)) = test_pool("beihilfe_policies").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     seed_plant(&pool, "P-GEN", TENANT, "", "").await;
     seed_plant(&pool, "P-VOR", TENANT, "", "").await;
     let http = reqwest::Client::new();
@@ -5064,9 +4930,7 @@ async fn an_approval_or_the_vorbehalt_policy_opens_january_2027() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_eeg_2023_extension_settles_january_2027_on_the_eeg_2023() {
-    let Some((pool, _pg)) = test_pool("beihilfe_verlaengerung").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let http = reqwest::Client::new();
     let req = || einsd::settle::SettleRequest {
         einspeisemenge_kwh: Some(rust_decimal::Decimal::from(1000)),
@@ -5141,9 +5005,7 @@ async fn an_eeg_2023_extension_settles_january_2027_on_the_eeg_2023() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_halten_policy_holds_a_payment_until_an_approval_releases_it() {
-    let Some((pool, _pg)) = test_pool("beihilfe_halten").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     mako_service::outbox::ensure_schema(&pool)
         .await
         .expect("outbox schema");
@@ -5237,9 +5099,7 @@ async fn the_halten_policy_holds_a_payment_until_an_approval_releases_it() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_pauschaloption_is_refused_until_the_commission_clears_it() {
-    let Some((pool, _pg)) = test_pool("pauschaloption").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     seed_plant(
         &pool,
         "P-PAUSCH",
@@ -5283,9 +5143,7 @@ async fn the_pauschaloption_is_refused_until_the_commission_clears_it() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_missing_jahresmarktwert_is_not_replaced_by_the_epex_average() {
     use rust_decimal::dec;
-    let Some((pool, _pg)) = test_pool("jw_missing").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     seed_plant(&pool, "P-JW", TENANT, ", direktverm_aw_ct", ", 7.35").await;
     sqlx::query(
         "UPDATE eeg_anlagen SET settlement_model = 'DIREKTVERMARKTUNG' WHERE tr_id = 'P-JW'",
@@ -5324,9 +5182,7 @@ async fn a_missing_jahresmarktwert_is_not_replaced_by_the_epex_average() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_settlement_without_an_inbetriebnahme_is_refused() {
     use rust_decimal::dec;
-    let Some((pool, _pg)) = test_pool("ibn_missing").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     seed_plant(&pool, "P-IBN", TENANT, "", "").await;
     let anlage = einsd::pg::fetch_anlage(&pool, TENANT, "P-IBN")
         .await
@@ -5399,9 +5255,7 @@ fn melos(zones: &[(&str, &str)]) -> std::collections::BTreeMap<String, einsd::en
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_enfg_ledger_books_what_was_paid() {
-    let Some((pool, _pg)) = test_pool("enfg_ledger").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     seed_plant(&pool, "TR-PAID", TENANT, ", melo_id", ", 'MELO-A'").await;
     seed_plant(&pool, "TR-UNPAID", TENANT, ", melo_id", ", 'MELO-A2'").await;
     seed_receipt(&pool, "TR-PAID", "VERGUETUNG", "100.00000").await;
@@ -5469,9 +5323,7 @@ async fn the_enfg_ledger_books_what_was_paid() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_enfg_ledger_refuses_an_unattributable_month() {
-    let Some((pool, _pg)) = test_pool("enfg_refusals").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     seed_plant(&pool, "TR-A", TENANT, ", melo_id", ", 'MELO-A'").await;
     seed_plant(&pool, "TR-B", TENANT, ", melo_id", ", 'MELO-B'").await;
     seed_plant(&pool, "TR-NOMELO", TENANT, "", "").await;
@@ -5537,9 +5389,7 @@ async fn the_enfg_ledger_refuses_an_unattributable_month() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_correction_event_names_its_receipt_and_the_one_it_corrects() {
-    let Some((pool, _pg)) = test_pool("correction_event").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     mako_service::outbox::ensure_schema(&pool)
         .await
         .expect("outbox schema");
@@ -5604,10 +5454,15 @@ async fn a_correction_event_names_its_receipt_and_the_one_it_corrects() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn feed_in_rated_charges_preserve_vat_and_never_repeat_a_credit() {
     use serde_json::json;
-    let (pool, _pg) = test_pool("rated_credit").await.expect("PostgreSQL");
+    let (pool, _pg) = test_pool().await;
     seed_plant(&pool, "TR-RATING", TENANT, ", melo_id", ", 'MELO-RATING'").await;
     mako_service::outbox::ensure_schema(&pool).await.unwrap();
     let app = test_router_with(pool.clone(), test_config());
+    let mut registration = anlage_json("TR-RATING");
+    registration["melo_id"] = json!("MELO-RATING");
+    registration["feed_in_contract"] = json!("mako:vertrag/GEN-1");
+    let (status, body) = post_json(&app, "/api/v1/anlagen", registration.clone()).await;
+    assert!(status.is_success(), "{body}");
     let run = async |kwh: &str| {
         let (status, body) = post_json(
             &app,
@@ -5618,6 +5473,31 @@ async fn feed_in_rated_charges_preserve_vat_and_never_repeat_a_credit() {
         assert!(status.is_success(), "{status} {body}");
     };
     run("500.123").await;
+    let stale = einsd::pg::fetch_anlage(&pool, TENANT, "TR-RATING")
+        .await
+        .unwrap()
+        .unwrap();
+    registration["feed_in_contract"] = json!("mako:vertrag/GEN-2");
+    let (status, body) = post_json(&app, "/api/v1/anlagen", registration.clone()).await;
+    assert!(status.is_success(), "{body}");
+    let refusal = einsd::settle::settle_plant(
+        &pool,
+        &test_config(),
+        &reqwest::Client::new(),
+        &stale,
+        2026,
+        4,
+        einsd::settle::SettleRequest {
+            einspeisemenge_kwh: Some(rust_decimal::dec!(500)),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        refusal.to_string().contains("reload the plant"),
+        "{refusal}"
+    );
     run("600").await;
     seed_operator(&pool, "EB-1", "KLEINUNTERNEHMER").await;
     run("700").await;
@@ -5660,7 +5540,7 @@ async fn feed_in_rated_charges_preserve_vat_and_never_repeat_a_credit() {
             line["service_period"],
             json!({"from":"2026-03-01","to":"2026-03-31","zone":"Europe/Berlin"})
         );
-        assert_eq!(line["source_reference"], "51238696781");
+        assert_eq!(line["source_reference"], "mako:vertrag/GEN-1");
         assert_eq!(line["rating_evidence_digest"].as_str().unwrap().len(), 71);
         assert!(line.get("account").is_none());
         assert!(!line.to_string().contains("DE021203"));
@@ -5701,6 +5581,26 @@ async fn feed_in_rated_charges_preserve_vat_and_never_repeat_a_credit() {
             rust_decimal::dec!(56.77)
         );
     }
+    for (month, expected) in [(4_i16, "mako:vertrag/GEN-2"), (5, "TR-RATING")] {
+        if month == 5 {
+            registration
+                .as_object_mut()
+                .unwrap()
+                .remove("feed_in_contract");
+            let (status, body) = post_json(&app, "/api/v1/anlagen", registration.clone()).await;
+            assert!(status.is_success(), "{body}");
+        }
+        let (status, body) = post_json(
+            &app,
+            &format!("/api/v1/anlagen/TR-RATING/settle/2026/{month}"),
+            json!({"einspeisemenge_kwh":"500"}),
+        )
+        .await;
+        assert!(status.is_success(), "{body}");
+        let source: String = sqlx::query_scalar("SELECT documents->0->>'source_reference' FROM feed_in_ratings WHERE tenant=$1 AND tr_id='TR-RATING' AND billing_year=2026 AND billing_month=$2")
+            .bind(TENANT).bind(month).fetch_one(&pool).await.unwrap();
+        assert_eq!(source, expected);
+    }
     seed_operator(&pool, "EB-2", "REGELBESTEUERUNG").await;
     sqlx::query(
         "UPDATE eeg_anlagen SET einspeiser_id = 'EB-2' WHERE tenant = $1 AND tr_id = 'TR-RATING'",
@@ -5716,11 +5616,13 @@ async fn feed_in_rated_charges_preserve_vat_and_never_repeat_a_credit() {
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM feed_in_ratings WHERE tenant = $1")
-        .bind(TENANT)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM feed_in_ratings WHERE tenant = $1 AND billing_month = 3",
+    )
+    .bind(TENANT)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(count, 3);
 }
 
@@ -5732,9 +5634,7 @@ async fn feed_in_rated_charges_preserve_vat_and_never_repeat_a_credit() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_resettle_to_kein_anspruch_announces_the_zero() {
-    let Some((pool, _pg)) = test_pool("resettle_zero").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     mako_service::outbox::ensure_schema(&pool)
         .await
         .expect("outbox schema");
@@ -5798,9 +5698,7 @@ async fn a_resettle_to_kein_anspruch_announces_the_zero() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_payee_address_is_checked_stored_and_announced() {
-    let Some((pool, _pg)) = test_pool("payee_address").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     mako_service::outbox::ensure_schema(&pool)
         .await
         .expect("outbox schema");

@@ -75,8 +75,7 @@ lopdf        = { version = "0.44", default-features = false }
 mako-service = { workspace = true, features = ["testing"] }
 toml       = "0.8"
 roxmltree = "0.21"
-testcontainers = { workspace = true }
-testcontainers-modules = { workspace = true }
+mako-test-support.workspace = true
 tracing-subscriber = { workspace = true }
 
 [lints]

@@ -65,8 +65,8 @@ Release of the published crate, and a Konsultationsfassung is never binding.
 Candidates live in `candidates/` at the workspace root and are read at runtime
 only.
 
-1. Add the consultation to `candidates/sources.json` under `candidates`, keyed by
-   `<message-type>/<fv>`. Record the versions, track, application date and filenames.
+1. Create `candidates/sources.json` with the first consultation. Under `candidates`,
+   key each entry by `<message-type>/<fv>`. Record the versions, track, application date and filenames.
    Use `shasum -a 256` on the reviewed PDFs for `mig_sha256` and `ahb_sha256`.
    Set `status` to `Konsultationsfassung` and `against` to the binding directory
    name for that track (e.g. `fv20261001` for UTILMD Strom).

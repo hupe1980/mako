@@ -2,6 +2,30 @@
 
 Versioned changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.54.0] — 2026-12-11
+
+### Market communication
+
+- Makod records an event for each market message sent or received and signs webhook deliveries. Operators can retrieve the archived bytes by reference. The three-participant supplier-switch fixture and `makotest first-look` verify message and reply references.
+- Processd exposes the role-visible supplier-switch evidence at a chosen instant. Makod’s container checks the running writer over HTTP and keeps its store private to the service user.
+- **Breaking.** Use `entsoe::schedule` for ESS 2.3 nominations. `mako-redispatch` re-exports BilAReM 0.8 and uses validated wind-bin factors.
+- **Breaking.** EDI@Energy builders accept owned segments. Parse the wire for source positions. Numeric fields reject malformed decimals. `RuleOrigin::from_issue` replaces `classify`. Drain pending per-message syntax rejections before upgrading makod’s CONTRL store.
+- Ambiguous INVOIC prices and correction factors leave the BO4E unit price unavailable. The GPKE ÜZ deadline is measured at receipt.
+- `hydrogen-market-messages::MarketMessage` reads draft v0.9 BALANCING and BALANCINGGROUPLIST files. Authorized hydrogen BKVs can review continuous balances in Desk.
+
+### Billing and contracts
+
+- **Breaking.** EEG settlement uses eeg 0.3 price and quarter-hour types, the Berlin delivery date for `minimum_run_quarters`, and `pilot_wind_basis` for pilot status. Supply ordered, distinct quarters with metered bounds 15 minutes apart. `biogas_low_price_kwh` applies the § 51b threshold to the complete series.
+- For plants of at least 400 kW commissioned or bid from 1 January 2023 through 24 February 2025, rerun affected negative-price settlements for 2024–2026.
+- **Breaking.** Gas pricing validates acquisition costs separately from the UBA evidence required for CO₂ cost disclosure. SOLAR tariffs declare their supply model so residential Mieterstrom invoices apply the dated gross price ceiling.
+- Network levies use abgaben 0.2 rates and sources from 2023, including the final 2027 grid surcharge. Edmd allocates sharing quantities by contract. Billingd exposes the issued quarter-hour evidence and its cancellation.
+- **Breaking.** Feed-in charges identify the registered contract or statutory TR-ID. Corrections retain the original reference. Contract lifecycle events carry the qualified contract number. Stored numbers allow 1–64 printable ASCII characters without spaces. A resume must name the suspension item in `lifts`.
+
+### Service interfaces
+
+- **Breaking.** Eight productd MCP reads and the generated webhook reads use their REST arguments, responses and permissions. Event selectors accept exact names or a trailing prefix wildcard. Successful webhook deliveries are retained for seven days by default.
+- Edmd records signed imsys gateway revisions. The workspace uses metering 0.36 and MeterStore 0.22. Service and Desk SBOMs use CycloneDX 1.6.
+
 ## [0.53.0] — 2026-12-07
 
 - **Breaking.** `eeg-billing` feed-in intervals take an `eeg::QuarterHour` and an exact spot price. Hourly § 51 rules use the calendar-hour mean and the run’s starting Berlin year. Runs crossing a billing month use adjacent prices and count only the billed feed-in.

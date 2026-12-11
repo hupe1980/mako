@@ -257,6 +257,13 @@ export type OutputdTemplateKind =
  * `nobody`. Kept on the order and in its events; the Lieferant asks why.
  */
 export type ProcessdResponsible = "customer" | "contractor" | "operator" | "nobody";
+export type ProcessdEvidenceKind = "request" | "receipt" | "expiry";
+export type ProcessdFinding = "unknown" | "received_in_time" | "confirmed_by_silence" | "conflicting_evidence";
+export type ProcessdNextAction =
+  | "obtain_grid_receipt_or_expiry"
+  | "inspect_supplier_reply"
+  | "continue_with_confirmation"
+  | "review_receipt_and_expiry";
 /**
  * `config` or `api`.
  */
@@ -3792,6 +3799,41 @@ export interface Api {
             };
           };
           403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": BillingdProblem;
+            };
+          };
+        };
+      };
+    };
+    "/svc/billingd/api/v1/billing/charges/{reference}/evidence": {
+      get: {
+        parameters: {
+          path: {
+            reference: string;
+          };
+        };
+        responses: {
+          200: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": unknown;
+            };
+          };
+          403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": BillingdProblem;
+            };
+          };
+          404: {
             headers: {
               [k: string]: unknown | undefined;
             };
@@ -11685,6 +11727,74 @@ export interface Api {
         };
       };
     };
+    "/svc/makod/api/v1/dev/clock": {
+      get: {
+        parameters: {};
+        responses: {
+          200: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": MakodClockView;
+            };
+          };
+          404: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+          };
+        };
+      };
+      put: {
+        parameters: {};
+        requestBody: {
+          content: {
+            "application/json": MakodSetTime;
+          };
+        };
+        responses: {
+          200: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": MakodClockView;
+            };
+          };
+          422: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+          };
+        };
+      };
+    };
+    "/svc/makod/api/v1/dev/clock/advance": {
+      post: {
+        parameters: {};
+        requestBody: {
+          content: {
+            "application/json": MakodAdvance;
+          };
+        };
+        responses: {
+          200: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": MakodClockView;
+            };
+          };
+          422: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+          };
+        };
+      };
+    };
     "/svc/makod/api/v1/format-candidates/{fv}/impact": {
       get: {
         parameters: {
@@ -11781,6 +11891,27 @@ export interface Api {
             };
             content: {
               "application/json": MakodApiError;
+            };
+          };
+        };
+      };
+    };
+    "/svc/makod/api/v1/market-messages/{archive_id}": {
+      get: {
+        parameters: {
+          path: {
+            archive_id: string;
+          };
+        };
+        responses: {
+          200: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+          };
+          404: {
+            headers: {
+              [k: string]: unknown | undefined;
             };
           };
         };
@@ -17911,6 +18042,117 @@ export interface Api {
         };
       };
     };
+    "/svc/netzbilanzd/api/v1/hydrogen/balances": {
+      post: {
+        parameters: {};
+        requestBody: {
+          content: {
+            "application/json": NetzbilanzdImportFile;
+          };
+        };
+        responses: {
+          200: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdReceipt;
+            };
+          };
+          401: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdApiError;
+            };
+          };
+          403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdApiError;
+            };
+          };
+          404: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdApiError;
+            };
+          };
+          409: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdApiError;
+            };
+          };
+          413: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdApiError;
+            };
+          };
+          422: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdApiError;
+            };
+          };
+        };
+      };
+    };
+    "/svc/netzbilanzd/api/v1/hydrogen/balances/{id}": {
+      get: {
+        parameters: {
+          path: {
+            id: string;
+          };
+        };
+        responses: {
+          200: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdBalance;
+            };
+          };
+          401: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdApiError;
+            };
+          };
+          403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdApiError;
+            };
+          };
+          404: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdApiError;
+            };
+          };
+        };
+      };
+    };
     "/svc/netzbilanzd/api/v1/mabis/datenstatus": {
       post: {
         parameters: {};
@@ -21577,6 +21819,36 @@ export interface Api {
             };
           };
           502: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": ProcessdApiError;
+            };
+          };
+        };
+      };
+    };
+    "/svc/processd/api/v1/switches/{id}/briefing": {
+      get: {
+        parameters: {
+          path: {
+            id: string;
+          };
+          query: {
+            as_of: string;
+          };
+        };
+        responses: {
+          200: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": ProcessdCaseBriefing;
+            };
+          };
+          404: {
             headers: {
               [k: string]: unknown | undefined;
             };
@@ -26853,8 +27125,10 @@ export interface Api {
       "invoicd.SecretRotated": InvoicdSecretRotated;
       "invoicd.TestDelivery": InvoicdTestDelivery;
       "invoicd.TotalEstimate": InvoicdTotalEstimate3;
+      "makod.Advance": MakodAdvance;
       "makod.ApiError": MakodApiError;
       "makod.CandidateInfo": MakodCandidateInfo;
+      "makod.ClockView": MakodClockView;
       "makod.CommandAccepted": MakodCommandAccepted;
       "makod.DeleteResponse": MakodDeleteResponse;
       "makod.DeliveryKind": MakodDeliveryKind1;
@@ -26876,6 +27150,7 @@ export interface Api {
       "makod.ProbeNachricht": MakodProbeNachricht;
       "makod.ProbeRequest": MakodProbeRequest;
       "makod.ProbeSegment": MakodProbeSegment;
+      "makod.SetTime": MakodSetTime;
       "makod.SourceDoc": MakodSourceDoc;
       "makod.StatsResponse": MakodStatsResponse;
       "makod.Stufe": MakodStufe1;
@@ -26958,9 +27233,11 @@ export interface Api {
       "marktd.Zuordnung": MarktdZuordnung;
       "marktd.Zuordnungsstatus": MarktdZuordnungsstatus;
       "netzbilanzd.ApiError": NetzbilanzdApiError;
+      "netzbilanzd.Balance": NetzbilanzdBalance;
       "netzbilanzd.CompareRequest": NetzbilanzdCompareRequest;
       "netzbilanzd.CompareResponse": NetzbilanzdCompareResponse;
       "netzbilanzd.ComparisonBasis": NetzbilanzdComparisonBasis;
+      "netzbilanzd.Data": NetzbilanzdData1;
       "netzbilanzd.Delivery": NetzbilanzdDelivery;
       "netzbilanzd.DeliveryFilter": NetzbilanzdDeliveryFilter;
       "netzbilanzd.DeliveryStatus": NetzbilanzdDeliveryStatus2;
@@ -26968,14 +27245,21 @@ export interface Api {
       "netzbilanzd.EndpointCreate": NetzbilanzdEndpointCreate;
       "netzbilanzd.EndpointCreated": NetzbilanzdEndpointCreated;
       "netzbilanzd.EndpointUpdate": NetzbilanzdEndpointUpdate;
+      "netzbilanzd.Figure": NetzbilanzdFigure;
+      "netzbilanzd.ImportFile": NetzbilanzdImportFile;
       "netzbilanzd.LocationRequest": NetzbilanzdLocationRequest;
       "netzbilanzd.LocationResponse": NetzbilanzdLocationResponse;
       "netzbilanzd.LocationTr": NetzbilanzdLocationTr;
+      "netzbilanzd.Message": NetzbilanzdMessage1;
       "netzbilanzd.MonthlyWeather": NetzbilanzdMonthlyWeather;
       "netzbilanzd.Owner": NetzbilanzdOwner2;
       "netzbilanzd.Page_Delivery": NetzbilanzdPageDelivery;
       "netzbilanzd.Page_Endpoint": NetzbilanzdPageEndpoint;
       "netzbilanzd.Page_Value": NetzbilanzdPageValue;
+      "netzbilanzd.Parties": NetzbilanzdParties1;
+      "netzbilanzd.Party": NetzbilanzdParty2;
+      "netzbilanzd.Period": NetzbilanzdPeriod;
+      "netzbilanzd.Receipt": NetzbilanzdReceipt;
       "netzbilanzd.ReplayWindow": NetzbilanzdReplayWindow;
       "netzbilanzd.Replayed": NetzbilanzdReplayed;
       "netzbilanzd.RotateSecret": NetzbilanzdRotateSecret;
@@ -27001,6 +27285,8 @@ export interface Api {
       "processd.ApiError": ProcessdApiError;
       "processd.Assessment": ProcessdAssessment;
       "processd.AssignKlaerfallRequest": ProcessdAssignKlaerfallRequest;
+      "processd.CaseBriefing": ProcessdCaseBriefing;
+      "processd.CaseCounts": ProcessdCaseCounts;
       "processd.Cohort": ProcessdCohort;
       "processd.Coverage": ProcessdCoverage;
       "processd.Deadline": ProcessdDeadline;
@@ -27013,12 +27299,17 @@ export interface Api {
       "processd.EndpointCreate": ProcessdEndpointCreate;
       "processd.EndpointCreated": ProcessdEndpointCreated;
       "processd.EndpointUpdate": ProcessdEndpointUpdate;
+      "processd.Evidence": ProcessdEvidence;
+      "processd.EvidenceKind": ProcessdEvidenceKind;
       "processd.ExecuteRequest": ProcessdExecuteRequest;
       "processd.ExternalRefRequest": ProcessdExternalRefRequest;
       "processd.FailRequest": ProcessdFailRequest;
+      "processd.Finding": ProcessdFinding;
+      "processd.InquiryBriefing": ProcessdInquiryBriefing;
       "processd.KuendigungGasRequest": ProcessdKuendigungGasRequest;
       "processd.KuendigungRequest": ProcessdKuendigungRequest;
       "processd.NeuanlageIdentifikationRequest": ProcessdNeuanlageIdentifikationRequest;
+      "processd.NextAction": ProcessdNextAction;
       "processd.Occurrence": ProcessdOccurrence;
       "processd.OperatorAnswer": ProcessdOperatorAnswer;
       "processd.Owner": ProcessdOwner2;
@@ -29559,6 +29850,10 @@ export interface EinsdAnlageRow {
    */
   einspeiser_id: string;
   erzeugungsart: string;
+  /**
+   * Qualified feed-in contract reference, when the plant is settled under a contract.
+   */
+  feed_in_contract?: string | null;
   fernsteuerbarkeit_datum?: BusinessDate | null;
   flex_leistung_kw?: Decimal | null;
   flex_praemie_ct_kwh?: Decimal | null;
@@ -29592,7 +29887,6 @@ export interface EinsdAnlageRow {
    * §39n EEG 2023 — Innovationsausschreibung.
    */
   ist_innovationsausschreibung: boolean;
-  ist_pilotwindanlage: boolean;
   ist_repowering: boolean;
   kwk_anlagenart?: string | null;
   /**
@@ -29625,6 +29919,7 @@ export interface EinsdAnlageRow {
   negative_price_qh_gesamt: number;
   notes?: string | null;
   parent_tr_id?: string | null;
+  pilot_wind_basis?: string | null;
   repowering_datum?: BusinessDate | null;
   sect51_optin_erklaert_am?: BusinessDate | null;
   /**
@@ -30906,6 +31201,17 @@ export interface MakodCommandAccepted {
    * Always `"accepted"` for HTTP 202.
    */
   status: string;
+}
+export interface MakodClockView {
+  now: string;
+  simulated: boolean;
+}
+export interface MakodSetTime {
+  now: string;
+}
+export interface MakodAdvance {
+  days?: number;
+  hours?: number;
 }
 /**
  * The impact report of one candidate Formatversion.
@@ -33038,6 +33344,144 @@ export interface NetzbilanzdTotalEstimate {
    */
   count: number;
 }
+export interface NetzbilanzdImportFile {
+  /**
+   * Original JSON text preserves exact numeric quantities across the browser boundary.
+   */
+  document: string;
+}
+export interface NetzbilanzdReceipt {
+  id: string;
+}
+/**
+ * BALANCING v0.9 data with quantities retained as decimal text.
+ */
+export interface NetzbilanzdBalance {
+  balancingData: NetzbilanzdData;
+  message: NetzbilanzdMessage;
+  parties: NetzbilanzdParties;
+}
+/**
+ * Reported balance data.
+ */
+export interface NetzbilanzdData {
+  /**
+   * UTC data timestamp.
+   */
+  asOfDate: Instant;
+  /**
+   * Reported quantity series.
+   */
+  balancingFigures: NetzbilanzdFigure[];
+  /**
+   * Network cluster.
+   */
+  clusterId: string;
+  /**
+   * Balancing group account.
+   */
+  internalAccount: string;
+  /**
+   * Reported quantity unit.
+   */
+  unit: string;
+}
+/**
+ * Reported series of a single quantity type.
+ */
+export interface NetzbilanzdFigure {
+  /**
+   * Market quantity type.
+   */
+  quantityType: string;
+  /**
+   * Periods in reporting order.
+   */
+  values: NetzbilanzdPeriod[];
+}
+/**
+ * Reported interval and exact quantity in kWh.
+ */
+export interface NetzbilanzdPeriod {
+  /**
+   * Reported designation of the cumulative balance.
+   */
+  helperCauser?: string | null;
+  /**
+   * UTC interval end.
+   */
+  periodEnd: Instant;
+  /**
+   * UTC interval start.
+   */
+  periodStart: Instant;
+  /**
+   * Reported data quality.
+   */
+  quality: string;
+  /**
+   * Exact JSON number token.
+   */
+  quantity: string;
+}
+/**
+ * Document header.
+ */
+export interface NetzbilanzdMessage {
+  /**
+   * UTC creation timestamp.
+   */
+  creationDateTime: Instant;
+  /**
+   * Source document number.
+   */
+  documentNumber: string;
+  /**
+   * Message subtype.
+   */
+  subType: string;
+  /**
+   * Message family.
+   */
+  type: string;
+  /**
+   * Message format version.
+   */
+  version: string;
+}
+/**
+ * Sender and recipient.
+ */
+export interface NetzbilanzdParties {
+  recipient: NetzbilanzdParty;
+  sender: NetzbilanzdParty1;
+}
+/**
+ * Addressed participant.
+ */
+export interface NetzbilanzdParty {
+  /**
+   * Hydrogen market participant code.
+   */
+  partnerCode: string;
+  /**
+   * Role in the hydrogen market.
+   */
+  partnerRole: string;
+}
+/**
+ * Declaring participant.
+ */
+export interface NetzbilanzdParty1 {
+  /**
+   * Hydrogen market participant code.
+   */
+  partnerCode: string;
+  /**
+   * Role in the hydrogen market.
+   */
+  partnerRole: string;
+}
 export interface NetzbilanzdCompareRequest {
   basis: NetzbilanzdComparisonBasis;
   /**
@@ -33115,7 +33559,7 @@ export interface NetzbilanzdWindBinRequest {
   speed_ms: string;
   turbines_kwh: string;
   /**
-   * One nonnegative twelve-month mean factor per distinct nonnegative bin index.
+   * One nonnegative twelve-month mean factor per distinct bin index (0 through 4294967295).
    */
   twelve_month_mean?: never[][];
 }
@@ -34058,6 +34502,42 @@ export interface ProcessdFailRequest {
    */
   reason: string;
   responsible?: null | ProcessdResponsible;
+}
+export interface ProcessdCaseBriefing {
+  application_id: string;
+  as_of: Instant;
+  cases: ProcessdCaseCounts;
+  inquiries: ProcessdInquiryBriefing[];
+}
+/**
+ * Operator cases on this application and its visible inquiries.
+ */
+export interface ProcessdCaseCounts {
+  closed: number;
+  explained: number;
+  opened: number;
+  reopened: number;
+  unknown: number;
+}
+export interface ProcessdInquiryBriefing {
+  due_at: Instant;
+  evidence: ProcessdEvidence[];
+  expected_reply_pids: number[];
+  finding: ProcessdFinding;
+  grid_operator: string;
+  next_action: ProcessdNextAction;
+  process_id: string;
+  request_pid: number;
+  source: string;
+  supplier: string;
+}
+export interface ProcessdEvidence {
+  archive_id?: string | null;
+  event_id: string;
+  kind: ProcessdEvidenceKind;
+  observed_at: Instant;
+  occurred_at: Instant;
+  reference: string;
 }
 /**
  * How many deliveries a replay queued.
@@ -36145,6 +36625,31 @@ export interface MarktdTotalEstimate3 {
   count: number;
 }
 /**
+ * Quantities for one balancing group and data timestamp.
+ */
+export interface NetzbilanzdData1 {
+  /**
+   * UTC data timestamp.
+   */
+  asOfDate: Instant;
+  /**
+   * Reported quantity series.
+   */
+  balancingFigures: NetzbilanzdFigure[];
+  /**
+   * Network cluster.
+   */
+  clusterId: string;
+  /**
+   * Balancing group account.
+   */
+  internalAccount: string;
+  /**
+   * Reported quantity unit.
+   */
+  unit: string;
+}
+/**
  * One event to one endpoint.
  */
 export interface NetzbilanzdDelivery {
@@ -36193,6 +36698,51 @@ export interface NetzbilanzdDelivery {
    */
   ordering_key?: string | null;
   status: NetzbilanzdDeliveryStatus1;
+}
+/**
+ * Versioned market document header.
+ */
+export interface NetzbilanzdMessage1 {
+  /**
+   * UTC creation timestamp.
+   */
+  creationDateTime: Instant;
+  /**
+   * Source document number.
+   */
+  documentNumber: string;
+  /**
+   * Message subtype.
+   */
+  subType: string;
+  /**
+   * Message family.
+   */
+  type: string;
+  /**
+   * Message format version.
+   */
+  version: string;
+}
+/**
+ * Declared participants in the exchange.
+ */
+export interface NetzbilanzdParties1 {
+  recipient: NetzbilanzdParty;
+  sender: NetzbilanzdParty1;
+}
+/**
+ * Participant code and market role.
+ */
+export interface NetzbilanzdParty2 {
+  /**
+   * Hydrogen market participant code.
+   */
+  partnerCode: string;
+  /**
+   * Role in the hydrogen market.
+   */
+  partnerRole: string;
 }
 /**
  * A count bounded at [`COUNT_CAP`]: a list over a million rows reports

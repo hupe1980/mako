@@ -21,7 +21,7 @@
 //! `#[ignore]`d — ignoring it removes real coverage from `just ci`. The scan
 //! therefore keys on the pool helper each test actually calls, not on the file.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// Crate directories holding test suites.
@@ -49,6 +49,7 @@ const POOL_CALLS: &[&str] = &[
 /// One suite and what is wrong with it.
 struct Finding {
     path: PathBuf,
+    module: String,
     /// Tests that take a pool and are not `#[ignore]`d.
     unignored: Vec<String>,
     /// Whether any `test-*-db` recipe names the suite.
@@ -67,7 +68,12 @@ pub fn run(workspace_root: &Path) -> bool {
 
     let mut suites = Vec::new();
     for tree in TEST_TREES {
-        collect(&workspace_root.join(tree), &mut suites);
+        if let Ok(packages) = std::fs::read_dir(workspace_root.join(tree)) {
+            for package in packages.flatten() {
+                let tests = package.path().join("tests");
+                collect(&tests, &tests, &mut suites);
+            }
+        }
     }
     suites.sort();
 
@@ -83,15 +89,31 @@ pub fn run(workspace_root: &Path) -> bool {
 
     let named = recipe_suites(&justfile);
     let mut findings = Vec::new();
-    for path in &suites {
+    for (path, module) in &suites {
         let Ok(src) = std::fs::read_to_string(path) else {
             continue;
         };
-        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+        // Workspace integration suites live under {crates,services}/<package>/tests.
+        let package = path
+            .strip_prefix(workspace_root)
+            .unwrap()
+            .iter()
+            .nth(1)
+            .unwrap();
         let finding = Finding {
             path: path.clone(),
+            module: module.clone(),
             unignored: unignored_db_tests(&src),
-            unnamed: !named.contains(stem.as_ref()),
+            unnamed: !named
+                .get(package.to_str().unwrap_or_default())
+                .is_some_and(|filters| {
+                    filters.iter().any(|filter| {
+                        module == filter
+                            || module
+                                .strip_prefix(filter)
+                                .is_some_and(|rest| rest.starts_with("::"))
+                    })
+                }),
         };
         if !finding.unignored.is_empty() || finding.unnamed {
             findings.push(finding);
@@ -121,7 +143,7 @@ pub fn run(workspace_root: &Path) -> bool {
             eprintln!(
                 "  {rel}\n      run by no recipe — select it in its `test-*-db` recipe \
                  (`--test it -- {}::`, or `--test` for a crate without a `tests/it` binary)",
-                f.path.file_stem().unwrap_or_default().to_string_lossy()
+                f.module
             );
         }
         for name in &f.unignored {
@@ -145,54 +167,66 @@ pub fn run(workspace_root: &Path) -> bool {
 /// A suite is named either as its own test target (`--test <name>`) or, in a
 /// crate whose integration tests are one `tests/it/` binary, as a module filter
 /// after `--` on a command selecting that binary (`--test it -- <name>::`).
-fn recipe_suites(justfile: &str) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    // Join `\`-continued lines so one command is one string.
+fn recipe_suites(justfile: &str) -> BTreeMap<String, BTreeSet<String>> {
+    let mut selected = BTreeMap::<String, BTreeSet<String>>::new();
     let joined = justfile.replace("\\\n", " ");
-    let is_name = |n: &str| !n.is_empty() && n.chars().all(|c| c.is_alphanumeric() || c == '_');
+    let mut in_database_recipe = false;
     for line in joined.lines() {
-        let words: Vec<&str> = line.split_whitespace().collect();
-        // The justfile's private `suite <crate> <name>` recipe selects one suite
-        // in either layout; position 0 is the recipe's own definition line.
-        if let Some(at) = words
-            .iter()
-            .position(|w| *w == "suite")
-            .filter(|at| *at > 0)
-        {
-            if let Some(name) = words.get(at + 2).filter(|n| is_name(n)) {
-                out.insert((*name).to_owned());
+        let command = line.split('#').next().unwrap_or_default().trim_end();
+        if command.is_empty() {
+            continue;
+        }
+        if !command.starts_with(char::is_whitespace) {
+            in_database_recipe = command
+                .split_once(':')
+                .is_some_and(|(name, _)| name.starts_with("test-") && name.ends_with("-db"));
+            continue;
+        }
+        if !in_database_recipe {
+            continue;
+        }
+        let words: Vec<_> = command.split_whitespace().collect();
+        let runs_ignored =
+            |args: &[&str]| args.contains(&"--include-ignored") || args.contains(&"--ignored");
+        if let Some(at) = words.iter().position(|word| *word == "suite") {
+            if let [package, suite, args @ ..] = &words[at + 1..]
+                && runs_ignored(args)
+                && matches!(words[..at].last(), Some(&"just" | &"}}"))
+            {
+                selected
+                    .entry((*package).to_owned())
+                    .or_default()
+                    .insert((*suite).to_owned());
             }
             continue;
         }
-        if !line.contains("cargo test") {
+        let Some(separator) = words.iter().position(|word| *word == "--") else {
+            continue;
+        };
+        let (cargo, args) = words.split_at(separator);
+        if !cargo.starts_with(&["cargo", "test"]) || !runs_ignored(args) {
             continue;
         }
-        let mut selects_it = false;
-        let mut after_separator = false;
-        for pair in words.windows(2) {
-            if pair[0] == "--test" {
-                let name: String = pair[1]
-                    .chars()
-                    .take_while(|c| c.is_alphanumeric() || *c == '_')
-                    .collect();
-                if name == "it" {
-                    selects_it = true;
-                } else if is_name(&name) {
-                    out.insert(name);
-                }
-            }
-        }
-        for word in &words {
-            if *word == "--" {
-                after_separator = true;
-            } else if after_separator && selects_it {
-                if let Some(module) = word.strip_suffix("::").filter(|m| is_name(m)) {
-                    out.insert(module.to_owned());
-                }
+        let Some(package) = cargo
+            .windows(2)
+            .find(|pair| matches!(pair[0], "-p" | "--package"))
+        else {
+            continue;
+        };
+        let suites = selected.entry(package[1].to_owned()).or_default();
+        for target in cargo.windows(2).filter(|pair| pair[0] == "--test") {
+            if target[1] == "it" {
+                suites.extend(
+                    args.iter()
+                        .filter_map(|arg| arg.strip_suffix("::"))
+                        .map(str::to_owned),
+                );
+            } else {
+                suites.insert(target[1].to_owned());
             }
         }
     }
-    out
+    selected
 }
 
 /// Tests in `src` that obtain a pool and carry no `#[ignore]`.
@@ -255,41 +289,44 @@ fn fn_name(line: &str) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
-/// Every `tests/*.rs` under `dir` that starts a container.
-fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
+/// Discover standalone test targets and modules of the workspace's `it` target.
+fn collect(tests: &Path, dir: &Path, out: &mut Vec<(PathBuf, String)>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
+        let relative = path.strip_prefix(tests).expect("entry below tests");
         if path.is_dir() {
-            if path.file_name().is_some_and(|n| n == "target") {
-                continue;
+            if relative.starts_with("it") {
+                collect(tests, &path, out);
             }
-            collect(&path, out);
             continue;
         }
-        // Only integration suites: a `#[cfg(test)]` module inside `src/` is a
-        // unit test compiled with the crate, not something a recipe can select.
-        // A suite is `tests/<name>.rs` (its own binary) or `tests/it/<name>.rs`
-        // (a module of the crate's one test binary, whose `main.rs` is not a
-        // suite).
-        let named = |p: &Path, n: &str| p.file_name().is_some_and(|f| f == n);
-        let is_integration = path.parent().is_some_and(|p| {
-            named(p, "tests")
-                || (named(p, "it")
-                    && p.parent().is_some_and(|g| named(g, "tests"))
-                    && !named(&path, "main.rs"))
-        });
-        if !is_integration || path.extension().and_then(|e| e.to_str()) != Some("rs") {
+        if path.extension().and_then(|ext| ext.to_str()) != Some("rs")
+            || relative == Path::new("it/main.rs")
+        {
             continue;
         }
         let Ok(src) = std::fs::read_to_string(&path) else {
             continue;
         };
-        if CONTAINER_MARKERS.iter().any(|m| src.contains(m)) {
-            out.push(path);
+        if !CONTAINER_MARKERS.iter().any(|marker| src.contains(marker)) {
+            continue;
         }
+        let mut module = relative
+            .strip_prefix("it")
+            .unwrap_or(relative)
+            .with_extension("");
+        if module.ends_with("mod") && relative.starts_with("it") {
+            module.pop();
+        }
+        let name = module
+            .iter()
+            .map(|part| part.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("::");
+        out.push((path, name));
     }
 }
 
@@ -319,8 +356,8 @@ mod tests {
     fn recipe_suites_reads_every_test_flag() {
         let jf = "test-marktd-db:\n    cargo test -p marktd \\\n        --test a_one --test b_two \\\n        -- --include-ignored\n";
         let got = recipe_suites(jf);
-        assert!(got.contains("a_one"), "{got:?}");
-        assert!(got.contains("b_two"), "{got:?}");
+        assert!(got["marktd"].contains("a_one"), "{got:?}");
+        assert!(got["marktd"].contains("b_two"), "{got:?}");
     }
 
     /// In a crate with one `tests/it` binary, the module filter after `--` is
@@ -329,23 +366,88 @@ mod tests {
     fn recipe_suites_reads_module_filters_of_the_it_binary() {
         let jf = "test-edmd-db:\n    cargo test -p edmd --test it \\\n        -- meterstore_integration:: --include-ignored --test-threads=1\n";
         let got = recipe_suites(jf);
-        assert!(got.contains("meterstore_integration"), "{got:?}");
-        assert!(!got.contains("it"), "the binary is not a suite: {got:?}");
+        assert!(got["edmd"].contains("meterstore_integration"), "{got:?}");
+        assert!(
+            !got["edmd"].contains("it"),
+            "the binary is not a suite: {got:?}"
+        );
     }
 
     /// The `suite` helper recipe names the suite whichever layout its crate has.
     #[test]
     fn recipe_suites_reads_the_suite_helper() {
         let jf = "test-einsd-db:\n    {{ just_executable() }} suite einsd settlement_integration --include-ignored\n";
-        assert!(recipe_suites(jf).contains("settlement_integration"));
+        assert!(recipe_suites(jf)["einsd"].contains("settlement_integration"));
     }
 
     /// A `::` word on a command that does not select the `it` binary names
     /// nothing — it is a test filter on some other target.
     #[test]
     fn a_module_filter_without_the_it_binary_names_nothing() {
-        let got = recipe_suites("x:\n    cargo test -p a --lib -- some_mod:: --include-ignored\n");
-        assert!(got.is_empty(), "{got:?}");
+        let got = recipe_suites(
+            "test-a-db:\n    cargo test -p a --lib -- some_mod:: --include-ignored\n",
+        );
+        assert!(got.values().all(BTreeSet::is_empty), "{got:?}");
+    }
+
+    #[test]
+    fn each_package_must_run_its_own_ignored_suite() {
+        let root = tempfile::tempdir().unwrap();
+        for package in ["alpha", "beta"] {
+            let suites = root.path().join("services").join(package).join("tests/it");
+            std::fs::create_dir_all(&suites).unwrap();
+            std::fs::write(
+                suites.join("shared.rs"),
+                format!("#[tokio::test]\n{IGN}\nasync fn uses_db() {{\n    test_pool().await;\n}}"),
+            )
+            .unwrap();
+        }
+        let recipes = "test-alpha-db:\n    just suite alpha shared --include-ignored\n";
+        let file = root.path().join("justfile");
+        for invalid in [
+            "",
+            "test-beta-db:\n    just suite beta shared\n",
+            "test-beta-db:\n    # just suite beta shared --ignored\n",
+            "other:\n    just suite beta shared --ignored\n",
+            "test-beta-db:\n    just suite beta shared # --ignored\n",
+        ] {
+            std::fs::write(&file, format!("{recipes}{invalid}")).unwrap();
+            assert!(!run(root.path()), "{invalid}");
+        }
+        std::fs::write(
+            file,
+            format!(
+                "{recipes}test-beta-db:\n    cargo test -p beta --test it -- shared:: --ignored\n"
+            ),
+        )
+        .unwrap();
+        assert!(run(root.path()));
+    }
+
+    #[test]
+    fn nested_suites_require_their_module_or_parent() {
+        let root = tempfile::tempdir().unwrap();
+        let it = root.path().join("services/demo/tests/it");
+        std::fs::create_dir_all(it.join("left/shared")).unwrap();
+        std::fs::create_dir_all(it.join("right")).unwrap();
+        let src =
+            format!("#[tokio::test]\n{IGN}\nasync fn needs_db() {{\n    test_pool().await;\n}}");
+        for file in ["top.rs", "left/shared/mod.rs", "right/shared.rs"] {
+            std::fs::write(it.join(file), &src).unwrap();
+        }
+        let check = |filters: &str| {
+            std::fs::write(
+                root.path().join("justfile"),
+                format!(
+                    "test-demo-db:\n    cargo test -p demo --test it -- top:: {filters} --ignored\n"
+                ),
+            )
+            .unwrap();
+            run(root.path())
+        };
+        assert!(!check("left::shared::"));
+        assert!(!check("right::shared::"));
+        assert!(check("left::shared:: right::"));
     }
 
     /// The scan is over a tree; an empty one certifies nothing.

@@ -421,8 +421,9 @@ under `/api/v1/webhooks/endpoints` (Cedar `manage-subscription`, ADMIN), and
 routes, signatures, ordering, replay and retention
 (`[subscriptions] retention_days`) are the shared module's:
 [Webhook subscriptions](@/docs/architecture/erp-integration.md#webhook-subscriptions).
-The MCP tools `list_webhook_endpoints` and `list_webhook_deliveries` read the
-same. Without `[erp] webhook_url` the service warns at startup.
+The MCP tools use the same permission. Use `list_webhook_endpoints` to find
+an endpoint, then pass its `id` to `list_webhook_deliveries`. Filter by
+`status` and page with `limit` and `cursor`. Without `[erp] webhook_url` the service warns at startup.
 
 ---
 
@@ -549,7 +550,7 @@ webhook_url = "https://erp.example.com/webhooks/invoicd"
 hmac_secret = "env:INVOICD_ERP_HMAC_SECRET"
 
 [subscriptions]
-retention_days = 30        # how long emitted events stay replayable
+retention_days = 7        # how long emitted events stay replayable
 # allow_loopback = true    # `just dev` only: admit http and loopback endpoints
 
 # Required unless allow_insecure_no_auth = true.

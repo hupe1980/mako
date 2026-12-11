@@ -167,6 +167,17 @@ fn a_zweitarif_product_prices_both_bands() {
     );
 }
 
+#[test]
+fn annual_consumption_cannot_quote_pv_and_additional_supply() {
+    let data = produkt(serde_json::json!([
+        flat("SOLAR_ARBEITSPREIS", "25"),
+        flat("ZUSATZSTROM_ARBEITSPREIS", "40"),
+    ]));
+    let err = compute_cost_breakdown(&data, &position("SOLAR", dec!(1000)), None, &PLAIN)
+        .expect_err("the PV and additional quantities are unknown");
+    assert_eq!(err.grund, grund::SOLAR_SPLIT_REQUIRED);
+}
+
 /// Without the split there is no NT volume to price, so the quotation is
 /// refused rather than quoted at HT for the whole year.
 #[test]
@@ -359,13 +370,12 @@ fn a_gas_position_needs_a_certificate_price() {
 
 /// A quotation with Lieferbeginn 01.01.2027 and only a 2026 auction point is
 /// refused: a 2026 point never prices 2027, and § 10 BEHG fixes no 2027 price,
-/// so without a 2027 price set under the configured regime there is none.
+/// so without a 2027 acquisition price there is none.
 #[test]
 fn a_2027_lieferbeginn_is_not_priced_at_the_last_2026_auction_point() {
-    use energy_billing::BehgRegime;
     let stichtag = time::macros::date!(2027 - 01 - 01);
     let punkt_2026 = Some((time::macros::date!(2026 - 12 - 16), dec!(65)));
-    let behg = behg_gas_fuer_stichtag(stichtag, punkt_2026, Ok(BehgRegime::RvoBezugspreis));
+    let behg = behg_gas_fuer_stichtag(stichtag, punkt_2026);
     assert!(behg.is_err(), "{behg:?}");
 
     let data = produkt(serde_json::json!([flat("ARBEITSPREIS_EINTARIF", "5")]));
@@ -381,17 +391,13 @@ fn a_2027_lieferbeginn_is_not_priced_at_the_last_2026_auction_point() {
     assert!(err.detail.contains("2027"), "{}", err.detail);
 }
 
-/// A 2027 auction point is taken only through the configured regime: under the
-/// corridor of BT-Drs. 21/7869 a price inside 55–65 EUR/t prices the position
-/// at the year's EBeV factor, one outside is refused.
+/// Supplier auction prices must lie in the delivery year’s corridor.
 #[test]
-fn a_2027_point_is_checked_against_the_configured_regime() {
-    use energy_billing::BehgRegime;
+fn a_2027_point_is_checked_against_the_statutory_prices() {
     let stichtag = time::macros::date!(2027 - 03 - 01);
     let ok = behg_gas_fuer_stichtag(
         stichtag,
         Some((time::macros::date!(2027 - 02 - 10), dec!(60))),
-        Ok(BehgRegime::Korridor),
     )
     .expect("inside the corridor");
     let faktor = energy_billing::rates::erdgas_emissionsfaktor_kg_per_kwh(2027).unwrap();
@@ -401,7 +407,6 @@ fn a_2027_point_is_checked_against_the_configured_regime() {
         behg_gas_fuer_stichtag(
             stichtag,
             Some((time::macros::date!(2027 - 02 - 10), dec!(70))),
-            Ok(BehgRegime::Korridor),
         )
         .is_err()
     );
@@ -411,20 +416,14 @@ fn a_2027_point_is_checked_against_the_configured_regime() {
 /// one the table prices it.
 #[test]
 fn a_tabled_year_takes_its_own_point_or_the_table() {
-    use energy_billing::BehgRegime;
-    let r = || Ok(BehgRegime::RvoBezugspreis);
     let d2026 = time::macros::date!(2026 - 09 - 01);
     let faktor = energy_billing::rates::erdgas_emissionsfaktor_kg_per_kwh(2026).unwrap();
     assert_eq!(
-        behg_gas_fuer_stichtag(
-            d2026,
-            Some((time::macros::date!(2026 - 08 - 26), dec!(63))),
-            r()
-        ),
+        behg_gas_fuer_stichtag(d2026, Some((time::macros::date!(2026 - 08 - 26), dec!(63))),),
         Ok(dec!(63) * faktor / dec!(10))
     );
     assert_eq!(
-        behg_gas_fuer_stichtag(time::macros::date!(2025 - 06 - 01), None, r()),
+        behg_gas_fuer_stichtag(time::macros::date!(2025 - 06 - 01), None),
         Ok(energy_billing::behg_ct_per_kwh_for_year(2025).unwrap())
     );
 }
@@ -438,7 +437,6 @@ fn a_2026_gas_quotation_discloses_60_eur_per_t_after_a_63_auction_point() {
     let ctx = pricing_context_fuer(
         time::macros::date!(2026 - 09 - 01),
         Some((time::macros::date!(2026 - 08 - 26), dec!(63))),
-        Err("2026 is tabled; billingd is not asked".to_owned()),
         false,
     );
     let faktor = energy_billing::rates::erdgas_emissionsfaktor_kg_per_kwh(2026).unwrap();
@@ -465,7 +463,6 @@ fn a_2027_gas_quotation_states_that_no_uba_figure_is_published() {
     let ctx = pricing_context_fuer(
         time::macros::date!(2027 - 03 - 01),
         Some((time::macros::date!(2027 - 02 - 10), dec!(60))),
-        Ok(energy_billing::BehgRegime::Korridor),
         false,
     );
     assert!(ctx.behg_gas_ct_per_kwh.is_ok(), "the own cost is priced");
@@ -478,7 +475,8 @@ fn a_2027_gas_quotation_states_that_no_uba_figure_is_published() {
     assert_eq!(bd.co2kostaufg_rechtsgrundlage, None);
     let hinweis = bd.co2kostaufg_hinweis.expect("the position says why");
     assert!(
-        hinweis.contains("2027") && hinweis.contains("§ 4 Abs. 2"),
+        hinweis.contains("Vorläufiger Auktionsdurchschnitt für 2027: 65 EUR/t")
+            && hinweis.contains("§ 4 Abs. 2"),
         "{hinweis}"
     );
 }

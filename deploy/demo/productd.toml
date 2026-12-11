@@ -15,10 +15,6 @@ tenant   = "stadtwerke-musterstadt"
 # Netzbetreiber's 9900357000004.
 lf_mp_id = "9900357000028"
 
-# A Gas quotation for a year § 10 BEHG fixes no price for is priced under
-# billingd's `[policy] behg_regime`, read from its GET /api/v1/policy.
-billingd_url = "http://billingd:9280"
-
 # An Endkunden-Angebot reads the Netzbetreiber's Preisblätter and a MaLo's NB
 # from marktd.
 marktd_url = "http://marktd:8180"

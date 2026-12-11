@@ -383,9 +383,7 @@ def find_events(
 ) -> list[Mapping[str, Any]]:
     """Every event whose type a subscription `pattern` would deliver.
 
-    The matcher is the platform's own — `*` matches any sequence, `?` exactly
-    one character — so a test filters the way the platform's routing does rather
-    than by `startswith`.
+    A trailing asterisk selects a type prefix.
 
     A pattern the catalog can never satisfy raises: it would silently select
     nothing, and "no event matched" is what the assertion is trying to

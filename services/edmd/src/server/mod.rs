@@ -84,21 +84,27 @@ pub use zsg::*;
 
 // ── Router ────────────────────────────────────────────────────────────────────
 
-/// The domain router: `/webhook`, edmd's own gauges, and every documented
-/// `/api/v1` route ([`crate::api::router`]).
+/// The domain router with the published OpenAPI document.
 pub fn router(
     state: HandlerState,
     subscriptions: &mako_service::subscriptions::Subscriptions,
 ) -> Router {
-    Router::new()
+    domain_routes(state, subscriptions).0
+}
+
+fn domain_routes(
+    state: HandlerState,
+    subscriptions: &mako_service::subscriptions::Subscriptions,
+) -> (Router, utoipa::openapi::OpenApi) {
+    let (api, doc) = crate::api::routes(subscriptions);
+    let router = Router::new()
         .route("/webhook", post(handle_webhook))
-        // `/health/live`, `/health/ready` and the generic `/metrics` are the
-        // runner's (`mako_service::run`), which probes the pool for real. This
-        // is edmd's own domain gauge, mounted beside them.
+        .route("/webhook/imsys", post(crate::imsys::receive))
         .route("/edmd/metrics", get(metrics))
-        // Every `/api/v1` route and `/api/v1/openapi.json` (`crate::api`).
-        .merge(crate::api::router(subscriptions))
-        .with_state(state)
+        .merge(api)
+        .merge(mako_service::openapi::serve(doc.clone()))
+        .with_state(state);
+    (router, doc)
 }
 
 /// The `/api/v1` routes of this module, each mounted with its document entry.
@@ -583,7 +589,6 @@ pub async fn build(cfg: RunConfig) -> anyhow::Result<Router> {
         tenant: cfg.tenant.clone(),
         marktd_url: cfg.marktd_url.clone(),
         marktd_api_key: cfg.marktd_api_key.clone(),
-        subscriptions: subscriptions.clone(),
         auth: mako_service::mcp_auth::McpAuth::from_auth_config_oidc(
             &cfg.mcp,
             cfg.oidc.clone(),
@@ -649,19 +654,17 @@ pub async fn build(cfg: RunConfig) -> anyhow::Result<Router> {
     // Both limiters apply: the keyed one bounds any single caller, the global one
     // bounds their sum. Health, tracing and the generic `/metrics` come from the
     // runner, so they are not added again here.
+    let (api, doc) = domain_routes(state, &subscriptions);
+    let api = api
+        .nest("/api/v1/iceberg", iceberg_facade)
+        .merge(mako_service::setup::router(Arc::clone(&cfg.einrichtung)))
+        .layer(Extension(expected_tenant))
+        .layer(Extension(cfg.cedar))
+        .layer(Extension(cfg.oidc))
+        .layer(Extension(pool_arc.clone()));
+    let mcp = crate::mcp_server::router(mcp_state, &api, &doc)?;
     let app = mako_service::ServiceBuilder::new()
-        .merge(
-            router(state, &subscriptions)
-                .nest("/api/v1/iceberg", iceberg_facade)
-                // Readiness and operator policy: GET /admin/einrichtung (Cedar
-                // `read-config`) and GET /api/v1/policy (Cedar `read-policy`).
-                .merge(mako_service::setup::router(Arc::clone(&cfg.einrichtung)))
-                .layer(Extension(expected_tenant))
-                .layer(Extension(cfg.cedar))
-                .layer(Extension(cfg.oidc))
-                .layer(Extension(pool_arc.clone()))
-                .merge(crate::mcp_server::router(mcp_state, cfg.shutdown.clone())),
-        )
+        .merge(api.merge(mcp))
         .with_caller_rate_limit(&cfg.rate_limit)
         .with_rate_limit(&cfg.rate_limit)
         .build();

@@ -494,11 +494,8 @@ test-seed-payloads:
     for c in marktd vertragd productd billingd accountingd einsd edmd makod outputd; do {{ just_executable() }} suite "$c" seed_payloads; done
 
 # ── Database suites ───────────────────────────────────────────────────────────
-# Every suite below self-manages its PostgreSQL via testcontainers: a throwaway
-# container is started in-process (once per test binary) and torn down by the
-# testcontainers reaper afterwards. The only requirement is a running Docker
-# daemon — no manual `docker run`, no fixed host ports, no `*_DATABASE_URL` env
-# vars. Without Docker the `#[ignore]`d tests skip gracefully.
+# Database suites start disposable PostgreSQL containers through testcontainers.
+# They require a running Docker daemon. The workspace run skips the ignored suites.
 
 # All database integration suites in one go.
 [group('database')]
@@ -636,7 +633,7 @@ test-invoicd-db:
 [group('database')]
 test-netzbilanzd-db:
     cargo test -p netzbilanzd --test it -- --include-ignored --test-threads=1 \
-        invoice_drafts_pg:: schema_pg::
+        invoice_drafts_pg:: mabis::schema_pg:: hydrogen_pg::
 
 # The shared transactional outbox: atomicity with the caller's write, the retry
 # schedule and the dead-letter hand-off. Every service that emits depends on it.
@@ -675,7 +672,7 @@ test-policy-db:
 test-processd-db:
     cargo test -p processd --no-default-features --features integrated --test it -- \
         --include-ignored --test-threads=1 \
-        sql_integration:: worker_integration:: rebuild:: webhook_fanout:: db_scenarios:: obs::antwort:: webhook_delivery:: klaerfall:: shadow_review::
+        sql_integration:: obs:: sperr:: klaerfall:: shadow_review::
     cargo test -p makod --lib ersteinbau_recipient_outbox_reaches_processd -- --ignored
 
 # Every real-PostgreSQL suite is `#[ignore]`d and named by a `test-*-db` recipe.

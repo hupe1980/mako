@@ -1,5 +1,6 @@
 //! The webhook books the gross amount from billingd's SHARING invoice fixture.
 
+use mako_test_support::postgres::postgres;
 use sqlx::ConnectOptions as _;
 use testcontainers::ContainerAsync;
 use testcontainers_modules::postgres::Postgres;
@@ -10,7 +11,7 @@ const FIXTURE: &str =
     include_str!("../../../billingd/tests/fixtures/sharing_rechnung_erstellt.json");
 
 async fn app() -> (axum::Router, sqlx::PgPool, ContainerAsync<Postgres>) {
-    let (pool, pg) = crate::postgres_fixture::postgres(4).await;
+    let (pool, pg) = postgres(4).await;
     let url = pool.connect_options().to_url_lossy().to_string();
     let mut cfg: toml::Value =
         toml::from_str(include_str!("../../../../deploy/demo/accountingd.toml"))

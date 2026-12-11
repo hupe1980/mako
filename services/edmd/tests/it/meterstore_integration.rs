@@ -3160,6 +3160,8 @@ async fn a_sharing_community_is_the_set_of_rules_sharing_a_plant() {
         ("VIRT-OTHER", melo(2), other_plant),
     ] {
         let rule = VirtualMeterRule::CommunityShare {
+            members: None,
+            additional_plants: vec![],
             plant: plant_melo,
             tenant: tenant_melo,
             key: AllocationKey::Proportional,

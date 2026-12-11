@@ -133,12 +133,13 @@ struct CommunityRule {
     roster_unavailable: bool,
 }
 
-/// A community of participants sharing one plant's generation, allocated.
+/// Participants, plant order and the settled balances for one agreement.
 pub(crate) struct CommunityAllocation {
-    /// The plant's generation series.
+    /// The first plant's series supplies the resolved interval grid.
     pub(crate) plant: metering::Series,
+    plant_malo: metering::MaloId,
     /// The validated window, per-meter totals and interval shares.
-    pub(crate) allocation: metering::allocation::community::Allocation,
+    pub(crate) allocation: metering::allocation::sharing::SharingAllocation,
     /// `(virtual_malo_id, display_name, tenant MeLo)` per participant.
     pub(crate) participants: Vec<(String, String, metering::MeloId)>,
     /// The key every participant's rule carries.
@@ -222,6 +223,7 @@ pub(crate) async fn community_allocation(
     let legal_basis = rows[0].legal_basis.clone();
     let mut key = None;
     let mut plant_malo = None;
+    let mut rosters = None;
     let mut participants = Vec::with_capacity(rows.len());
     let mut tenant_malos = Vec::with_capacity(rows.len());
     for row in rows {
@@ -243,6 +245,8 @@ pub(crate) async fn community_allocation(
         let VirtualMeterRule::CommunityShare {
             tenant,
             key: k,
+            members,
+            additional_plants,
             sources,
             ..
         } = row.rule_json.0
@@ -268,6 +272,20 @@ pub(crate) async fn community_allocation(
                 "the participants file the plant's readings under different MaLos".to_owned(),
             ));
         }
+        let mut additional = Vec::with_capacity(additional_plants.len());
+        for agreement in additional_plants {
+            let malo = sources.get(&agreement.plant).copied().ok_or_else(|| {
+                unprocessable(format!("missing source for plant {}", agreement.plant))
+            })?;
+            additional.push((agreement, malo));
+        }
+        let roster = (members, additional);
+        if rosters.as_ref().is_some_and(|known| *known != roster) {
+            return Err(unprocessable(
+                "participants disagree on plant order, sources, members or keys".into(),
+            ));
+        }
+        rosters = Some(roster);
         plant_malo = Some(*p);
         tenant_malos.push(*t);
         participants.push((
@@ -310,26 +328,74 @@ pub(crate) async fn community_allocation(
             "allocation window outside the metering calendar".to_owned(),
         ));
     };
-    let allocated = metering::allocation::community::allocate(
-        (start, end),
-        &plant_series,
-        &inputs,
-        &key,
-        ShareRounding::Quantity,
+    let (members, further) = rosters.unwrap_or_default();
+    let members = members.unwrap_or_else(|| inputs.iter().map(|(id, _)| *id).collect());
+    let mut series = Vec::with_capacity(further.len());
+    for (agreement, malo) in &further {
+        series.push(
+            sharing_series(
+                state,
+                malo,
+                &agreement.plant,
+                metering::Direction::Export,
+                from,
+                to,
+            )
+            .await
+            .map_err(IntoResponse::into_response)?,
+        );
+    }
+    use metering::allocation::sharing::{Plant, SharingError, allocate};
+    let plants: Vec<_> = std::iter::once(Plant {
+        id: *plant,
+        generation: &plant_series,
+        members: &members,
+        key: &key,
+    })
+    .chain(
+        further
+            .iter()
+            .zip(&series)
+            .map(|((agreement, _), generation)| Plant {
+                id: agreement.plant,
+                generation,
+                members: &agreement.members,
+                key: &agreement.key,
+            }),
     )
-    .map_err(|err| {
-        allocation_refusal(
-            err,
-            plant,
-            &plant_malo,
-            participants
-                .iter()
-                .zip(&tenant_malos)
-                .map(|((_, _, id), malo)| (id, malo)),
-        )
-    })?;
+    .collect();
+    let allocated =
+        allocate((start, end), &plants, &inputs, ShareRounding::Quantity).map_err(|error| {
+            if let SharingError::Allocation(ref source) = error {
+                let meter = match source {
+                    AllocationError::Unavailable { meter, .. }
+                    | AllocationError::TotalOverflow { meter } => Some(meter),
+                    _ => None,
+                };
+                let (id, location) = match meter {
+                    Some(AllocationSource::NamedPlant(id)) if id != plant => {
+                        let Some((_, malo)) = further.iter().find(|(p, _)| p.plant == *id) else {
+                            return unprocessable(error.to_string());
+                        };
+                        (id, malo)
+                    }
+                    _ => (plant, &plant_malo),
+                };
+                return allocation_refusal(
+                    source.clone(),
+                    plant,
+                    (id, location),
+                    participants
+                        .iter()
+                        .zip(&tenant_malos)
+                        .map(|((_, _, id), malo)| (id, malo)),
+                );
+            }
+            unprocessable(error.to_string())
+        })?;
     Ok(CommunityAllocation {
         plant: plant_series,
+        plant_malo,
         allocation: allocated,
         participants,
         key,
@@ -480,8 +546,8 @@ pub(crate) async fn get_participant_allocation(
 
 fn allocation_refusal<'a>(
     error: AllocationError,
-    plant: &metering::MeloId,
-    plant_malo: &metering::MaloId,
+    community: &metering::MeloId,
+    (plant, plant_malo): (&metering::MeloId, &metering::MaloId),
     mut participants: impl Iterator<Item = (&'a metering::MeloId, &'a metering::MaloId)>,
 ) -> axum::response::Response {
     let source = match &error {
@@ -491,13 +557,21 @@ fn allocation_refusal<'a>(
         _ => {
             return ApiError::unprocessable_with(
                 error.to_string(),
-                serde_json::json!({"community_id":plant.as_str()}),
+                serde_json::json!({"community_id":community.as_str()}),
             )
             .into_response();
         }
     };
     let (melo, malo, direction) = match source {
-        AllocationSource::Plant => (plant, plant_malo, metering::Direction::Export),
+        AllocationSource::NamedPlant(_) | AllocationSource::Plant => {
+            (plant, plant_malo, metering::Direction::Export)
+        }
+        AllocationSource::Community => {
+            return ApiError::unprocessable("community total exceeds the decimal range")
+                .with_code("sharing_total_unrepresentable")
+                .with_fields(serde_json::json!({"community_id":community.as_str(),"malo_id":plant_malo.as_str()}))
+                .into_response();
+        }
         AllocationSource::Participant(id) => {
             let Some((melo, malo)) = participants.find(|(melo, _)| *melo == id) else {
                 return ApiError::internal(anyhow::anyhow!(
@@ -513,8 +587,30 @@ fn allocation_refusal<'a>(
     }
     ApiError::unprocessable("sharing total exceeds the decimal range")
         .with_code("sharing_total_unrepresentable")
-        .with_fields(serde_json::json!({"community_id":plant.as_str(), "malo_id":malo.as_str()}))
+        .with_fields(
+            serde_json::json!({"community_id":community.as_str(), "malo_id":malo.as_str()}),
+        )
         .into_response()
+}
+
+fn signed_generation(
+    balance: &metering::allocation::sharing::SharingBalance,
+    plant: &metering::MeloId,
+    malo: &metering::MaloId,
+) -> ApiResult<rust_decimal::Decimal> {
+    balance
+        .plants
+        .values()
+        .try_fold(rust_decimal::Decimal::ZERO, |sum, plant| {
+            ::billing::exact::add(sum, plant.generation)
+        })
+        .map_err(|_| {
+            ApiError::unprocessable("combined generation exceeds the decimal range")
+                .with_code("sharing_total_unrepresentable")
+                .with_fields(
+                    serde_json::json!({"community_id":plant.as_str(),"malo_id":malo.as_str()}),
+                )
+        })
 }
 
 fn participant_document(
@@ -525,10 +621,15 @@ fn participant_document(
     from: OffsetDateTime,
     to: OffsetDateTime,
 ) -> ApiResult<serde_json::Value> {
-    let participant = community.allocation.participant(tenant).ok_or_else(|| {
-        ApiError::unprocessable("the participant is absent from the resolved sharing roster")
-            .with_code("sharing_roster_changes")
-    })?;
+    let participant = community
+        .allocation
+        .totals()
+        .members
+        .get(tenant)
+        .ok_or_else(|| {
+            ApiError::unprocessable("the participant is absent from the resolved sharing roster")
+                .with_code("sharing_roster_changes")
+        })?;
     Ok(serde_json::json!({
             "malo_id":              malo.as_str(),
             "community_id":         plant.as_str(),
@@ -536,9 +637,14 @@ fn participant_document(
             "key":                  serde_json::to_value(&community.key).unwrap_or_default(),
             "from":                 from.format(&Rfc3339).map_err(ApiError::internal)?,
             "to":                   to.format(&Rfc3339).map_err(ApiError::internal)?,
-            "interval_count":       community.allocation.len(),
+            "interval_count":       community.allocation.rows().len(),
             "allocated_kwh":        participant.allocated.to_string(),
-            "total_production_kwh": community.allocation.totals().generation.to_string(),
+            "trace": {
+                "from": from.to_offset(time::UtcOffset::UTC).format(&Rfc3339).map_err(ApiError::internal)?,
+                "step_minutes": 15, "unit": "KWH",
+                "values": community.allocation.rows().iter().map(|row| row.balance.members[tenant].allocated.to_string()).collect::<Vec<_>>()
+            },
+            "total_production_kwh": signed_generation(community.allocation.totals(), plant, &community.plant_malo)?.to_string(),
             "total_pool_kwh":       community.allocation.totals().pool.to_string(),
     }))
 }
@@ -613,12 +719,18 @@ fn community_document(
     let totals = community.allocation.totals();
     let mut allocations = Vec::with_capacity(community.participants.len());
     for (virtual_malo_id, display_name, tenant) in &community.participants {
-        let participant = community.allocation.participant(tenant).ok_or_else(|| {
-            ApiError::internal(anyhow::anyhow!("allocation lacks its resolved participant"))
-        })?;
-        let mut intervals: Vec<serde_json::Value> = Vec::with_capacity(community.allocation.len());
-        for row in &community.allocation {
-            let Some(share) = row.share(tenant) else {
+        let participant = community
+            .allocation
+            .totals()
+            .members
+            .get(tenant)
+            .ok_or_else(|| {
+                ApiError::internal(anyhow::anyhow!("allocation lacks its resolved participant"))
+            })?;
+        let mut intervals: Vec<serde_json::Value> =
+            Vec::with_capacity(community.allocation.rows().len());
+        for row in community.allocation.rows() {
+            let Some(share) = row.balance.members.get(tenant) else {
                 return Err(ApiError::internal(anyhow::anyhow!(
                     "allocation row lacks its resolved participant"
                 )));
@@ -627,12 +739,8 @@ fn community_document(
                 "from": crate::calendar::as_time(row.from),
                 "to": crate::calendar::as_time(row.to),
                 "consumption_kwh": share.consumption.to_string(),
-                "generation_kwh": row.generation.to_string(),
-                // The nominal share before the cap, and whether the tenant's own
-                // consumption bounded it (§ 42b Abs. 5 Satz 4).
-                "share_kwh": share.share.to_string(),
-                "capped": share.capped(),
-                "net_grid_draw_kwh": share.net_grid_draw().to_string(),
+                "generation_kwh": signed_generation(&row.balance, plant, &community.plant_malo)?.to_string(),
+                "net_grid_draw_kwh": share.supplementary_supply.to_string(),
                 "allocated_kwh": share.allocated.to_string(),
                 "quality": crate::store::quality_to_str(row.quality),
             }));
@@ -649,23 +757,26 @@ fn community_document(
 
     let production_intervals: Vec<serde_json::Value> = community
         .allocation
+        .rows()
         .iter()
         .map(|row| {
-            serde_json::json!({
+            Ok(serde_json::json!({
                 "from": crate::calendar::as_time(row.from),
                 "to": crate::calendar::as_time(row.to),
-                "total_kwh": row.generation.to_string(),
-                "residual_kwh": row.residual.to_string(),
+                "total_kwh": signed_generation(&row.balance, plant, &community.plant_malo)?.to_string(),
+                "residual_kwh": row.balance.residual.to_string(),
                 // The real flag, not a hardcoded MEASURED: a § 42c settlement has
                 // to see that a slot of "production" is an Ersatzwert.
                 "quality": crate::store::quality_to_str(row.quality),
-            })
+                "plants": row.balance.plants,
+            }))
         })
-        .collect();
+        .collect::<ApiResult<_>>()?;
 
     Ok(serde_json::json!({
             "community_id":         plant.as_str(),
             "plant_melo_id":        plant.as_str(),
+            "plant_order": community.allocation.plant_order(),
             "legal_basis":          community.legal_basis.as_deref().unwrap_or(
                 "§42c EnWG · §42b Abs. 5 EnWG (Pos()-Deckel) · BNetzA Mitteilung Nr. 73"),
             "key":                  serde_json::to_value(&community.key).unwrap_or_default(),
@@ -673,7 +784,7 @@ fn community_document(
             "to":                   to.format(&Rfc3339).map_err(ApiError::internal)?,
             "resolution":           community.plant.resolution().to_string(),
             "participant_count":    community.participants.len(),
-            "total_production_kwh": totals.generation.to_string(),
+            "total_production_kwh": signed_generation(totals, plant, &community.plant_malo)?.to_string(),
             "total_pool_kwh":       totals.pool.to_string(),
             // What the plant produced but nobody was allocated: it fed the grid.
             // § 42b Abs. 5 caps each tenant at their own consumption, so this is
@@ -1038,7 +1149,7 @@ mod tests {
                 meter: super::AllocationSource::Participant(id),
             },
             &plant,
-            &"51238696781".parse().unwrap(),
+            (&plant, &"51238696781".parse().unwrap()),
             std::iter::once((&id, &malo)),
         );
         assert_eq!(error.status(), axum::http::StatusCode::UNPROCESSABLE_ENTITY);

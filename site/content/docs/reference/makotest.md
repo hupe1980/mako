@@ -115,6 +115,16 @@ $ makotest codes --pid 55001        # what a counterparty may answer with
 $ makotest versions
 ```
 
+Run `makotest first-look ./archive` for a local JSON report over the regular
+files directly in a directory. Each interchange uses its UNB preparation date
+for profile selection. Supply `--on YYYY-MM-DD` to select one profile date,
+including for bare messages. Each transaction of a paired GPKE or GeLi Gas
+UTILMD request is matched by answer PID, Nachrichtenfunktion, Sparte, reversed envelope parties and
+`RFF+TN`. Multiple matches are ambiguous. A missing reply means none was
+identified in this folder. Receipt time and lateness remain unknown.
+Exit 1 identifies invalid files or a request without a matching reply,
+2 an empty or inconclusive inspection, and 0 a clean inspection.
+
 `makotest validate` exits **0** when the interchange passes receiver validation
 and each message has an applied AHB column. Add `--for-sending` to require the
 sender verdict, which also refuses format findings. Either mode exits **1** for
@@ -509,7 +519,7 @@ found = assert_event_emitted(webhook_bodies, "de.mako.engine.process.*", subject
 found["data"]["status"]
 
 assert_no_event_emitted(webhook_bodies, "de.mako.engine.antwortfrist.abgelaufen")
-find_events(webhook_bodies, "de.*.rechnung.*")     # `*` any run, `?` one char
+find_events(webhook_bodies, "de.mako.billing.*")   # every type with this prefix
 ```
 
 A pattern the catalog cannot satisfy raises rather than filtering to nothing —

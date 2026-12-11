@@ -1,6 +1,6 @@
 +++
 title = "Builders"
-description = "Fluent type-state builder API for constructing valid EDI@Energy EDIFACT messages: UTILMD, MSCONS, APERAK, CONTRL, INVOIC, REMADV, ORDERS, ORDRSP."
+description = "Build and serialize EDI@Energy messages in Rust, select a format release, and validate the result against its profile."
 weight = 12
 +++
 The `edi_energy::builders` module provides a fluent, type-state builder API for
@@ -39,6 +39,8 @@ Prüfidentifikator, AHB and Marktlokation are defined in the
 | `ReqoteBuilder` | REQOTE — requests for quotation, incl. ESA Werteanfrage 35003 *(`reqote`)* |
 | `ComdisBuilder` | COMDIS — Handelsunstimmigkeit *(`comdis`)* |
 | `UtiltsBuilder` | UTILTS — Berechnungsformeln *(`utilts`)* |
+
+Use `build()` for a typed message or `serialize()` for wire bytes. To obtain byte positions for diagnostics, parse the serialized bytes.
 
 INVOIC has no builder. makod builds an outbound invoice from its BO4E
 `Rechnung` by MIG place — `Profile::seed_segment`, then `Profile::completion`

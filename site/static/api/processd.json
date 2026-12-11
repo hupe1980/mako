@@ -10,7 +10,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.53.0"
+    "version": "0.54.0"
   },
   "paths": {
     "/api/v1/audit/gleichbehandlung": {
@@ -2100,6 +2100,57 @@
         }
       }
     },
+    "/api/v1/switches/{id}/briefing": {
+      "get": {
+        "tags": [
+          "nb"
+        ],
+        "summary": "Reconstruct the NB's reply evidence as it was observable at the requested instant.",
+        "operationId": "get_switch_briefing",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Original Anmeldung process UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "as_of",
+            "in": "query",
+            "description": "RFC 3339 observation cutoff",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "NB inquiry evidence visible at the cutoff",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaseBriefing"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No visible inquiry at that instant",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/webhooks/deliveries/{id}/replay": {
       "post": {
         "tags": [
@@ -2212,6 +2263,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_webhook_endpoints",
+          "level": "read"
         }
       },
       "post": {
@@ -2477,6 +2532,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_webhook_deliveries",
+          "level": "read"
         }
       }
     },
@@ -2783,6 +2842,67 @@
           }
         },
         "additionalProperties": false
+      },
+      "CaseBriefing": {
+        "type": "object",
+        "required": [
+          "application_id",
+          "as_of",
+          "inquiries",
+          "cases"
+        ],
+        "properties": {
+          "application_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "as_of": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "cases": {
+            "$ref": "#/components/schemas/CaseCounts"
+          },
+          "inquiries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InquiryBriefing"
+            }
+          }
+        }
+      },
+      "CaseCounts": {
+        "type": "object",
+        "description": "Operator cases on this application and its visible inquiries.",
+        "required": [
+          "opened",
+          "explained",
+          "unknown",
+          "closed",
+          "reopened"
+        ],
+        "properties": {
+          "closed": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "explained": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "opened": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "reopened": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "unknown": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
       },
       "Cohort": {
         "type": "object",
@@ -3216,6 +3336,49 @@
         },
         "additionalProperties": false
       },
+      "Evidence": {
+        "type": "object",
+        "required": [
+          "event_id",
+          "reference",
+          "kind",
+          "occurred_at",
+          "observed_at"
+        ],
+        "properties": {
+          "archive_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "event_id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/EvidenceKind"
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "occurred_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "reference": {
+            "type": "string"
+          }
+        }
+      },
+      "EvidenceKind": {
+        "type": "string",
+        "enum": [
+          "request",
+          "receipt",
+          "expiry"
+        ]
+      },
       "ExecuteRequest": {
         "type": "object",
         "required": [
@@ -3291,6 +3454,74 @@
         },
         "additionalProperties": false
       },
+      "Finding": {
+        "type": "string",
+        "enum": [
+          "unknown",
+          "received_in_time",
+          "confirmed_by_silence",
+          "conflicting_evidence"
+        ]
+      },
+      "InquiryBriefing": {
+        "type": "object",
+        "required": [
+          "process_id",
+          "supplier",
+          "grid_operator",
+          "request_pid",
+          "expected_reply_pids",
+          "due_at",
+          "finding",
+          "next_action",
+          "source",
+          "evidence"
+        ],
+        "properties": {
+          "due_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Evidence"
+            }
+          },
+          "expected_reply_pids": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          "finding": {
+            "$ref": "#/components/schemas/Finding"
+          },
+          "grid_operator": {
+            "type": "string"
+          },
+          "next_action": {
+            "$ref": "#/components/schemas/NextAction"
+          },
+          "process_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "request_pid": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "source": {
+            "type": "string"
+          },
+          "supplier": {
+            "type": "string"
+          }
+        }
+      },
       "KuendigungGasRequest": {
         "type": "object",
         "description": "`POST /api/v1/kuendigung-gas` — the Kündigung 44016, LFN → LFA (GeLi\nGas Anlage Kap. 3.1). The body `makod`'s `geli.kuendigung.anmelden`\nreads (`mako_markt::commands::GeliKuendigungAnmelden`).",
@@ -3349,6 +3580,15 @@
             "description": "The Marktlokation the NB identified for this Neuanlage."
           }
         }
+      },
+      "NextAction": {
+        "type": "string",
+        "enum": [
+          "obtain_grid_receipt_or_expiry",
+          "inspect_supplier_reply",
+          "continue_with_confirmation",
+          "review_receipt_and_expiry"
+        ]
       },
       "Occurrence": {
         "type": "object",

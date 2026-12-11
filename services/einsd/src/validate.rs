@@ -22,6 +22,15 @@ pub fn check(req: &AnlageUpsertRequest) -> Result<(), String> {
     if req.tr_id.trim().is_empty() {
         return Err("tr_id must not be empty".to_owned());
     }
+    if let Some(reference) = &req.feed_in_contract
+        && !reference
+            .strip_prefix("mako:vertrag/")
+            .is_some_and(|number| {
+                (1..=64).contains(&number.len()) && number.bytes().all(|b| b.is_ascii_graphic())
+            })
+    {
+        return Err("feed_in_contract must be mako:vertrag/<contract number> with 1–64 non-space printable ASCII characters after the slash".to_owned());
+    }
     if req.malo_id.trim().is_empty() {
         return Err("malo_id must not be empty".to_owned());
     }
@@ -127,6 +136,15 @@ pub fn check(req: &AnlageUpsertRequest) -> Result<(), String> {
     }
 
     // ── Technology and statute must agree ────────────────────────────────────
+    if let Some(basis) = crate::pg::parse_pilot_wind_basis(req.pilot_wind_basis.as_deref())
+        .map_err(|e| format!("{e:#}"))?
+        && req.erzeugungsart != basis.technology().to_db_str()
+    {
+        return Err(format!(
+            "pilot_wind_basis requires erzeugungsart {}",
+            basis.technology().to_db_str()
+        ));
+    }
     let ist_kwkg_technologie = req.erzeugungsart == "KWKG";
     let ist_kwkg_modell = req.settlement_model == models::KWKG_ZUSCHLAG;
     if ist_kwkg_technologie != ist_kwkg_modell {

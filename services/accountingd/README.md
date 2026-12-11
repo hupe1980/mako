@@ -26,7 +26,7 @@ just dev    # the whole estate, accountingd on deploy/demo/accountingd.toml, see
 ACCOUNTINGD_CONFIG=deploy/demo/accountingd.toml cargo run -p accountingd -- --check-config
 ```
 
-`just test-accountingd-db` runs the PostgreSQL scenario suite.
+`just test-accountingd-db` runs the PostgreSQL scenarios. It requires Docker. Ledger and receivables tests fail during setup if PostgreSQL, the schema, the outbox or the ledger cannot initialize.
 
 ## API
 

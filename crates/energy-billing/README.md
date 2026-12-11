@@ -66,6 +66,10 @@ a key it does not define; `build_engine()` routes it to its providers.
 | `HEMS`, `EMOBILITY`, `ENERGIEDIENSTLEISTUNG` | `HemsProvider`, `EmobilityProvider`, `ServiceProvider` | subscriptions, sessions, per-event fees |
 | `SHARING` | `ElectricityProvider` + `EnergyShareProvider` | § 42c EnWG sharing credit on the shared allocation |
 
+Gas rating needs a supplier certificate price from 2026. The CO2KostAufG
+statement uses the separate annual disclosure price. For an untabled year,
+supply the UBA publication in `RegulatoryRates::published_carbon_price`.
+
 Around them: `BillingEngine` (`validate()`, `bill()`, `bill_batch()`), `Invoice`
 (positions, VAT breakdown, `warnings`), `rates` (the dated Stromsteuer,
 Energiesteuer, BEHG and Umsatzsteuer rates) and `steuer` (Befreiung,

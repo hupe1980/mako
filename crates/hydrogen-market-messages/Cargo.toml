@@ -1,0 +1,27 @@
+[package]
+name = "hydrogen-market-messages"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Reader for German hydrogen market messages, covering BALANCING and BALANCINGGROUPLIST v0.9"
+include = ["/src", "/README.md"]
+keywords = ["hydrogen", "energy", "balancing", "json"]
+categories = ["encoding", "parser-implementations"]
+
+[features]
+review = ["dep:utoipa"]
+
+[dependencies]
+bigdecimal = "0.4"
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+thiserror.workspace = true
+time.workspace = true
+utoipa = { version = "5", optional = true }
+
+[lints]
+workspace = true

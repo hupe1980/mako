@@ -57,6 +57,7 @@ base64       = "0.22"
 
 
 [dev-dependencies]
+mako-test-support.workspace = true
 mako-service = { workspace = true, features = ["testing"] }
 toml       = "0.8"
 tower      = { workspace = true }

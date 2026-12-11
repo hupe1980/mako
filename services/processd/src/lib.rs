@@ -97,6 +97,7 @@
     reason = "a pedantic style lint this crate does not adopt"
 )]
 
+pub mod briefing;
 pub mod config;
 mod daemon;
 /// A decision on a Freigabe rehearsed: the route's checks, nothing sent.

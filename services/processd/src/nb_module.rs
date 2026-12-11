@@ -878,7 +878,7 @@ pub async fn evaluate_and_decide(
                 Waiting::Recorded => {}
             }
             for lfa in lfa_mp_ids {
-                dispatch_abmeldeanfrage(
+                let child = dispatch_abmeldeanfrage(
                     makod,
                     command,
                     &malo_id,
@@ -891,6 +891,17 @@ pub async fn evaluate_and_decide(
                     &kunde,
                 )
                 .await?;
+                if anfrage.sparte == Sparte::Strom {
+                    pending
+                        .record_inquiry(
+                            process_id,
+                            child,
+                            &config.tenant,
+                            lfa,
+                            &anfrage.grid_operator_gln,
+                        )
+                        .await?;
+                }
             }
             // Every Anfrage is out; the LFA's 09:00 window is running and its
             // lapse will resolve the row. Stamped only now, so a dispatch that
@@ -973,7 +984,7 @@ async fn dispatch_abmeldeanfrage(
     eingang: OffsetDateTime,
     anfrage: &AnmeldungAnfrage,
     kunde: &Kunde,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+) -> Result<Uuid, Box<dyn std::error::Error + Send + Sync>> {
     let mut payload = serde_json::json!({
         // The ÜT the LFA's 09:00 window and the Meldepflichten of Nr. 2 / 10
         // count from (GPKE Teil 2 Kap. 2.1.2, S. 20–23; in Gas the 44036's
@@ -1028,7 +1039,7 @@ async fn dispatch_abmeldeanfrage(
         melo_id: None,
         payload,
     };
-    makod
+    let accepted = makod
         .post_command(
             &format!("processd-nb-abmeldeanfrage-{process_id}-{lfa_mp_id}"),
             &cmd,
@@ -1037,7 +1048,7 @@ async fn dispatch_abmeldeanfrage(
         .inspect_err(
             |e| warn!(%e, %process_id, %malo_id, "processd NB: Abmeldeanfrage dispatch failed"),
         )?;
-    Ok(())
+    Ok(accepted.process_id)
 }
 
 /// The command that sends the Anfrage zur Beendigung der Zuordnung in `sparte`.

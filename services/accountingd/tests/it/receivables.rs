@@ -132,9 +132,7 @@ async fn receive_notice(pool: &sqlx::PgPool, case: uuid::Uuid, notice: uuid::Uui
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_active_payment_plan_keeps_the_account_out_of_the_sperr_sequence() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let malo = uniq("MALO");
     let case = seed_stufe3(&pool, &ledger, &malo, 15_000).await;
     let plan = plan_for(&pool, &malo, 15_000, "2099-01-01").await;
@@ -201,9 +199,7 @@ async fn an_active_payment_plan_keeps_the_account_out_of_the_sperr_sequence() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_payment_marks_the_instalments_it_covers_paid() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let malo = uniq("MALO");
     seed_stufe3(&pool, &ledger, &malo, 15_000).await;
     let today = mako_fristen::heute();
@@ -241,9 +237,7 @@ async fn a_payment_marks_the_instalments_it_covers_paid() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_missed_instalment_defaults_the_plan_and_a_paid_one_does_not() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let yesterday = mako_fristen::heute() - time::Duration::days(1);
 
     let missed = uniq("MALO");
@@ -289,9 +283,7 @@ async fn a_missed_instalment_defaults_the_plan_and_a_paid_one_does_not() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_defaulted_abwendungsvereinbarung_reopens_the_sequence_by_itself() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let malo = uniq("MALO");
     let case = seed_stufe3(&pool, &ledger, &malo, 15_000).await;
     let warning = pg::mark_sperrandrohung(&pool, case, TENANT)
@@ -371,9 +363,7 @@ async fn a_defaulted_abwendungsvereinbarung_reopens_the_sequence_by_itself() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_plan_cannot_link_a_lock_it_does_not_hold() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let other = uniq("MALO");
     let other_case = seed_stufe3(&pool, &ledger, &other, 15_000).await;
     let foreign = pg::place_dunning_lock(
@@ -411,9 +401,7 @@ async fn a_plan_cannot_link_a_lock_it_does_not_hold() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_configured_zahlungsfrist_reaches_the_mahnung() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let malo = uniq("MALO");
     let account_id = pg::upsert_account(&pool, &malo, "LF1", TENANT)
         .await
@@ -457,9 +445,7 @@ async fn a_configured_zahlungsfrist_reaches_the_mahnung() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_account_in_insolvenz_receives_no_mahnstufe() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let billed = mako_fristen::heute() - time::Duration::days(60);
     let insolvent = |malo: String| {
         let (pool, ledger) = (&pool, &ledger);
@@ -622,9 +608,7 @@ async fn pauschale(pool: &sqlx::PgPool, malo: &str) -> (i64, i64) {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_pauschale_is_claimed_once_per_claim_and_only_from_a_non_verbraucher() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let (gewerbe, gewerbe_id) = debtor(&pool, &ledger, Some(false)).await;
     mahnung(&pool, &ledger, &gewerbe, gewerbe_id, 1, 0).await;
     mahnung(&pool, &ledger, &gewerbe, gewerbe_id, 2, 0).await;
@@ -647,9 +631,7 @@ async fn the_pauschale_is_claimed_once_per_claim_and_only_from_a_non_verbraucher
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_pauschale_and_the_mahngebuehren_are_not_both_charged_in_full() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let (malo, id) = debtor(&pool, &ledger, Some(false)).await;
     mahnung(&pool, &ledger, &malo, id, 1, 500).await;
     mahnung(&pool, &ledger, &malo, id, 2, 1_000).await;
@@ -681,9 +663,7 @@ async fn the_pauschale_and_the_mahngebuehren_are_not_both_charged_in_full() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_pauschale_is_neither_revenue_nor_interest_nor_arrears() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let (malo, id) = debtor(&pool, &ledger, Some(false)).await;
     let before = pg::refresh_verzug(&ledger, &pool, TENANT, &malo, "LF1")
         .await
@@ -718,9 +698,7 @@ async fn the_pauschale_is_neither_revenue_nor_interest_nor_arrears() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_plan_or_a_lock_holds_automatic_dunning_back_until_it_ends() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let today = mako_fristen::heute();
     // An account owing an aged invoice, with an open Mahnstufe-1 case past due.
     let overdue = |malo: String| {
@@ -921,9 +899,7 @@ async fn a_plan_or_a_lock_holds_automatic_dunning_back_until_it_ends() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_rate_and_the_pauschale_follow_the_recorded_verbraucher_status() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     for (status, basis, aufschlag, pauschale_ct) in [
         (Some(true), "§288 Abs. 1 BGB", 5, 0),
         (Some(false), "§288 Abs. 2 BGB", 9, pg::VERZUGSPAUSCHALE_CT),
@@ -969,9 +945,7 @@ async fn the_rate_and_the_pauschale_follow_the_recorded_verbraucher_status() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_stated_null_clears_the_verbraucher_status_and_master_data_keeps_it() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let (malo, id) = debtor(&pool, &ledger, Some(false)).await;
     let status = || async {
         sqlx::query_scalar::<_, Option<bool>>(

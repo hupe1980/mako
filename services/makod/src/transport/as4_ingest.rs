@@ -522,7 +522,24 @@ impl BdewAs4IngestHandler {
         let recipient_mp_id = header.receiver_id.as_ref();
         let msg_id = first.message_id();
         let results: Vec<_> = self.ingest.platform.parse_interchange(edifact).collect();
+        use crate::transport::message_evidence::MarketExchange;
+        use mako_engine::{event_store::EventStore as _, registry::ProcessRegistry as _};
+        let store = &self.evidence.store;
+        let tenant = self.ingest.tenant_id;
+        let exchange = MarketExchange {
+            from: &header.sender_id,
+            to: recipient_mp_id,
+            leg: first.record_id(),
+            archive: MarketExchange::archive(store, tenant, edifact).await?,
+            time: received_at,
+            sent: false,
+        };
         if results.iter().any(Result::is_err) {
+            for (index, member) in results.iter().enumerate() {
+                if let Ok(msg) = member {
+                    exchange.record(store, tenant, index, msg, None).await?;
+                }
+            }
             crate::edifact_api::reject_broken_interchange(
                 self.ingest.as_ref(),
                 self.contrl_ack.as_deref(),
@@ -574,6 +591,7 @@ impl BdewAs4IngestHandler {
                     &format!("{receipt}:{index}"),
                 )
                 .await?;
+                exchange.record(store, tenant, index, &msg, None).await?;
                 self.evidence
                     .mark_dispatched(first.record_id(), index)
                     .await?;
@@ -588,6 +606,10 @@ impl BdewAs4IngestHandler {
             let (Some(dispatcher), Some(wf_name), Some(pid_val)) =
                 (&self.ingest.dispatcher, workflow, pid)
             else {
+                exchange.record(store, tenant, index, &msg, None).await?;
+                self.evidence
+                    .mark_dispatched(first.record_id(), index)
+                    .await?;
                 continue;
             };
             let message_type = msg.try_message_type().map(|t| t.to_string());
@@ -648,6 +670,29 @@ impl BdewAs4IngestHandler {
                     );
                 }
             }
+            let receipt_key = format!("{receipt}:{index}");
+            let owners = store
+                .as_process_registry()
+                .lookup_correlated(tenant, &receipt_key)
+                .await?;
+            let process = match owners.as_slice() {
+                [owner]
+                    if store
+                        .load(owner.stream_id())
+                        .await?
+                        .iter()
+                        .any(|e| e.receipt_key.as_deref() == Some(&receipt_key)) =>
+                {
+                    Some(owner.process_id)
+                }
+                _ if matches!(pid_val.as_u32(), 55011 | 55012) => {
+                    dispatcher
+                        .inquiry_owner(&msg, &header.sender_id, recipient_mp_id)
+                        .await?
+                }
+                _ => None,
+            };
+            exchange.record(store, tenant, index, &msg, process).await?;
             self.evidence
                 .mark_dispatched(first.record_id(), index)
                 .await?;

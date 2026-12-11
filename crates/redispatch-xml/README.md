@@ -39,6 +39,8 @@ let bytes = serialize(&doc)?;                    // back to XML
 | `NetworkConstraintDocument` | 1.1b |
 | `Kostenblatt` | 1.0d |
 
+ActivationDocument validation accepts the Bahnstrom area `11YRBAHNSTROM--P` independently of the document’s creation date.
+
 - `parse`, `parse_as::<T>`, `parse_and_validate`, `detect` — read a document, with or without validation.
 - `serialize`, `serialize_as` — write it back.
 - `validate` → `ValidationResult`; `into_errors()` gives `Ok(warnings)` or every error.

@@ -120,7 +120,7 @@ pub(crate) fn preise(gruppe: &str, von: i32, bis: i32) -> Value {
         }
     };
     let s = |d: Option<Decimal>| d.map(|v| v.to_string());
-    let jahre: Vec<Value> = (von..=bis.min(von + 20))
+    let jahre: Vec<Value> = (von..=bis.min(von.saturating_add(20)))
         .map(|j| {
             let ust = Date::from_calendar_date(j, time::Month::January, 1)
                 .ok()

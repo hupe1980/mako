@@ -1053,7 +1053,7 @@ calls — a truncated table rebuilt this way equals the original row for row. Th
 projection upserts on `process_id`, so a rebuild over a populated table repairs
 it, and an interrupted rebuild is finished by sending it again.
 
-The feed reaches back marktd's `[subscriptions] retention_days` (default 30): a
+The feed reaches back marktd's `[subscriptions] retention_days` (default 7): a
 process whose events are older is not rebuilt. The answer names `oldest_event`,
 the `time` of the oldest event the rebuild read, so the reach is visible.
 `marktd` serves the feed only to a principal holding its `read-events` action,
@@ -1332,7 +1332,7 @@ parity_window_days  = 90      # parity look-back window
 # erp_hmac_secret = "env:PROCESSD_SPERR_ERP_HMAC_SECRET"   # required with erp_webhook_url
 
 [subscriptions]                     # endpoints registered at /api/v1/webhooks/endpoints
-retention_days = 30                 # default — how long delivered events stay replayable
+retention_days = 7                 # default — how long delivered events stay replayable
 # allow_loopback = true             # `just dev`'s local receivers; never in production
 
 [policy]
@@ -1476,7 +1476,7 @@ the tool error.
 | `get_sperr_stats` | `read-sperr-order` | Counters, incl. `iftsta_outstanding` / `iftsta_stuck` |
 | `list_due_orders` | `read-sperr-order` | The field-dispatch list, with the Treffpunkt |
 | `list_webhook_endpoints` | `manage-subscription` | The webhook endpoints, as `GET /api/v1/webhooks/endpoints` lists them; secrets never |
-| `list_webhook_deliveries` | `manage-subscription` | One endpoint's deliveries, as `GET /api/v1/webhooks/endpoints/{id}/deliveries` lists them |
+| `list_webhook_deliveries(id)` | `manage-subscription` | One endpoint's deliveries, as `GET /api/v1/webhooks/endpoints/{id}/deliveries` lists them |
 
 Guided prompts ship alongside them — `triage-nb-rejection`,
 `investigate-stp-drop`, `triage-msb-wechsel`, `trigger-lieferbeginn`, the read
@@ -1667,3 +1667,22 @@ de.mako.engine.process.initiated (wim-steuerungsauftrag)
 Escalations queue with the 5-Werktage Steuerungsauftrag window less an hour.
 Register contracted products via marktd's
 `PUT /api/v1/steuerbare-ressourcen/{sr_id}/konfigurationsprodukte`.
+
+### Switch briefing
+
+Open **Antwort des Altlieferanten** on the grid operator’s Lieferbeginn record.
+Choose a point in the history or enter an RFC 3339 instant with its UTC offset.
+The same evidence is available through `get_switch_briefing` and
+`GET /api/v1/switches/{application_id}/briefing?as_of=…`. Supply the original
+Anmeldung UUID. Each inquiry shows the former supplier, due time, receipt at
+the grid operator, and when that evidence reached the read model.
+
+A missing receipt leaves timeliness unknown. A recorded expiry counts as
+confirmation even if a reply subsequently arrives late. A timely receipt
+discovered after a recorded expiry requires review. The raw interchange is
+available to an authorized caller by its archive reference. [GPKE Teil 2,
+Kap. 2.1.2 Nr. 4, pp. 20–22](https://www.bundesnetzagentur.de/DE/Beschlusskammern/1_GZ/BK6-GZ/2024/BK6-24-174/Beschluss/BK6-24-174_GPKE_Teil2_Lesefassung.pdf?__blob=publicationFile&v=1#page=20)
+
+Counts cover the application’s operator cases and the cases on its visible
+inquiries. A case is explained when the related reply outcome is established.
+A new case on the same partner and message after closure counts as reopened.

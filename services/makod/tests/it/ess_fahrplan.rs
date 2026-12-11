@@ -8,13 +8,13 @@ use anyhow::{Context, ensure};
 use asx::as4::{As4, Message};
 use asx::testkit::loopback::Loopback;
 use asx::testkit::pki::{KeyAlg, TestCa};
-use entsoe_edi::{ScheduleMessage, ScheduleQuantity, TradeSeries};
+use entsoe::jiff::civil::date;
+use entsoe::schedule::{Quantity, ScheduleMessage, TradeSeries};
 use mako_as4::{
     LocalIdentity, PartnerDirectory, PartnerEntry, Service, client_builder,
     constants::PAYLOAD_MIME_TYPE,
 };
 use rubo4e::identifiers::{BilanzierungsgebietId, BilanzkreisId, EicCode, MarktpartnerId};
-use time::macros::{date, datetime};
 
 #[derive(Clone)]
 struct ScheduleRoute {
@@ -45,15 +45,21 @@ impl ScheduleRoute {
     }
 
     fn payload(&self, schedule: &ScheduleMessage) -> anyhow::Result<asx::Payload> {
-        ensure!(schedule.sender == self.sender, "sender EIC");
-        ensure!(schedule.receiver == self.receiver, "receiver EIC");
-        ensure!(schedule.area == self.area, "control area");
+        ensure!(
+            schedule.sender.as_str() == self.sender.as_ref(),
+            "sender EIC"
+        );
+        ensure!(
+            schedule.receiver.as_str() == self.receiver.as_ref(),
+            "receiver EIC"
+        );
+        ensure!(schedule.area.as_str() == self.area.as_ref(), "control area");
         Ok(
             asx::Payload::new(schedule.to_xml()?.into_bytes(), PAYLOAD_MIME_TYPE)
                 .property("BDEWDocumentType", "A01")
                 .property("BDEWFulfillmentDate", schedule.day.to_string())
                 .property("BDEWDocumentNo", schedule.revision.to_string())
-                .property("BDEWSubjectPartyID", schedule.sender.as_ref())
+                .property("BDEWSubjectPartyID", schedule.sender.as_str())
                 .property("BDEWSubjectPartyRole", "A08"),
         )
     }
@@ -73,17 +79,17 @@ fn document(route: &ScheduleRoute) -> ScheduleMessage {
     ScheduleMessage {
         id: "DailyTrade".into(),
         revision: 1,
-        sender: route.sender.clone(),
-        receiver: route.receiver.clone(),
-        area: route.area.clone(),
-        day: date!(2026 - 10 - 25),
-        created_at: datetime!(2026-10-24 10:00 UTC),
+        sender: route.sender.as_ref().parse().unwrap(),
+        receiver: route.receiver.as_ref().parse().unwrap(),
+        area: route.area.as_ref().parse().unwrap(),
+        day: date(2026, 10, 25),
+        created_at: "2026-10-24T10:00:00Z".parse().unwrap(),
         series: vec![TradeSeries {
             id: "Sale".into(),
             revision: 1,
-            delivering: route.sender.clone(),
-            receiving: BilanzkreisId::new("11XENAGISME----J").unwrap(),
-            quantities: vec![ScheduleQuantity::from_kw(42).unwrap(); 100],
+            delivering: route.sender.as_ref().parse().unwrap(),
+            receiving: "11XENAGISME----J".parse().unwrap(),
+            quantities: vec![Quantity::from_kw(42).unwrap(); 100],
         }],
     }
 }
@@ -189,9 +195,9 @@ async fn the_bound_bkv_delivers_one_verified_fp_document_on_retry() {
     for field in ["sender EIC", "receiver EIC", "control area"] {
         let mut other = document(&route);
         match field {
-            "sender EIC" => other.sender = doc.series[0].receiving.clone(),
-            "receiver EIC" => other.receiver = EicCode::new_from_prefix("10XOTHER-------").unwrap(),
-            _ => other.area = BilanzierungsgebietId::from_prefix("10YOTHER-------").unwrap(),
+            "sender EIC" => other.sender = doc.series[0].receiving,
+            "receiver EIC" => other.receiver = "10X1001A1001A450".parse().unwrap(),
+            _ => other.area = "10Y1001A1001A39I".parse().unwrap(),
         }
         assert_eq!(route.payload(&other).err().unwrap().to_string(), field);
     }

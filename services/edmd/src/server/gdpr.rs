@@ -286,6 +286,10 @@ pub(crate) async fn post_gdpr_erasure(
                  FROM removed WHERE rule_type = 'COMMUNITY_SHARE' GROUP BY 1
                ), affected AS (
                  SELECT peer.id, gaps.days, subject_melos.ids,
+                        COALESCE((peer.rule_json #> '{COMMUNITY_SHARE,members}') ?| subject_melos.ids, false) OR
+                        EXISTS (SELECT 1 FROM jsonb_array_elements(peer.rule_json #> '{COMMUNITY_SHARE,additional_plants}') p
+                                WHERE (p->'members') ?| subject_melos.ids OR (p #> '{key,fractions}') ?| subject_melos.ids
+                                   OR (p #> '{key,weights}') ?| subject_melos.ids) AS affected_plants,
                         CASE WHEN (peer.rule_json->'COMMUNITY_SHARE'->'key'->'fractions') ?| subject_melos.ids THEN 'fractions'
                              WHEN (peer.rule_json->'COMMUNITY_SHARE'->'key'->'weights') ?| subject_melos.ids THEN 'weights'
                         END AS key_field
@@ -293,18 +297,21 @@ pub(crate) async fn post_gdpr_erasure(
                  LEFT JOIN gaps ON peer.rule_json->'COMMUNITY_SHARE'->>'plant' = gaps.plant
                  WHERE peer.tenant = $2 AND peer.rule_type = 'COMMUNITY_SHARE'
                    AND NOT EXISTS (SELECT 1 FROM removed WHERE removed.id = peer.id)
+               ), scrubbed AS (
+                 SELECT peer.id, CASE WHEN affected.affected_plants THEN peer.rule_json #- '{COMMUNITY_SHARE,additional_plants}' #- '{COMMUNITY_SHARE,members}'
+                         ELSE peer.rule_json END AS document FROM virtual_meter_configs peer JOIN affected USING (id)
                )
                UPDATE virtual_meter_configs AS peer
-               SET rule_json = CASE WHEN affected.key_field IS NULL THEN peer.rule_json ELSE
-                      jsonb_set(peer.rule_json, ARRAY['COMMUNITY_SHARE','key',affected.key_field],
+               SET rule_json = CASE WHEN affected.key_field IS NULL THEN scrubbed.document ELSE
+                      jsonb_set(scrubbed.document, ARRAY['COMMUNITY_SHARE','key',affected.key_field],
                                 (peer.rule_json #> ARRAY['COMMUNITY_SHARE','key',affected.key_field]) - affected.ids)
                    END,
                    sharing_unavailable = peer.sharing_unavailable
-                      + CASE WHEN affected.key_field IS NOT NULL THEN datemultirange(daterange(peer.valid_from, peer.valid_to, '[]'))
+                      + CASE WHEN affected.affected_plants OR affected.key_field IS NOT NULL THEN datemultirange(daterange(peer.valid_from, peer.valid_to, '[]'))
                              ELSE affected.days * datemultirange(daterange(peer.valid_from, peer.valid_to, '[]'))
                         END
-               FROM affected WHERE affected.id = peer.id AND peer.tenant = $2
-                 AND (affected.key_field IS NOT NULL OR daterange(peer.valid_from, peer.valid_to, '[]') && affected.days)",
+               FROM affected JOIN scrubbed USING (id) WHERE affected.id = peer.id AND peer.tenant = $2
+                 AND (affected.affected_plants OR affected.key_field IS NOT NULL OR daterange(peer.valid_from, peer.valid_to, '[]') && affected.days)",
         )
         .bind(&malo_id)
         .bind(resource_tenant)

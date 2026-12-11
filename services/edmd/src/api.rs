@@ -269,12 +269,6 @@ fn unconnected_subscriptions() -> Subscriptions {
     )
 }
 
-/// The documented routes plus `GET /api/v1/openapi.json`.
-pub fn router(subscriptions: &Subscriptions) -> axum::Router<HandlerState> {
-    let (router, doc) = routes(subscriptions);
-    router.merge(mako_service::openapi::serve(doc))
-}
-
 #[cfg(test)]
 mod tests {
     /// The served document is the committed `services/edmd/openapi.json`

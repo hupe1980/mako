@@ -10,7 +10,7 @@
     "license": {
       "name": "MIT OR Apache-2.0"
     },
-    "version": "0.53.0"
+    "version": "0.54.0"
   },
   "paths": {
     "/admin/malo/stats": {
@@ -466,6 +466,108 @@
         ]
       }
     },
+    "/api/v1/dev/clock": {
+      "get": {
+        "tags": [
+          "development"
+        ],
+        "operationId": "dev_clock",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClockView"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Development clock disabled"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "development"
+        ],
+        "operationId": "dev_clock_set",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetTime"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClockView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid RFC 3339 instant"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/api/v1/dev/clock/advance": {
+      "post": {
+        "tags": [
+          "development"
+        ],
+        "operationId": "dev_clock_advance",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Advance"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClockView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unsupported advance"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
     "/api/v1/format-candidates/{fv}/impact": {
       "get": {
         "tags": [
@@ -605,6 +707,50 @@
                 }
               }
             }
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/api/v1/market-messages/{archive_id}": {
+      "get": {
+        "tags": [
+          "market messages"
+        ],
+        "operationId": "read_market_interchange",
+        "parameters": [
+          {
+            "name": "archive_id",
+            "in": "path",
+            "description": "Archive reference carried by a message notice",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/edifact": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown archive reference"
           }
         },
         "security": [
@@ -886,6 +1032,22 @@
   },
   "components": {
     "schemas": {
+      "Advance": {
+        "type": "object",
+        "properties": {
+          "days": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "hours": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
       "ApiError": {
         "type": "object",
         "description": "The problem body every refusal answers with. Branch on `code`; `detail` is for the developer.",
@@ -944,6 +1106,21 @@
           "status": {
             "type": "string",
             "description": "`Konsultationsfassung`."
+          }
+        }
+      },
+      "ClockView": {
+        "type": "object",
+        "required": [
+          "now",
+          "simulated"
+        ],
+        "properties": {
+          "now": {
+            "type": "string"
+          },
+          "simulated": {
+            "type": "boolean"
           }
         }
       },
@@ -1780,6 +1957,18 @@
             "description": "The segment as it goes on the wire, terminator included."
           }
         }
+      },
+      "SetTime": {
+        "type": "object",
+        "required": [
+          "now"
+        ],
+        "properties": {
+          "now": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       },
       "SourceDoc": {
         "type": "object",

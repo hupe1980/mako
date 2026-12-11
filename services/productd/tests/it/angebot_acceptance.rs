@@ -6,44 +6,23 @@
 //! Rahmenvertrag is a POST attempted once after the commit, a `vertragd`
 //! outage leaves an accepted Angebot with no contract and nothing that retries
 //! it — and the customer's own retry is a 409, because the Angebot is decided.
-#![expect(
-    clippy::disallowed_methods,
-    reason = "a test connects straight to its throwaway container; pool sizing and lifetimes are a deployment concern"
-)]
 
+use mako_test_support::postgres::postgres;
 use productd::pg;
-use sqlx::PgPool;
-
-type PgContainer = testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>;
+use sqlx::{ConnectOptions as _, PgPool};
 
 const TENANT: &str = "stadtwerke-musterstadt";
 /// The Lieferant `deploy/demo/productd.toml` sells under.
 const LF: &str = "9900357000028";
 
-async fn pg() -> Option<(String, PgContainer)> {
-    use testcontainers::ImageExt;
-    use testcontainers::runners::AsyncRunner;
-    use testcontainers_modules::postgres::Postgres;
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .ok()?;
-    let port = container.get_host_port_ipv4(5432).await.ok()?;
-    Some((
-        format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres"),
-        container,
-    ))
-}
-
-/// productd on `url`'s database, its ERP webhook pointing at `webhook`.
-async fn serve(url: &str, pool: &PgPool, webhook: &str) -> String {
+/// productd on the fixture database, its ERP webhook pointing at `webhook`.
+async fn serve(pool: &PgPool, webhook: &str) -> String {
     let path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/demo/productd.toml");
     let mut cfg =
         mako_service::load_config_file::<productd::config::ProductdConfig>("productd", &path)
             .expect("the demo configuration loads");
-    cfg.database.url = url.to_owned();
+    cfg.database.url = pool.connect_options().to_url_lossy().to_string();
     cfg.erp_webhook_url = Some(webhook.to_owned());
     let app = mako_service::build_for_test_on::<productd::Productd>(cfg, pool.clone())
         .await
@@ -97,12 +76,9 @@ async fn priced_angebot(pool: &PgPool) -> uuid::Uuid {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_accepted_angebot_is_contracted_after_vertragd_returns() {
-    let Some((url, _pg)) = pg().await else {
-        return;
-    };
-    let pool = PgPool::connect(&url).await.expect("connect");
+    let (pool, _pg) = postgres(5).await;
     // Nothing listens on port 9.
-    let base = serve(&url, &pool, "http://127.0.0.1:9/api/v1/webhooks/angebot").await;
+    let base = serve(&pool, "http://127.0.0.1:9/api/v1/webhooks/angebot").await;
     let id = priced_angebot(&pool).await;
 
     let resp = reqwest::Client::new()
@@ -170,11 +146,8 @@ async fn an_accepted_angebot_is_contracted_after_vertragd_returns() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_contract_price_is_not_offered_in_an_angebot() {
-    let Some((url, _pg)) = pg().await else {
-        return;
-    };
-    let pool = PgPool::connect(&url).await.expect("connect");
-    let base = serve(&url, &pool, "http://127.0.0.1:9/api/v1/webhooks/angebot").await;
+    let (pool, _pg) = postgres(5).await;
+    let base = serve(&pool, "http://127.0.0.1:9/api/v1/webhooks/angebot").await;
     sqlx::query(
         "INSERT INTO products (lf_mp_id, product_code, category, name, sparte, data, bo4e_version,
                                product_status, tenant, abrechnung)

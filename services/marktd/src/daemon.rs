@@ -184,21 +184,17 @@ impl Daemon for Marktd {
 
         spawn_workers(&cfg, &pool, &http, &shutdown, &tenant);
 
-        let mcp = crate::mcp_server::router(
-            Arc::new(crate::mcp_server::MdmdMcpState {
-                pool: pool.clone(),
-                tenant: tenant.clone(),
-                auth: mako_service::mcp_auth::McpAuth::from_auth_config_oidc(
-                    &cfg.mcp,
-                    verifier.clone(),
-                    Some(Arc::clone(&cedar)),
-                    &tenant,
-                ),
-                policy: ctx.einrichtung.policy.clone(),
-                subscriptions: subs.clone(),
-            }),
-            shutdown,
-        );
+        let mcp_state = Arc::new(crate::mcp_server::MdmdMcpState {
+            pool: pool.clone(),
+            tenant: tenant.clone(),
+            auth: mako_service::mcp_auth::McpAuth::from_auth_config_oidc(
+                &cfg.mcp,
+                verifier.clone(),
+                Some(Arc::clone(&cedar)),
+                &tenant,
+            ),
+            policy: ctx.einrichtung.policy.clone(),
+        });
 
         let (documented, doc) = crate::openapi::documented(&subs);
         let app = Router::new()
@@ -209,7 +205,7 @@ impl Daemon for Marktd {
                 post(crate::handlers::formula::receive_revision),
             )
             .layer(Extension(crate::handlers::formula::EdmdSecret(edmd_secret)))
-            .merge(mako_service::openapi::serve(doc))
+            .merge(mako_service::openapi::serve(doc.clone()))
             .with_state(state)
             // Read-only: GET /admin/einrichtung (Cedar `read-config`) and
             // GET /api/v1/policy (Cedar `read-policy`), from the boot report.
@@ -227,13 +223,13 @@ impl Daemon for Marktd {
             .layer(Extension(pool.clone()))
             // Bound request bodies so an accidental bulk upload cannot exhaust
             // memory. The largest legitimate body is a BO4E price sheet.
-            .layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024))
-            .merge(mcp);
+            .layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024));
 
         let app = repository_layers(app, &pool);
 
         info!(%tenant, "marktd router built");
-        Ok(app)
+        let mcp = crate::mcp_server::router(mcp_state, &app, &doc)?;
+        Ok(app.merge(mcp))
     }
 }
 

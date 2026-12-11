@@ -3,31 +3,9 @@
 //! tenant-scoped, that a Tarifwechsel is atomic, and that `erp_angebot_id`
 //! makes Angebot creation idempotent.
 //!
-//! PostgreSQL is self-managed via testcontainers (a Docker daemon is the only
-//! requirement); the tests skip gracefully when Docker is unavailable:
-//!
-//! ```bash
-//! just test-productd-db
-//! ```
-#![expect(
-    clippy::disallowed_methods,
-    reason = "a test connects straight to its throwaway container; pool sizing and lifetimes are a deployment concern"
-)]
+//! Run the database cases with `just test-productd-db`.
 
 use productd::pg;
-use sqlx::PgPool;
-
-const SCHEMA: &str = include_str!("../../migrations/0001_schema.sql");
-
-async fn test_pool(_test_name: &str) -> Option<(PgPool, PgContainer)> {
-    let (url, container) = pg_container().await?;
-    let pool = PgPool::connect(&url).await.ok()?;
-    sqlx::raw_sql(SCHEMA)
-        .execute(&pool)
-        .await
-        .expect("apply schema");
-    Some((pool, container))
-}
 
 fn strom_product(code: &str) -> pg::ProductUpsertRequest {
     pg::ProductUpsertRequest {
@@ -53,9 +31,7 @@ fn strom_product(code: &str) -> pg::ProductUpsertRequest {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn upsert_product_writes_tenant_and_reads_are_tenant_scoped() {
-    let Some((pool, _pg)) = test_pool("tenant_scope").await else {
-        return;
-    };
+    let (pool, _pg) = super::catalog_database().await;
     let tenant_a = "9900000000001";
     let tenant_b = "9900000000002";
 
@@ -96,9 +72,7 @@ async fn upsert_product_writes_tenant_and_reads_are_tenant_scoped() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_product_version_has_one_row_per_tenant_even_without_a_valid_from() {
-    let Some((pool, _pg)) = test_pool("product_identity").await else {
-        return;
-    };
+    let (pool, _pg) = super::catalog_database().await;
     let tenant_a = "9900000000001";
     let tenant_b = "9900000000002";
     let open_ended = |name: &str| pg::ProductUpsertRequest {
@@ -146,9 +120,7 @@ async fn a_product_version_has_one_row_per_tenant_even_without_a_valid_from() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_future_dated_price_version_is_not_current_yet() {
-    let Some((pool, _pg)) = test_pool("product_as_of").await else {
-        return;
-    };
+    let (pool, _pg) = super::catalog_database().await;
     let tenant = "9900000000001";
     for (name, from) in [("alt", "2026-01-01"), ("neu", "2099-01-01")] {
         pg::upsert_product(
@@ -204,9 +176,7 @@ async fn a_future_dated_price_version_is_not_current_yet() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn erp_angebot_id_lookup_finds_existing_quotation() {
-    let Some((pool, _pg)) = test_pool("angebot_idem").await else {
-        return;
-    };
+    let (pool, _pg) = super::catalog_database().await;
     let tenant = "9900000000001";
     let req = pg::CreateAngebotRequest {
         lf_mp_id: Some(tenant.to_owned()),
@@ -265,9 +235,7 @@ async fn erp_angebot_id_lookup_finds_existing_quotation() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn two_tenants_may_share_an_erp_angebot_id() {
-    let Some((pool, _pg)) = test_pool("angebot_idem_tenants").await else {
-        return;
-    };
+    let (pool, _pg) = super::catalog_database().await;
     let tenant_a = "9900000000001";
     let tenant_b = "9900000000002";
     let erp_id = "Q-1000";
@@ -354,9 +322,7 @@ async fn nehs_price_upsert_latest_and_source_check() {
     use rust_decimal::dec;
     use time::macros::date;
 
-    let Some((pool, _pg)) = test_pool("nehs").await else {
-        return;
-    };
+    let (pool, _pg) = super::catalog_database().await;
 
     let put = |d, eur, src: Option<&str>| {
         pg::upsert_nehs_price(
@@ -418,9 +384,8 @@ async fn nehs_price_upsert_latest_and_source_check() {
         .expect_err("6.35 EUR/t is a typo, not a clearing price");
     assert!(err.to_string().contains("Preiskorridor"), "got: {err}");
 
-    // 68 EUR/t is the Mehrmengenpreis of the Nachkauf phase, not an auction
-    // clearing price — the two were documented as the same thing.
-    put(date!(2026 - 11 - 10), dec!(68), Some("nachkauf"))
+    // The surplus sale price must carry its own source.
+    put(date!(2026 - 11 - 10), dec!(68), Some("verkaufsphase"))
         .await
         .expect("the Nachkauf price is valid for its own phase");
     assert!(
@@ -470,9 +435,7 @@ async fn epex_15min_and_hourly_roundtrip_to_quarter_hours() {
     use rust_decimal::{Decimal, dec};
     use time::macros::date;
 
-    let Some((pool, _pg)) = test_pool("epex_mtu").await else {
-        return;
-    };
+    let (pool, _pg) = super::catalog_database().await;
 
     // 15-min import: 96 quarter-hours, price = slot index ct/kWh.
     let day = date!(2026 - 01 - 15);
@@ -543,9 +506,7 @@ async fn epex_15min_and_hourly_roundtrip_to_quarter_hours() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_withdrawn_product_no_longer_prices_today_but_still_prices_the_past() {
-    let Some((pool, _pg)) = test_pool("valid_to").await else {
-        return;
-    };
+    let (pool, _pg) = super::catalog_database().await;
     let tenant = "9900000000027";
     let mut req = strom_product("P-ALT");
     req.valid_from = Some("2026-01-01".to_owned());
@@ -588,9 +549,7 @@ async fn a_withdrawn_product_no_longer_prices_today_but_still_prices_the_past() 
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_scheduled_price_change_closes_the_version_it_succeeds() {
-    let Some((pool, _pg)) = test_pool("product_overlap").await else {
-        return;
-    };
+    let (pool, _pg) = super::catalog_database().await;
     let tenant = "9900000000028";
     let mut v1 = strom_product("P-X");
     v1.valid_from = Some("2026-01-01".to_owned());
@@ -653,24 +612,4 @@ async fn a_scheduled_price_change_closes_the_version_it_succeeds() {
         clash.is_err(),
         "products_no_overlap must refuse a version overlapping an existing one"
     );
-}
-
-/// The Postgres container guard a test holds until it ends — dropping it removes
-/// the container (testcontainers cleans up on `Drop`; no leak, no external reaper).
-type PgContainer = testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>;
-
-/// Start a fresh throwaway `postgres:17-alpine` and return its URL plus the
-/// container guard. `None` when Docker is unavailable (tests skip gracefully).
-async fn pg_container() -> Option<(String, PgContainer)> {
-    use testcontainers::ImageExt;
-    use testcontainers::runners::AsyncRunner;
-    use testcontainers_modules::postgres::Postgres;
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .ok()?;
-    let port = container.get_host_port_ipv4(5432).await.ok()?;
-    let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-    Some((url, container))
 }

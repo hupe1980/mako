@@ -10,8 +10,6 @@ mod eeg_payout;
 mod integration_tests;
 mod mcp_round_trips;
 mod openapi_coverage;
-#[path = "../../../../crates/mako-service/tests/it/support/mod.rs"]
-mod postgres_fixture;
 mod receivables;
 mod request_bodies;
 mod router_builds;

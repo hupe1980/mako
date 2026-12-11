@@ -487,6 +487,9 @@ impl McpAuth {
         mut request: axum::extract::Request,
         next: Next,
     ) -> axum::response::Response {
+        if crate::headers::single_str(request.headers(), "authorization").is_err() {
+            return (StatusCode::UNAUTHORIZED, "Invalid Authorization header").into_response();
+        }
         // ── Dev mode: OIDC disabled and no API keys → allow all ────────────
         // The demo sign-in is the same for a request carrying no persona
         // token: only a JWT is verified, against the demo key.
@@ -521,7 +524,7 @@ impl McpAuth {
             return match self.try_api_key(&token) {
                 Some(key) => match self.check_key(key, "use-mcp") {
                     Ok(()) => {
-                        request.extensions_mut().insert(key.identity());
+                        self.attach_key(&mut request, key);
                         next.run(request).await
                     }
                     Err(resp) => resp,
@@ -579,7 +582,7 @@ impl McpAuth {
             match self.try_api_key(&token) {
                 Some(key) => match self.check_key(key, "use-mcp") {
                     Ok(()) => {
-                        request.extensions_mut().insert(key.identity());
+                        self.attach_key(&mut request, key);
                         next.run(request).await
                     }
                     Err(resp) => resp,
@@ -589,6 +592,19 @@ impl McpAuth {
                 }
             }
         }
+    }
+
+    fn attach_key(&self, request: &mut axum::extract::Request, key: &McpApiKey) {
+        request.extensions_mut().insert(key.identity());
+        #[cfg(feature = "mcp")]
+        request
+            .extensions_mut()
+            .insert(crate::oidc::DelegatedKey(crate::oidc::JwtClaims {
+                sub: key.name.clone(),
+                mako_tenant: Some(self.tenant.clone()),
+                mako_roles: key.roles.clone(),
+                mako_sparte: Vec::new(),
+            }));
     }
 
     /// Authorize a specific Cedar `action` for the caller identified by the
@@ -1000,6 +1016,31 @@ mod tests {
         assert!(!OidcVerifier::looks_like_jwt("a..c")); // empty middle
         assert!(!OidcVerifier::looks_like_jwt("")); // empty
         assert!(!OidcVerifier::looks_like_jwt("demo-secret-change-me")); // typical demo key
+    }
+
+    #[cfg(feature = "mcp")]
+    #[tokio::test]
+    async fn delegated_reads_keep_the_keys_roles_even_with_oidc_disabled() {
+        use crate::oidc::{Claims, ExpectedTenant};
+        use axum::extract::FromRequestParts as _;
+
+        let mut request = axum::extract::Request::new(axum::body::Body::empty());
+        let auth = McpAuth::dev("tenant-a");
+        let mut key = McpApiKey::new("reader", "local-test-key");
+        key.roles = vec!["LF".to_owned()];
+        auth.attach_key(&mut request, &key);
+        request
+            .extensions_mut()
+            .insert(OidcVerifier::disabled("tenant-a"));
+        request
+            .extensions_mut()
+            .insert(ExpectedTenant("tenant-a".into()));
+        let (mut parts, _) = request.into_parts();
+        let Claims(claims) = Claims::from_request_parts(&mut parts, &()).await.unwrap();
+        assert_eq!(claims.sub, "reader");
+        assert_eq!(claims.mako_roles, ["LF"]);
+        parts.extensions.insert(ExpectedTenant("tenant-b".into()));
+        assert!(Claims::from_request_parts(&mut parts, &()).await.is_err());
     }
 
     // ── McpIdentity ───────────────────────────────────────────────────────────

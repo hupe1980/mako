@@ -116,6 +116,16 @@ primary = true
         .build()
         .unwrap();
     let mut writer = start(&mut makod(&cfg, &real, addr), &http, addr).await;
+    let probe = makod(&cfg, &alias, addr)
+        .arg("--probe-ready")
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        probe.status.success(),
+        "{}",
+        String::from_utf8_lossy(&probe.stderr)
+    );
     let rival = makod(&cfg, &alias, addr)
         .arg("--check")
         .output()

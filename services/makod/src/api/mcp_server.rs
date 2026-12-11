@@ -498,6 +498,69 @@ impl GasAssignmentEnd {
     }
 }
 
+/// Receiver-side admission of an FMS Control Measures order, in ingress transcript v1.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ControlAdmission {
+    version: u8,
+    #[schemars(extend("format" = "uuid"))]
+    order_reference: String,
+    resource: String,
+    operation: AdmittedControl,
+    #[schemars(extend("format" = "date-time"))]
+    received_at: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+enum AdmittedControl {
+    Limit { watts: u32 },
+    Release,
+}
+
+impl ControlAdmission {
+    fn from_event(event: &mako_engine::envelope::EventEnvelope) -> Option<Self> {
+        use mako_wim::steuerungsauftrag::{LocationId, SteuerungsauftragEvent, WORKFLOW_NAME};
+        use time::format_description::well_known::Rfc3339;
+        if event.workflow_id.name.as_ref() != WORKFLOW_NAME {
+            return None;
+        }
+        let (reference, resource, operation) = match event.decode().ok()? {
+            SteuerungsauftragEvent::KonfigurationReceived {
+                tx_id,
+                location_id: LocationId::Sr(sr),
+                max_power_kw,
+                ..
+            } => {
+                let kw = rust_decimal::Decimal::from_str_exact(&max_power_kw).ok()?;
+                let watts = kw.checked_mul(rust_decimal::Decimal::from(1000))?;
+                if !watts.fract().is_zero() || watts > rust_decimal::Decimal::from(999_999_999) {
+                    return None;
+                }
+                (
+                    tx_id,
+                    sr,
+                    AdmittedControl::Limit {
+                        watts: watts.try_into().ok()?,
+                    },
+                )
+            }
+            SteuerungsauftragEvent::InitialZustandReceived {
+                tx_id,
+                location_id: LocationId::Sr(sr),
+                ..
+            } => (tx_id, sr, AdmittedControl::Release),
+            _ => return None,
+        };
+        Some(Self {
+            version: 1,
+            order_reference: uuid::Uuid::parse_str(&reference).ok()?.to_string(),
+            resource: resource.to_string(),
+            operation,
+            received_at: event.timestamp.format(&Rfc3339).ok()?,
+        })
+    }
+}
+
 /// One recorded event. `richtung`, `pid` and `message_ref` are present when the
 /// event is a market message, as its workflow states it — never derived from
 /// `event_type`, which is an identifier.
@@ -529,6 +592,9 @@ pub struct HistoryEntry {
     /// Original market document, transaction when present, and addressed parties.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub market_reference: Option<mako_service::market_reference::MarketReference>,
+    /// Committed MSB admission of a limit or release addressed to an SR.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub control_admission: Option<ControlAdmission>,
     /// Displaced assignment on an outgoing Strom 55038 or Gas 44038.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub displaced_assignment: Option<crate::erp_adapter::DisplacedSupplier>,
@@ -628,6 +694,7 @@ fn history(process_id: &str, events: &[mako_engine::envelope::EventEnvelope]) ->
                 } else {
                     None
                 },
+                control_admission: ControlAdmission::from_event(e),
                 gas_assignment_end: None,
                 displacement_delivery: None,
                 vorabinformation: VorabinformationRef::announcement(e),
@@ -3245,6 +3312,51 @@ mod tool_inventory_tests {
 
     /// The wMSB command names the announcement by BGM and CNI; its UNH
     /// reference identifies the envelope and cannot substitute for either.
+    #[test]
+    fn control_admission_correlates_limit_and_release_at_the_receiver_clock() {
+        use mako_engine::envelope::{Akteur, EventEnvelope, NewEvent};
+        use mako_engine::ids::{ConversationId, CorrelationId, ProcessId, StreamId, TenantId};
+        use mako_engine::version::WorkflowId;
+        use mako_wim::steuerungsauftrag::WORKFLOW_NAME;
+        use serde_json::json;
+        let tenant = TenantId::new();
+        let process = ProcessId::new();
+        let reference = uuid::Uuid::new_v4();
+        let resource = "C1137355923";
+        let mut data = json!({
+            "tx_id":reference, "sender_mp_id":"9900000000003",
+            "location_id":{"type":"sr","id":resource},
+            "execution_time_from":"2026-12-11T09:00:00Z", "max_power_kw":"7.560",
+        });
+        let admission = |kind: &str, data: &serde_json::Value| {
+            let event = EventEnvelope::from_new(
+                NewEvent::new(
+                    CorrelationId::new(),
+                    None,
+                    ConversationId::new(),
+                    process,
+                    tenant,
+                    WorkflowId::new(WORKFLOW_NAME, "FV2026-10-01"),
+                    kind,
+                    1,
+                    json!({"type":kind,"data":data}),
+                    Akteur::System,
+                ),
+                StreamId::for_process(tenant, &process),
+                1,
+                time::OffsetDateTime::UNIX_EPOCH,
+            );
+            serde_json::to_value(super::ControlAdmission::from_event(&event)).unwrap()
+        };
+        let mut expected = json!({"version":1,"order_reference":reference,"resource":resource,
+            "operation":{"kind":"limit","watts":7560},"received_at":"1970-01-01T00:00:00Z"});
+        assert_eq!(admission("KonfigurationReceived", &data), expected);
+        data.as_object_mut().unwrap().remove("max_power_kw");
+        expected["operation"] = json!({"kind":"release"});
+        assert_eq!(admission("InitialZustandReceived", &data), expected);
+        assert!(admission("EndantwortPositiv", &json!({"reference_id":reference})).is_null());
+    }
+
     #[test]
     fn the_ersteinbau_history_carries_the_addressed_document_and_vorgang() {
         use mako_engine::envelope::{Akteur, EventEnvelope, NewEvent};

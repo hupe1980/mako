@@ -2,12 +2,12 @@
 
 use std::marker::PhantomData;
 
-use edifact::Writer;
+use edifact::OwnedSegment;
 
 use crate::AgencyCode;
 use crate::{Error, Release};
 
-use super::{Set, Unset, bytes_to_segments};
+use super::{Set, Unset};
 
 // ── PRICAT-specific DTM helpers (format 303) ──────────────────────────────────
 //
@@ -342,15 +342,12 @@ impl<S, R> PricatBuilder<S, R> {
         self
     }
 
-    fn to_bytes(&self) -> Result<Vec<u8>, Error> {
+    fn segments(&self) -> Result<Vec<OwnedSegment>, Error> {
         let dtm_val = match self.inner.document_date.as_deref() {
             None => now_303(),
             Some(s) if s.starts_with("__303:") => s["__303:".len()..].to_owned(),
             Some(date) => date.to_owned(),
         };
-
-        let mut buf = Vec::new();
-        let mut w = Writer::new(&mut buf);
 
         // `BGM` DE 1004 is the Dokumentennummer — the message reference unless
         // one is given.
@@ -359,12 +356,12 @@ impl<S, R> PricatBuilder<S, R> {
             .document_id
             .as_deref()
             .unwrap_or(&self.inner.message_ref);
-        emit_comp!(
-            w,
-            "UNH",
-            [&self.inner.message_ref],
-            ["PRICAT", "D", "20B", "UN", self.inner.release.as_str()]
-        );
+        let mut w = super::message_builder(
+            &self.inner.message_ref,
+            "PRICAT",
+            "20B",
+            &self.inner.release,
+        )?;
         emit_seg!(w, "BGM", &self.inner.document_code, doc_id);
         if let Some(pid) = self.inner.pruefidentifikator {
             emit_comp!(w, "RFF", ["Z13", &pid.to_string()]);
@@ -430,9 +427,7 @@ impl<S, R> PricatBuilder<S, R> {
                 }
             }
         }
-        w.finish_unt(&self.inner.message_ref)
-            .map_err(Error::write)?;
-        Ok(buf)
+        w.finish().map_err(Error::write)
     }
     /// Build and serialize the message to EDIFACT bytes.
     ///
@@ -440,25 +435,23 @@ impl<S, R> PricatBuilder<S, R> {
     ///
     /// Returns an [`Error`] if serialization fails.
     pub fn serialize(self) -> Result<Vec<u8>, Error> {
-        self.to_bytes()
+        edifact::segments_to_bytes(&self.segments()?).map_err(Error::write)
     }
 }
 
 impl PricatBuilder<Set, Set> {
-    /// Build and return a fully-parsed [`crate::messages::pricat::PricatMessage`].
+    /// Build a typed [`crate::messages::pricat::PricatMessage`].
     ///
     /// # Errors
     ///
-    /// Returns an [`Error`] if EDIFACT serialization or parsing fails.
+    /// Returns an [`Error`] if message construction fails.
     pub fn build(self) -> Result<crate::messages::pricat::PricatMessage, Error> {
         let pid = self.inner.pruefidentifikator;
-        let message_ref = self.inner.message_ref.clone();
-        let assoc_code = self.inner.release.as_str().to_owned();
-        let segments = bytes_to_segments(&self.to_bytes()?)?;
+        let segments = self.segments()?;
         Ok(crate::messages::pricat::PricatMessage::from_parts(
             segments,
-            message_ref.as_str(),
-            assoc_code.as_str(),
+            self.inner.message_ref,
+            self.inner.release.as_str(),
             pid,
         ))
     }

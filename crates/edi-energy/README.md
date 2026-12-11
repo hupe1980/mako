@@ -12,6 +12,8 @@ process state are not here.
 
 REQOTE and QUOTES contact builders select the COM qualifier from the address. An international telephone number uses TE and an email address uses EM.
 
+See the [builder guide](https://hupe1980.github.io/mako/docs/reference/builders/) for typed messages, wire output and diagnostic byte positions.
+
 ## Example
 
 ```rust,no_run
@@ -27,6 +29,10 @@ for issue in report.iter_issues() {
     eprintln!("[{}] {}", issue.rule_id.as_deref().unwrap_or("-"), issue.message);
 }
 ```
+
+For fixture edits, the [validation guide](https://hupe1980.github.io/mako/docs/reference/validation/#before-the-layers-the-envelope) explains the envelope counts checked during parsing.
+
+Use `RuleOrigin::from_issue(issue)` to read a finding’s origin and `report.issues_by_origin(RuleOrigin::Ahb)` to select AHB findings, including Formatbedingungen.
 
 An unresolved AHB condition appears in `report.infos()`. The JSON field `conditionCauses` identifies the missing input and the cited rule.
 
@@ -77,7 +83,7 @@ REQOTE and UTILMD carry SM-PKI issuer and subject names as free text. Serializat
 - **Envelope identity** — `parse` refuses a message whose `NAD+MS`/`NAD+MR`
   disagree with the `UNB` sender/receiver (Allgemeine Festlegungen V6.1d Kap. 2.13).
 - **Acknowledgements** — `parse_interchange_header` reads through UNB even if the body cannot be parsed. `ContrlBuilder::for_interchange` copies the control reference, original parties and qualifiers into UCI.
-- **Decimal mark** — read from the interchange's `UNA`, `.` without one.
+- **Wire decimals** use the interchange’s `UNA` mark (default `.`), digits on both sides of a decimal mark, and a leading minus for negative values.
 - **Limits** — `ParseConfig` bounds input, segment and message size
   (`max_message_bytes`); a writer refusal is `Error::Serialize`.
 - **Isolation** — `parse` uses the global registry. Platform-parsed messages retain their registry and its selected code lists. Use `ReleaseRegistry::with_code_lists` to select editions or an explicit process context to override the registry.

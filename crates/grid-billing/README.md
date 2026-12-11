@@ -5,6 +5,7 @@
 Deterministic German grid settlement for the network and metering side:
 Netznutzungsentgelt with Konzessionsabgabe and netzseitige Umlagen,
 Mehr-/Mindermengen, Messstellenbetrieb and the GeLi Gas Sperrprozess fees.
+Network levies use the delivery year’s published rates from `abgaben` for 2023–2027. Each levy links to its annual publication.
 Settlement is pure and synchronous. Monetary amounts use range-checked
 fixed-point EUR and `billing::Rounding::HalfAwayFromZero`. Every position
 records its calculation and legal references. A settlement states what is owed and why; invoice

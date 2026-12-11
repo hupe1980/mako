@@ -10,6 +10,8 @@ use serde::Deserialize;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NetzbilanzConfig {
+    /// Participants for offline BKV balance review.
+    pub hydrogen: Option<crate::hydrogen::PartiesConfig>,
     /// PostgreSQL connection + pool tuning (`[database]` block).
     pub database: mako_service::config::DatabaseConfig,
     /// `[http]` — the listen address. Defaults to every interface on `8680`.

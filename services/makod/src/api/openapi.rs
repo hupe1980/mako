@@ -133,10 +133,13 @@ pub fn api_router(
     invoic: Arc<crate::api::invoic_api::InvoicApiState>,
     einrichtung: Arc<crate::api::einrichtung_api::EinrichtungState>,
     format_impact: Arc<crate::api::format_impact_api::FormatImpactApiState>,
+    clock: Arc<crate::api::dev_clock::ClockState>,
 ) -> OpenApiRouter {
     OpenApiRouter::with_openapi(document())
+        .merge(crate::api::market_message::routes(commands.clone()))
         .merge(crate::commands_api::routes(commands))
         .merge(crate::api::invoic_api::routes(invoic))
         .merge(crate::api::einrichtung_api::api_routes(einrichtung))
         .merge(crate::api::format_impact_api::routes(format_impact))
+        .merge(crate::api::dev_clock::routes(clock))
 }

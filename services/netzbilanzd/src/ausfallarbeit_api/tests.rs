@@ -38,6 +38,21 @@ fn the_operator_example_settles_and_rejects_missing_or_inadmissible_input() {
 }
 
 #[test]
+fn the_effective_method_is_unambiguous_when_elections_repeat() {
+    let mut input = example();
+    let exact = json!({"kind":"initial","from":"2026-07-01","method":"exact"});
+    let flat = json!({"kind":"initial","from":"2026-07-01","method":"flat_rate"});
+    input["elections"] = json!([exact, exact]);
+    assert_eq!(settlement(&input).unwrap().total_kwh(), dec!(200));
+    for elections in [json!([flat, exact]), json!([exact, flat])] {
+        input["elections"] = elections;
+        let error = settlement(&input).unwrap_err();
+        assert_eq!(error.code(), Some("redispatch_settlement_refused"));
+        assert!(error.to_string().contains("2026-07-01"));
+    }
+}
+
+#[test]
 fn comparison_recomputes_the_named_capped_tr_and_reports_the_exact_boundary() {
     let a = TrId::from_base("D000000001").unwrap();
     let b = TrId::from_base("D000000002").unwrap();
@@ -144,11 +159,26 @@ fn wind_bin_uses_thirty_minutes_of_evidence_and_names_the_substitute() {
             .factor()
             .unwrap()
     };
+    input["following"] = json!([sample, sample, sample]);
+    input["twelve_month_mean"] = json!([[10, "1.1"]]);
     let result = factor(&input);
     assert_eq!(result.power.source, bin::BinSource::PreviousMonth);
     assert_eq!(result.correction, dec!(0.72));
     input["month"].as_array_mut().unwrap().push(sample);
     assert_eq!(factor(&input).power.source, bin::BinSource::Month);
+    input["month"] = json!([]);
+    input["previous"] = json!([]);
+    assert_eq!(factor(&input).power.source, bin::BinSource::FollowingMonth);
+    input["following"] = json!([]);
+    assert_eq!(factor(&input).power.source, bin::BinSource::TwelveMonthMean);
+    input["twelve_month_mean"] = json!([]);
+    assert_eq!(factor(&input).power.source, bin::BinSource::Default);
+    input["minutes_per_sample"] = json!(0);
+    let req = mako_service::json::from_value::<WindBinRequest>(input).unwrap();
+    let Err(error) = req.factor() else {
+        panic!("a sample without duration cannot provide wind evidence");
+    };
+    assert!(error.to_string().contains("minutes_per_sample"));
 }
 
 #[test]
@@ -327,7 +357,8 @@ async fn wind_bin_checks_every_mean_before_selecting_a_factor() {
         (json!([[10, "0.8"], [10, "1.2"]]), 10),
         (json!([[10, "1.2"], [10, "0.8"]]), 10),
         (json!([[11, "0.5"], [11, "0.5"]]), 11),
-        (json!([[-1, "0.5"]]), -1),
+        (json!([[-1, "0.5"]]), -1_i64),
+        (json!([[4294967296_i64, "0.5"]]), 4294967296_i64),
         (json!([[11, "-0.1"]]), 11),
     ] {
         input["twelve_month_mean"] = means;

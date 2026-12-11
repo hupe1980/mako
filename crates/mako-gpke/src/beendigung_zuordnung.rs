@@ -209,6 +209,9 @@ pub enum BeendigungZuordnungEvent {
     /// **NB side.** The Anfrage zur Beendigung der Zuordnung (55010) was
     /// rendered and queued for the LFA.
     AnfrageGesendet {
+        /// Receipt cutoff for the LFA's answer.
+        #[serde(with = "time::serde::rfc3339")]
+        due_at: time::OffsetDateTime,
         /// The Prüfidentifikator the queued UTILMD carries (55010).
         pid: u32,
         /// Marktlokation or Tranche the Anfrage is about.
@@ -406,6 +409,9 @@ pub enum BeendigungZuordnungState {
     },
     /// **NB side.** The Anfrage is out and the LFA's 09:00 window is running.
     AnfrageGesendet {
+        /// The cutoff registered with the deadline store.
+        #[serde(with = "time::serde::rfc3339")]
+        due_at: time::OffsetDateTime,
         /// What went out.
         data: BeendigungZuordnungData,
         /// The Anmeldung this Anfrage serves.
@@ -605,6 +611,8 @@ pub enum BeendigungZuordnungCommand {
         location_id: MaLo,
         /// Berlin receipt day of the original Anmeldung.
         uet_lieferanmeldung: time::Date,
+        /// The deadline resolved from the original application receipt.
+        due_at: time::OffsetDateTime,
         /// The reason for the Anmeldung on SG4 STS+7.
         transaktionsgrund: String,
         /// The object of this inquiry on SG4 STS+7.
@@ -628,6 +636,8 @@ pub enum BeendigungZuordnungCommand {
     },
     /// **NB side.** The LFA answered the Anfrage (55011 / 55012).
     ReceiveAntwort {
+        /// Receipt at the grid operator.
+        received_at: time::OffsetDateTime,
         /// 55011 or 55012.
         response_pid: Pruefidentifikator,
         /// The `E_0624` Antwortcode.
@@ -903,6 +913,7 @@ impl Workflow for GpkeBeendigungZuordnungWorkflow {
                 other => other,
             },
             BeendigungZuordnungEvent::AnfrageGesendet {
+                due_at,
                 location_id,
                 sender,
                 receiver,
@@ -914,6 +925,7 @@ impl Workflow for GpkeBeendigungZuordnungWorkflow {
                 lfn_mp_id,
                 ..
             } => BeendigungZuordnungState::AnfrageGesendet {
+                due_at: *due_at,
                 data: BeendigungZuordnungData {
                     location_id: location_id.clone(),
                     sender: sender.clone(),
@@ -943,6 +955,7 @@ impl Workflow for GpkeBeendigungZuordnungWorkflow {
                     data,
                     anmeldung_process_id,
                     meldepflichten,
+                    ..
                 } => BeendigungZuordnungState::LfaAntwort {
                     data,
                     anmeldung_process_id,
@@ -955,12 +968,14 @@ impl Workflow for GpkeBeendigungZuordnungWorkflow {
             },
             BeendigungZuordnungEvent::MeldungGesendet { pid, payload } => match state {
                 BeendigungZuordnungState::AnfrageGesendet {
+                    due_at,
                     data,
                     anmeldung_process_id,
                     mut meldepflichten,
                 } => {
                     meldepflichten.gesendet.insert(*pid, payload.clone());
                     BeendigungZuordnungState::AnfrageGesendet {
+                        due_at,
                         data,
                         anmeldung_process_id,
                         meldepflichten,
@@ -1166,6 +1181,7 @@ impl Workflow for GpkeBeendigungZuordnungWorkflow {
                 receiver,
                 location_id,
                 uet_lieferanmeldung,
+                due_at,
                 transaktionsgrund,
                 ergaenzung,
                 process_date,
@@ -1255,6 +1271,7 @@ impl Workflow for GpkeBeendigungZuordnungWorkflow {
                 let outbox = vec![PendingOutbox::typed(receiver.as_str(), &payload)];
                 Ok(WorkflowOutput::with_outbox(
                     vec![BeendigungZuordnungEvent::AnfrageGesendet {
+                        due_at,
                         pid: ANFRAGE_PID,
                         location_id,
                         sender,
@@ -1271,6 +1288,7 @@ impl Workflow for GpkeBeendigungZuordnungWorkflow {
             }
 
             BeendigungZuordnungCommand::ReceiveAntwort {
+                received_at,
                 response_pid,
                 antwortcode,
                 zustimmung,
@@ -1278,6 +1296,7 @@ impl Workflow for GpkeBeendigungZuordnungWorkflow {
                 zuordnungsende,
             } => {
                 let BeendigungZuordnungState::AnfrageGesendet {
+                    due_at,
                     data,
                     anmeldung_process_id,
                     ..
@@ -1296,6 +1315,10 @@ impl Workflow for GpkeBeendigungZuordnungWorkflow {
                         "expected an Antwort auf die Anfrage zur Beendigung der Zuordnung \
                          ({ANTWORT_PIDS:?}), got {response_pid}",
                     )));
+                }
+                // GPKE Teil 2 Kap. 2.1.2 Nr. 4, S. 22: receipt decides even if the timer worker is delayed.
+                if received_at > *due_at {
+                    return Self::handle(state, BeendigungZuordnungCommand::AntwortfristAbgelaufen);
                 }
                 Ok(WorkflowOutput::with_outbox(
                     vec![BeendigungZuordnungEvent::LfaAntwortErhalten {
@@ -1540,6 +1563,7 @@ mod tests {
         };
         assert_eq!(lapsed.verlauf(), None, "silence is no message");
         let anfrage = BeendigungZuordnungEvent::AnfrageGesendet {
+            due_at: time::macros::datetime!(2026-10-27 09:00 +01:00),
             pid: 55010,
             location_id: malo("51238696012"),
             sender: mcod("9900357000004"),
@@ -1673,6 +1697,7 @@ mod nb_initiator_tests {
             sender: mp("9900357000004"),
             receiver: mp("9900111000002"),
             location_id: MaLo::new("51238696781".to_owned()),
+            due_at: time::macros::datetime!(2026-10-27 09:00 +01:00),
             uet_lieferanmeldung: time::macros::date!(2026 - 10 - 26),
             transaktionsgrund: "E03".into(),
             ergaenzung: "ZW4".into(),
@@ -1854,6 +1879,26 @@ mod nb_initiator_tests {
         assert!(out.outbox[0].payload.get("kunde_name").is_none());
     }
 
+    #[test]
+    fn a_late_refusal_cannot_beat_a_delayed_deadline_worker() {
+        let reply = |received_at| BeendigungZuordnungCommand::ReceiveAntwort {
+            received_at,
+            response_pid: Pruefidentifikator::new(55_012).expect("valid PID"),
+            antwortcode: "A30".to_owned(),
+            zustimmung: false,
+            grund: None,
+            zuordnungsende: None,
+        };
+        let due = time::macros::datetime!(2026-10-27 09:00 +01:00);
+        for (arrived, expired) in [(due, false), (due + time::Duration::nanoseconds(1), true)] {
+            let result =
+                GpkeBeendigungZuordnungWorkflow::handle(&after_anfrage(), reply(arrived)).unwrap();
+            assert!(
+                matches!(&result.events[..], [BeendigungZuordnungEvent::LfaAntwortErhalten {zustimmung,fristablauf,..}] if *zustimmung==expired && *fristablauf==expired)
+            );
+        }
+    }
+
     /// „Verstreicht die Frist … gilt dies als Bestätigung nach Fall a)."
     /// The lapse is a **Zustimmung**, and it must not take the rejecting
     /// `TimeoutExpired` path.
@@ -1896,6 +1941,7 @@ mod nb_initiator_tests {
         let out = GpkeBeendigungZuordnungWorkflow::handle(
             &after_anfrage(),
             BeendigungZuordnungCommand::ReceiveAntwort {
+                received_at: time::macros::datetime!(2026-10-27 09:00 +01:00),
                 response_pid: Pruefidentifikator::new(55_012).expect("valid"),
                 antwortcode: "A35".to_owned(),
                 zustimmung: false,
@@ -1923,6 +1969,7 @@ mod nb_initiator_tests {
         let out = GpkeBeendigungZuordnungWorkflow::handle(
             &after_anfrage(),
             BeendigungZuordnungCommand::ReceiveAntwort {
+                received_at: time::macros::datetime!(2026-10-27 09:00 +01:00),
                 response_pid: Pruefidentifikator::new(55_011).expect("valid"),
                 antwortcode: "A34".to_owned(),
                 zustimmung: true,
@@ -1952,6 +1999,7 @@ mod nb_initiator_tests {
         let err = GpkeBeendigungZuordnungWorkflow::handle(
             &closed,
             BeendigungZuordnungCommand::ReceiveAntwort {
+                received_at: time::macros::datetime!(2026-10-27 09:00 +01:00),
                 response_pid: Pruefidentifikator::new(55_011).expect("valid"),
                 antwortcode: "A36".to_owned(),
                 zustimmung: true,

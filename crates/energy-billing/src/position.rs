@@ -668,14 +668,13 @@ pub(crate) fn co2kostaufg_disclosures(
     unit: &'static str,
     emissionsfaktor_kg_per_kwh: Decimal,
     tag: &'static str,
-    period_from: time::Date,
-    period_to: time::Date,
+    ctx: &crate::BillingContext,
 ) -> Result<Vec<BillingPosition>, crate::EngineError> {
-    let (preis_eur_per_t, preis_quelle) = co2kostaufg_preis_fuer(period_from, period_to)?;
+    let (preis_eur_per_t, preis_quelle) = co2kostaufg_preis_fuer(ctx)?;
     let emissionen_kg = HalfAwayFromZero.round(menge_kwh * emissionsfaktor_kg_per_kwh, 2);
     let emissionen_t = (emissionen_kg / dec!(1000)).normalize();
     let bestandteil_netto_eur = HalfAwayFromZero.round(emissionen_t * preis_eur_per_t, 2);
-    let info = |description: String, legal: &'static str| BillingPosition {
+    let info = |description: String, legal: &str| BillingPosition {
         description,
         legal_basis: Some(legal.to_owned()),
         quantity: menge_kwh,
@@ -712,7 +711,7 @@ pub(crate) fn co2kostaufg_disclosures(
         ),
         info(
             format!("Maßgeblicher CO₂-Preis: {preis_eur_per_t} EUR/t CO₂"),
-            preis_quelle,
+            &preis_quelle,
         ),
         bestandteil,
         info(
@@ -739,14 +738,26 @@ pub(crate) fn co2kostaufg_disclosures(
 /// into a year with another price is split at 31.12., never billed at one
 /// year's figure.
 fn co2kostaufg_preis_fuer(
-    period_from: time::Date,
-    period_to: time::Date,
-) -> Result<(Decimal, &'static str), crate::EngineError> {
+    ctx: &crate::BillingContext,
+) -> Result<(Decimal, String), crate::EngineError> {
+    let (period_from, period_to) = (ctx.period_from(), ctx.period_to());
     let refuse = |jahr: i32, grund: String| {
         crate::EngineError::RateRefused(crate::rates::RateRefusal::new("CO2KostAufG", jahr, grund))
     };
     let preis = |jahr: i32| {
-        crate::rates::co2kostaufg_preis_eur_per_t(jahr).ok_or_else(|| {
+        if let Some(row) = ctx
+            .regulatory_rates
+            .published_carbon_price
+            .as_ref()
+            .filter(|row| row.year == jahr)
+        {
+            row.validate().map_err(crate::EngineError::RateRefused)?;
+            return Ok((
+                row.eur_per_t,
+                format!("§ 4 Abs. 1 Nr. 3, Abs. 2 CO2KostAufG ({})", row.publication),
+            ));
+        }
+        crate::rates::co2kostaufg_preis_eur_per_t(jahr).map(|(price, basis)| (price, basis.to_owned())).ok_or_else(|| {
             refuse(
                 jahr,
                 format!(

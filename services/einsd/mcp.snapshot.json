@@ -344,6 +344,7 @@
         "tr_id",
         "tenant",
         "malo_id",
+        "feed_in_contract",
         "melo_id",
         "eeg_gesetz",
         "inbetriebnahme",
@@ -407,7 +408,7 @@
         "biogas_quota_kwh_ytd",
         "biogas_quota_ytd_year",
         "imesys_rollout_datum",
-        "ist_pilotwindanlage",
+        "pilot_wind_basis",
         "sect51_optin_erklaert_am",
         "veraeusserungsform_notification_sent_at",
         "foerderung_alert_sent_at",
@@ -423,6 +424,13 @@
         },
         "malo_id": {
           "type": "string"
+        },
+        "feed_in_contract": {
+          "description": "Qualified feed-in contract reference, when the plant is settled under a contract.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "melo_id": {
           "type": [
@@ -804,8 +812,11 @@
           ],
           "format": "date"
         },
-        "ist_pilotwindanlage": {
-          "type": "boolean"
+        "pilot_wind_basis": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "sect51_optin_erklaert_am": {
           "type": [
@@ -1033,6 +1044,13 @@
             },
             "malo_id": {
               "type": "string"
+            },
+            "feed_in_contract": {
+              "description": "Qualified feed-in contract reference, when the plant is settled under a contract.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "melo_id": {
               "type": [
@@ -1414,8 +1432,11 @@
               ],
               "format": "date"
             },
-            "ist_pilotwindanlage": {
-              "type": "boolean"
+            "pilot_wind_basis": {
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "sect51_optin_erklaert_am": {
               "type": [
@@ -1452,6 +1473,7 @@
             "tr_id",
             "tenant",
             "malo_id",
+            "feed_in_contract",
             "melo_id",
             "eeg_gesetz",
             "inbetriebnahme",
@@ -1515,7 +1537,7 @@
             "biogas_quota_kwh_ytd",
             "biogas_quota_ytd_year",
             "imesys_rollout_datum",
-            "ist_pilotwindanlage",
+            "pilot_wind_basis",
             "sect51_optin_erklaert_am",
             "veraeusserungsform_notification_sent_at",
             "foerderung_alert_sent_at",
@@ -1920,6 +1942,13 @@
             "malo_id": {
               "type": "string"
             },
+            "feed_in_contract": {
+              "description": "Qualified feed-in contract reference, when the plant is settled under a contract.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "melo_id": {
               "type": [
                 "string",
@@ -2300,8 +2329,11 @@
               ],
               "format": "date"
             },
-            "ist_pilotwindanlage": {
-              "type": "boolean"
+            "pilot_wind_basis": {
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "sect51_optin_erklaert_am": {
               "type": [
@@ -2338,6 +2370,7 @@
             "tr_id",
             "tenant",
             "malo_id",
+            "feed_in_contract",
             "melo_id",
             "eeg_gesetz",
             "inbetriebnahme",
@@ -2401,7 +2434,7 @@
             "biogas_quota_kwh_ytd",
             "biogas_quota_ytd_year",
             "imesys_rollout_datum",
-            "ist_pilotwindanlage",
+            "pilot_wind_basis",
             "sect51_optin_erklaert_am",
             "veraeusserungsform_notification_sent_at",
             "foerderung_alert_sent_at",

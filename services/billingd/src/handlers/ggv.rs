@@ -19,7 +19,7 @@ pub struct GgvTenantInput {
     /// PV portion (allocated from plant generation) + residual grid portion.
     /// Without `nutzungsplan`, the full amount is billed as solar eigenverbrauch.
     pub consumption_kwh: rust_decimal::Decimal,
-    /// Override product code; if absent, looked up from `productd`.
+    /// When supplied, must match the assigned product.
     pub product_code: Option<String>,
     /// Supply price override (ct/kWh); if absent, looked up from `productd`.
     pub arbeitspreis_ct_per_kwh: Option<rust_decimal::Decimal>,
@@ -452,16 +452,7 @@ pub async fn post_ggv_billing(
     let run_id = Uuid::new_v4().to_string();
 
     for tenant in &req.tenants {
-        // The assigned product, when the participant has a contract. A § 42b
-        // participant may be billed purely from the request — the community's
-        // own terms — so an unassigned MaLo is not an error here.
-        //
-        // The legs are resolved rather than one product "as of" a day, because a
-        // participant whose product or statutory rates change inside the period
-        // has no single price for it. Their consumption arrives here as one
-        // period total that nothing can apportion across the change, so that is
-        // refused instead of billed at whichever leg's price won.
-        let assigned_legs = resolve_legs(
+        let legs = resolve_legs(
             &CalculateRequest {
                 lf_mp_id: req.lf_mp_id.clone(),
                 period_from: req.period_from.clone(),
@@ -473,62 +464,53 @@ pub async fn post_ggv_billing(
             period_from,
             period_to,
         )
-        .await;
-        // Only "this participant has no product assignment" may fall back to the
-        // tenant-supplied tariff. An upstream failure must not: collapsing it
-        // into the same `None` bills every participant at whatever Arbeitspreis
-        // the request body carried — under a real invoice number — and silently
-        // bypasses the mid-period tariff-change refusal below.
-        let assigned_legs = match assigned_legs {
-            Ok(legs) => Some(legs),
-            Err(BillingError::Upstream { service, message }) => {
-                return Err(BillingError::Upstream { service, message });
-            }
-            Err(_) => None,
-        };
-        if assigned_legs.as_ref().is_some_and(|l| l.len() > 1) {
+        .await?;
+        if legs.len() > 1 {
             return Err(BillingError::unprocessable(
                 "TARIFWECHSEL_OHNE_TEILMENGEN",
                 format!(
-                    "MaLo {}: the product or the statutory rates change inside \
-                     {period_from}..{period_to}, and the participant's consumption is \
-                     stated as one figure for the whole period — bill the parts as \
-                     separate GGV settlements.",
+                    "MaLo {}: supply separate GGV readings for each tariff period",
                     tenant.malo_id
                 ),
             ));
         }
-        let tariff = match assigned_legs
-            .and_then(|l| l.into_iter().next())
-            .map(|l| l.tariff)
+        let tariff = legs
+            .into_iter()
+            .next()
+            .ok_or_else(|| {
+                BillingError::unprocessable(
+                    "NO_ACTIVE_PRODUCT",
+                    "GGV requires an assigned product with its excise treatment",
+                )
+            })?
+            .tariff;
+        if tenant
+            .product_code
+            .as_deref()
+            .is_some_and(|code| Some(code) != tariff.product_code())
         {
-            Some(t) => t,
-            // No product in productd — build a minimal Product from the request.
-            None => {
-                let map = serde_json::json!({
-                    "category": "SOLAR",
-                    "product_code": tenant.product_code,
-                    "solar_arbeitspreis_ct_per_kwh": tenant.arbeitspreis_ct_per_kwh,
-                    "gemeinschaft_rabatt_ct_per_kwh": tenant.gemeinschaft_rabatt_ct_per_kwh,
-                    "arbeitspreis_ct_per_kwh": tenant.grid_arbeitspreis_ct_per_kwh,
-                });
-                serde_json::from_value::<Product>(map).map_err(|e| {
-                    BillingError::unprocessable(
-                        "PRODUCT_INVALID",
-                        format!("MaLo {}: tariff build: {e}", tenant.malo_id),
-                    )
-                })?
-            }
-        };
-
-        // Per-request overrides take precedence over productd product data.
-        // Product is an enum — apply overrides by rebuilding the Solar/Sharing variant.
+            return Err(BillingError::unprocessable(
+                "GGV_PRODUCT_MISMATCH",
+                "product_code differs from the participant's assigned product",
+            ));
+        }
         let tariff = match tariff {
             Product::Solar(mut p) => {
+                if matches!(
+                    p.solar_supply,
+                    energy_billing::SolarSupply::ResidentialMieterstrom(_)
+                ) {
+                    return Err(BillingError::unprocessable(
+                        "GGV_PRODUCT_INVALID",
+                        "residential Mieterstrom cannot price a GGV allocation",
+                    ));
+                }
                 if let Some(ap) = tenant.arbeitspreis_ct_per_kwh {
                     p.solar_arbeitspreis_ct_per_kwh = Some(ap);
                 }
-                // solar_arbeitspreis is also used for the grid remainder in SolarProvider.
+                if let Some(rate) = tenant.grid_arbeitspreis_ct_per_kwh {
+                    p.arbeitspreis_ct_per_kwh = Some(rate);
+                }
                 if let Some(rabatt) = tenant.gemeinschaft_rabatt_ct_per_kwh {
                     // A discount exceeding the price it discounts turns the
                     // supply position negative — the participant would be paid
@@ -584,6 +566,7 @@ pub async fn post_ggv_billing(
             Quantities {
                 solar: Some(SolarMeterInput {
                     eigenverbrauch_kwh: tenant.consumption_kwh,
+                    additional_supply_kwh: None,
                 }),
                 ..Default::default()
             }

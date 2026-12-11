@@ -370,7 +370,7 @@ pub async fn settle_plant(
         .await?
         .ok_or_else(|| {
             Verweigert(format!(
-                "Plant {} or its supply point or payee changed during settlement; reload the plant",
+                "Plant {} or its registration changed during settlement; reload the plant",
                 anlage.tr_id
             ))
         })?;

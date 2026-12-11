@@ -951,6 +951,26 @@ async fn an_interchange_from_a_configured_partner_is_routed() {
         !queued.is_empty(),
         "the routed Anmeldung enqueues its notifications"
     );
+    let received: Vec<_> = queued
+        .iter()
+        .filter(|msg| msg.message_type.as_ref() == "MessageReceived")
+        .collect();
+    let [member] = received.as_slice() else {
+        panic!("expected exactly one received wire notice")
+    };
+    let event = makod::erp_adapter::cloud_event_json(
+        makod::erp_adapter::erp_event(member).unwrap().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(event["type"], mako_events::mako::MESSAGE_RECEIVED);
+    assert_eq!(event["correlationid"], found[0].process_id.to_string());
+    assert_eq!(event["data"]["from"], PARTNER);
+    assert_eq!(event["data"]["to"], OWN);
+    assert_eq!(event["data"]["check_id"], 55001);
+    assert_eq!(
+        event["subject"],
+        format!("message/{}", event["data"]["reference"].as_str().unwrap())
+    );
     assert!(queued.iter().all(|msg| msg.occurred_at == Some(signed_at)));
     let duplicate = partner
         .send(push(

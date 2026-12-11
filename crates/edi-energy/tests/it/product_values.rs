@@ -24,8 +24,9 @@ fn wire_report(
     };
     assert!(seed.contains(selected));
     let wire = seed.replace(selected, products).replace("S2.2", release);
-    let count = wire.matches('\'').count() - 2;
-    let (message, trailer) = wire.split_once("UNT+").unwrap();
+    let (message, trailer) = wire.rsplit_once("UNT+").unwrap();
+    let (_, body) = message.split_once("UNH+").unwrap();
+    let count = super::count_segments(&format!("UNH+{body}")) + 1;
     let (_, reference) = trailer.split_once('+').unwrap();
     let wire = format!("{message}UNT+{count}+{reference}");
     let wire = format!("{}{wire}", una.unwrap_or_default());
@@ -75,6 +76,17 @@ fn the_bilanzkreis_limit_counts_characters_in_both_releases() {
             &product("9991000002082", None, "ABCDEFGHIJKLMNOPQR"),
         );
         assert_eq!(failures(&r), ["970"]);
+        let issue = r
+            .issues_by_origin(edi_energy::RuleOrigin::Ahb)
+            .find(|i| {
+                i.rule_id()
+                    .is_some_and(|id| id.starts_with("FMT-") && id.ends_with("-970"))
+            })
+            .expect("format findings belong to the AHB column");
+        assert_eq!(
+            edi_energy::ValidationIssueSummary::from_issue_with_pid(issue, Some(55001)).rule_origin,
+            Some(edi_energy::RuleOrigin::Ahb)
+        );
         assert!(r.is_valid());
         assert!(!r.is_sendable());
     }

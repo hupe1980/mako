@@ -1,25 +1,9 @@
-//! DB-backed financial scenario tests — the money paths that carry real risk.
-//!
-//! Every money movement now flows through the `doubleentry` ledger; these tests
-//! run against a live PostgreSQL (accountingd satellites in `public`, the ledger
-//! in the `ledger` schema of the same database). They are `#[ignore]` by
-//! default and self-manage PostgreSQL via testcontainers (only a Docker daemon is
-//! required); they skip gracefully when Docker is unavailable:
-//!
-//! ```bash
-//! just test-accountingd-db
-//! ```
-//!
-//! Each test uses a unique tenant, so the shared `public` satellites are isolated;
-//! the ledger is one-per-database, so `TENANT` names it (a fixed test ledger).
-#![expect(
-    clippy::disallowed_methods,
-    reason = "a test connects straight to its throwaway container; pool sizing and lifetimes are a deployment concern"
-)]
+//! Ledger and satellite scenarios run against one disposable PostgreSQL database per test.
 
 use accountingd::ledger::{PgLedger, PostEntry};
 use accountingd::pg;
-use sqlx::PgPool;
+use mako_test_support::postgres::postgres;
+use sqlx::{ConnectOptions as _, PgPool};
 use time::macros::date;
 use uuid::Uuid;
 
@@ -33,18 +17,20 @@ pub(crate) async fn database_time(pool: &PgPool) -> time::OffsetDateTime {
 }
 
 /// Connects the satellite pool (migrated) and the doubleentry ledger.
-pub(crate) async fn setup() -> Option<(PgPool, PgLedger, PgContainer)> {
-    let (url, container) = pg_container().await?;
-    let pool = PgPool::connect(&url).await.ok()?;
-    sqlx::migrate!("./migrations").run(&pool).await.ok()?;
-    // `event_outbox` is created by `mako-service` at service startup rather
-    // than by a migration, so the harness must create it too — otherwise any
-    // code path that announces a CloudEvent fails here but works in production.
-    mako_service::outbox::ensure_schema(&pool).await.ok()?;
+pub(crate) async fn setup() -> (PgPool, PgLedger, PgContainer) {
+    let (pool, container) = postgres(5).await;
+    sqlx::migrate!("./migrations")
+        .run(&pool)
+        .await
+        .expect("migrate accounting database");
+    mako_service::outbox::ensure_schema(&pool)
+        .await
+        .expect("initialize event outbox");
+    let url = pool.connect_options().to_url_lossy().to_string();
     let ledger = PgLedger::connect(&url, TENANT, mako_fristen::heute())
         .await
-        .ok()?;
-    Some((pool, ledger, container))
+        .expect("open accounting ledger");
+    (pool, ledger, container)
 }
 
 pub(crate) fn uniq(prefix: &str) -> String {
@@ -66,8 +52,8 @@ pub(crate) fn uniq_malo() -> String {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn reopening_a_previous_ledger_schema_preserves_its_header_and_journal() {
-    let (url, _database) = pg_container().await.expect("start PostgreSQL");
-    let pool = PgPool::connect(&url).await.expect("connect to PostgreSQL");
+    let (pool, _database) = postgres(5).await;
+    let url = pool.connect_options().to_url_lossy().to_string();
     let today = date!(2026 - 11 - 30);
     let ledger = PgLedger::connect(&url, TENANT, today).await.unwrap();
     drop(ledger);
@@ -106,9 +92,7 @@ async fn reopening_a_previous_ledger_schema_preserves_its_header_and_journal() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn duplicate_ce_books_once() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let malo = uniq("MALO");
     pg::upsert_account(&pool, &malo, "LF1", TENANT)
         .await
@@ -177,9 +161,7 @@ async fn duplicate_ce_books_once() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_advance_plan_paid_in_full_leaves_only_the_nachzahlung() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let malo = uniq("MALO");
     pg::upsert_account(&pool, &malo, "LF1", TENANT)
         .await
@@ -357,9 +339,7 @@ async fn an_advance_plan_paid_in_full_leaves_only_the_nachzahlung() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_unpaid_advance_is_in_verzug() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let malo = uniq("MALO");
     pg::upsert_account(&pool, &malo, "LF1", TENANT)
         .await
@@ -424,9 +404,7 @@ async fn an_unpaid_advance_is_in_verzug() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn conflicting_idempotency_key_is_refused() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let malo = uniq("MALO");
     pg::upsert_account(&pool, &malo, "LF1", TENANT)
         .await
@@ -455,9 +433,7 @@ async fn conflicting_idempotency_key_is_refused() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn payment_clears_invoice_and_trial_balance_balances() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let malo = uniq("MALO");
     pg::upsert_account(&pool, &malo, "LF1", TENANT)
         .await
@@ -536,9 +512,7 @@ async fn payment_clears_invoice_and_trial_balance_balances() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_daily_run_reclears_a_payment_the_posting_missed() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let malo = uniq("MALO");
     let account_id = pg::upsert_account(&pool, &malo, "LF1", TENANT)
         .await
@@ -649,9 +623,7 @@ async fn book(
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn sealing_a_period_freezes_it() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let malo = uniq_malo();
     pg::upsert_account(&pool, &malo, "LF1", TENANT)
         .await
@@ -708,9 +680,7 @@ async fn sealing_a_period_freezes_it() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn ledger_entry_is_provable() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let malo = uniq_malo();
     pg::upsert_account(&pool, &malo, "LF1", TENANT)
         .await
@@ -748,9 +718,7 @@ async fn ledger_entry_is_provable() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_sealed_period_proves_the_customer_balance() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let malo = uniq_malo();
     pg::upsert_account(&pool, &malo, "LF1", TENANT)
         .await
@@ -840,10 +808,8 @@ async fn proven_june(ledger: &PgLedger, malo: &str) -> i64 {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_sealed_watermark_survives_a_restart() {
-    let Some((url, _pg)) = pg_container().await else {
-        return;
-    };
-    let pool = PgPool::connect(&url).await.unwrap();
+    let (pool, _pg) = postgres(5).await;
+    let url = pool.connect_options().to_url_lossy().to_string();
     sqlx::migrate!("./migrations").run(&pool).await.unwrap();
     mako_service::outbox::ensure_schema(&pool).await.unwrap();
     let malo = uniq_malo();
@@ -894,9 +860,7 @@ async fn the_sealed_watermark_survives_a_restart() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_journal_proves_it_is_append_only() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let malo = uniq_malo();
     pg::upsert_account(&pool, &malo, "LF1", TENANT)
         .await
@@ -1034,7 +998,7 @@ pub(crate) fn contains(cands: &[(Uuid, String, String, i64)], case: Uuid) -> boo
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn sperr_sequence_progresses_through_all_phases() {
-    let (pool, ledger, _pg) = setup().await.expect("PostgreSQL required");
+    let (pool, ledger, _pg) = setup().await;
     let malo = uniq("MALO");
     let case = seed_stufe3(&pool, &ledger, &malo, 15_000).await;
     let threshold = 10_000;
@@ -1223,9 +1187,7 @@ async fn sperr_sequence_progresses_through_all_phases() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn paying_the_bill_stands_the_disconnection_sequence_down() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let malo = uniq("MALO");
     let case = seed_stufe3(&pool, &ledger, &malo, 15_000).await;
 
@@ -1297,9 +1259,7 @@ async fn paying_the_bill_stands_the_disconnection_sequence_down() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn dunning_fees_do_not_count_toward_the_disconnection_threshold() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let malo = uniq("MALO");
     // 95 EUR of supply debt — below the 100 EUR floor of §41f Abs. 3 S. 2.
     let case = seed_stufe3(&pool, &ledger, &malo, 9_500).await;
@@ -1365,9 +1325,7 @@ async fn dunning_fees_do_not_count_toward_the_disconnection_threshold() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_broken_abwendungsvereinbarung_reopens_the_sequence() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let malo = uniq("MALO");
     let case = seed_stufe3(&pool, &ledger, &malo, 15_000).await;
     let warning = pg::mark_sperrandrohung(&pool, case, TENANT)
@@ -1454,9 +1412,7 @@ async fn a_broken_abwendungsvereinbarung_reopens_the_sequence() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_lock_with_an_end_date_stops_halting_when_it_lapses() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let malo = uniq("MALO");
     let case = seed_stufe3(&pool, &ledger, &malo, 15_000).await;
 
@@ -1523,9 +1479,7 @@ async fn a_lock_with_an_end_date_stops_halting_when_it_lapses() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_lock_carries_its_ground_and_its_lifting_reason() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let malo = uniq("MALO");
     let case = seed_stufe3(&pool, &ledger, &malo, 15_000).await;
     let lock = pg::place_dunning_lock(
@@ -1578,9 +1532,7 @@ async fn a_lock_carries_its_ground_and_its_lifting_reason() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_disputed_claim_leaves_the_disconnection_threshold() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let malo = uniq("MALO");
     let case = seed_stufe3(&pool, &ledger, &malo, 15_000).await;
     let account_id = pg::fetch_account(&pool, &malo, "LF1", TENANT)
@@ -1649,9 +1601,7 @@ async fn a_disputed_claim_leaves_the_disconnection_threshold() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_objection_cannot_drive_the_verzug_negative() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let malo = uniq("MALO");
     seed_stufe3(&pool, &ledger, &malo, 15_000).await;
     let account_id = pg::fetch_account(&pool, &malo, "LF1", TENANT)
@@ -1685,9 +1635,7 @@ async fn an_objection_cannot_drive_the_verzug_negative() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn verzugszinsen_book_to_their_own_gl_account() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let malo = uniq_malo();
     let account_id = pg::upsert_account(&pool, &malo, "LF1", TENANT)
         .await
@@ -1767,9 +1715,7 @@ async fn verzugszinsen_book_to_their_own_gl_account() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_mandate_unused_for_36_months_stops_being_collectable() {
-    let Some((pool, _ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _ledger, _pg) = setup().await;
     let malo = uniq_malo();
     let mandatsref = uniq("MND");
     pg::create_mandate(
@@ -1860,9 +1806,7 @@ async fn a_mandate_unused_for_36_months_stops_being_collectable() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn settling_after_an_order_requires_its_execution_outcome() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let malo = uniq("MALO");
     let case = seed_stufe3(&pool, &ledger, &malo, 15_000).await;
     pg::mark_sperrauftrag_dispatched(&pool, case, TENANT, "process-1")
@@ -1935,7 +1879,7 @@ async fn market_orders_require_postal_and_execution_evidence() {
     };
     use serde_json::{Value, json};
     use std::sync::{Arc, Mutex};
-    let (pool, ledger, _database) = setup().await.expect("PostgreSQL required");
+    let (pool, ledger, _database) = setup().await;
     let malo = "51238696012";
     let supplier = "9900357000028";
     let case = seed_supplier_case(&pool, &ledger, malo, supplier, 15_000).await;
@@ -2148,9 +2092,7 @@ async fn market_orders_require_postal_and_execution_evidence() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn sperrauftrag_waits_for_postal_delivery() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let malo = uniq("MALO");
     let case = seed_stufe3(&pool, &ledger, &malo, 15_000).await;
     pg::mark_sperrandrohung(&pool, case, TENANT).await.unwrap();
@@ -2172,9 +2114,7 @@ async fn sperrauftrag_waits_for_postal_delivery() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn abwendungsvereinbarung_halts_the_sequence() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let malo = uniq("MALO");
     let case = seed_stufe3(&pool, &ledger, &malo, 15_000).await;
     // A second open Stufe-3 case on the SAME account (auto-dunning creates a fresh
@@ -2231,9 +2171,7 @@ async fn abwendungsvereinbarung_halts_the_sequence() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn unverhaeltnismaessigkeit_halts_the_sequence() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let malo = uniq("MALO");
     let case = seed_stufe3(&pool, &ledger, &malo, 15_000).await;
     pg::place_dunning_lock(
@@ -2266,9 +2204,7 @@ async fn unverhaeltnismaessigkeit_halts_the_sequence() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn below_threshold_is_not_a_candidate() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let malo = uniq("MALO");
     let case = seed_stufe3(&pool, &ledger, &malo, 5_000).await; // 50 € < 100 € threshold
     assert!(
@@ -2287,9 +2223,7 @@ async fn below_threshold_is_not_a_candidate() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn below_consumption_gate_is_not_a_candidate() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let malo = uniq("MALO");
     let case = seed_stufe3(&pool, &ledger, &malo, 15_000).await; // 150 € > 100 € floor
     // Override the Abschlag to 200 €/month → 2× = 400 € > 150 € arrears.
@@ -2321,9 +2255,7 @@ async fn below_consumption_gate_is_not_a_candidate() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn annual_bill_fallback_when_no_abschlag() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let malo = uniq("MALO");
     let case = seed_stufe3(&pool, &ledger, &malo, 15_000).await; // 150 € > 100 € floor
     set_abschlag(&pool, &malo, 0).await; // no Abschlag agreed → fall back to annual bill
@@ -2368,9 +2300,7 @@ async fn annual_bill_fallback_when_no_abschlag() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn no_consumption_basis_is_conservatively_excluded() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let malo = uniq("MALO");
     let case = seed_stufe3(&pool, &ledger, &malo, 500_000).await; // 5000 € arrears
     set_abschlag(&pool, &malo, 0).await; // no Abschlag, no Jahresabschluss
@@ -2390,22 +2320,6 @@ async fn no_consumption_basis_is_conservatively_excluded() {
 pub(crate) type PgContainer =
     testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>;
 
-/// Start a fresh throwaway `postgres:17-alpine` and return its URL plus the
-/// container guard. `None` when Docker is unavailable (tests skip gracefully).
-async fn pg_container() -> Option<(String, PgContainer)> {
-    use testcontainers::ImageExt;
-    use testcontainers::runners::AsyncRunner;
-    use testcontainers_modules::postgres::Postgres;
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .ok()?;
-    let port = container.get_host_port_ipv4(5432).await.ok()?;
-    let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-    Some((url, container))
-}
-
 // ── Event announcements ───────────────────────────────────────────────────────
 
 /// Opening a Mahnstufe case must announce `de.mako.accounting.mahnung.issued`.
@@ -2417,9 +2331,7 @@ async fn pg_container() -> Option<(String, PgContainer)> {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn opening_a_dunning_case_announces_the_mahnstufe() {
-    let Some((pool, _ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _ledger, _pg) = setup().await;
     let malo = uniq("MALO");
     let account_id = pg::upsert_account(&pool, &malo, "LF1", TENANT)
         .await
@@ -2471,9 +2383,7 @@ async fn opening_a_dunning_case_announces_the_mahnstufe() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_dunning_case_and_its_announcement_are_atomic() {
-    let Some((pool, _ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _ledger, _pg) = setup().await;
     let malo = uniq("MALO");
     let account_id = pg::upsert_account(&pool, &malo, "LF1", TENANT)
         .await
@@ -2529,9 +2439,7 @@ async fn the_dunning_case_and_its_announcement_are_atomic() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn interest_for_the_same_period_is_charged_once() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let malo = uniq("MALO");
     let account_id = pg::upsert_account(&pool, &malo, "LF1", TENANT)
         .await
@@ -2607,9 +2515,7 @@ async fn interest_for_the_same_period_is_charged_once() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_replayed_abschlag_is_announced_once() {
-    let Some((pool, _ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _ledger, _pg) = setup().await;
     let malo = uniq("MALO");
     let ref_id = format!("ABSCHLAG-{malo}-2026-07");
 
@@ -2650,9 +2556,7 @@ async fn a_replayed_abschlag_is_announced_once() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_mandate_makes_the_account_findable_by_iban() {
-    let Some((pool, _ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _ledger, _pg) = setup().await;
     let malo = uniq("MALO");
     let key = accountingd::ledger::iban_hash_key("test-secret");
     let iban = "DE89 3704 0044 0532 0130 00";
@@ -2721,9 +2625,7 @@ async fn a_mandate_makes_the_account_findable_by_iban() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn changing_the_iban_rekeys_the_lookup_hash() {
-    let Some((pool, _ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _ledger, _pg) = setup().await;
     let malo = uniq("MALO");
     let key = accountingd::ledger::iban_hash_key("test-secret");
     pg::upsert_account(&pool, &malo, "LF1", TENANT)
@@ -2797,9 +2699,7 @@ async fn changing_the_iban_rekeys_the_lookup_hash() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_settlement_equals_the_balance_it_settles() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let malo = uniq("MALO");
     pg::upsert_account(&pool, &malo, "LF1", TENANT)
         .await
@@ -2945,9 +2845,7 @@ async fn seed_collection(
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_recall_closes_a_collection_only_once_the_bank_accepts_it() {
-    let Some((pool, _ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _ledger, _pg) = setup().await;
     let d = date!(2026 - 09 - 25);
     let (run_id, entry, _malo) = seed_collection(&pool, d, 4_200).await;
 
@@ -3050,9 +2948,7 @@ async fn a_recall_closes_a_collection_only_once_the_bank_accepts_it() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_dispatched_collection_run_is_frozen() {
-    let Some((pool, _ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _ledger, _pg) = setup().await;
     let d = date!(2026 - 08 - 25);
     let (run_id, entry, _malo) = seed_collection(&pool, d, 9_900).await;
 
@@ -3126,9 +3022,7 @@ async fn a_dispatched_collection_run_is_frozen() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn collection_run_persists_its_entries() {
-    let Some((pool, _ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _ledger, _pg) = setup().await;
     let d = date!(2026 - 07 - 25);
     let (run_id, entry, malo) = seed_collection(&pool, d, 12_000).await;
 
@@ -3159,9 +3053,7 @@ async fn collection_run_persists_its_entries() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn regenerating_a_run_replaces_its_entries() {
-    let Some((pool, _ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _ledger, _pg) = setup().await;
     let d = date!(2026 - 08 - 10);
     let (run_id, entry, _malo) = seed_collection(&pool, d, 5_000).await;
 
@@ -3193,9 +3085,7 @@ async fn regenerating_a_run_replaces_its_entries() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn collection_status_advances_once() {
-    let Some((pool, _ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _ledger, _pg) = setup().await;
     let (_run_id, entry, _malo) = seed_collection(&pool, date!(2026 - 09 - 05), 9_900).await;
 
     assert!(
@@ -3221,9 +3111,7 @@ async fn collection_status_advances_once() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn reversal_is_recorded_once_per_collection() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let d = date!(2026 - 10 - 02);
     let (_run_id, entry, malo) = seed_collection(&pool, d, 12_000).await;
     pg::set_collection_entry_status(&pool, entry.entry_id, "SETTLED", None)
@@ -3331,9 +3219,7 @@ async fn reversal_is_recorded_once_per_collection() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn bank_import_records_the_batch_attribution() {
-    let Some((pool, _ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _ledger, _pg) = setup().await;
     let txn = uniq("acctsvcr");
     pg::record_bank_import(
         &pool,
@@ -3368,9 +3254,7 @@ async fn bank_import_records_the_batch_attribution() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn account_postal_address_round_trips() {
-    let Some((pool, _ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _ledger, _pg) = setup().await;
     let malo = uniq("MALO");
     pg::upsert_account(&pool, &malo, "LF1", TENANT)
         .await
@@ -3449,9 +3333,7 @@ async fn account_postal_address_round_trips() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn payment_resolves_by_counterparty_iban() {
-    let Some((pool, _ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _ledger, _pg) = setup().await;
     let key = accountingd::ledger::iban_hash_key("test-secret");
     let iban = "DE89370400440532013000";
     let malo = uniq("MALO");
@@ -3498,9 +3380,7 @@ async fn payment_resolves_by_counterparty_iban() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_shared_iban_falls_through_instead_of_guessing() {
-    let Some((pool, _ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _ledger, _pg) = setup().await;
     let key = accountingd::ledger::iban_hash_key("test-secret");
     let iban = "DE89370400440532013000";
     let strom = uniq_malo();
@@ -3572,9 +3452,7 @@ async fn a_shared_iban_falls_through_instead_of_guessing() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn payment_from_a_stranger_iban_resolves_by_reference() {
-    let Some((pool, _ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _ledger, _pg) = setup().await;
     let key = accountingd::ledger::iban_hash_key("test-secret");
     let malo = uniq_malo();
     let mandatsref = uniq("MND");
@@ -3638,9 +3516,7 @@ async fn payment_from_a_stranger_iban_resolves_by_reference() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn reference_matching_is_exact_token_not_substring() {
-    let Some((pool, _ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _ledger, _pg) = setup().await;
     let malo = uniq("MALO");
     let mandatsref = uniq("MND");
     pg::create_mandate(
@@ -3687,9 +3563,7 @@ async fn reference_matching_is_exact_token_not_substring() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn ambiguous_reference_resolves_to_nothing() {
-    let Some((pool, _ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _ledger, _pg) = setup().await;
     let a = uniq_malo();
     let b = uniq_malo();
     for malo in [&a, &b] {
@@ -3719,9 +3593,7 @@ async fn ambiguous_reference_resolves_to_nothing() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn return_resolves_by_end_to_end_id() {
-    let Some((pool, _ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _ledger, _pg) = setup().await;
     let d = date!(2026 - 11 - 20);
     let (_run_id, entry, malo) = seed_collection(&pool, d, 8_800).await;
 
@@ -3771,9 +3643,7 @@ fn remittance_tokens_cover_both_spellings() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_annual_sweep_settles_each_account_once() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let malo = uniq("MALO");
     pg::upsert_account(&pool, &malo, "LF1", TENANT)
         .await
@@ -3837,9 +3707,7 @@ async fn the_annual_sweep_settles_each_account_once() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_committed_settlement_announces_itself() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let malo = uniq("MALO");
     pg::upsert_account(&pool, &malo, TENANT, TENANT)
         .await
@@ -3928,7 +3796,7 @@ async fn refund_webhooks_reference_a_tenant_scoped_bank_document() {
         oidc::{Claims, JwtClaims},
     };
     use std::sync::Arc;
-    let (pool, ledger, _db) = setup().await.expect("PostgreSQL");
+    let (pool, ledger, _db) = setup().await;
     let malo = "51238696012";
     let iban = "DE02120300000000202051";
     pg::upsert_account(&pool, malo, TENANT, TENANT)
@@ -4071,9 +3939,7 @@ async fn refund_webhooks_reference_a_tenant_scoped_bank_document() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_period_statement_opens_at_the_prior_balance() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let malo = uniq("MALO");
     pg::upsert_account(&pool, &malo, "LF1", TENANT)
         .await
@@ -4181,9 +4047,7 @@ async fn a_period_statement_opens_at_the_prior_balance() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn interest_is_charged_per_basiszinssatz_segment() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let malo = uniq_malo();
     let account_id = pg::upsert_account(&pool, &malo, "LF1", TENANT)
         .await
@@ -4249,9 +4113,7 @@ async fn interest_is_charged_per_basiszinssatz_segment() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_paid_up_customer_is_not_dunned_again_for_the_mahngebuehr() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let malo = uniq_malo();
     let account_id = pg::upsert_account(&pool, &malo, "LF1", TENANT)
         .await
@@ -4357,9 +4219,7 @@ async fn a_paid_up_customer_is_not_dunned_again_for_the_mahngebuehr() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_payment_plan_schedule_carries_the_year_and_clamps_the_day() {
-    let Some((pool, _ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _ledger, _pg) = setup().await;
 
     // November + 3 instalments crosses into the next year.
     let plan_id = pg::create_payment_plan(
@@ -4462,9 +4322,7 @@ async fn a_payment_plan_schedule_carries_the_year_and_clamps_the_day() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_payment_plan_with_no_instalment_size_is_refused() {
-    let Some((pool, _ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _ledger, _pg) = setup().await;
     let req = |installment_ct, total_ct| pg::CreatePaymentPlanRequest {
         malo_id: uniq_malo(),
         lf_mp_id: None,
@@ -4506,9 +4364,7 @@ async fn a_payment_plan_with_no_instalment_size_is_refused() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_settled_collection_can_still_be_returned_or_reversed() {
-    let Some((pool, _ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _ledger, _pg) = setup().await;
 
     let (_run, entry, _malo) = seed_collection(&pool, date!(2026 - 04 - 10), 4_400).await;
     assert!(
@@ -4542,9 +4398,7 @@ async fn a_settled_collection_can_still_be_returned_or_reversed() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_terminal_collection_state_is_not_walked_back() {
-    let Some((pool, _ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _ledger, _pg) = setup().await;
     let (_run, entry, _malo) = seed_collection(&pool, date!(2026 - 05 - 12), 3_300).await;
 
     assert!(
@@ -4588,9 +4442,7 @@ async fn a_terminal_collection_state_is_not_walked_back() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn one_live_lock_per_ground_per_account() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let malo = uniq("MALO");
     let case = seed_stufe3(&pool, &ledger, &malo, 15_000).await;
 
@@ -4679,9 +4531,7 @@ async fn one_live_lock_per_ground_per_account() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_payout_filters_narrow_instead_of_failing() {
-    let Some((pool, _ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _ledger, _pg) = setup().await;
     let malo = uniq("MALO");
     let account = pg::upsert_account(&pool, &malo, "LF1", TENANT)
         .await
@@ -4775,9 +4625,7 @@ async fn the_payout_filters_narrow_instead_of_failing() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_crash_after_the_business_commit_books_once() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let malo = uniq_malo();
     pg::upsert_account(&pool, &malo, "LF1", TENANT)
         .await
@@ -4849,9 +4697,7 @@ async fn a_crash_after_the_business_commit_books_once() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_refused_draft_parks_with_its_code() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let malo = uniq_malo();
     pg::upsert_account(&pool, &malo, "LF1", TENANT)
         .await
@@ -4894,9 +4740,7 @@ async fn a_refused_draft_parks_with_its_code() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn rebook_and_discard_resolve_a_parked_draft() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let malo = uniq_malo();
     pg::upsert_account(&pool, &malo, "LF1", TENANT)
         .await
@@ -4986,10 +4830,8 @@ async fn rebook_and_discard_resolve_a_parked_draft() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_runtime_role_cannot_change_the_journal() {
-    let Some((url, _pg)) = pg_container().await else {
-        return;
-    };
-    let owner = PgPool::connect(&url).await.unwrap();
+    let (owner, _pg) = postgres(5).await;
+    let url = owner.connect_options().to_url_lossy().to_string();
     sqlx::query("CREATE ROLE accountingd_app LOGIN PASSWORD 'app'")
         .execute(&owner)
         .await
@@ -5017,6 +4859,10 @@ async fn the_runtime_role_cannot_change_the_journal() {
     .await
     .expect("and books");
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "verify privileges on a connection authenticated as the runtime role"
+    )]
     let app_pool = PgPool::connect(&app_url).await.unwrap();
     for (what, sql) in [
         (
@@ -5048,9 +4894,7 @@ async fn the_runtime_role_cannot_change_the_journal() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_ledger_line_carries_its_beleg() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await;
     let malo = uniq_malo();
     pg::upsert_account(&pool, &malo, "LF1", TENANT)
         .await
@@ -5098,9 +4942,7 @@ async fn a_ledger_line_carries_its_beleg() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn enfg_zahlungen_serve_settled_payouts_and_aufrechnungen_only() {
     use accountingd::enfg::{AufrechnungRequest, Gegenforderung, Quelle};
-    let Some((pool, _ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _ledger, _pg) = setup().await;
     let tenant = uniq("T");
     let malo = uniq_malo();
     let account_id: Uuid = sqlx::query_scalar(
@@ -5172,9 +5014,7 @@ async fn enfg_zahlungen_serve_settled_payouts_and_aufrechnungen_only() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_escalation_that_fails_leaves_the_old_mahnstufe_open() {
-    let Some((pool, _ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _ledger, _pg) = setup().await;
     let malo = uniq("MALO");
     let account_id = pg::upsert_account(&pool, &malo, "LF1", TENANT)
         .await

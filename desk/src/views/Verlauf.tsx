@@ -35,6 +35,7 @@ function Message({ entry, current }: { entry: HistoryEntry; current: boolean }) 
   const antwort = antwortTeile(entry);
   const notice = entry.gas_assignment_end;
   const displaced = entry.displaced_assignment;
+  const admission = entry.control_admission;
   return (
     <div
       className={`rounded-[12px] border px-3 py-2 ${
@@ -57,6 +58,16 @@ function Message({ entry, current }: { entry: HistoryEntry; current: boolean }) 
           </span>
         )}
       </p>
+      {admission && (
+        <div className="mt-1 text-callout">
+          <p className="m-0">
+            {admission.operation.kind === "limit"
+              ? t.verlauf.controlLimit(admission.resource, formatCount(admission.operation.watts))
+              : t.verlauf.controlRelease(admission.resource)}
+          </p>
+          <Wert value={admission.order_reference} label={t.verlauf.controlReference} copy />
+        </div>
+      )}
       {displaced && (
         <div className="mt-1 text-callout">
           <p className="m-0">{t.klaerfall.zustellbelege.empfaenger(displaced.supplier)}</p>

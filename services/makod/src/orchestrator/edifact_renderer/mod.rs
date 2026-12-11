@@ -2915,29 +2915,34 @@ mod tests {
         ));
     }
 
+    fn recorded_fault(reference: &str, location: edifact::ContrlLocation) -> serde_json::Value {
+        let identity = edifact::MessageIdentity::new(reference, "UTILMD", "D", "11A", "UN")
+            .unwrap()
+            .with_association_code("S2.1")
+            .unwrap();
+        serde_json::json!({ "identity": identity, "location": location })
+    }
+
     #[test]
     fn deferred_contrl_preserves_service_segment_and_component_positions() {
-        let fault = |message_ref: &str, detail| {
-            serde_json::json!({
-                "message_ref": message_ref, "message_type": "UTILMD", "version": "D",
-                "release": "11A", "agency": "UN", "association": "S2.1", "fehler": detail
-            })
-        };
+        use edifact::{ContrlLocation as L, contrl::SyntaxError as E};
         let mut payload = recorded_contrl(false);
         payload["messages"] = serde_json::json!([
-            fault(
+            recorded_fault(
                 "A",
-                serde_json::json!({"ebene":"nachricht","code":"29","service_segment":"UNT"})
+                L::ucm(0, E::from_code("29").unwrap())
+                    .unwrap()
+                    .with_service_segment("UNT")
+                    .unwrap()
             ),
-            fault(
-                "B",
-                serde_json::json!({"ebene":"segment","position":3,"code":"13"})
-            ),
-            fault(
+            recorded_fault("B", L::ucs(1, 3, E::from_code("13").unwrap()).unwrap()),
+            recorded_fault(
                 "C",
-                serde_json::json!({"ebene":"segment","position":4,
-                "datenelement":{"code":"21","position":2,"komponente":2}})
-            ),
+                L::ucd(2, 4, 2, E::from_code("21").unwrap())
+                    .unwrap()
+                    .with_component(2)
+                    .unwrap()
+            )
         ]);
         let wire = contrl_wire(payload).unwrap();
         assert!(wire.contains("UCM+A+UTILMD:D:11A:UN:S2.1+4+29+UNT'UCM+B+UTILMD:D:11A:UN:S2.1+4'UCS+3+13'UCM+C+UTILMD:D:11A:UN:S2.1+4'UCS+4'UCD+21+2:2'"), "{wire}");
@@ -2946,45 +2951,56 @@ mod tests {
     #[test]
     fn deferred_contrl_preserves_bdew_decimal_faults_only_at_element_level() {
         for code in ["19", "38"] {
+            let at = edifact::ContrlLocation::ucd(
+                0,
+                3,
+                2,
+                edifact::contrl::SyntaxError::from_code(code).unwrap(),
+            )
+            .unwrap();
             let mut payload = recorded_contrl(false);
-            payload["messages"] = serde_json::json!([{"message_ref":"1", "message_type":"UTILMD",
-            "version":"D","release":"11A","agency":"UN","fehler":{
-                "ebene":"segment","position":3,"datenelement":{"code":code,"position":2}
-            }}]);
+            payload["messages"] = serde_json::json!([recorded_fault("1", at)]);
             assert!(
                 contrl_wire(payload.clone())
                     .unwrap()
                     .contains(&format!("UCS+3'UCD+{code}+2'"))
             );
-            payload["messages"][0]["fehler"] =
-                serde_json::json!({"ebene":"segment","position":3,"code":code});
+            payload["messages"][0]["location"]["element_position"] = serde_json::Value::Null;
             assert!(contrl_wire(payload).is_err());
         }
     }
 
     #[test]
     fn contradictory_or_incomplete_contrl_evidence_cannot_be_sent() {
-        let report = serde_json::json!({"message_ref":"1", "message_type":"UTILMD",
-        "version":"D","release":"11A","agency":"UN","fehler":{
-            "ebene":"segment","position":2,"code":"13",
-            "datenelement":{"code":"12","position":1}
-        }});
+        let report = recorded_fault(
+            "1",
+            edifact::ContrlLocation::ucs(0, 2, edifact::contrl::SyntaxError::InvalidValue).unwrap(),
+        );
         for (accepted, error, reports) in [
             (true, Some("12"), vec![]),
             (false, None, vec![]),
             (false, Some("99"), vec![]),
             (false, Some("12"), vec![&report]),
             (true, None, vec![&report]),
-            (false, None, vec![&report]),
         ] {
             let mut payload = recorded_contrl(accepted);
             payload["syntax_error"] = serde_json::json!(error);
             payload["messages"] = serde_json::json!(reports);
-            assert!(matches!(
-                contrl_wire(payload),
-                Err(RenderError::BuilderError(_))
-            ));
+            assert!(contrl_wire(payload).is_err());
         }
+        let mut payload = recorded_contrl(false);
+        payload["messages"] = serde_json::json!([report]);
+        for (field, invalid) in [
+            ("message", serde_json::json!(1)),
+            ("exact", serde_json::json!(false)),
+            ("segment_position", serde_json::json!(0)),
+        ] {
+            let mut changed = payload.clone();
+            changed["messages"][0]["location"][field] = invalid;
+            assert!(contrl_wire(changed).is_err(), "{field}");
+        }
+        payload["messages"][0]["identity"]["message_ref"] = serde_json::json!("");
+        assert!(contrl_wire(payload).is_err());
     }
 }
 

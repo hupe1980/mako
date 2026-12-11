@@ -144,6 +144,8 @@ pub enum MakoAction {
     AdminEinrichtung,
     /// Read the impact of a candidate Formatversion on the operator's own
     /// interchange archive — `GET /api/v1/format-candidates/{fv}/impact`.
+    ReadMarketMessage,
+    ManageDevClock,
     ReadFormatImpact,
 }
 
@@ -169,6 +171,8 @@ impl MakoAction {
             Self::ReadProcess => "ReadProcess",
             Self::AdminMigrations => "AdminMigrations",
             Self::AdminEinrichtung => "AdminEinrichtung",
+            Self::ReadMarketMessage => "ReadMarketMessage",
+            Self::ManageDevClock => "ManageDevClock",
             Self::ReadFormatImpact => "ReadFormatImpact",
         }
     }
@@ -748,7 +752,42 @@ impl CedarAuthorizer {
     /// Evaluate authorization for reading a candidate Formatversion's impact
     /// report of `tenant` — it lists the operator's own exchanged messages.
     pub fn authorize_format_impact(&self, identity: &CallerIdentity, tenant: &str) -> bool {
-        let resource_uid = entity_uid("MaKo::FormatImpactEndpoint", tenant);
+        self.tenant_endpoint(
+            identity,
+            tenant,
+            "MaKo::FormatImpactEndpoint",
+            MakoAction::ReadFormatImpact,
+        )
+    }
+
+    /// Check the operator's permission to read personal data in a raw market interchange.
+    pub fn authorize_market_message(&self, identity: &CallerIdentity, tenant: &str) -> bool {
+        self.tenant_endpoint(
+            identity,
+            tenant,
+            "MaKo::MarketMessage",
+            MakoAction::ReadMarketMessage,
+        )
+    }
+
+    /// Check the operator's permission to change development time.
+    pub fn authorize_dev_clock(&self, identity: &CallerIdentity, tenant: &str) -> bool {
+        self.tenant_endpoint(
+            identity,
+            tenant,
+            "MaKo::DevClock",
+            MakoAction::ManageDevClock,
+        )
+    }
+
+    fn tenant_endpoint(
+        &self,
+        identity: &CallerIdentity,
+        tenant: &str,
+        kind: &str,
+        action: MakoAction,
+    ) -> bool {
+        let resource_uid = entity_uid(kind, tenant);
         let resource = match Entity::new(
             resource_uid.clone(),
             std::collections::HashMap::from([("tenant".to_owned(), cedar_str(tenant))]),
@@ -758,14 +797,14 @@ impl CedarAuthorizer {
             Err(e) => {
                 tracing::error!(
                     principal = %identity.name,
-                    "cedar: failed to build FormatImpactEndpoint entity: {e}"
+                    "cedar: failed to build {kind} entity: {e}"
                 );
                 return false;
             }
         };
         self.eval(
             identity,
-            MakoAction::ReadFormatImpact,
+            action,
             resource_uid,
             vec![principal_entity(identity), resource],
             serde_json::json!({ "tenant": tenant }),

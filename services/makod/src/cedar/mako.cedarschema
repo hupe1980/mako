@@ -61,6 +61,10 @@ namespace MaKo {
     tenant: String,
   };
 
+  entity MarketMessage = { tenant: String };
+
+  entity DevClock = { tenant: String };
+
   entity FormatImpactEndpoint = {
     tenant: String,
   };
@@ -220,6 +224,10 @@ namespace MaKo {
   };
 
   // A candidate Formatversion's impact on the operator's own archive — read-only.
+  action ReadMarketMessage appliesTo { principal: [Principal], resource: [MarketMessage], context: { tenant: String } };
+
+  action ManageDevClock appliesTo { principal: [Principal], resource: [DevClock], context: { tenant: String } };
+
   action ReadFormatImpact appliesTo {
     principal: [Principal],
     resource:  [FormatImpactEndpoint],

@@ -54,6 +54,10 @@ export interface EinsdTools {
       tr_id: string;
       tenant: string;
       malo_id: string;
+      /**
+       * Qualified feed-in contract reference, when the plant is settled under a contract.
+       */
+      feed_in_contract: string | null;
       melo_id: string | null;
       eeg_gesetz: number;
       inbetriebnahme: BusinessDate;
@@ -183,7 +187,7 @@ export interface EinsdTools {
       biogas_quota_kwh_ytd: Decimal;
       biogas_quota_ytd_year: number | null;
       imesys_rollout_datum: BusinessDate | null;
-      ist_pilotwindanlage: boolean;
+      pilot_wind_basis: string | null;
       sect51_optin_erklaert_am: BusinessDate | null;
       veraeusserungsform_notification_sent_at: Instant | null;
       /**
@@ -278,6 +282,10 @@ export interface AnlageRow {
   tr_id: string;
   tenant: string;
   malo_id: string;
+  /**
+   * Qualified feed-in contract reference, when the plant is settled under a contract.
+   */
+  feed_in_contract: string | null;
   melo_id: string | null;
   eeg_gesetz: number;
   inbetriebnahme: BusinessDate;
@@ -407,7 +415,7 @@ export interface AnlageRow {
   biogas_quota_kwh_ytd: Decimal;
   biogas_quota_ytd_year: number | null;
   imesys_rollout_datum: BusinessDate | null;
-  ist_pilotwindanlage: boolean;
+  pilot_wind_basis: string | null;
   sect51_optin_erklaert_am: BusinessDate | null;
   veraeusserungsform_notification_sent_at: Instant | null;
   /**
@@ -484,4 +492,4 @@ export interface SettlementReceipt {
 export const einsdUntyped = ["check_einspeiseverguetung_anspruch","check_sect44b_quota","get_aw_reduktionen","get_compliance_status","get_epex_monthly_price","get_marktwert","get_policy","get_settlement_state_history","import_epex_monthly_price","import_marktwert","list_plants","lookup_statutory_rate","lookup_verguetungssatz","trigger_settle"] as const;
 
 /** Each typed tool's fingerprint (src/data/oberflaeche.ts): what the drift banner compares. */
-export const einsdOberflaeche: Record<string, string> = {"explain_settlement":"4e152fa6","get_plant":"6279b03e","list_expiring":"9f6d16b9","list_plants_without_mastr":"1cb26065","list_settlements":"e7651cdf","list_unsettled_plants":"733657c7"};
+export const einsdOberflaeche: Record<string, string> = {"explain_settlement":"4e152fa6","get_plant":"59258017","list_expiring":"8aaa1be8","list_plants_without_mastr":"1cb26065","list_settlements":"e7651cdf","list_unsettled_plants":"91478614"};

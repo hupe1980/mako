@@ -1170,29 +1170,34 @@ fn report_serializes_to_json() {
     );
 }
 
-/// Every rule ID this crate emits must classify to an origin.
-///
-/// The classifier is a prefix table, so a rule ID that matches nothing reports
-/// `rule_origin: None` and disappears from any dashboard that groups by layer —
-/// silently, because `None` is also the honest answer for a caller's own rule.
 #[test]
-fn every_rule_id_the_crate_emits_classifies() {
+fn finding_origin_follows_the_stage_even_with_a_misleading_rule_id() {
     use edi_energy::RuleOrigin;
+    use edifact::{ValidationIssue, ValidationLayer, ValidationSeverity};
 
-    for (rule_id, expected) in [
-        ("MIG-DTM-001", RuleOrigin::Mig),
-        ("AHB-13001-STS-I0", RuleOrigin::Ahb),
-        ("AHB-SKIP-NO-PID", RuleOrigin::Ahb),
-        ("SEM-UTILMD-001", RuleOrigin::Semantic),
-        ("PARSE-001", RuleOrigin::Parse),
-        ("DIR-001", RuleOrigin::Directory),
-        ("UNKNOWN-MSG-TYPE", RuleOrigin::Unvalidated),
+    let issue = ValidationIssue::new(ValidationSeverity::Error, "finding");
+    for (layer, expected) in [
+        (ValidationLayer::Envelope, RuleOrigin::Parse),
+        (ValidationLayer::Charset, RuleOrigin::Parse),
+        (ValidationLayer::Syntax, RuleOrigin::Parse),
+        (ValidationLayer::Structure, RuleOrigin::Directory),
+        (ValidationLayer::CodeList, RuleOrigin::Directory),
     ] {
+        let finding = issue.clone().with_layer(layer);
+        assert_eq!(RuleOrigin::from_issue(&finding), Some(expected));
         assert_eq!(
-            edi_energy::RuleOrigin::classify(rule_id),
-            Some(expected),
-            "{rule_id} must classify to {expected}"
+            RuleOrigin::from_issue(&finding.with_rule_id("AHB-custom")),
+            Some(expected)
         );
     }
-    assert_eq!(edi_energy::RuleOrigin::classify("EE-PID-001"), None);
+    let unknown = issue.with_rule_id("SEM-custom");
+    assert_eq!(RuleOrigin::from_issue(&unknown), None);
+    assert_eq!(
+        RuleOrigin::from_issue(
+            &unknown
+                .with_layer(ValidationLayer::Profile)
+                .with_pack("external")
+        ),
+        None
+    );
 }

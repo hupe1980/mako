@@ -486,7 +486,8 @@ fn unknown_type_report(message_type_code: &str) -> EdiEnergyReport {
             ValidationSeverity::Error,
             format!("message type {message_type_code:?} is not validated in this build"),
         )
-        .with_rule_id("UNKNOWN-MSG-TYPE"),
+        .with_rule_id("UNKNOWN-MSG-TYPE")
+        .with_pack(crate::report::UNVALIDATED_PACK),
     );
     EdiEnergyReport::new(inner)
 }

@@ -5143,6 +5143,56 @@
         }
       }
     },
+    "/svc/billingd/api/v1/billing/charges/{reference}/evidence": {
+      "get": {
+        "tags": [
+          "records"
+        ],
+        "summary": "The sealed interval evidence of an issued charge in the caller's tenant.",
+        "operationId": "billingd.get_charge_evidence",
+        "parameters": [
+          {
+            "name": "reference",
+            "in": "path",
+            "description": "Issued charge client_reference",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Rating evidence with the credited interval quantities",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "403": {
+            "description": "Cedar read-billing refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/billingd.Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No issued interval evidence for this charge",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/billingd.Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/svc/billingd/api/v1/billing/deadline-summary": {
       "get": {
         "tags": [
@@ -6873,6 +6923,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_webhook_endpoints",
+          "level": "read"
         }
       },
       "post": {
@@ -7138,6 +7192,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_webhook_deliveries",
+          "level": "read"
         }
       }
     },
@@ -12239,6 +12297,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_webhook_endpoints",
+          "level": "read"
         }
       },
       "post": {
@@ -12504,6 +12566,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_webhook_deliveries",
+          "level": "read"
         }
       }
     },
@@ -13058,7 +13124,7 @@
         "summary": "`POST /api/v1/anlagen`  — Register or replace a plant.",
         "operationId": "einsd.post_anlage",
         "requestBody": {
-          "description": "`AnlageUpsertRequest`: the plant to register or replace",
+          "description": "`AnlageUpsertRequest`: the plant to register or replace, with an optional qualified `feed_in_contract`",
           "content": {
             "application/json": {
               "schema": {}
@@ -13356,7 +13422,7 @@
           }
         ],
         "requestBody": {
-          "description": "`AnlageUpsertRequest`: the plant's new state; the path's `tr_id` wins over the body's",
+          "description": "`AnlageUpsertRequest`: the plant’s replacement state, including its optional `feed_in_contract`; the path supplies `tr_id`",
           "content": {
             "application/json": {
               "schema": {}
@@ -16415,6 +16481,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_webhook_endpoints",
+          "level": "read"
         }
       },
       "post": {
@@ -16680,6 +16750,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_webhook_deliveries",
+          "level": "read"
         }
       }
     },
@@ -17342,6 +17416,108 @@
         ]
       }
     },
+    "/svc/makod/api/v1/dev/clock": {
+      "get": {
+        "tags": [
+          "development"
+        ],
+        "operationId": "makod.dev_clock",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/makod.ClockView"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Development clock disabled"
+          }
+        },
+        "security": [
+          {
+            "makod.bearer_token": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "development"
+        ],
+        "operationId": "makod.dev_clock_set",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/makod.SetTime"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/makod.ClockView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid RFC 3339 instant"
+          }
+        },
+        "security": [
+          {
+            "makod.bearer_token": []
+          }
+        ]
+      }
+    },
+    "/svc/makod/api/v1/dev/clock/advance": {
+      "post": {
+        "tags": [
+          "development"
+        ],
+        "operationId": "makod.dev_clock_advance",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/makod.Advance"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/makod.ClockView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unsupported advance"
+          }
+        },
+        "security": [
+          {
+            "makod.bearer_token": []
+          }
+        ]
+      }
+    },
     "/svc/makod/api/v1/format-candidates/{fv}/impact": {
       "get": {
         "tags": [
@@ -17481,6 +17657,50 @@
                 }
               }
             }
+          }
+        },
+        "security": [
+          {
+            "makod.bearer_token": []
+          }
+        ]
+      }
+    },
+    "/svc/makod/api/v1/market-messages/{archive_id}": {
+      "get": {
+        "tags": [
+          "market messages"
+        ],
+        "operationId": "makod.read_market_interchange",
+        "parameters": [
+          {
+            "name": "archive_id",
+            "in": "path",
+            "description": "Archive reference carried by a message notice",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/edifact": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown archive reference"
           }
         },
         "security": [
@@ -24528,6 +24748,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_webhook_endpoints",
+          "level": "read"
         }
       },
       "post": {
@@ -24793,6 +25017,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_webhook_deliveries",
+          "level": "read"
         }
       }
     },
@@ -26990,6 +27218,153 @@
         }
       }
     },
+    "/svc/netzbilanzd/api/v1/hydrogen/balances": {
+      "post": {
+        "summary": "Import one operator-supplied ContinuousBalancing v0.9 snapshot.",
+        "operationId": "netzbilanzd.import",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/netzbilanzd.ImportFile"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Receipt for the imported revision",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/netzbilanzd.Receipt"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/netzbilanzd.ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/netzbilanzd.ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/netzbilanzd.ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicting revision",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/netzbilanzd.ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/netzbilanzd.ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/netzbilanzd.ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/svc/netzbilanzd/api/v1/hydrogen/balances/{id}": {
+      "get": {
+        "summary": "Read a balance receipt with exact kWh quantities encoded as strings.",
+        "operationId": "netzbilanzd.get",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/netzbilanzd.Balance"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/netzbilanzd.ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/netzbilanzd.ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/netzbilanzd.ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/svc/netzbilanzd/api/v1/mabis/datenstatus": {
       "post": {
         "tags": [
@@ -28140,6 +28515,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_webhook_endpoints",
+          "level": "read"
         }
       },
       "post": {
@@ -28405,6 +28784,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_webhook_deliveries",
+          "level": "read"
         }
       }
     },
@@ -32498,6 +32881,57 @@
         }
       }
     },
+    "/svc/processd/api/v1/switches/{id}/briefing": {
+      "get": {
+        "tags": [
+          "nb"
+        ],
+        "summary": "Reconstruct the NB's reply evidence as it was observable at the requested instant.",
+        "operationId": "processd.get_switch_briefing",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Original Anmeldung process UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "as_of",
+            "in": "query",
+            "description": "RFC 3339 observation cutoff",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "NB inquiry evidence visible at the cutoff",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/processd.CaseBriefing"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No visible inquiry at that instant",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/processd.ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/svc/processd/api/v1/webhooks/deliveries/{id}/replay": {
       "post": {
         "tags": [
@@ -32610,6 +33044,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_webhook_endpoints",
+          "level": "read"
         }
       },
       "post": {
@@ -32875,6 +33313,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_webhook_deliveries",
+          "level": "read"
         }
       }
     },
@@ -33091,6 +33533,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_angebote",
+          "level": "read"
         }
       },
       "post": {
@@ -33219,6 +33665,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_angebot",
+          "level": "read"
         }
       },
       "put": {
@@ -33669,6 +34119,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_comparison_feed",
+          "level": "read"
         }
       }
     },
@@ -33965,6 +34419,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_epex_price",
+          "level": "read"
         }
       }
     },
@@ -34160,7 +34618,7 @@
           "marktpreise"
         ],
         "summary": "`PUT /api/v1/nehs-prices/{date}`",
-        "description": "Import one dated nEHS certificate price (EUR/t CO₂) — an EEX auction\nclearing price (weekly from 01.07.2026), the Verkaufsphase price (68 EUR/t)\nor a manual entry. Body: `{ \"eur_per_t\": \"63.50\", \"source\": \"auktion\" }`.",
+        "description": "Import a supplier acquisition price for its effective date in the certificate year.\nThe reported source must support the price under § 10 BEHG or §§ 14–15 BEHV.",
         "operationId": "productd.put_nehs_price",
         "parameters": [
           {
@@ -34316,6 +34774,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_products",
+          "level": "read"
         }
       }
     },
@@ -34507,6 +34969,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_product",
+          "level": "read"
         }
       },
       "put": {
@@ -34686,6 +35152,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_product_energiemix",
+          "level": "read"
         }
       },
       "put": {
@@ -34865,6 +35335,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_product_history",
+          "level": "read"
         }
       }
     },
@@ -34980,6 +35454,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_webhook_endpoints",
+          "level": "read"
         }
       },
       "post": {
@@ -35245,6 +35723,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_webhook_deliveries",
+          "level": "read"
         }
       }
     },
@@ -40020,6 +40502,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_webhook_endpoints",
+          "level": "read"
         }
       },
       "post": {
@@ -40285,6 +40771,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_webhook_deliveries",
+          "level": "read"
         }
       }
     },
@@ -44819,7 +45309,6 @@
           "speicher_option",
           "negative_price_qh_gesamt",
           "biogas_quota_kwh_ytd",
-          "ist_pilotwindanlage",
           "created_at",
           "updated_at"
         ],
@@ -44902,6 +45391,13 @@
           "erzeugungsart": {
             "type": "string"
           },
+          "feed_in_contract": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Qualified feed-in contract reference, when the plant is settled under a contract."
+          },
           "fernsteuerbarkeit_datum": {
             "type": [
               "string",
@@ -44974,9 +45470,6 @@
           "ist_innovationsausschreibung": {
             "type": "boolean",
             "description": "§39n EEG 2023 — Innovationsausschreibung."
-          },
-          "ist_pilotwindanlage": {
-            "type": "boolean"
           },
           "ist_repowering": {
             "type": "boolean"
@@ -45109,6 +45602,12 @@
             ]
           },
           "parent_tr_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pilot_wind_basis": {
             "type": [
               "string",
               "null"
@@ -46957,6 +47456,22 @@
           }
         }
       },
+      "makod.Advance": {
+        "type": "object",
+        "properties": {
+          "days": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "hours": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
       "makod.ApiError": {
         "type": "object",
         "description": "The problem body every refusal answers with. Branch on `code`; `detail` is for the developer.",
@@ -47015,6 +47530,21 @@
           "status": {
             "type": "string",
             "description": "`Konsultationsfassung`."
+          }
+        }
+      },
+      "makod.ClockView": {
+        "type": "object",
+        "required": [
+          "now",
+          "simulated"
+        ],
+        "properties": {
+          "now": {
+            "type": "string"
+          },
+          "simulated": {
+            "type": "boolean"
           }
         }
       },
@@ -47851,6 +48381,18 @@
             "description": "The segment as it goes on the wire, terminator included."
           }
         }
+      },
+      "makod.SetTime": {
+        "type": "object",
+        "required": [
+          "now"
+        ],
+        "properties": {
+          "now": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       },
       "makod.SourceDoc": {
         "type": "object",
@@ -50645,6 +51187,30 @@
         },
         "additionalProperties": true
       },
+      "netzbilanzd.Balance": {
+        "type": "object",
+        "description": "BALANCING v0.9 data with quantities retained as decimal text.",
+        "required": [
+          "message",
+          "parties",
+          "balancingData"
+        ],
+        "properties": {
+          "balancingData": {
+            "$ref": "#/components/schemas/netzbilanzd.Data",
+            "description": "Reported balance data."
+          },
+          "message": {
+            "$ref": "#/components/schemas/netzbilanzd.Message",
+            "description": "Document header."
+          },
+          "parties": {
+            "$ref": "#/components/schemas/netzbilanzd.Parties",
+            "description": "Sender and recipient."
+          }
+        },
+        "additionalProperties": false
+      },
       "netzbilanzd.CompareRequest": {
         "type": "object",
         "required": [
@@ -50731,6 +51297,44 @@
             }
           }
         ]
+      },
+      "netzbilanzd.Data": {
+        "type": "object",
+        "description": "Quantities for one balancing group and data timestamp.",
+        "required": [
+          "clusterId",
+          "internalAccount",
+          "unit",
+          "asOfDate",
+          "balancingFigures"
+        ],
+        "properties": {
+          "asOfDate": {
+            "type": "string",
+            "format": "date-time",
+            "description": "UTC data timestamp."
+          },
+          "balancingFigures": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/netzbilanzd.Figure"
+            },
+            "description": "Reported quantity series."
+          },
+          "clusterId": {
+            "type": "string",
+            "description": "Network cluster."
+          },
+          "internalAccount": {
+            "type": "string",
+            "description": "Balancing group account."
+          },
+          "unit": {
+            "type": "string",
+            "description": "Reported quantity unit."
+          }
+        },
+        "additionalProperties": false
       },
       "netzbilanzd.Delivery": {
         "type": "object",
@@ -51021,6 +51625,41 @@
         },
         "additionalProperties": false
       },
+      "netzbilanzd.Figure": {
+        "type": "object",
+        "description": "Reported series of a single quantity type.",
+        "required": [
+          "quantityType",
+          "values"
+        ],
+        "properties": {
+          "quantityType": {
+            "type": "string",
+            "description": "Market quantity type."
+          },
+          "values": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/netzbilanzd.Period"
+            },
+            "description": "Periods in reporting order."
+          }
+        },
+        "additionalProperties": false
+      },
+      "netzbilanzd.ImportFile": {
+        "type": "object",
+        "required": [
+          "document"
+        ],
+        "properties": {
+          "document": {
+            "type": "string",
+            "description": "Original JSON text preserves exact numeric quantities across the browser boundary."
+          }
+        },
+        "additionalProperties": false
+      },
       "netzbilanzd.LocationRequest": {
         "type": "object",
         "required": [
@@ -51089,6 +51728,41 @@
           },
           "tr_id": {
             "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "netzbilanzd.Message": {
+        "type": "object",
+        "description": "Versioned market document header.",
+        "required": [
+          "type",
+          "subType",
+          "version",
+          "documentNumber",
+          "creationDateTime"
+        ],
+        "properties": {
+          "creationDateTime": {
+            "type": "string",
+            "format": "date-time",
+            "description": "UTC creation timestamp."
+          },
+          "documentNumber": {
+            "type": "string",
+            "description": "Source document number."
+          },
+          "subType": {
+            "type": "string",
+            "description": "Message subtype."
+          },
+          "type": {
+            "type": "string",
+            "description": "Message family."
+          },
+          "version": {
+            "type": "string",
+            "description": "Message format version."
           }
         },
         "additionalProperties": false
@@ -51393,6 +52067,94 @@
           }
         }
       },
+      "netzbilanzd.Parties": {
+        "type": "object",
+        "description": "Declared participants in the exchange.",
+        "required": [
+          "sender",
+          "recipient"
+        ],
+        "properties": {
+          "recipient": {
+            "$ref": "#/components/schemas/netzbilanzd.Party",
+            "description": "Addressed participant."
+          },
+          "sender": {
+            "$ref": "#/components/schemas/netzbilanzd.Party",
+            "description": "Declaring participant."
+          }
+        },
+        "additionalProperties": false
+      },
+      "netzbilanzd.Party": {
+        "type": "object",
+        "description": "Participant code and market role.",
+        "required": [
+          "partnerCode",
+          "partnerRole"
+        ],
+        "properties": {
+          "partnerCode": {
+            "type": "string",
+            "description": "Hydrogen market participant code."
+          },
+          "partnerRole": {
+            "type": "string",
+            "description": "Role in the hydrogen market."
+          }
+        },
+        "additionalProperties": false
+      },
+      "netzbilanzd.Period": {
+        "type": "object",
+        "description": "Reported interval and exact quantity in kWh.",
+        "required": [
+          "periodStart",
+          "periodEnd",
+          "quantity",
+          "quality"
+        ],
+        "properties": {
+          "helperCauser": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Reported designation of the cumulative balance."
+          },
+          "periodEnd": {
+            "type": "string",
+            "format": "date-time",
+            "description": "UTC interval end."
+          },
+          "periodStart": {
+            "type": "string",
+            "format": "date-time",
+            "description": "UTC interval start."
+          },
+          "quality": {
+            "type": "string",
+            "description": "Reported data quality."
+          },
+          "quantity": {
+            "type": "string",
+            "description": "Exact JSON number token."
+          }
+        },
+        "additionalProperties": false
+      },
+      "netzbilanzd.Receipt": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
       "netzbilanzd.ReplayWindow": {
         "type": "object",
         "description": "The body of `POST /api/v1/webhooks/endpoints/{id}/replay`.",
@@ -51622,8 +52384,9 @@
           },
           "minutes_per_sample": {
             "type": "integer",
-            "format": "int32",
-            "minimum": 0
+            "format": "int64",
+            "maximum": 4294967295,
+            "minimum": 1
           },
           "month": {
             "type": "array",
@@ -51663,7 +52426,7 @@
                 }
               ]
             },
-            "description": "One nonnegative twelve-month mean factor per distinct nonnegative bin index."
+            "description": "One nonnegative twelve-month mean factor per distinct bin index (0 through 4294967295)."
           }
         },
         "additionalProperties": false
@@ -52107,6 +52870,67 @@
         },
         "additionalProperties": false
       },
+      "processd.CaseBriefing": {
+        "type": "object",
+        "required": [
+          "application_id",
+          "as_of",
+          "inquiries",
+          "cases"
+        ],
+        "properties": {
+          "application_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "as_of": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "cases": {
+            "$ref": "#/components/schemas/processd.CaseCounts"
+          },
+          "inquiries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/processd.InquiryBriefing"
+            }
+          }
+        }
+      },
+      "processd.CaseCounts": {
+        "type": "object",
+        "description": "Operator cases on this application and its visible inquiries.",
+        "required": [
+          "opened",
+          "explained",
+          "unknown",
+          "closed",
+          "reopened"
+        ],
+        "properties": {
+          "closed": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "explained": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "opened": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "reopened": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "unknown": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "processd.Cohort": {
         "type": "object",
         "required": [
@@ -52539,6 +53363,49 @@
         },
         "additionalProperties": false
       },
+      "processd.Evidence": {
+        "type": "object",
+        "required": [
+          "event_id",
+          "reference",
+          "kind",
+          "occurred_at",
+          "observed_at"
+        ],
+        "properties": {
+          "archive_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "event_id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/processd.EvidenceKind"
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "occurred_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "reference": {
+            "type": "string"
+          }
+        }
+      },
+      "processd.EvidenceKind": {
+        "type": "string",
+        "enum": [
+          "request",
+          "receipt",
+          "expiry"
+        ]
+      },
       "processd.ExecuteRequest": {
         "type": "object",
         "required": [
@@ -52614,6 +53481,74 @@
         },
         "additionalProperties": false
       },
+      "processd.Finding": {
+        "type": "string",
+        "enum": [
+          "unknown",
+          "received_in_time",
+          "confirmed_by_silence",
+          "conflicting_evidence"
+        ]
+      },
+      "processd.InquiryBriefing": {
+        "type": "object",
+        "required": [
+          "process_id",
+          "supplier",
+          "grid_operator",
+          "request_pid",
+          "expected_reply_pids",
+          "due_at",
+          "finding",
+          "next_action",
+          "source",
+          "evidence"
+        ],
+        "properties": {
+          "due_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/processd.Evidence"
+            }
+          },
+          "expected_reply_pids": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          "finding": {
+            "$ref": "#/components/schemas/processd.Finding"
+          },
+          "grid_operator": {
+            "type": "string"
+          },
+          "next_action": {
+            "$ref": "#/components/schemas/processd.NextAction"
+          },
+          "process_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "request_pid": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "source": {
+            "type": "string"
+          },
+          "supplier": {
+            "type": "string"
+          }
+        }
+      },
       "processd.KuendigungGasRequest": {
         "type": "object",
         "description": "`POST /api/v1/kuendigung-gas` — the Kündigung 44016, LFN → LFA (GeLi\nGas Anlage Kap. 3.1). The body `makod`'s `geli.kuendigung.anmelden`\nreads (`mako_markt::commands::GeliKuendigungAnmelden`).",
@@ -52672,6 +53607,15 @@
             "description": "The Marktlokation the NB identified for this Neuanlage."
           }
         }
+      },
+      "processd.NextAction": {
+        "type": "string",
+        "enum": [
+          "obtain_grid_receipt_or_expiry",
+          "inspect_supplier_reply",
+          "continue_with_confirmation",
+          "review_receipt_and_expiry"
+        ]
       },
       "processd.Occurrence": {
         "type": "object",

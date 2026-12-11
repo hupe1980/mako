@@ -93,6 +93,7 @@ CREATE TABLE eeg_anlagen (
     tr_id              TEXT        NOT NULL,
     tenant             TEXT        NOT NULL,
     malo_id            TEXT        NOT NULL,
+    feed_in_contract   TEXT CHECK (feed_in_contract COLLATE "C" ~ '^mako:vertrag/[!-~]{1,64}$'),
     melo_id            TEXT,
 
     -- EEG law year (2000|2004|2009|2012|2017|2021|2023) or 0 for KWKG
@@ -370,10 +371,11 @@ CREATE TABLE eeg_anlagen (
     -- §51 Abs. 2 Nr. 1: the sub-100-kW exemption runs only "für Zeiträume vor
     -- dem Einbau eines intelligenten Messsystems". NULL = not yet rolled out.
     imesys_rollout_datum       DATE,
-    -- §3 Nr. 37: Pilotwindenergieanlage an Land — carved out of §51 under every
-    -- Fassung, at any size. A BNetzA/FGW certification fact about the turbine,
-    -- so it is declared rather than derived.
-    ist_pilotwindanlage        BOOLEAN     NOT NULL DEFAULT false,
+    pilot_wind_basis TEXT CONSTRAINT pilot_wind_technology CHECK (
+        (erzeugungsart = 'WIND_ONSHORE' AND pilot_wind_basis IN ('ONSHORE_PROTOTYPE', 'ONSHORE_RESEARCH'))
+        OR (erzeugungsart = 'WIND_OFFSHORE' AND pilot_wind_basis = 'OFFSHORE_PILOT')
+        OR pilot_wind_basis IS NULL
+    ),
     -- §100 EEG: the date the operator declared, in Textform to the NB, that
     -- §§51 and 51a shall apply to this Bestandsanlage. The declaration runs at
     -- the earliest from the end of the calendar year in which the plant is

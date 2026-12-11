@@ -14,8 +14,7 @@
 //! When `makod` acts as **MSB** (Messstellenbetreiber):
 //! - Receives `konfiguration` or `initialZustand` from NB/LF.
 //! - Acknowledges immediately with `202 Accepted`.
-//! - Sends `vorlaeufigePositiveAntwort` once MSB back-end confirms feasibility.
-//! - Sends final `positiveAntwort` / `negativeAntwort` after execution.
+//! - Records the MSB’s reported execution or refusal against the original transaction.
 //!
 //! ## Regulatory basis
 //!
@@ -35,7 +34,7 @@
 //!                                                       │
 //!                             SendEndantwort(positive) ─┤─► Completed
 //!                             SendEndantwort(negative) ─┤─► Rejected
-//!                             TimeoutExpired           ─┘─► Rejected
+//!                             TimeoutExpired           ─┘─► FristAbgelaufen
 //! ```
 //!
 //! ## ERP commands (via `POST /api/v1/commands`)
@@ -192,7 +191,7 @@ pub enum SteuerungsauftragEvent {
     },
     /// MSB sent a final positive response — command executed successfully.
     EndantwortPositiv {
-        /// Reference ID echoed back to NB/LF.
+        /// Reference to the MSB's execution record.
         reference_id: String,
     },
     /// MSB sent a final negative response — command could not be executed.
@@ -222,8 +221,7 @@ impl EventPayload for SteuerungsauftragEvent {
 
     fn verlauf(&self) -> Option<Verlauf> {
         // API-Webdienste calls: no Prüfidentifikator and no BGM document
-        // number. `tx_id` and `reference_id` are transaction identifiers, not
-        // a message reference.
+        // number. The order and its execution record carry their own references.
         let richtung = match self {
             Self::KonfigurationReceived { .. } | Self::InitialZustandReceived { .. } => {
                 Richtung::Eingang
@@ -356,7 +354,7 @@ pub enum SteuerungsauftragCommand {
     ///
     /// Called via `wim.steuerungsauftrag.bestaetigen`.
     SendEndantwortPositiv {
-        /// Reference ID echoed back to NB/LF.
+        /// Reference to the MSB's execution record.
         reference_id: String,
     },
     /// ERP instructs MSB to send the final negative answer to NB/LF.
@@ -542,6 +540,9 @@ impl Workflow for WimSteuerungsauftragWorkflow {
                 let SteuerungsauftragState::Received(data) = &state else {
                     return Err(WorkflowError::invalid_state("Received", state.status_str()));
                 };
+                if reference_id.trim().is_empty() {
+                    return Err(WorkflowError::rejected("Missing MSB execution reference"));
+                }
                 let event = SteuerungsauftragEvent::EndantwortPositiv { reference_id };
 
                 // Emit a `DispatchConfirmed` outbox entry for `Konfiguration`

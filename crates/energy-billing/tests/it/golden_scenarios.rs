@@ -34,7 +34,7 @@ use energy_billing::{
     BillingContext, BillingPeriod, GasMeterInput, GridInput, InvoiceType, MeterInput,
     PositionCategory, Product, Quantities, RegulatoryRates,
 };
-use rust_decimal::dec;
+use rust_decimal::{Decimal, dec};
 use time::macros::date;
 
 // ── Scenario 7 (here ordered first as a regression guard): §41a enforcement ──
@@ -178,6 +178,7 @@ fn golden_strom_slp_eintarif_jan_2026() {
         energiesteuer_gas_ct_per_kwh: Ok(dec!(0.55)),
         behg_gas_ct_per_kwh: Ok(dec!(1.17906516)),
         behg_rechtsgrundlage: "BEHG".to_owned(),
+        published_carbon_price: None,
         mwst_rate: dec!(0.19),
         mwst_rate_reduced: dec!(0.07),
     };
@@ -276,6 +277,7 @@ fn golden_strom_reverse_charge_13b_charges_no_vat() {
         energiesteuer_gas_ct_per_kwh: Ok(dec!(0.55)),
         behg_gas_ct_per_kwh: Ok(dec!(1.17906516)),
         behg_rechtsgrundlage: "BEHG".to_owned(),
+        published_carbon_price: None,
         mwst_rate: dec!(0.19),
         mwst_rate_reduced: dec!(0.07),
     };
@@ -366,6 +368,7 @@ fn golden_gas_with_levies_jan_2026() {
         energiesteuer_gas_ct_per_kwh: Ok(dec!(0.55)),
         behg_gas_ct_per_kwh: Ok(dec!(1.17906516)),
         behg_rechtsgrundlage: "BEHG".to_owned(),
+        published_carbon_price: None,
         mwst_rate: dec!(0.19),
         mwst_rate_reduced: dec!(0.07),
     };
@@ -589,6 +592,7 @@ fn golden_rlm_demand_charge() {
         energiesteuer_gas_ct_per_kwh: Ok(dec!(0.55)),
         behg_gas_ct_per_kwh: Ok(dec!(1.17906516)),
         behg_rechtsgrundlage: "BEHG".to_owned(),
+        published_carbon_price: None,
         mwst_rate: dec!(0.19),
         mwst_rate_reduced: dec!(0.07),
     };
@@ -695,6 +699,7 @@ fn golden_gas_kwk_is_billed_the_full_energiesteuer_with_a_53a_note() {
         energiesteuer_gas_ct_per_kwh: Ok(dec!(0.55)),
         behg_gas_ct_per_kwh: Ok(dec!(1.17906516)),
         behg_rechtsgrundlage: "BEHG".to_owned(),
+        published_carbon_price: None,
         mwst_rate: dec!(0.19),
         mwst_rate_reduced: dec!(0.07),
     };
@@ -1434,6 +1439,7 @@ fn emitted_invoices() -> Vec<(&'static str, energy_billing::Invoice)> {
         energiesteuer_gas_ct_per_kwh: Ok(dec!(0.55)),
         behg_gas_ct_per_kwh: Ok(dec!(1.17906516)),
         behg_rechtsgrundlage: "BEHG".to_owned(),
+        published_carbon_price: None,
         mwst_rate: dec!(0.19),
         mwst_rate_reduced: dec!(0.07),
     };
@@ -1828,9 +1834,8 @@ fn golden_sect41a_only_an_unpriced_kwh_blocks_the_run() {
 /// The full Mieterstrom invoice, computed by hand.
 ///
 /// A tenant in a building with a 60 kWp rooftop plant draws 250 kWh of solar in
-/// the month. The Mieterstrompreis is 24 ct/kWh; the local Grundversorgung
-/// Arbeitspreis is 30 ct/kWh, so **§ 42a Abs. 4 EnWG** caps the price at 27 ct
-/// and 24 ct is lawful.
+/// the month. At 36 gross ct/kWh and zero base charge the local reference
+/// totals EUR 90. The gross ceiling is EUR 81 (§ 42a Abs. 4 EnWG).
 ///
 /// - Arbeitspreis  250 kWh × 24 ct = **60,00 EUR**
 /// - Stromsteuer   **none** — § 9 Abs. 1 Nr. 3 lit. b StromStG: the plant is
@@ -1846,10 +1851,10 @@ fn golden_mieterstrom_invoice_reconciles_and_states_its_ceiling() {
 
     let tariff: Product = serde_json::from_str(
         r#"{
-        "category": "SOLAR",
+        "category": "SOLAR","solar_supply":{"kind":"residential_mieterstrom","reference":"GV-2026","valid_from":"2026-01-01","valid_to":"2026-12-31","base_net_eur_per_day":"0","reference_base_gross_eur_per_day":"0","reference_energy_gross_ct_per_kwh":"36"},
         "stromsteuer_tarif": {"art":"KLEINANLAGE", "energietraeger":"SONNENENERGIE", "nennleistung_kw":"99", "entnahme":"LETZTVERBRAUCHER", "entfernung_km":"0.1"},
         "solar_arbeitspreis_ct_per_kwh": "24.0",
-        "grundversorgung_arbeitspreis_ct_per_kwh": "30.0",
+        "arbeitspreis_ct_per_kwh": "30.0",
         "anlage_kwp": "60.0"
     }"#,
     )
@@ -1872,6 +1877,7 @@ fn golden_mieterstrom_invoice_reconciles_and_states_its_ceiling() {
             &Quantities {
                 solar: Some(SolarMeterInput {
                     eigenverbrauch_kwh: dec!(250),
+                    additional_supply_kwh: Some(Decimal::ZERO),
                 }),
                 ..Default::default()
             },
@@ -1914,7 +1920,11 @@ fn golden_mieterstrom_invoice_reconciles_and_states_its_ceiling() {
         .find(|p| p.has_tag("preisobergrenze"))
         .expect("the 90 % ceiling belongs on the page");
     assert_eq!(cap.legal_basis.as_deref(), Some("§ 42a Abs. 4 EnWG"));
-    assert!(cap.description.contains("27.0000"), "{}", cap.description);
+    assert!(
+        cap.description.contains("81.00 EUR brutto"),
+        "{}",
+        cap.description
+    );
 
     // The § 21 Abs. 3 EEG Zuschlag is somebody else's claim.
     assert!(
@@ -1926,57 +1936,66 @@ fn golden_mieterstrom_invoice_reconciles_and_states_its_ceiling() {
     );
 }
 
-/// **§ 42a Abs. 4 EnWG is a ceiling, and the boundary is exact.**
-///
-/// 90 % of 30 ct is 27 ct. At 27,00 the invoice bills; one hundredth of a cent
-/// above it there is no lawful invoice to issue, so the run is refused rather
-/// than producing one an operator would have to unwind.
+/// EnWG § 42a(4): both base charges and all consumption change the payable ceiling.
 #[test]
-fn golden_mieterstrom_ceiling_is_exact_at_ninety_percent() {
+fn residential_mieterstrom_reduces_the_gross_supply_price() {
     use energy_billing::SolarMeterInput;
-
     let rates = RegulatoryRates::default();
-    let bill_at = |ms_ct: &str| {
-        let tariff: Product = serde_json::from_str(&format!(
-            r#"{{"category":"SOLAR","stromsteuer_tarif":{{"art":"KLEINANLAGE","energietraeger":"SONNENENERGIE","nennleistung_kw":"99","entnahme":"LETZTVERBRAUCHER","entfernung_km":"0.1"}},"solar_arbeitspreis_ct_per_kwh":"{ms_ct}",
-                 "grundversorgung_arbeitspreis_ct_per_kwh":"30.0"}}"#
-        ))
-        .unwrap();
-        let ctx = BillingContext {
-            period: BillingPeriod::new(date!(2026 - 01 - 01), date!(2026 - 01 - 31)).unwrap(),
-            regulatory_rates: rates.clone(),
-            ..Default::default()
-        };
-        tariff.build_engine(&GridInput::default(), &rates).bill(
-            ctx,
+    let bill = |base: &str, reference_base: &str, grid: Option<Decimal>, valid_to: &str| {
+        let p: Product = serde_json::from_value(serde_json::json!({
+            "category":"SOLAR", "solar_arbeitspreis_ct_per_kwh":"30", "arbeitspreis_ct_per_kwh":"50",
+            "stromsteuer_tarif":{"art":"REGEL"},
+            "solar_supply":{"kind":"residential_mieterstrom", "reference":"GV-1",
+                "valid_from":"2026-01-01","valid_to":valid_to,"base_net_eur_per_day":base,
+                "reference_base_gross_eur_per_day":reference_base,"reference_energy_gross_ct_per_kwh":"40"}
+        })).unwrap();
+        p.rate(
+            "stadtwerk",
+            BillingContext {
+                period: BillingPeriod::new(date!(2026 - 01 - 01), date!(2026 - 01 - 01)).unwrap(),
+                regulatory_rates: rates.clone(),
+                malo_id: "51238696012".into(),
+                lf_mp_id: "9900123000002".into(),
+                ..Default::default()
+            },
+            &GridInput::default(),
             &Quantities {
                 solar: Some(SolarMeterInput {
-                    eigenverbrauch_kwh: dec!(100),
+                    eigenverbrauch_kwh: dec!(1),
+                    additional_supply_kwh: grid,
                 }),
                 ..Default::default()
             },
-        )
+        )?
+        .into_invoice()
     };
-
-    assert!(bill_at("26.99").is_ok(), "below the ceiling");
-    assert!(bill_at("27.00").is_ok(), "exactly at the ceiling is lawful");
-    let err = bill_at("27.01").expect_err("above the ceiling there is no lawful invoice");
+    let end = "2026-12-31";
+    let capped = bill("10", "1", Some(dec!(1)), end).unwrap();
+    capped.assert_valid();
+    assert_eq!(capped.brutto_eur, dec!(1.62));
+    assert!(capped.total_by_tag("mieterstrom_reduction") < Decimal::ZERO);
+    let fractional = bill("10", "1.05", Some(dec!(1)), end).unwrap();
+    assert_eq!(fractional.brutto_eur, dec!(1.65));
     assert!(
-        err.to_string()
-            .contains("MIETERSTROM_UEBER_90PCT_GRUNDVERSORGUNG"),
-        "{err}"
+        fractional
+            .positions
+            .iter()
+            .any(|line| line.description.contains("1.66 EUR brutto (GV-1)"))
     );
+    let below = bill("0", "10", Some(dec!(1)), end).unwrap();
+    assert_eq!(below.total_by_tag("mieterstrom_reduction"), Decimal::ZERO);
+    assert_eq!(below.brutto_eur, dec!(1.00));
+    assert!(bill("1", "1", None, end).is_err());
+    assert!(bill("1", "1", Some(Decimal::ZERO), "2025-12-31").is_err());
 }
 
-/// Without a stated Grundversorgungstarif there is nothing to cap against, so
-/// the engine bills what it was told — the ceiling is a check on a comparison
-/// the operator supplies, not a figure the engine can invent.
+/// An explicitly non-residential solar supply bills its agreed price.
 #[test]
-fn golden_mieterstrom_without_a_reference_tariff_bills_unchecked() {
+fn other_solar_supply_bills_its_agreed_price() {
     use energy_billing::SolarMeterInput;
 
     let tariff: Product =
-        serde_json::from_str(r#"{"category":"SOLAR","stromsteuer_tarif":{"art":"KLEINANLAGE","energietraeger":"SONNENENERGIE","nennleistung_kw":"99","entnahme":"LETZTVERBRAUCHER","entfernung_km":"0.1"},"solar_arbeitspreis_ct_per_kwh":"35.0"}"#)
+        serde_json::from_str(r#"{"category":"SOLAR","solar_supply":{"kind":"other"},"stromsteuer_tarif":{"art":"KLEINANLAGE","energietraeger":"SONNENENERGIE","nennleistung_kw":"99","entnahme":"LETZTVERBRAUCHER","entfernung_km":"0.1"},"solar_arbeitspreis_ct_per_kwh":"35.0"}"#)
             .unwrap();
     let rates = RegulatoryRates::default();
     let ctx = BillingContext {
@@ -1991,6 +2010,7 @@ fn golden_mieterstrom_without_a_reference_tariff_bills_unchecked() {
             &Quantities {
                 solar: Some(SolarMeterInput {
                     eigenverbrauch_kwh: dec!(100),
+                    additional_supply_kwh: None,
                 }),
                 ..Default::default()
             },
@@ -2014,7 +2034,7 @@ fn golden_mieterstrom_outside_the_exemption_is_taxed() {
     use energy_billing::SolarMeterInput;
 
     let tariff: Product = serde_json::from_str(
-        r#"{"category":"SOLAR","solar_arbeitspreis_ct_per_kwh":"24.0",
+        r#"{"category":"SOLAR","solar_supply":{"kind":"other"},"solar_arbeitspreis_ct_per_kwh":"24.0",
              "stromsteuer_tarif":{"art":"REGEL"}}"#,
     )
     .unwrap();
@@ -2031,6 +2051,7 @@ fn golden_mieterstrom_outside_the_exemption_is_taxed() {
             &Quantities {
                 solar: Some(SolarMeterInput {
                     eigenverbrauch_kwh: dec!(250),
+                    additional_supply_kwh: None,
                 }),
                 ..Default::default()
             },
@@ -2060,7 +2081,7 @@ fn golden_ggv_splits_pv_and_grid_and_taxes_only_the_grid() {
 
     let tariff: Product = serde_json::from_str(
         r#"{
-        "category": "SOLAR",
+        "category": "SOLAR","solar_supply":{"kind":"other"},
         "stromsteuer_tarif": {"art":"KLEINANLAGE", "energietraeger":"SONNENENERGIE", "nennleistung_kw":"99", "entnahme":"LETZTVERBRAUCHER", "entfernung_km":"0.1"},
         "solar_arbeitspreis_ct_per_kwh": "24.0",
         "arbeitspreis_ct_per_kwh": "32.0",

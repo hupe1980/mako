@@ -243,6 +243,7 @@ pub(crate) async fn settlement_operator(
          WHERE e.tenant = $1 AND a.tr_id = $2 AND a.malo_id = $3 AND e.einspeiser_id = $4
            AND a.settlement_model = $5 AND a.erzeugungsart = $6 AND a.is_biogas_sect51b = $7
            AND a.gebotstermin IS NOT DISTINCT FROM $8
+           AND a.feed_in_contract IS NOT DISTINCT FROM $9
          FOR UPDATE OF a FOR SHARE OF e"
     );
     Ok(
@@ -255,6 +256,7 @@ pub(crate) async fn settlement_operator(
             .bind(&plant.erzeugungsart)
             .bind(plant.is_biogas_sect51b)
             .bind(plant.gebotstermin)
+            .bind(&plant.feed_in_contract)
             .fetch_optional(conn)
             .await?,
     )

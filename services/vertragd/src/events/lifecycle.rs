@@ -148,10 +148,23 @@ pub struct SupplyEnded {
     profile: &'static str,
     #[schemars(extend("const" = "terminated"))]
     state: &'static str,
+    contract: ContractReference,
     product: SupplyProduct,
     effective: EffectiveDate,
     sector: SupplySector,
     extensions: ProductExtensions<SupplyEndDetail>,
+}
+
+#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+#[schemars(inline)]
+struct ContractReference(
+    #[schemars(extend("pattern" = r"^mako:vertrag/\S+$", "maxLength" = 160))] String,
+);
+
+impl ContractReference {
+    fn from_number(number: &str) -> Self {
+        Self(format!("mako:vertrag/{number}"))
+    }
 }
 
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
@@ -242,6 +255,7 @@ pub struct SupplyCreated<P = CreationDetail> {
     profile: &'static str,
     #[schemars(extend("const" = "created"))]
     state: &'static str,
+    contract: ContractReference,
     product: SupplyProduct,
     effective: EffectiveDate,
     sector: SupplySector,
@@ -318,6 +332,7 @@ impl<P> SupplyCreated<P> {
             client_reference,
             profile: "product-lifecycle@1",
             state: "created",
+            contract: ContractReference::from_number(number),
             product: SupplyProduct {
                 id,
                 number: number.to_owned(),
@@ -428,6 +443,7 @@ pub(crate) struct ProductTransition<P: LifecycleFact> {
     reason: Option<ProductReason>,
     #[serde(skip_serializing_if = "Option::is_none")]
     client_reference: Option<String>,
+    contract: ContractReference,
     product: SupplyProduct,
     effective: EffectiveDate,
     sector: SupplySector,
@@ -493,6 +509,7 @@ pub(crate) async fn product_transition<P: LifecycleFact>(
         reason: fact.reason(),
         previous_state,
         client_reference: contract.bestellreferenz,
+        contract: ContractReference::from_number(&contract.vertrags_nr),
         product: SupplyProduct {
             id,
             number: contract.vertrags_nr,
@@ -537,6 +554,7 @@ pub struct EmergencySupplyStarted {
     state: &'static str,
     #[schemars(extend("const" = "created"))]
     previous_state: &'static str,
+    contract: ContractReference,
     product: SupplyProduct,
     effective: EffectiveDate,
     sector: SupplySector,
@@ -557,6 +575,7 @@ impl From<super::ErsatzversorgungBegonnen> for EmergencySupplyStarted {
             profile: "product-lifecycle@1",
             state: "active",
             previous_state: "created",
+            contract: ContractReference::from_number(&fact.vertrag.vertrags_nr),
             product: SupplyProduct {
                 id: fact.vertrag.vertrag_id,
                 number: fact.vertrag.vertrags_nr.clone(),
@@ -606,6 +625,7 @@ impl SupplyEnded {
             client_reference: supply.client_reference,
             profile: "product-lifecycle@1",
             state: "terminated",
+            contract: ContractReference::from_number(&supply.vertrags_nr),
             product: SupplyProduct {
                 id: supply.id,
                 number: supply.vertrags_nr,

@@ -540,6 +540,10 @@ const ALLOWED: &[Allow] = &[
 const POINTER_SITES: &[(&str, &str)] = &[
     (".gitignore", "it is what makes the trees untracked"),
     (
+        ".dockerignore",
+        "it excludes private working files from the build context",
+    ),
+    (
         "xtask/src/check_known_wrong.rs",
         "this guard names what it refuses",
     ),
@@ -1406,7 +1410,9 @@ mod tests {
             pointer_findings("site/content/x.md", "per specs/026-x/spec.md").len(),
             1
         );
-        assert!(pointer_findings(".gitignore", "concepts/\nspecs/").is_empty());
+        for path in [".gitignore", ".dockerignore"] {
+            assert!(pointer_findings(path, "concepts/\nspecs/").is_empty());
+        }
         assert!(pointer_findings("crates/x/src/lib.rs", "/// a roadmap of the rollout").is_empty());
     }
 

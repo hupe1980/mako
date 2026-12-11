@@ -1,0 +1,84 @@
+name: mako-supplier-switch
+
+x-makod: &makod
+  image: mako-supplier-switch:local
+  build:
+    context: ../..
+    target: runtime
+  environment:
+    MAKOD_CONFIG: /identity/makod.toml
+  extra_hosts: ["host.docker.internal:host-gateway"]
+  networks: [switch]
+
+services:
+  postgres:
+    image: postgres:17-alpine@sha256:a77aa70e641402a21411b92b721c58d10f23b50ae5fdd2333efd22d166e1e5f7
+    environment:
+      POSTGRES_DB: marktd
+      POSTGRES_USER: mako
+      POSTGRES_PASSWORD: mako
+    networks: [switch]
+    volumes: [master-data:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "mako", "-d", "marktd"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  marktd:
+    image: mako-supplier-switch-marktd:local
+    build:
+      context: ../..
+      target: marktd-runtime
+    networks: [switch]
+    depends_on:
+      postgres: {condition: service_healthy}
+    ports: ["127.0.0.1:18804:8180"]
+    environment:
+      MARKTD_CONFIG: /etc/mako/marktd.toml
+    volumes:
+      - ./marktd.toml:/etc/mako/marktd.toml:ro
+  lfn:
+    <<: *makod
+    ports: ["127.0.0.1:18801:8080"]
+    volumes:
+      - lfn:/var/lib/makod
+      - ../../target/supplier-switch/lfn:/identity:ro
+      - ../../target/supplier-switch/public:/pki:ro
+  nb:
+    <<: *makod
+    ports: ["127.0.0.1:18802:8080"]
+    volumes:
+      - nb:/var/lib/makod
+      - ../../target/supplier-switch/nb:/identity:ro
+      - ../../target/supplier-switch/public:/pki:ro
+  lfa:
+    <<: *makod
+    ports: ["127.0.0.1:18803:8080"]
+    volumes:
+      - lfa:/var/lib/makod
+      - ../../target/supplier-switch/lfa:/identity:ro
+      - ../../target/supplier-switch/public:/pki:ro
+  msh:
+    image: nginx:stable-alpine@sha256:f0727776f9401cbf050049551a438f4a5343b007220b14c9432af54a0bb9a849
+    depends_on: [lfn, nb, lfa]
+    networks:
+      switch:
+        ipv4_address: 172.30.58.2
+    volumes:
+      - ../../target/supplier-switch/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ../../target/supplier-switch/public:/pki:ro
+      - ../../target/supplier-switch/lfn/tls.key:/keys/lfn.key:ro
+      - ../../target/supplier-switch/nb/tls.key:/keys/nb.key:ro
+      - ../../target/supplier-switch/lfa/tls.key:/keys/lfa.key:ro
+
+networks:
+  switch:
+    ipam:
+      config:
+        - subnet: 172.30.58.0/24
+          ip_range: 172.30.58.128/25
+volumes:
+  master-data: {}
+  lfn: {}
+  nb: {}
+  lfa: {}

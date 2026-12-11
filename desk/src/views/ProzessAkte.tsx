@@ -26,6 +26,7 @@ import { useDarstellbar } from "./entscheidungsprobe";
 import { Entscheiden } from "./Freigaben";
 import { MarketReferenceFields, Wert } from "./MarketReferenceFields";
 import { MarktpartnerAntwort } from "./MarktpartnerAntwort";
+import { SwitchBriefing } from "./SwitchBriefing";
 import { useHistorie, Verlauf } from "./Verlauf";
 
 /** processd's state, in its status colour: done, refused, or still in progress. */
@@ -483,6 +484,12 @@ export function ProzessAkte({
 
       <Entscheidungsleiste processId={process.process_id} />
 
+      {marktrolle === "NB" && process.workflow_name === "gpke-supplier-change" && (
+        <SwitchBriefing
+          id={process.process_id}
+          cutoff={bis === null ? undefined : eintraege.at(-1)?.recorded_at}
+        />
+      )}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,22rem)]">
         <Panel className="overflow-hidden">
           <Verlauf

@@ -146,7 +146,7 @@ fn findings(root: &Path) -> Result<(usize, Vec<String>), Box<dyn Error>> {
             for dep in &package.dependencies {
                 if matches!(
                     dep.name.as_str(),
-                    "edi-energy" | "redispatch-xml" | "entsoe-edi"
+                    "edi-energy" | "redispatch-xml" | "entsoe"
                 ) {
                     hits.push(format!("mako-as4 depends on {}: compose the document and transport in the submitting application", dep.name));
                 }
@@ -234,10 +234,7 @@ mod tests {
 
     #[test]
     fn separated_libraries_cannot_restore_the_dependency_under_an_alias() {
-        for (consumer, dependency) in [
-            ("mako-as4", "entsoe-edi"),
-            ("energy-billing", "eeg-billing"),
-        ] {
+        for (consumer, dependency) in [("mako-as4", "entsoe"), ("energy-billing", "eeg-billing")] {
             let temp = tempfile::tempdir().unwrap();
             let root = temp.path();
             std::fs::write(

@@ -350,7 +350,16 @@ pub trait DeadlineStore: Send + Sync {
     ///
     /// Returns [`EngineError::Deadline`] on storage failure.
     #[must_use = "dropping a due_now Result silently discards fired deadlines"]
-    async fn due_now(&self, limit: usize) -> Result<DueNowResult, EngineError>;
+    async fn due_now(&self, limit: usize) -> Result<DueNowResult, EngineError> {
+        self.due_at(limit, OffsetDateTime::now_utc()).await
+    }
+
+    /// Return the deadlines due at the supplied business instant, soonest first.
+    ///
+    /// # Errors
+    /// Returns a store error on read failure.
+    #[must_use = "the caller must dispatch or retain the due deadlines"]
+    async fn due_at(&self, limit: usize, now: OffsetDateTime) -> Result<DueNowResult, EngineError>;
 
     /// Return all active deadlines for `stream_id`, in registration order.
     ///
@@ -417,6 +426,10 @@ impl<S: DeadlineStore> DeadlineStore for Arc<S> {
         self.as_ref().due_now(limit).await
     }
 
+    async fn due_at(&self, limit: usize, now: OffsetDateTime) -> Result<DueNowResult, EngineError> {
+        self.as_ref().due_at(limit, now).await
+    }
+
     async fn for_stream(&self, stream_id: &StreamId) -> Result<Vec<Deadline>, EngineError> {
         self.as_ref().for_stream(stream_id).await
     }
@@ -469,7 +482,11 @@ impl DeadlineStore for NoopDeadlineStore {
         Ok(())
     }
 
-    async fn due_now(&self, _limit: usize) -> Result<DueNowResult, EngineError> {
+    async fn due_at(
+        &self,
+        _limit: usize,
+        _now: OffsetDateTime,
+    ) -> Result<DueNowResult, EngineError> {
         Ok(DueNowResult {
             deadlines: Vec::new(),
             has_more: false,
@@ -533,8 +550,7 @@ impl DeadlineStore for InMemoryDeadlineStore {
         Ok(())
     }
 
-    async fn due_now(&self, limit: usize) -> Result<DueNowResult, EngineError> {
-        let now = OffsetDateTime::now_utc();
+    async fn due_at(&self, limit: usize, now: OffsetDateTime) -> Result<DueNowResult, EngineError> {
         let map = self.inner.read().await;
         let mut due: Vec<_> = map.values().filter(|d| d.is_due(now)).cloned().collect();
         // Soonest-first: the scheduler processes the most urgent deadlines first.

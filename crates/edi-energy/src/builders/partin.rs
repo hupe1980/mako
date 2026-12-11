@@ -2,12 +2,12 @@
 
 use std::marker::PhantomData;
 
-use edifact::Writer;
+use edifact::{MessageBuilder, MessageIdentifier, OwnedSegment};
 
 use crate::AgencyCode;
 use crate::{Error, Release};
 
-use super::{Set, Unset, bytes_to_segments};
+use super::{Set, Unset};
 
 #[derive(Debug, Clone)]
 struct PartinBuilderInner {
@@ -139,78 +139,63 @@ impl<S, R> PartinBuilder<S, R> {
         self
     }
 
-    fn to_bytes(&self) -> Result<Vec<u8>, Error> {
-        let dtm_val = self
-            .inner
+    fn segments(&self) -> Result<Vec<OwnedSegment>, Error> {
+        let input = &self.inner;
+        let header = MessageIdentifier::new(&input.message_ref, "PARTIN", "D", "20B", "UN")
+            .with_association_code(input.release.as_str());
+        let mut message = MessageBuilder::new(header).map_err(Error::write)?;
+        message
+            .write_simple(
+                "BGM",
+                &[
+                    input.document_code.as_deref().unwrap_or("35"),
+                    input.document_id.as_deref().unwrap_or(""),
+                ],
+            )
+            .map_err(Error::write)?;
+        let date = input
             .document_date
             .as_deref()
             .map_or_else(super::now_ccyymmddhhmm, str::to_owned);
-
-        let mut buf = Vec::new();
-        let mut w = Writer::new(&mut buf);
-
-        let code = self.inner.document_code.as_deref().unwrap_or("35");
-        let doc_id = self.inner.document_id.as_deref().unwrap_or("");
-        emit_comp!(
-            w,
-            "UNH",
-            [&self.inner.message_ref],
-            ["PARTIN", "D", "20B", "UN", self.inner.release.as_str()]
-        );
-        emit_seg!(w, "BGM", code, doc_id);
-        // `DTM+137` Dokumentendatum. Every EDI@Energy AHB gives DE 2379 as
-        // `303` (`CCYYMMDDHHMMZZZ`) with condition `[931]` fixing the zone to
-        // `+00`; `[494]` requires the stamp to be the creation moment or
-        // earlier. There is no Anwendungsfall in any AHB that takes `102`.
-        emit_comp!(
-            w,
-            "DTM",
-            ["137", &super::ccyymmddhhmm_utc("137", &dtm_val)?, "303"]
-        );
-        if let Some(id) = &self.inner.sender_id {
-            emit_comp!(
-                w,
-                "NAD",
-                ["MS"],
-                [id, "", super::agency_for(self.inner.sender_agency, id)?]
-            );
-        }
-        if let Some(id) = &self.inner.receiver_id {
-            emit_comp!(
-                w,
-                "NAD",
-                ["MR"],
-                [id, "", super::agency_for(self.inner.receiver_agency, id)?]
-            );
-        }
-        w.finish_unt(&self.inner.message_ref)
+        let instant = super::ccyymmddhhmm_utc("137", &date)?;
+        message
+            .write_composites("DTM", &[["137", &instant, "303"]])
             .map_err(Error::write)?;
-        Ok(buf)
+        for (qualifier, id, agency) in [
+            ("MS", &input.sender_id, input.sender_agency),
+            ("MR", &input.receiver_id, input.receiver_agency),
+        ] {
+            if let Some(id) = id {
+                let party = [id.as_str(), "", super::agency_for(agency, id)?];
+                message
+                    .write_composites("NAD", &[&[qualifier][..], &party])
+                    .map_err(Error::write)?;
+            }
+        }
+        message.finish().map_err(Error::write)
     }
+
     /// Build and serialize the message to EDIFACT bytes.
     ///
     /// # Errors
     ///
     /// Returns an [`Error`] if serialization fails.
     pub fn serialize(self) -> Result<Vec<u8>, Error> {
-        self.to_bytes()
+        edifact::segments_to_bytes(&self.segments()?).map_err(Error::write)
     }
 }
 
 impl PartinBuilder<Set, Set> {
-    /// Build and return a fully-parsed [`crate::messages::partin::PartinMessage`].
+    /// Build a typed PARTIN message with synthetic segments.
     ///
     /// # Errors
     ///
-    /// Returns an [`Error`] if EDIFACT serialization or parsing fails.
+    /// Returns an error for an invalid document date or party identifier.
     pub fn build(self) -> Result<crate::messages::partin::PartinMessage, Error> {
-        let message_ref = self.inner.message_ref.clone();
-        let assoc_code = self.inner.release.as_str().to_owned();
-        let segments = bytes_to_segments(&self.to_bytes()?)?;
         Ok(crate::messages::partin::PartinMessage::from_parts(
-            segments,
-            message_ref.as_str(),
-            assoc_code.as_str(),
+            self.segments()?,
+            self.inner.message_ref,
+            self.inner.release.as_str(),
             None,
         ))
     }

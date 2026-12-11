@@ -10,6 +10,7 @@
 //! The inbound CloudEvent ingest has the converse shape: its idempotency marker
 //! must not commit without the Stammdatenänderung it reports, or makod's
 //! redelivery is deduplicated away and the change is never applied.
+use mako_test_support::postgres::postgres;
 use marktd::daemon::Marktd;
 use sqlx::PgPool;
 
@@ -26,7 +27,7 @@ pub(super) struct Harness {
 }
 
 pub(super) async fn harness() -> Harness {
-    let (pool, pg) = crate::postgres_fixture::postgres(4).await;
+    let (pool, pg) = postgres(4).await;
     let cfg = super::router_builds::load("../../deploy/demo/marktd.toml");
     let app = mako_service::build_for_test_on::<Marktd>(cfg, pool.clone())
         .await

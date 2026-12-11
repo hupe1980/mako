@@ -70,6 +70,7 @@ pub fn api(subs: &Subscriptions) -> OpenApiRouter {
         .routes(routes!(handlers::post_release))
         .routes(routes!(handlers::post_reviewed))
         .routes(routes!(handlers::get_record))
+        .routes(routes!(handlers::get_charge_evidence))
         .routes(routes!(handlers::get_xrechnung))
         .routes(routes!(handlers::get_invoice_pdf))
         .routes(routes!(handlers::post_invoice_versenden))

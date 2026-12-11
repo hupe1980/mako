@@ -598,8 +598,9 @@ missing round holds settlement. Record the award notification separately as
 | 2023-01-01 – 2025-02-24 | staged **4-3-2-1 h** (4 h in 2023, 3 h in 2024–2025, 2 h in 2026, 1 h from 2027) | < **400 kW** | ausschreibungspflichtige only |
 | ≥ 2025-02-25 | first negative quarter-hour | < 100 kW until iMSys · < 2 kW until the § 85 Abs. 2 Nr. 12 Festlegung | all plants |
 
-The pilot wind exemption applies under the earlier versions through 24 February
-2025 (§ 51 Abs. 2 EEG in the applicable version).
+Record the registered designation in `pilot_wind_basis`. For `WIND_ONSHORE`, use `ONSHORE_PROTOTYPE` (category a) or `ONSHORE_RESEARCH` (category b). For `WIND_OFFSHORE`, use `OFFSHORE_PILOT`. Omit the field for an ordinary plant. Under the historical § 51 pilot exemption, onshore research and offshore pilots qualify. The Solarspitzengesetz cohort uses the capacity exemptions above. [EEG 2021 § 51(2), p. 110](https://www.clearingstelle-eeg-kwkg.de/sites/default/files/2025-04/EEG-210101-201221-web.pdf) · [Bundestag clarification, BT-Drs. 18/12988, p. 33](https://dserver.bundestag.de/btd/18/129/1812988.pdf)
+
+For a six-hour-cohort pilot with qualifying negative feed-in above the size exemption, settlement needs the delivery year. For delivery in 2016 it holds the calculation for separate demonstration-project evidence.
 
 **§ 100 opt-in.** An older plant may declare in Textform that §§ 51 and 51a apply;
 it runs at the earliest from the end of the calendar year in which the plant got
@@ -625,9 +626,11 @@ Content-Type: application/json
 Result: `effective_kwh = 920`. **Or omit both**: einsd overlays the plant's ¼h
 feed-in from edmd on the stored day-ahead prices for the Europe/Berlin billing
 month. A missing or overlapping spot price for a reading leaves the automatic
-figures unknown. Import the missing price or resolve the overlap before retrying.
+figures unknown. Provide one reading per observed delivery quarter, with its start and end exactly 15 minutes apart. Duplicate readings leave the automatic figures unknown.
+For hourly meter data, supply verified figures or obtain quarter-hour readings.
+Import missing prices or resolve overlapping prices before retrying.
 
-For hourly § 51 rules, all four quarters qualify when their mean price is
+Feed-in for qualifying quarters is summed before rounding. For hourly § 51 rules, all four quarters qualify when their exact mean price is
 negative and the run meets its minimum duration. An exact zero ends the run.
 The staged threshold uses the Berlin year when the run starts. At a month
 boundary, einsd reads adjacent spot prices and counts only the billed month’s
@@ -676,7 +679,7 @@ established. § 53 Abs. 3 cuts the AW first, then § 51 Abs. 3 the claim.
 Register a biogas tender with
 `is_biogas_sect51b: true` and its `gebotstermin`. For each delivery interval
 at or below 2 ct/kWh, the receipt shows the metered kWh with an anzulegender
-Wert of zero. The regular award applies to the remaining kWh. The Marktwert
+Wert of zero. A slot at 2.001 ct/kWh earns the regular award in full. The Marktwert
 prices both quantities. §§ 51 and 51a do not apply to these periods.
 [EEG § 51b](https://www.gesetze-im-internet.de/eeg_2014/__51b.html) ·
 [Anlage 1 Nr. 3.1.2 and 4.1.2](https://www.gesetze-im-internet.de/eeg_2014/anlage_1.html)
@@ -1060,8 +1063,7 @@ amount under its original treatment and records a new line. An unchanged
 entitlement adds no line. Each plant and month retains its payee and supply point.
 
 Accountingd pays the native settlement receipt and applies any § 52 setoff.
-The rated lines contain the MaLo, service period and rating evidence digest.
-They carry no bank details or payout instruction.
+Set `feed_in_contract` on the plant to the registered `mako:vertrag/<contract number>`. Bind that reference in konto with purpose `feed-in`. For statutory settlement without a contract, bind the plant’s TR-ID as the component. The first charge fixes `source_reference` for the month, including later corrections.
 
 ---
 
@@ -1251,7 +1253,7 @@ the `malo_id` it feeds
 | Rate | `settlement_model`, `verguetungsform`, `verguetungssatz_ct` (`CHECK >= 0`), `direktverm_aw_ct`, `zuschlagswert_ct`, `mieter_zuschlag_ct`, `leistung_kwp` (`CHECK > 0`), `capacity_blocks` |
 | Tender | `ausschreibungs_zuschlag_id`, `zuschlag_datum`, `gebotstermin` (awarded round for §§ 51, 51b), `zuschlag_erloeschen_datum` (§§ 36e / 37e / 39e; expiry derived per period, distinct from § 35a Entwertung), `is_biogas_sect51b` |
 | § 9 / § 52 | `sect9_fernsteuerbarkeit`, `sect9_begrenzung_60`, `wechselrichterleistung_va`, `fernsteuerbarkeit_datum`, `mastr_*`, `mastr_violation_start`, `last_veraeusserungsform_switch` |
-| § 51 | `negative_price_qh_gesamt`, `ist_pilotwindanlage`, `sect51_optin_erklaert_am` |
+| § 51 | `negative_price_qh_gesamt`, `pilot_wind_basis`, `sect51_optin_erklaert_am` |
 | Wind | `wind_guetegrad`, `wind_korrekturfaktor`, `wind_guetefaktor_reevaluations` |
 | KWKG and storage | `kwk_anlagenart`, `kwk_verwendung`, `kwk_bmwk_feststellung`, `speicher_option` (`KEINE` · `ABGRENZUNG` · `PAUSCHAL`) |
 | § 24 | `standort_id`, `solar_montage`, `netzverknuepfungspunkt`, `biogaserzeugungsanlage_id` |

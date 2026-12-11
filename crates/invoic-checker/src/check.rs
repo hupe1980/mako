@@ -1323,17 +1323,11 @@ impl InvoicCheckEngine {
                     });
                     continue;
                 };
-                // A net is stated in cents (`MOA+203` DE 5004 `[930]`, INVOIC
-                // AHB 1.0b S. 20), so within half a cent of the product it is
-                // the product rounded — the lawful figure, however small the
-                // position.
-                const HALF_A_CENT_RAW: i128 = 500;
-                let within_rounding =
-                    (i128::from(stated_net.to_raw()) - i128::from(computed.to_raw())).abs()
-                        <= HALF_A_CENT_RAW;
-                if !within_rounding
-                    && !stated_net.within_tolerance_ppm(computed, config.arithmetic_tolerance_ppm)
-                {
+                if !crate::amount::line_amount_matches(
+                    stated_net,
+                    computed,
+                    config.arithmetic_tolerance_ppm,
+                ) {
                     findings.push(Finding {
                         kind: FindingKind::ArithmeticError,
                         is_dispute: true,

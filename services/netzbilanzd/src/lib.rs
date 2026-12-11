@@ -39,6 +39,7 @@ pub mod billing;
 pub mod config;
 pub mod daemon;
 pub mod handlers;
+pub mod hydrogen;
 pub mod kostenblatt;
 pub mod mabis;
 pub mod mcp_server;

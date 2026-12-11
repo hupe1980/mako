@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 20c6d5f2217e74772711f96932691b9fabc9cfeb35f1610bfa46c2a61dd8149e # shrinks to kwh = 1, ct = 0.01, factor_pct = 1
+cc e16c3ab1139a076a2b54fb08cb38fe92f5aa2d5ce82f9fcfbac8044146910a83 # shrinks to kwh = 1, ct = 0.01, pauschale_eur = 0, kw = 0, eur_per_kw = 0

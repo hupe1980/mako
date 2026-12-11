@@ -782,16 +782,8 @@ fn serialized_activation_survives_the_namespace_checked_parse() {
 
 // ── ActivationDocument AWT 1.1g ──────────────────────────────────────────────
 
-/// AWT 1.1g's one change (Änderungshistorie zu den XML-Datenformaten für den
-/// Redispatch 2.0, Stand 01.10.2026, Änd-ID X15156, S. 37–38) adds the
-/// Bahnstrom control area `11YRBAHNSTROM--P` to `ConnectingArea`, `InArea` and
-/// `OutArea` of the Use-Cases „Übermittlung des Abrufs einer SR an anweisenden
-/// NB mit/ohne DP", „Aktualisierung der Abrufrückmeldung für den Abruf einer SR
-/// mit/ohne DP" and „Rückmeldung zur Umsetzbarkeit auf den Abruf im
-/// Aufforderungsfall" (AWT 1.1g S. 12–14, 28–30, 36–38). The model applies one
-/// German control-area list to every Use-Case, so a document carrying the code
-/// in those places must be read and validated — no date switch, because 1.1g
-/// widens what is permitted and the model never held the narrower 1.1f list.
+/// A document's creation date cannot select the Bahnstrom area list
+/// (Redispatch Änderungshistorie, X15156, pp. 37–38).
 #[test]
 fn activation_awt_1_1g_bahnstrom_area_is_accepted() {
     use redispatch_xml::documents::activation::ScheduleTimeSeries;
@@ -806,7 +798,7 @@ fn activation_awt_1_1g_bahnstrom_area_is_accepted() {
         v: v.to_string(),
         coding_scheme: EicCodingScheme::Eic,
     };
-    let doc = ActivationDocument {
+    let mut doc = ActivationDocument {
         schedule_time_series: vec![ScheduleTimeSeries {
             time_series_identification: sample_doc_id(),
             business_type: AttrV {
@@ -848,23 +840,30 @@ fn activation_awt_1_1g_bahnstrom_area_is_accepted() {
         reason: None,
     };
 
-    let xml = redispatch_xml::serialize_as(&doc, true).unwrap();
-    let xml = std::str::from_utf8(&xml).unwrap().replace(
-        "<ActivationDocument",
-        "<ActivationDocument xmlns=\"urn:entsoe.eu:wgedi:errp:activationdocument:5:0\"",
-    );
-    assert!(xml.contains(bahnstrom));
-    let parsed = redispatch_xml::parse_and_validate(xml.as_bytes())
-        .unwrap_or_else(|e| panic!("AWT 1.1g Bahnstrom area refused: {e:?}"));
-    let redispatch_xml::Document::Activation(back) = parsed else {
-        panic!("not an ActivationDocument");
-    };
-    assert_eq!(
-        back.time_series[0].connecting_area.v,
-        ControlZone::Bahnstrom
-    );
-    assert_eq!(back.schedule_time_series[0].in_area.v, bahnstrom);
-    assert_eq!(back.schedule_time_series[0].out_area.v, bahnstrom);
+    for created in [
+        datetime!(2027-03-31 12:00:00 UTC),
+        datetime!(2027-04-01 12:00:00 UTC),
+    ] {
+        doc.creation_date_time.v = UtcDateTime::new(created).unwrap();
+        let xml = redispatch_xml::serialize_as(&doc, true).unwrap();
+        let xml = std::str::from_utf8(&xml).unwrap().replace(
+            "<ActivationDocument",
+            "<ActivationDocument xmlns=\"urn:entsoe.eu:wgedi:errp:activationdocument:5:0\"",
+        );
+        assert!(xml.contains(bahnstrom));
+        let parsed = redispatch_xml::parse_and_validate(xml.as_bytes())
+            .unwrap_or_else(|e| panic!("AWT 1.1g Bahnstrom area refused: {e:?}"));
+        let redispatch_xml::Document::Activation(back) = parsed else {
+            panic!("not an ActivationDocument");
+        };
+        assert_eq!(
+            back.time_series[0].connecting_area.v,
+            ControlZone::Bahnstrom
+        );
+        assert_eq!(back.schedule_time_series[0].in_area.v, bahnstrom);
+        assert_eq!(back.schedule_time_series[0].out_area.v, bahnstrom);
+        assert_eq!(back.creation_date_time.v, doc.creation_date_time.v);
+    }
 }
 
 // ── Role and type codes ───────────────────────────────────────────────────────

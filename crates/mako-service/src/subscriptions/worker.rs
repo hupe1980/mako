@@ -93,8 +93,15 @@ impl Subscriptions {
         .bind(&self.inner.tenant)
         .fetch_all(&mut *tx)
         .await?;
+        let endpoints = endpoints
+            .iter()
+            .map(|endpoint| Ok((endpoint, endpoint.filters()?)))
+            .collect::<Result<Vec<_>, sqlx::Error>>()?;
         for event in &events {
-            for endpoint in endpoints.iter().filter(|e| e.matches(&event.envelope)) {
+            let envelope = super::store::delivery_event(&event.envelope)?;
+            for (endpoint, _) in endpoints.iter().filter(|(endpoint, filters)| {
+                endpoint.partner_accepts(&envelope) && filters.matches(&envelope)
+            }) {
                 sqlx::query(
                     "INSERT INTO webhook_deliveries
                          (tenant, endpoint_id, event_id, ce_type, event_txid, event_seq, ordering_key)
@@ -432,8 +439,7 @@ impl Subscriptions {
         let mut tx = self.inner.pool.begin().await?;
         sqlx::query(
             "DELETE FROM webhook_deliveries
-              WHERE tenant = $1 AND created_at < now() - ($2 * INTERVAL '1 second')
-                AND (delivered_at IS NOT NULL OR dead_lettered_at IS NOT NULL)",
+              WHERE tenant = $1 AND COALESCE(delivered_at, dead_lettered_at) < now() - ($2 * INTERVAL '1 second')",
         )
         .bind(&self.inner.tenant)
         .bind(secs)
@@ -443,12 +449,11 @@ impl Subscriptions {
             "DELETE FROM event_outbox o
               WHERE o.kind = 'cloudevent' AND o.upstream IS NULL
                 AND o.fanned_out_at IS NOT NULL
-                AND o.created_at < now() - ($1 * INTERVAL '1 second')
+                AND GREATEST(o.delivered_at, o.dead_lettered_at, o.fanned_out_at) < now() - ($1 * INTERVAL '1 second')
                 AND (o.delivered_at IS NOT NULL OR o.dead_lettered_at IS NOT NULL OR o.attempts = 0)
                 AND NOT EXISTS (
                     SELECT 1 FROM webhook_deliveries d
-                     WHERE d.event_id = o.event_id
-                       AND d.delivered_at IS NULL AND d.dead_lettered_at IS NULL)",
+                     WHERE d.event_id = o.event_id)",
         )
         .bind(secs)
         .execute(&mut *tx)

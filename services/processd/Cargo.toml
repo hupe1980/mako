@@ -127,6 +127,7 @@ utoipa             = { workspace = true }
 utoipa-axum        = { workspace = true }
 
 [dev-dependencies]
+mako-test-support.workspace = true
 mako-service = { workspace = true, features = ["testing"] }
 mako-markt   = { workspace = true }
 # `role-nb` only: the SQL integration test builds a `Marktlokationsart` for the

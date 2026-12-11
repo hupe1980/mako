@@ -90,7 +90,6 @@ impl Daemon for Vertragd {
 
         let mcp_state = Arc::new(mcp_server::VertragdMcpState {
             pool: pool.clone(),
-            subscriptions: subs.clone(),
             tenant: cfg.tenant.clone(),
             // `use-mcp` gates the whole MCP surface, which reads customer
             // profiles and bank details across the tenant. Without it any token
@@ -113,11 +112,10 @@ impl Daemon for Vertragd {
 
         let (routes, doc) = handlers::documented(&subs);
         let app = handlers::layered(
-            routes.merge(mako_service::openapi::serve(doc)),
+            routes.merge(mako_service::openapi::serve(doc.clone())),
             handler_ctx,
             enforcer,
         )
-        .merge(mcp_server::router(mcp_state, shutdown.clone()))
         // Readiness and operator policy: GET /admin/einrichtung (Cedar
         // `read-config`) and GET /api/v1/policy (Cedar `read-policy`).
         .merge(mako_service::setup::router(Arc::clone(&ctx.einrichtung)))
@@ -138,7 +136,8 @@ impl Daemon for Vertragd {
         workers::spawn_all(pool, Arc::clone(&cfg), shutdown);
 
         tracing::info!("vertragd: router and workers ready");
-        Ok(app)
+        let mcp = mcp_server::router(mcp_state, &app, &doc)?;
+        Ok(app.merge(mcp))
     }
 }
 

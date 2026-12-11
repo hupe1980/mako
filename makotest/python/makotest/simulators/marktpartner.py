@@ -729,7 +729,9 @@ class MarktpartnerSim:
 
         # A lax partner processes an invalid request as though it were sound;
         # only a strict one refuses it.
-        if not report.is_valid and self.strict:
+        if self.strict and (
+            not report.is_valid or any(m.by_rule("FMT-") for m in report.messages)
+        ):
             return self._record(pids, False, self._refuse(raw, report, sender), checked)
 
         # A conformant Gas partner acknowledges before it answers; a Strom one
@@ -806,12 +808,11 @@ class MarktpartnerSim:
 
     def _refuse(self, raw: bytes, report, sender: str) -> Reply:
         """Refuse an invalid request with the acknowledgement its failure earns."""
-        first = next(iter(report.errors), None)
         broken_envelope = report.envelope is not None and not (
             report.envelope.is_structurally_valid
         )
         syntax = any(f.rule_origin in _SYNTAX_LAYERS for f in report.errors)
-        invalid = [m for m in report.messages if not m.is_valid]
+        invalid = [m for m in report.messages if not m.is_valid or m.by_rule("FMT-")]
         # A broken envelope is a syntax outcome whatever the messages inside say,
         # and it is the case where there may be no invalid message to point an
         # APERAK at: RFF+ACW names a UNH, and an envelope fault has none.
@@ -832,12 +833,19 @@ class MarktpartnerSim:
                     build_aperak_for(
                         raw,
                         on=self.reference_date,
-                        error_code="Z10",
-                        error_text=_wire_text(first.message if first else None),
-                        message_ref=str(index + 1),
-                        message_index=index,
+                        findings=[
+                            (
+                                "Z35" if (f.rule_id or "").startswith("FMT-") else "Z10",
+                                _wire_text(f.message),
+                                _wire_text(f.segment_name or f.segment or ""),
+                            )
+                            for f in message.findings
+                            if f.is_error or (f.rule_id or "").startswith("FMT-")
+                        ],
+                        message_ref=str(message.index + 1),
+                        message_index=message.index,
                     )
-                    for index in [m.index for m in invalid]
+                    for message in invalid
                 ],
                 to=sender,
             ),

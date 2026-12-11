@@ -12,6 +12,8 @@ mod records;
 
 fn cloud_event_type(kind: &ErpEventType) -> &'static str {
     match kind {
+        ErpEventType::MessageSent => mako_events::mako::MESSAGE_SENT,
+        ErpEventType::MessageReceived => mako_events::mako::MESSAGE_RECEIVED,
         ErpEventType::ProcessInitiated => mako_events::mako::PROCESS_INITIATED,
         ErpEventType::AperakAccepted => mako_events::mako::APERAK_ACCEPTED,
         ErpEventType::AperakRejected { .. } => mako_events::mako::APERAK_REJECTED,
@@ -33,6 +35,27 @@ fn cloud_event_type(kind: &ErpEventType) -> &'static str {
 }
 
 fn cloud_event(event: ErpEvent) -> mako_service::CloudEvent {
+    if matches!(
+        event.event_type,
+        ErpEventType::MessageSent | ErpEventType::MessageReceived
+    ) {
+        let subject = format!(
+            "message/{}",
+            event.payload["reference"].as_str().unwrap_or_default()
+        );
+        let process = event.payload["process"].as_str().map(str::to_owned);
+        let mut envelope = mako_service::CloudEvent::new(
+            mako_service::source("makod", &event.tenant_id.to_string()),
+            cloud_event_type(&event.event_type),
+            subject,
+            event.payload,
+        )
+        .with_id(event.idempotency_key)
+        .extension_opt("correlationid", process);
+        envelope.time = event.occurred_at;
+        envelope.dataschema = event.payload_schema;
+        return envelope;
+    }
     let mut envelope = mako_service::CloudEvent::new(
         mako_service::source("makod", &event.tenant_id.to_string()),
         cloud_event_type(&event.event_type),
@@ -935,6 +958,8 @@ fn map_message_type_to_erp_event(msg_type: &str) -> Option<mako_engine::erp::Erp
         "AperakRejected" => ErpEventType::AperakRejected { erc_code: None },
         "AntwortfristAbgelaufen" => ErpEventType::AntwortfristAbgelaufen,
         "ContrlReceived" => ErpEventType::ContrlReceived,
+        "MessageSent" => ErpEventType::MessageSent,
+        "MessageReceived" => ErpEventType::MessageReceived,
         "ProcessDelivered" => ErpEventType::ProcessDelivered,
         "ProcessAnswered" => ErpEventType::ProcessAnswered,
         "ProcessCompleted" => ErpEventType::ProcessCompleted,

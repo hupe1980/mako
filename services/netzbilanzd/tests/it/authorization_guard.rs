@@ -28,8 +28,9 @@ const POLICY: &str = include_str!("../../policies/netzbilanzd.cedar");
 
 /// The modules the router mounts handlers from, as the path `daemon.rs` names
 /// them and the file under `src/` that defines them.
-const HANDLER_MODULES: [(&str, &str); 5] = [
+const HANDLER_MODULES: [(&str, &str); 6] = [
     ("handlers", "handlers.rs"),
+    ("hydrogen", "hydrogen.rs"),
     ("autorun", "autorun.rs"),
     ("kostenblatt", "kostenblatt.rs"),
     ("ausfallarbeit_api", "ausfallarbeit_api.rs"),

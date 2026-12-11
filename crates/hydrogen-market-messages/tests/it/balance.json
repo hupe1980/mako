@@ -1,0 +1,50 @@
+{
+  "message": {
+    "type": "BALANCING",
+    "subType": "ContinuousBalancing",
+    "version": "0.9",
+    "documentNumber": "balance-1",
+    "creationDateTime": "2028-06-13T16:24:00Z"
+  },
+  "parties": {
+    "sender": {
+      "partnerCode": "9700600000000",
+      "partnerRole": "HydrogenMarketAreaManager"
+    },
+    "recipient": {
+      "partnerCode": "9700100000000",
+      "partnerRole": "BalancingGroupResponsibleParty"
+    }
+  },
+  "balancingData": {
+    "clusterId": "Cluster1",
+    "internalAccount": "group-a",
+    "unit": "kWh",
+    "asOfDate": "2028-06-13T16:21:00Z",
+    "balancingFigures": [
+      {
+        "quantityType": "BGBalance",
+        "values": [
+          {
+            "periodStart": "2028-06-13T16:00:00Z",
+            "periodEnd": "2028-06-13T16:15:00Z",
+            "quality": "preliminary",
+            "quantity": 0.12345678901234567890123456789
+          }
+        ]
+      },
+      {
+        "quantityType": "BGBalanceCumulative",
+        "values": [
+          {
+            "periodStart": "2027-12-31T23:00:00Z",
+            "periodEnd": "2028-06-13T16:15:00Z",
+            "quality": "preliminary",
+            "quantity": 0.12345678901234567890123456789,
+            "helperCauser": "Helper"
+          }
+        ]
+      }
+    ]
+  }
+}

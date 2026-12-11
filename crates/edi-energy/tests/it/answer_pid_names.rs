@@ -62,7 +62,7 @@ fn pid_names() -> BTreeMap<u32, Vec<String>> {
 /// `answer_pids` without a line here is a visible omission rather than a
 /// silently unchecked entry.
 const ANFRAGE_PIDS: &[u32] = &[
-    55001, 55004, 55016, 55077, // GPKE Strom
+    55001, 55004, 55010, 55016, 55077, // GPKE Strom
     44001, 44004, 44007, 44010, 44013, 44016, // GeLi Gas
 ];
 

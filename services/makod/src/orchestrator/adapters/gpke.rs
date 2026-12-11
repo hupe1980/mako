@@ -2838,12 +2838,13 @@ pub fn gpke_nb_lieferende_antwort_registry(
 /// with a Zustimmungscode has contradicted itself, and `mako-pruefung`
 /// escalates rather than guessing.
 #[must_use]
-pub fn gpke_beendigung_zuordnung_antwort_registry()
--> AdapterRegistry<GpkeBeendigungZuordnungWorkflow> {
+pub fn gpke_beendigung_zuordnung_antwort_registry(
+    received_at: time::OffsetDateTime,
+) -> AdapterRegistry<GpkeBeendigungZuordnungWorkflow> {
     let mut registry = AdapterRegistry::new();
     registry.register(FnAdapter::new(
         is_known_fv,
-        |raw: &dyn Any, _fv: &FormatVersion| {
+        move |raw: &dyn Any, _fv: &FormatVersion| {
             let msg = raw.downcast_ref::<AnyMessage>().ok_or_else(|| {
                 EngineError::Deserialization(
                     "expected AnyMessage for the Beendigung-Zuordnung answer adapter".into(),
@@ -2883,6 +2884,7 @@ pub fn gpke_beendigung_zuordnung_antwort_registry()
             .is_some_and(|c| c.cluster == mako_pruefung::codes::Cluster::Zustimmung);
 
             Ok(mako_gpke::BeendigungZuordnungCommand::ReceiveAntwort {
+                received_at,
                 response_pid: pid,
                 antwortcode,
                 zustimmung,

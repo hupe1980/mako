@@ -116,7 +116,7 @@ repository.
 |---|---|---|
 | **Dependency manifest in every binary** | each service binary, `.dep-v0` section (`cargo auditable`) | `rust-audit-info <binary>` or `cargo audit bin <binary>` on a binary copied out of the image |
 | **Image provenance and SBOM** (BuildKit, `provenance: mode=max`, `sbom: true`) | the image index on ghcr.io | `docker buildx imagetools inspect <image>` lists the attestation manifests |
-| **CycloneDX SBOM per service binary** | GitHub Release assets `<service>_bin.cdx.json` | any CycloneDX reader |
+| **CycloneDX 1.6 SBOM per image** | GitHub Release assets `<service>_bin.cdx.json` | any CycloneDX reader |
 | **Build-provenance and SBOM attestations** for each image and each binary | GitHub's attestation store and, for images, the registry | `gh attestation verify oci://ghcr.io/hupe1980/mako-makod:X.Y.Z --repo hupe1980/mako`; add `--predicate-type https://cyclonedx.org/bom` for the SBOM |
 | **VEX** for every advisory `deny.toml` ignores | GitHub Release asset `vex.json` (OpenVEX) | any OpenVEX consumer, e.g. a scanner reading the SBOM |
 | **Evidence pack** | GitHub Release asset `evidence-vX.Y.Z.json`, itself attested | `gh attestation verify evidence-vX.Y.Z.json --repo hupe1980/mako` |

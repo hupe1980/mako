@@ -1581,6 +1581,16 @@ impl BillingProvider for GasProvider {
             // ── BEHG CO₂ ───────────────────────────────────────────────────────
             let behg_rate = rates.effective_behg_gas(product.behg_gas_ct_per_kwh_override)?;
             if behg_rate > Decimal::ZERO {
+                let basis = if product.behg_gas_ct_per_kwh_override.is_some()
+                    && rates.behg_gas_ct_per_kwh.as_ref().ok() != Some(&behg_rate)
+                {
+                    format!(
+                        "Vertraglicher CO₂-Preisbestandteil ({behg_rate} ct/kWh_Hs); Zertifikatserwerb: {}",
+                        rates.behg_rechtsgrundlage
+                    )
+                } else {
+                    rates.behg_rechtsgrundlage.clone()
+                };
                 positions.push(
                     levy_position(
                         "CO₂-Abgabe BEHG",
@@ -1590,9 +1600,7 @@ impl BillingProvider for GasProvider {
                         "BEHG",
                         "behg",
                     )?
-                    // The provision the price was set under — for 2027 the
-                    // configured regime, so the trace says which law priced it.
-                    .with_legal_basis(rates.behg_rechtsgrundlage.clone())
+                    .with_legal_basis(basis)
                     .with_tag("gas"),
                 );
                 // The levy line bills the supplier's own CO₂ cost. The § 3
@@ -1604,12 +1612,7 @@ impl BillingProvider for GasProvider {
                     crate::rates::erdgas_emissionsfaktor_kg_per_kwh(ctx.period_from().year())
                 {
                     positions.extend(crate::position::co2kostaufg_disclosures(
-                        kwh_hs,
-                        "kWh_Hs",
-                        faktor,
-                        "gas",
-                        ctx.period_from(),
-                        ctx.period_to(),
+                        kwh_hs, "kWh_Hs", faktor, "gas", ctx,
                     )?);
                 }
             }
@@ -1942,8 +1945,7 @@ impl BillingProvider for HeatProvider {
                 "kWh_th",
                 g_per_kwh / dec!(1000),
                 "waerme",
-                ctx.period_from(),
-                ctx.period_to(),
+                ctx,
             )?);
         }
         // § 14 WPG — the renewable share of the delivered heat.
@@ -2255,12 +2257,166 @@ impl BillingProvider for WaterProvider {
 /// SOLAR (Eigenverbrauch / Mieterstrom §21 Abs. 3 / §42b EnWG GGV) billing provider.
 pub struct SolarProvider {
     product: SolarProduct,
+    vat: Decimal,
 }
 
 impl SolarProvider {
     /// Bill `product`.
-    pub fn new(product: SolarProduct) -> Self {
-        Self { product }
+    pub fn new(product: SolarProduct, vat: Decimal) -> Self {
+        Self { product, vat }
+    }
+    /// EnWG § 42a(4), sentences 1–2: cap the price of the complete residential supply.
+    fn residential_positions(
+        &self,
+        ctx: &BillingContext,
+        quantities: &Quantities,
+        tariff: &crate::tariff::ResidentialTariff,
+    ) -> Result<Vec<BillingPosition>, EngineError> {
+        const BASIS: &str = "§ 42a Abs. 4 EnWG";
+        let invalid = |why: &str| EngineError::RatingInput(why.to_owned());
+        let p = &self.product;
+        let vat = self.vat;
+        if quantities.ggv_solar.is_some()
+            || p.gemeinschaft_rabatt_ct_per_kwh.is_some()
+            || p.minimum_invoice_eur_brutto.is_some()
+            || ctx.minimum_invoice_eur_brutto.is_some()
+            || ctx.reverse_charge
+        {
+            return Err(invalid(
+                "residential Mieterstrom excludes GGV, reverse charge and a minimum bill",
+            ));
+        }
+        tariff.validate().map_err(invalid)?;
+        if ctx.period.from() < tariff.valid_from || ctx.period.to() > tariff.valid_to {
+            return Err(invalid(
+                "a dated local Grundversorgung reference must cover the billing period",
+            ));
+        }
+        let meter = quantities
+            .solar
+            .as_ref()
+            .ok_or_else(|| invalid("solar meter readings required"))?;
+        let pv = meter.eigenverbrauch_kwh;
+        let grid = meter
+            .additional_supply_kwh
+            .ok_or_else(|| invalid("additional_supply_kwh required, including a measured zero"))?;
+        let pv_rate = p
+            .solar_arbeitspreis_ct_per_kwh
+            .ok_or_else(|| invalid("solar_arbeitspreis_ct_per_kwh required"))?;
+        let grid_rate = p
+            .arbeitspreis_ct_per_kwh
+            .ok_or_else(|| invalid("additional supply requires arbeitspreis_ct_per_kwh"))?;
+        if [pv, grid, pv_rate, grid_rate, vat]
+            .iter()
+            .any(|v| *v < Decimal::ZERO)
+            || vat > Decimal::ONE
+        {
+            return Err(invalid(
+                "residential meter readings and prices must be non-negative and VAT within 0..=1",
+            ));
+        }
+        let (common, leap) = ctx.billed_days_by_year_length();
+        let days = common + leap;
+        let mut lines = vec![
+            grundpreis_position(
+                "Grundpreis Mieterstrom",
+                tariff.base_net_eur_per_day,
+                days,
+                BASIS,
+                &["solar"],
+            )?,
+            arbeitspreis_position(
+                "Arbeitspreis Mieterstrom",
+                pv,
+                pv_rate,
+                "kWh",
+                BASIS,
+                &["solar"],
+            )?,
+            arbeitspreis_position(
+                "Arbeitspreis Zusatzstrom",
+                grid,
+                grid_rate,
+                "kWh",
+                BASIS,
+                &["solar"],
+            )?,
+        ];
+        let levy = ctx.regulatory_rates.effective_stromsteuer(None)?;
+        lines.extend(stromsteuer_positions(
+            &p.stromsteuer_tarif,
+            pv,
+            levy,
+            &["solar"],
+        )?);
+        lines.extend(stromsteuer_positions(
+            &crate::steuer::StromsteuerTarif::Regel {},
+            grid,
+            levy,
+            &["solar"],
+        )?);
+
+        let overflow = EngineError::UnrepresentableCharge;
+        let reference_energy = pv
+            .checked_add(grid)
+            .and_then(|kwh| kwh.checked_mul(tariff.reference_energy_gross_ct_per_kwh))
+            .and_then(|ct| ct.checked_div(dec!(100)))
+            .ok_or(overflow.clone())?;
+        let ceiling = tariff
+            .reference_base_gross_eur_per_day
+            .checked_mul(Decimal::from(days))
+            .and_then(|base| base.checked_add(reference_energy))
+            .and_then(|gross| gross.checked_mul(dec!(0.9)))
+            .ok_or(overflow.clone())?
+            .trunc_with_scale(2);
+        let net = lines
+            .iter()
+            .try_fold(Decimal::ZERO, |sum, line| {
+                sum.checked_add(HalfAwayFromZero.round(line.net_eur, 2))
+            })
+            .ok_or(overflow.clone())?;
+        let gross = |net: Decimal| {
+            net.checked_mul(vat)
+                .and_then(|tax| net.checked_add(HalfAwayFromZero.round(tax, 2)))
+                .ok_or(EngineError::UnrepresentableCharge)
+        };
+        if gross(net)? > ceiling {
+            let mut capped = HalfAwayFromZero.round(
+                ceiling
+                    .checked_div(Decimal::ONE + vat)
+                    .ok_or(overflow.clone())?,
+                2,
+            );
+            if gross(capped)? > ceiling {
+                capped -= dec!(0.01);
+            }
+            lines.push(
+                BillingPosition::credit(
+                    "Herabsetzung auf die Mieterstrom-Preisobergrenze",
+                    Decimal::ONE,
+                    "EUR",
+                    net - capped,
+                    PositionCategory::Discount,
+                )?
+                .with_legal_basis(BASIS)
+                .with_tag("mieterstrom_reduction"),
+            );
+        }
+        lines.push(
+            BillingPosition::debit(
+                format!(
+                    "Mieterstrom-Preisobergrenze: {ceiling:.2} EUR brutto ({})",
+                    tariff.reference
+                ),
+                Decimal::ZERO,
+                "EUR",
+                Decimal::ZERO,
+                PositionCategory::Info,
+            )?
+            .with_legal_basis(BASIS)
+            .with_tag("preisobergrenze"),
+        );
+        Ok(lines)
     }
 }
 
@@ -2289,26 +2445,6 @@ impl BillingProvider for SolarProvider {
             });
         }
 
-        // \u{a7} 42a Abs. 4 EnWG caps a Mieterstrompreis at 90\u{202f}% of the local
-        // Grundversorgungstarif. It is a statutory ceiling, so exceeding it does
-        // not produce a payable invoice — it blocks the run.
-        if let (Some(gv_ct), Some(ms_ct)) = (
-            p.grundversorgung_arbeitspreis_ct_per_kwh,
-            p.solar_arbeitspreis_ct_per_kwh,
-        ) {
-            let cap = HalfAwayFromZero.round(gv_ct * dec!(0.9), 4);
-            if ms_ct > cap {
-                w.push(BillingWarning {
-                    code: "MIETERSTROM_UEBER_90PCT_GRUNDVERSORGUNG",
-                    severity: WarningSeverity::Error,
-                    message: format!(
-                        "\u{a7} 42a Abs. 4 EnWG: der Mieterstrom-Arbeitspreis {ms_ct} ct/kWh \
-                         \u{fc}berschreitet 90\u{202f}% des Grundversorgungstarifs \
-                         ({gv_ct} ct/kWh \u{2192} {cap} ct/kWh)"
-                    ),
-                });
-            }
-        }
         w
     }
 
@@ -2320,6 +2456,19 @@ impl BillingProvider for SolarProvider {
     ) -> Result<Vec<BillingPosition>, EngineError> {
         let product = &self.product;
         let mut positions: Vec<BillingPosition> = Vec::new();
+
+        if let crate::SolarSupply::ResidentialMieterstrom(snapshot) = &product.solar_supply {
+            return self.residential_positions(ctx, quantities, snapshot);
+        }
+        if quantities
+            .solar
+            .as_ref()
+            .is_some_and(|meter| meter.additional_supply_kwh.is_some())
+        {
+            return Err(EngineError::RatingInput(
+                "additional_supply_kwh requires residential Mieterstrom".into(),
+            ));
+        }
 
         // ── §42b EnWG (Solarpaket I) GGV hybrid billing ──────────────────
         // When GgvSolarInput is present, billing is split into two portions:
@@ -2472,23 +2621,6 @@ impl BillingProvider for SolarProvider {
         // settled through `eeg-billing`'s `TenantElectricity` scheme. Billing it
         // as a surcharge on the tenant's invoice would charge the tenant for a
         // payment somebody else owes the landlord.
-        if let Some(gv_ct) = product.grundversorgung_arbeitspreis_ct_per_kwh {
-            positions.push(BillingPosition {
-                description: format!(
-                    "Mieterstrom-Preisobergrenze (\u{a7} 42a Abs. 4 EnWG): 90\u{202f}% von                      {gv_ct:.4}\u{202f}ct/kWh = {:.4}\u{202f}ct/kWh",
-                    gv_ct * dec!(0.9)
-                ),
-                legal_basis: Some("\u{a7} 42a Abs. 4 EnWG".to_owned()),
-                quantity: Decimal::ZERO,
-                unit: "ct/kWh".to_owned(),
-                unit_price_eur: Decimal::ZERO,
-                net_eur: Decimal::ZERO,
-                category: PositionCategory::Info,
-                tags: vec!["mieterstrom".to_owned(), "preisobergrenze".to_owned()],
-                applicable_tax_rate: None,
-                trace: crate::position::PositionTrace::default(),
-            });
-        }
         if let Some(rabatt_ct) = product.gemeinschaft_rabatt_ct_per_kwh {
             positions.push(
                 BillingPosition::credit(

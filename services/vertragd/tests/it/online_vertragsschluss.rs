@@ -1274,6 +1274,13 @@ async fn one_frozen_offer_tracks_each_supply_point_until_the_order_is_settled() 
                 assert_eq!(activation["subject"], receipt["vertrag_id"]);
                 assert_eq!(activation["correlationid"], event["correlationid"]);
                 assert_eq!(activation["data"]["state"], "active");
+                assert_eq!(
+                    activation["data"]["contract"],
+                    format!(
+                        "mako:vertrag/{}",
+                        activation["data"]["product"]["number"].as_str().unwrap()
+                    )
+                );
                 assert_eq!(activation["data"]["product"]["id"], receipt["vertrag_id"]);
                 assert!(activation["data"]["product"].get("account").is_none());
                 assert!(

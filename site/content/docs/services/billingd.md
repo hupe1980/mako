@@ -23,6 +23,13 @@ customer from `vertragd`. Given the same inputs a run produces the same
 
 Preview returns one `rated-charge@1` document per priced line in `rated_charges`. Each carries the signed net amount, supply period, tax category, source and evidence digest. Issuance publishes the same lines on `de.mako.billing.charge.rated`. The subject identifies the line and the partition key identifies its settlement source. For a contract-rated line, `source_reference` is `mako:vertrag/<id>` using the contract number or, when absent, its ID. A dispatch keeps its own reference. A held invoice publishes on release.
 
+For a sharing credit, `GET /api/v1/billing/charges/{reference}/evidence` returns the issued rating document under its SHA-256 digest. The quarter-hour quantities sum to the signed KWH quantity. This read requires `read-billing`. After konto accepts the charge, set `BILLINGD_READ_TOKEN` and `KONTO_PRODUCER_TOKEN` and run the following command. A cancellation delivers the original evidence first. The same delivery can be retried.
+
+```sh
+python3 services/billingd/tools/deliver_sharing_evidence.py "$reference" --billingd "$billingd_url" --konto "$konto_url"
+```
+
+
 | Operation | Effect on rated charges |
 |---|---|
 | Standalone Storno | Reverse each booked line. |
@@ -190,57 +197,15 @@ and is not representable.
 
 ### The nEHS price (BEHG)
 
-The certificate price is auction-formed from 2026 (§ 10 Abs. 1 BEHG: weekly EEX
-auctions from 01.07.2026 inside the § 10 Abs. 2 corridor of 55–65 EUR/t, then a
-Verkaufsphase at 68 EUR/t). Resolution for a Gas or Fernwärme period:
+For Gas, billingd uses the supplier’s nEHS purchase for the delivery year, from productd or a sourced `[[rates.behg_eur_per_t]]` row covering the period. Fixed prices cover 2021–2025. From 2026 a missing acquisition price refuses rating.
 
-1. productd's `GET /api/v1/nehs-prices/latest?date={period_from}` — only a point
-   set in the period's own year;
-2. the § 10 BEHG table (`energy_billing::behg_ct_per_kwh_for_year`): Festpreise
-   2021–2025 and, for 2026, the § 4 Abs. 1 Nr. 2 CO2KostAufG Mittelwert of
-   60 EUR/t;
-3. a `[[rates.behg_eur_per_t]]` row covering the whole period;
-4. otherwise **`RATE_REFUSED`**, naming the year and the missing price.
+| Acquisition | 2026 EUR/t | 2027 EUR/t |
+|---|---:|---:|
+| Auction | 55–65 | 55–65 |
+| Surplus sale | 68 | 71 |
+| Later purchase | 70 | 73 |
 
-Before 2021 there is no CO₂ component. EUR/t becomes ct/kWh with the **delivery
-year's EBeV Emissionsfaktor**, Brennwert-based because kWh_Hs is billed: Anlage 2
-EBeV 2030 Nr. 6 (`3,2508 GJ/MWh` × `0,0558 t CO₂/GJ`) → **0.18139464 kg
-CO₂/kWh_Hs**; EBeV 2022 (`0,056`) → 0.18204480 for 2021–2022. § 3 Abs. 2
-CO2KostAufG requires the BEHG Standardwerte, so only the price is the
-operator's.
-
-#### `[policy] behg_regime` {#policy-behg-regime}
-
-**2027 has no statutory price.** `[policy] behg_regime` names the regime that
-binds. It carries the review date 01.01.2027: from then the startup log warns
-until the 3. BEHG-ÄndG (BT-Drs. 21/7869) is enacted or lapses and one regime
-is fixed; the value never changes by itself.
-
-| `behg_regime` | Legal basis | A supplied 2027 price must |
-|---|---|---|
-| `rvo_bezugspreis` (default) | § 10 Abs. 3 Satz 2 Nr. 4/Nr. 5 BEHG in force — the „mengengewichteten Durchschnittspreis der Versteigerungen von Berechtigungen nach § 10 des Treibhausgas-Emissionshandelsgesetzes in dem jeweils vorletzten vorangegangenen Quartal" | be positive |
-| `korridor` | § 10 Abs. 2 Satz 4 BEHG as the 3. BEHG-ÄndG (BT-Drs. 21/7869, a Gesetzentwurf) would word it: „Für die Jahre 2026 und 2027 … Mindestpreis von 55 Euro … Höchstpreis von 65 Euro" | lie within 55–65 EUR/t |
-
-A 2027 Gas period with neither a 2027 series point nor a `behg_eur_per_t` row
-is **refused** under either regime. Under `korridor` an out-of-corridor point is
-refused, and an out-of-corridor row already at startup. The CO₂ line's legal
-basis names the regime. `behg_gas_ct_per_kwh_override` on a product applies only
-where the period has a lawful price. The same 70 EUR/t point that prices the
-CO₂ line under `rvo_bezugspreis` is refused under `korridor`, so no statement
-below is issued at a price the regime rejects. A 2027 invoice the regime does
-price is still refused until the year's § 4 CO2KostAufG price is recorded (the
-statement below).
-
-productd prices a Gas quotation for such a year under this setting as well: it
-reads it from `GET /api/v1/policy` (Cedar `read-policy`, a same-tenant service
-key) and carries no regime key of its own. A productd that cannot read it
-refuses the position `BEHG_PREIS_FEHLT`.
-
-**No ETS2 cut-over.** VO (EU) 2026/667 postpones Chapter IVa of 2003/87/EG
-until 2028, and billingd has no ETS2 price path. A 2028 Gas period is refused
-like a 2027 one until a price is supplied. `cargo xtask check-behg-prices` (in
-`just ci`) refuses a BEHG or nEHS price-table row for 2027 or later, so no
-year's figure can be guessed into a table.
+The charge names the purchase and its legal basis. [BEHG § 10(2)](https://www.gesetze-im-internet.de/behg/__10.html) · [BEHV § 14](https://www.gesetze-im-internet.de/behv/__14.html) · [BEHV § 15](https://www.gesetze-im-internet.de/behv/__15.html)
 
 **The § 3 CO2KostAufG statement.** Every Gas and Fernwärme invoice carries,
 beside the levy, informational `co2kostaufg` positions: Nr. 1
@@ -257,12 +222,14 @@ fixes the maßgeblicher Preis per year: Nr. 1 the Festpreis to 2025, Nr. 2 the
 corridor midpoint of 60 EUR/t in 2026, Nr. 3 from 2027 the average of the § 10
 Abs. 1 BEHG auctions from 1 July to 30 November of the preceding year, which
 the Umweltbundesamt publishes no later than ten Werktage before the year
-(Abs. 2). `energy_billing::co2kostaufg_preis_eur_per_t` holds that figure by
-year and has none for 2027 until the UBA publication is recorded.
+(Abs. 2). To record a published annual price, add a `[[rates.published_carbon_price]]`
+row with the delivery `year`, the published `eur_per_t` and the official UBA or
+DEHSt document URL in `publication`. Verify the figure against the document.
+The invoice records that URL beside the disclosed price.
 
 The levy line prices the supplier's own CO₂ cost from its series point, and
 its legal basis names that point's source — in 2026 `nEHS-Zertifikatspreis vom
-{datum} (Versteigerung nach § 10 Abs. 1 BEHG)`, never § 4. § 3 Abs. 3 makes
+{datum} (§ 10 Abs. 2 Satz 4 BEHG)`, never § 4. § 3 Abs. 3 makes
 the Preisbestandteil the Nr. 1 emissions times the § 4 Abs. 1 price at the time
 of delivery, plus Umsatzsteuer, and the statement states it separately: a 2026
 invoice whose CO₂ line is priced from a 63 EUR/t point discloses 60 EUR/t and,
@@ -330,8 +297,7 @@ itself — see [legs](#a-period-is-billed-in-legs).
 ```
 Arbeitspreis Solar      productd   ct/kWh
 GGV-Preisvorteil        productd   contractual, § 42b Abs. 2 Nr. 2 EnWG
-Preisobergrenze         [info]     § 42a Abs. 4 EnWG — 90 % of the Grundversorgungs-
-                                   Arbeitspreis; a price above it is refused
+Preisobergrenze         [info]     dated gross ceiling and price-sheet reference
 Stromsteuer             productd   § 3 or § 9 Abs. 1 Nr. 3 StromStG, ground and Erlaubnis
                                    stated on the invoice
 MwSt
@@ -342,6 +308,11 @@ A `SOLAR` product states its `stromsteuer_tarif` in productd's
 without it is refused (`SOLAR_STROMSTEUER_UNBESTIMMT`). A `KLEINANLAGE` claim
 whose facts do not carry § 9 Abs. 1 Nr. 3 blocks the run
 (`STROMSTEUER_KLEINANLAGE_NICHT_GETRAGEN`).
+
+For residential Mieterstrom, supply both measured quantities, including an explicit
+zero for `solar_meter.additional_supply_kwh` when appropriate. The bill reduces
+the gross total to at most 90% of the local Grundversorgung base and energy charges
+for the same days and kWh. [EnWG § 42a(4)](https://www.gesetze-im-internet.de/enwg_2005/__42a.html)
 
 On a GGV invoice the allocated PV is exempt and the residual grid draw carries
 full Stromsteuer. The Mieterstromzuschlag (§ 21 Abs. 3 EEG 2023) is the
@@ -368,7 +339,7 @@ bill).
 | `kleinunternehmer_19_ustg` → 0 % on a feed-in Gutschrift | § 19 UStG |
 | `stromsteuer_tarif` → Kleinanlage, Befreiung or Ermäßigung | § 9 Abs. 1 / 2 / 3 StromStG, §§ 10, 12b StromStV |
 | `steuerentlastungen` → note, levy billed in full | § 9a/9b/9c StromStG, §§ 53a, 54 EnergieStG |
-| `grundversorgung_arbeitspreis_ct_per_kwh` → Mieterstrom cap | § 42a Abs. 4 EnWG |
+| `solar_supply.kind = residential_mieterstrom` price ceiling | § 42a Abs. 4 EnWG |
 | `waerme_co2_kosten_ct_per_kwh` → CO₂ line + § 3 Abs. 1 statement | CO2KostAufG § 3 |
 | `settlement_form` → Endrechnung (BT-113 paid) or Restrechnung | § 14 Abs. 5 Satz 2 UStG; BMF 15.10.2024 Rn. 48 |
 | `en16931_blocked` → paper or refusal | EN 16931 BR-O-11 ff.; § 27 Abs. 38 UStG |
@@ -1114,7 +1085,7 @@ Rechnung is a legally binding act for an OIDC identity, not a model.
 | `summarize_billing_deadlines` | Per Lieferant: owed, on time, late, overdue, typed (`DeadlineSummary`) |
 | `recompute_invoice` | Rechnung nachrechnen for one record, typed (`Nachrechnung`) |
 | `list_webhook_endpoints` | The webhook endpoints, the twin of `GET /api/v1/webhooks/endpoints` (`manage-subscription`) |
-| `list_webhook_deliveries` | One endpoint's deliveries, the twin of `GET …/endpoints/{id}/deliveries` (`manage-subscription`) |
+| `list_webhook_deliveries(id)` | One endpoint's deliveries, the twin of `GET …/endpoints/{id}/deliveries` (`manage-subscription`) |
 
 Prompts: `order-to-cash`, `preview-invoice`, `check-dynamic-tariff`,
 `14a-steuerungsrabatt`, `eeg-billing`, `gas-billing`. agentd's
@@ -1167,7 +1138,7 @@ vpp_auto_billing       = false
 inbound_webhook_secret = "env:BILLINGD_INBOUND_HMAC_SECRET"
 
 [subscriptions]
-retention_days = 30        # how long emitted events stay replayable
+retention_days = 7        # how long emitted events stay replayable
 # allow_loopback = true    # `just dev` only: admit http and loopback endpoints
 
 [http]
@@ -1183,15 +1154,13 @@ phone     = "+49 30 123456"
 email     = "rechnung@example.de"
 
 [policy]
-behg_regime     = "rvo_bezugspreis"   # or "korridor"
 settlement_form = "endrechnung"       # or "restrechnung"
 
 [rates]
 mwst_rate    = "0.19"
 # A dated, sourced row fills a period no statutory series covers. A row for a
 # covered year, an overlapping row or a row without `quelle` is refused at
-# startup — by `--print-config` as well; a BEHG row is checked against
-# [policy] behg_regime.
+# startup. A BEHG row must identify a lawful acquisition price.
 # [[rates.behg_eur_per_t]]
 # von    = "2027-01-01"
 # bis    = "2027-03-31"
@@ -1214,7 +1183,7 @@ Further keys: `*_api_key` for each upstream, `erp_hmac_secret`,
 [`[gebuehrenbescheid]`](#gebuehrenbescheid),
 `[mcp]`, `[oidc]`, `allow_insecure_no_auth`.
 
-`[rates] behg_regime`, `[billing]`, `seller_address` and `seller_contact` are
+`[billing]`, `seller_address` and `seller_contact` are
 refused at startup, each naming the key that replaces it. Every setting
 under `[policy]` is listed in
 [Operator policy](@/docs/reference/operator-policy.md), logged at startup with

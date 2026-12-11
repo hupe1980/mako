@@ -122,6 +122,8 @@ XSD schemas and application guidelines are published by BDEW at
 [bdew-mako.de](https://www.bdew-mako.de/market_communication/documents)
 (topicGroupId 25 — XML-Datenformate Redispatch 2.0).
 
+ActivationDocument validation accepts the Bahnstrom area `11YRBAHNSTROM--P` independently of the document’s creation date.
+
 ### AcknowledgementDocument routing
 
 `AcknowledgementDocument` is **not** registered in the document-type router.

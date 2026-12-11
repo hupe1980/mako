@@ -155,6 +155,15 @@ typo that would otherwise come back as `"UNKNOWN"`.
 
 ### Billing settings: `abrechnung`
 
+For SOLAR, set `abrechnung.solar_supply.kind` to `residential_mieterstrom` for a
+contract supplying rented residential premises, or `other` for other solar supply.
+A residential snapshot names the local price sheet (`reference`), its inclusive
+`valid_from` and `valid_to`, the contract's `base_net_eur_per_day`, and the local
+`reference_base_gross_eur_per_day` and `reference_energy_gross_ct_per_kwh`.
+Set `SOLAR_ARBEITSPREIS` and `ZUSATZSTROM_ARBEITSPREIS` in net ct/kWh.
+The annual quotation endpoint returns `SOLAR_SPLIT_REQUIRED` for this pair because
+a single annual consumption total cannot price the two supplies.
+
 What `billingd` needs of a product besides its prices goes in `abrechnung`:
 `stromsteuer_tarif`, `energiesteuer_tarif`, `steuerentlastungen`,
 `energiequellen`, `indexed_price`, `gas_indexed_price`, `block_tiers`,
@@ -167,6 +176,15 @@ facts, and the `PUT` is refused when they do not carry it:
 
 ```json
 "abrechnung": {
+  "solar_supply": {
+    "kind": "residential_mieterstrom",
+    "reference": "GV-2026-A",
+    "valid_from": "2026-01-01",
+    "valid_to": "2026-12-31",
+    "base_net_eur_per_day": "0.30",
+    "reference_base_gross_eur_per_day": "0.45",
+    "reference_energy_gross_ct_per_kwh": "36"
+  },
   "stromsteuer_tarif": {
     "art": "KLEINANLAGE",
     "energietraeger": "SONNENENERGIE",
@@ -342,55 +360,16 @@ monthly average used in `max(0, AW − EPEX)`.
 
 ## nEHS certificate prices (BEHG)
 
-The CO₂ component of every Gas and Wärme invoice derives from this series
-(CO2KostAufG § 3), so a decimal slip mis-bills every gas customer. § 10 BEHG
-fixes enough to catch it at import:
+Import the supplier’s acquisition price at its effective date within the certificate year. Use `auktion` for a 55–65 EUR/t auction price in 2026 or 2027. Use `verkaufsphase` for a fixed introductory price or the surplus sale (68 or 71 EUR/t), and `nachkauf` for a later purchase (70 or 73 EUR/t). The series date is the effective date for supply. A Nachkauf made in the following year belongs to the certificate year it settles. A manual entry must also be a valid acquisition price. [BEHG § 10](https://www.gesetze-im-internet.de/behg/__10.html) · [BEHV § 14](https://www.gesetze-im-internet.de/behv/__14.html) · [BEHV § 15](https://www.gesetze-im-internet.de/behv/__15.html)
 
-| Phase | Period | Price | § 10 BEHG |
-|---|---|---|---|
-| **Einführungsphase** (`verkaufsphase`) | 2021–2025 | 25 / 30 / 30 / 45 / **55** EUR/t — checked exactly | Abs. 2 |
-| **Versteigerung** (`auktion`) | 2026 | clearing price inside the **55–65** EUR/t corridor | Abs. 1, Abs. 2 |
-| **Nachkauf** (`nachkauf`) | after the 2026 auctions | **68** EUR/t (Mehrmengenpreis) | Versteigerungsbedingungen |
-| `manual` | any | plausibility only (5–500 EUR/t) | — |
+```http
+PUT /api/v1/nehs-prices/2027-01-01
+Content-Type: application/json
 
-From 2027 § 10 Abs. 2 fixes no figures of its own (it defers to § 24 Abs. 2
-Nr. 2), so any positive price is accepted. The rules are pure functions in
-`src/behg.rs`.
-
-```bash
-PUT /api/v1/nehs-prices/2026-07-08   { "eur_per_t": "63.50", "source": "auktion" }
-
-# A decimal slip is refused with the rule named:
-PUT /api/v1/nehs-prices/2026-07-15   { "eur_per_t": "6.35", "source": "auktion" }
-# → 422 "der Zuschlagspreis 6.35 EUR/t liegt außerhalb des Preiskorridors
-#        55–65 EUR/t für 2026 (§ 10 Abs. 2 BEHG)"
-
-GET /api/v1/nehs-prices/latest?date=2026-08-01
+{ "eur_per_t": "63.50", "source": "auktion" }
 ```
 
-### The CO₂ price of a Gas quotation
-
-A Gas position of an Angebot is priced at the CO₂ cost of its Stichtag — the
-proposed Lieferbeginn, or today — by the same resolution `billingd` bills a
-period with:
-
-1. a point of this series counts only when it was set in the **Stichtag's own
-   year** — a 2026 auction never prices a 2027 Lieferbeginn;
-2. without one, the statutory table prices the year — the § 10 Abs. 2 BEHG
-   Festpreise for 2021–2025, the corridor midpoint for 2026 (§ 4 Abs. 1 Nr. 2
-   CO2KostAufG);
-3. a year § 10 BEHG fixes no price for (2027) takes a series point only through
-   billingd's [`[policy] behg_regime`](@/docs/services/billingd.md#policy-behg-regime)
-   (`rvo_bezugspreis` or `korridor`, 55–65 EUR/t), which checks it. productd
-   reads it from billingd's `GET /api/v1/policy` (`billingd_url`,
-   `billingd_api_key`) for each quotation whose Stichtag year needs it, and
-   holds no copy. A `behg_regime` key in productd's config is refused at startup.
-
-The price is converted at the year's EBeV emission factor for Erdgas. A
-position the steps leave without a price is refused with `BEHG_PREIS_FEHLT`,
-naming the year, unless it carries its own `behg_gas_ct_per_kwh`. No
-`billingd_url`, or a billingd that does not answer, is no regime: such a
-position is refused the same way, never priced under a default.
+A Gas quotation uses its Stichtag’s own certificate year. A missing supplier price after 2025 refuses the position unless its price is contractually specified.
 
 **The CO2KostAufG price beside it.** Each Gas position also discloses
 `co2kostaufg_preis_eur_per_t` and `co2kostaufg_rechtsgrundlage`: the
@@ -399,9 +378,8 @@ the Festpreis to 2025 (Nr. 1) and the 60 EUR/t corridor midpoint in 2026
 (Nr. 2), whatever the auctions cleared at. From 2027 it is the
 Umweltbundesamt's published average of the prior July–November auctions
 (Nr. 3, Abs. 2). It never changes the CO₂ cost above. A year with no recorded
-figure — 2027 until the UBA publication is recorded — is quoted without one,
-and `co2kostaufg_hinweis` says why; no figure is taken from the auctions or a
-neighbouring year.
+figure is quoted without one. For 2027, `co2kostaufg_hinweis` gives the provisional
+auction average of 65 EUR/t and its source while the UBA publication is pending.
 
 The Strom- and Energiesteuer are read the same way: the position's own
 `stromsteuer_ct_per_kwh` / `energiesteuer_gas_ct_per_kwh` wins, otherwise the
@@ -695,7 +673,7 @@ Content-Type: application/json
 ## MCP tools
 
 `productd` ships an MCP server at `/mcp` (Streamable HTTP) with
-**16 read-only tools** and **3 prompts**.
+**16 read-only tools** and **3 prompts**. Catalogue, quotation, market-price, comparison-feed and webhook reads take the parameters shown by the GET route. Webhook delivery queries take the endpoint’s `id`.
 
 | Tool | Description |
 |---|---|
@@ -711,7 +689,7 @@ Content-Type: application/json
 | `get_product_energiemix` | §42 EnWG Energiemix disclosure (CO₂, fuel mix, certification) |
 | `validate_tariff_config` | Validate Tarifpreisblatt JSONB before PUT (same logic as REST) |
 | `explain_invoice_position` | How a `preistyp` maps to a billingd invoice output + formula |
-| `get_comparison_feed` | Retrieve the § 41c comparison portal feed (proxies the REST endpoint) |
+| `get_comparison_feed` | Read the § 41c comparison feed with the same filters and cursor as the HTTP API |
 | `list_webhook_endpoints` | The webhook endpoints — the twin of `GET /api/v1/webhooks/endpoints` |
 | `list_webhook_deliveries` | One endpoint's deliveries — the twin of `GET /api/v1/webhooks/endpoints/{id}/deliveries` |
 
@@ -729,8 +707,6 @@ The BO4E `Angebot` comes from `GET /angebote/{id}/comparison`, not from a tool.
 # productd.toml
 tenant   = "stadtwerke-musterstadt"   # data-isolation key
 lf_mp_id = "9900357000028"   # required: the Lieferant's MP-ID products are sold under
-billingd_url = "http://billingd:9280"   # its [policy] behg_regime prices a year § 10 BEHG fixes none
-# billingd_api_key = "env:PRODUCTD_BILLINGD_API_KEY"
 # An Endkunden-Angebot reads the NB's Preisblätter and a MaLo's NB from marktd;
 # without it that route answers 503 marktd_nicht_konfiguriert.
 marktd_url = "http://marktd:8180"
@@ -754,7 +730,7 @@ audience = "productd"
 # erp_hmac_secret = "env:PRODUCTD_ERP_HMAC"
 
 # [subscriptions]
-# retention_days = 30        # how long events stay replayable and in the feed
+# retention_days = 7        # how long events stay replayable and in the feed
 
 # [mcp]
 # api_key = "env:PRODUCTD_MCP_API_KEY"

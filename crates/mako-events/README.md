@@ -5,8 +5,8 @@
 The compile-time catalogue of every CloudEvents `type` the mako services emit
 and consume: one `pub const` per type, grouped by bounded context, so a
 producer and a consumer that disagree on a name fail to compile. It is a leaf
-with no dependencies. It declares the handling classification and GDPR category
-for each type and provides the subscription glob matcher `matches()`. The
+with no default dependencies. The optional `envelope` feature exposes the cloudevents-kit envelope, codecs and subscription filters. It declares the handling classification and GDPR category
+for each type and provides the type selector `matches()`. The
 envelope, signing and delivery live in `mako-service` (`CloudEvent`,
 `source`, `post_ce_with_retry`, `webhook::{sign, verify_request}`).
 
@@ -33,7 +33,7 @@ assert!(mako_events::all().contains(&markt::VERSORGUNG_GAP_DETECTED));
 | `vertrag::BESTELLUNG_*` | an online order `EINGEGANGEN`, `ANGENOMMEN` or `ABGELEHNT`; `subject` is the `bestellreferenz` |
 | `vertrag::WIDERRUF_EINGEGANGEN` | a consumer's Widerruf (§ 355 BGB) recorded, timely or not |
 | `all()` | every constant, held complete by a test |
-| `matches(pattern, type)` | `*` any sequence, `?` one character, everything else literal |
+| `matches(pattern, type)` | exact type or a prefix ending in `*` |
 
 ## Conventions
 

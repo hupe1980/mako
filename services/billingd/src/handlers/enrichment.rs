@@ -568,7 +568,7 @@ mod nehs_overlay_tests {
     fn the_market_price_meets_the_years_statutory_factor() {
         assert_eq!(
             energy_billing::behg_ct_per_kwh_from_price(dec!(65), 2026),
-            Some(dec!(65) * dec!(0.18139464) / dec!(10))
+            Ok(dec!(65) * dec!(0.18139464) / dec!(10))
         );
         // The factor steps with the ordinance, so the same price prices
         // differently either side of the EBeV 2022 / EBeV 2030 boundary.
@@ -577,6 +577,6 @@ mod nehs_overlay_tests {
             energy_billing::behg_ct_per_kwh_from_price(dec!(30), 2023)
         );
         // Beyond the tabled years the overlay declines rather than guessing.
-        assert!(energy_billing::behg_ct_per_kwh_from_price(dec!(65), 2031).is_none());
+        assert!(energy_billing::behg_ct_per_kwh_from_price(dec!(65), 2031).is_err());
     }
 }

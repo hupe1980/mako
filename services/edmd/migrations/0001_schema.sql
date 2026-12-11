@@ -602,6 +602,20 @@ CREATE TABLE smgw_sessions (
     PRIMARY KEY (malo_id, tenant)
 );
 
+-- Household links live in the installation mapping. The projection omits visible meters.
+CREATE TABLE imsys_gateway_state (
+    tenant TEXT NOT NULL,
+    identification TEXT NOT NULL,
+    gateway TEXT NOT NULL,
+    revision BIGINT NOT NULL CHECK (revision > 0),
+    event_id UUID NOT NULL,
+    event_time TIMESTAMPTZ NOT NULL,
+    facts JSONB NOT NULL,
+    source TEXT NOT NULL,
+    PRIMARY KEY (tenant, source, identification),
+    UNIQUE (tenant, source, gateway)
+);
+
 CREATE INDEX smgw_tenant_status  ON smgw_sessions (tenant, gateway_status);
 CREATE INDEX smgw_last_contact   ON smgw_sessions (tenant, last_contact_at DESC)
     WHERE last_contact_at IS NOT NULL;

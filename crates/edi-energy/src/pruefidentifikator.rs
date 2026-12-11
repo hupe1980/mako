@@ -88,6 +88,7 @@ pub fn answer_pids(anfrage: u32) -> Option<(u32, u32)> {
         // ── GPKE Strom — UTILMD ──────────────────────────────────────────────
         55001 => (55002, 55003), // Anmeldung verbrauchende MaLo
         55004 => (55005, 55006), // Abmeldung
+        55010 => (55011, 55012), // UTILMD AHB Strom 2.2, Kap. 8.8, S. 159
         55016 => (55017, 55018), // Kündigung Lieferbeginn (LFN → LFA)
         55077 => (55078, 55080), // Anmeldung erz. MaLo — 55079 unassigned
         // ── GeLi Gas — UTILMD G ──────────────────────────────────────────────

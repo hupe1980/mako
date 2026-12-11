@@ -76,7 +76,7 @@ per PID). Saturdays, Sundays and public holidays are not Werktage; 24.12. and
 | **GPKE Stammdatenänderung** | ⚡ | `mako-gpke` `gpke-stammdatenaenderung` | UTILMD 55615–55694, 55109/55110 → 55137 | **2 WT** Rückmeldung · **10 WT** Bestellung | BK6-22-024 Anlage 1d (GPKE Teil 4) |
 | **Berechnungsformel** | ⚡ | `mako-gpke` `gpke-berechnungsformel` | UTILTS 25001 → 25010 | NB sends by the **3. WT** · MSB answers by the **5. WT**, silence is Zustimmung | WiM Strom Teil 2 Kap. 2.3.2 |
 | **GPKE Abrechnungsdaten** | ⚡ | `mako-gpke` `gpke-abrechnungsdaten` | UTILMD 55156/55220/55673 (LF, `E_0595`) · 55614/55675 (ÜNB, `E_0618` / `E_0613`) → IFTSTA 21047 | **2 WT** | BK6-24-174 Teil 2 Kap. 3.1 |
-| **GPKE Zuordnungs-Meldungen** | ⚡ | `mako-gpke` `gpke-zuordnungsmeldung` | UTILMD 55036/55037/55038 | — Meldepflicht, **keine Antwortnachricht** (Sendefrist in `mako_fristen::meldung`) | BK6-24-174 Teil 2 |
+| **GPKE Zuordnungs-Meldungen** | ⚡ | `mako-gpke` `gpke-zuordnungsmeldung` | UTILMD 55036/55037/55038 | — Meldepflicht, **keine Antwortnachricht** (Frist in `mako_fristen::meldung`) | BK6-24-174 Teil 2 |
 | **PARTIN Strom Kommunikationsdaten** | ⚡ | `mako-gpke` `gpke-partin` | PARTIN 37000–37006 | — | PARTIN AHB 1.0f |
 | **WiM MSB-Wechsel** | ⚡ 🔥 | `mako-wim` `wim-device-change` | UTILMD 55039/55042/55051/55168 resp. 44039/44042/44051/44168 (out+in) und ihre Antworten | 3/5/7/1 WT — see below | BK6-24-174 · AWH WiM Gas 2.0 |
 | **Verpflichtung des gMSB** | ⚡ 🔥 | `mako-wim` `wim-gmsb-commissioning` | 55168/44168 Aufforderung → 17009 or 35001 to the incumbent MSB | Fourth WT before the confirmed assignment end | WiM Strom Teil 1 ch. 2.5.2 pp. 38–39 · AWH WiM Gas 2.0 ch. 3.8.2 pp. 39–40 |
@@ -236,7 +236,7 @@ des LFA an", on the wire.
 #### Meldepflichten — obligations with no answer
 
 Three of the steps above carry no Bestätigung, so a missing one raises no
-timeout, dead letter or alert.
+timeout, dead letter or alert. A latest GPKE ÜZ is the receipt deadline at the counterparty (GPKE Teil 1, ch. 7, p. 27).
 
 | PID | Message | NB → | Substance |
 |---|---|---|---|

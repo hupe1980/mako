@@ -17,6 +17,11 @@ fn response_pid(anfrage: u32, accepted: bool) -> Option<u32> {
     use mako_engine::types::{MaLo, MarktpartnerCode, MessageRef, Pruefidentifikator};
     use mako_engine::workflow::Workflow;
 
+    if anfrage == mako_gpke::beendigung_zuordnung::ANFRAGE_PID {
+        return mako_gpke::beendigung_zuordnung::ANTWORT_PIDS
+            .get(usize::from(!accepted))
+            .copied();
+    }
     let pid = Pruefidentifikator::new(anfrage).ok()?;
     let state = GpkeSupplierChangeWorkflow::apply(
         Default::default(),

@@ -51,7 +51,6 @@ use rmcp::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
-use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::mabis::pg::SubmissionRunRow;
@@ -71,32 +70,6 @@ pub struct NetzbilanzMcpState {
     pub auth: mako_service::mcp_auth::McpAuth,
     /// The operator policy and posture the runner built at boot.
     pub policy: mako_service::policy::PolicyReport,
-    /// The webhook subscriptions, read by `list_webhook_endpoints` and
-    /// `list_webhook_deliveries`.
-    pub subscriptions: mako_service::subscriptions::Subscriptions,
-}
-
-/// A page of webhook endpoints.
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct ListWebhookEndpointsParams {
-    /// Rows per page, 1–200; 50 when absent.
-    pub limit: Option<u32>,
-    /// The `next_cursor` of the previous page; absent for the first.
-    pub cursor: Option<String>,
-}
-
-/// A page of one endpoint's deliveries.
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct ListWebhookDeliveriesParams {
-    /// The endpoint's id (UUID).
-    pub endpoint_id: String,
-    /// `all`, `pending`, `delivered` or `failed`; every delivery when absent.
-    #[schemars(with = "Option<String>")]
-    pub status: Option<mako_service::subscriptions::DeliveryFilter>,
-    /// Rows per page, 1–200; 50 when absent.
-    pub limit: Option<u32>,
-    /// The `next_cursor` of the previous page; absent for the first.
-    pub cursor: Option<String>,
 }
 
 /// Filters for `list_drafts`.
@@ -217,10 +190,6 @@ fn run_json(r: &SubmissionRunRow) -> serde_json::Value {
 #[derive(Clone)]
 pub struct NetzbilanzMcpHandler {
     state: Arc<NetzbilanzMcpState>,
-    #[expect(
-        dead_code,
-        reason = "rmcp's `#[tool_handler]` / `#[prompt_handler]` call `Self::tool_router()` / `Self::prompt_router()` per request; the stored router is never read"
-    )]
     tool_router: ToolRouter<NetzbilanzMcpHandler>,
     #[expect(
         dead_code,
@@ -245,57 +214,18 @@ fn internal(e: &anyhow::Error) -> McpError {
 
 #[tool_router]
 impl NetzbilanzMcpHandler {
-    fn new(state: Arc<NetzbilanzMcpState>) -> Self {
-        Self {
+    fn new(
+        state: Arc<NetzbilanzMcpState>,
+        api: &Router,
+        doc: &utoipa::openapi::OpenApi,
+    ) -> anyhow::Result<Self> {
+        let mut tool_router = Self::tool_router();
+        mako_service::mcp::read_tools::register(&mut tool_router, api, doc)?;
+        Ok(Self {
             state,
-            tool_router: Self::tool_router(),
+            tool_router,
             prompt_router: Self::prompt_router(),
-        }
-    }
-
-    /// The read behind `GET /api/v1/webhooks/endpoints`.
-    #[tool(
-        description = "The webhook endpoints netzbilanzd delivers its CloudEvents to, a page ordered by name: each with its URL, event-type filter, owner (`config` for the endpoint the config names, `api` for one registered through the API), whether it is active and the status of its last delivery. Secrets are never listed.",
-        annotations(read_only_hint = true, open_world_hint = false),
-        output_schema = rmcp::handler::server::tool::schema_for_output::<mako_service::page::Page<mako_service::subscriptions::Endpoint>>()
-    )]
-    async fn list_webhook_endpoints(
-        &self,
-        Parameters(p): Parameters<ListWebhookEndpointsParams>,
-    ) -> Result<CallToolResult, McpError> {
-        let page = mako_service::page::PageQuery {
-            limit: p.limit,
-            cursor: p.cursor,
-        };
-        mako_service::mcp::answer(self.state.subscriptions.list_endpoints(None, &page).await)
-    }
-
-    /// The read behind `GET /api/v1/webhooks/endpoints/{id}/deliveries`.
-    #[tool(
-        description = "The deliveries of one webhook endpoint, newest first: each event's type, attempts, the HTTP status and latency of the last attempt, and whether it was delivered, is pending or is dead-lettered. Filter by status (all, pending, delivered, failed).",
-        annotations(read_only_hint = true, open_world_hint = false),
-        output_schema = rmcp::handler::server::tool::schema_for_output::<mako_service::page::Page<mako_service::subscriptions::Delivery>>()
-    )]
-    async fn list_webhook_deliveries(
-        &self,
-        Parameters(p): Parameters<ListWebhookDeliveriesParams>,
-    ) -> Result<CallToolResult, McpError> {
-        let page = mako_service::page::PageQuery {
-            limit: p.limit,
-            cursor: p.cursor,
-        };
-        mako_service::mcp::answer(
-            self.state
-                .subscriptions
-                .list_deliveries(
-                    None,
-                    &p.endpoint_id,
-                    p.status
-                        .unwrap_or(mako_service::subscriptions::DeliveryFilter::All),
-                    &page,
-                )
-                .await,
-        )
+        })
     }
 
     #[tool(
@@ -949,7 +879,7 @@ impl NetzbilanzMcpHandler {
     }
 }
 
-#[tool_handler]
+#[tool_handler(router = self.tool_router)]
 #[prompt_handler]
 impl ServerHandler for NetzbilanzMcpHandler {
     /// The revisions every mako MCP server speaks, not the SDK's set.
@@ -992,7 +922,7 @@ impl ServerHandler for NetzbilanzMcpHandler {
              - `get_submission_run(id)` — MaBiS: one run, full detail\n\
              - `list_korrekturbedarf` — MaBiS: open negative Prüfmitteilungen (Kap. 9.8.1)\n\
              - `list_webhook_endpoints` — the webhook endpoints and their last delivery status\n\
-             - `list_webhook_deliveries(endpoint_id)` — one endpoint's deliveries\n\n\
+             - `list_webhook_deliveries(id)` — one endpoint's deliveries\n\n\
              ## Prompts (7)\n\
              `nb-invoic-overview` · `run-nne-billing` · `mmm-monthly-run` · \
              `investigate-dispute` · `ggv-nne-billing` · `redispatch-monthly-submit` · \
@@ -1015,15 +945,19 @@ async fn mcp_auth_middleware(
 }
 
 /// The MCP router, mounted at `/mcp`.
-pub fn router(state: Arc<NetzbilanzMcpState>, _shutdown: CancellationToken) -> Router {
-    let handler = NetzbilanzMcpHandler::new(Arc::clone(&state));
+pub fn router(
+    state: Arc<NetzbilanzMcpState>,
+    api: &Router,
+    doc: &utoipa::openapi::OpenApi,
+) -> anyhow::Result<Router> {
+    let handler = NetzbilanzMcpHandler::new(Arc::clone(&state), api, doc)?;
     let service = mako_service::mcp::service(
         move || Ok(handler.clone()),
         StreamableHttpServerConfig::default(),
     );
-    Router::new()
+    Ok(Router::new()
         .route_service("/mcp", service)
-        .layer(middleware::from_fn_with_state(state, mcp_auth_middleware))
+        .route_layer(middleware::from_fn_with_state(state, mcp_auth_middleware)))
 }
 
 #[cfg(test)]
@@ -1032,9 +966,21 @@ mod tests {
 
     /// The served tool contract is the committed `mcp.snapshot.json`
     /// (`BLESS_MCP_SNAPSHOT=1` rewrites it); the Desk generates its types from it.
-    #[test]
-    fn the_tool_contract_matches_the_snapshot() {
-        let tools: Vec<serde_json::Value> = NetzbilanzMcpHandler::tool_router()
+    #[tokio::test]
+    async fn the_tool_contract_matches_the_snapshot() {
+        let mut router = NetzbilanzMcpHandler::tool_router();
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://unused@127.0.0.1:1/unused")
+            .unwrap();
+        let subs = mako_service::subscriptions::Subscriptions::new(
+            pool,
+            "netzbilanzd",
+            "unused",
+            Default::default(),
+        );
+        let doc = crate::daemon::openapi_document(crate::daemon::api(&subs).split_for_parts().1);
+        mako_service::mcp::read_tools::register(&mut router, &Router::new(), &doc).unwrap();
+        let tools: Vec<serde_json::Value> = router
             .list_all()
             .iter()
             .map(serde_json::to_value)

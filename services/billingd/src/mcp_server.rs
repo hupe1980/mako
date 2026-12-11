@@ -60,7 +60,6 @@ use rmcp::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
-use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 /// State the MCP tools run against.
@@ -78,8 +77,6 @@ pub struct BillingdMcpState {
     pub deps: Arc<crate::clients::BillingDeps>,
     /// The operator policy and posture this deployment runs under.
     pub policy: Arc<mako_service::policy::PolicyReport>,
-    /// The webhook module the two webhook tools read.
-    pub subs: mako_service::subscriptions::Subscriptions,
 }
 
 /// A tool that takes no arguments.
@@ -185,28 +182,6 @@ impl ReviewBand {
     }
 }
 
-/// A page of `list_webhook_endpoints`.
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct ListWebhookEndpointsParams {
-    /// Rows per page, 1–200; 50 when absent.
-    pub limit: Option<u32>,
-    /// The `next_cursor` of the previous page.
-    pub cursor: Option<String>,
-}
-
-/// A page of one endpoint's deliveries.
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct ListWebhookDeliveriesParams {
-    /// The endpoint's id.
-    pub endpoint_id: String,
-    /// `all` (the default), `pending`, `delivered` or `failed`.
-    pub status: Option<String>,
-    /// Rows per page, 1–200; 50 when absent.
-    pub limit: Option<u32>,
-    /// The `next_cursor` of the previous page.
-    pub cursor: Option<String>,
-}
-
 /// Filters for `list_review_queue`.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ListReviewQueueParams {
@@ -306,10 +281,6 @@ fn internal(e: &dyn std::fmt::Display) -> McpError {
 #[derive(Clone)]
 pub struct BillingdMcpHandler {
     state: Arc<BillingdMcpState>,
-    #[expect(
-        dead_code,
-        reason = "rmcp's `#[tool_handler]` / `#[prompt_handler]` call `Self::tool_router()` / `Self::prompt_router()` per request; the stored router is never read"
-    )]
     tool_router: ToolRouter<BillingdMcpHandler>,
     #[expect(
         dead_code,
@@ -318,18 +289,30 @@ pub struct BillingdMcpHandler {
     prompt_router: PromptRouter<BillingdMcpHandler>,
 }
 
+impl BillingdMcpHandler {
+    fn tools(api: &Router, doc: &utoipa::openapi::OpenApi) -> anyhow::Result<ToolRouter<Self>> {
+        let mut tools = Self::tool_router();
+        mako_service::mcp::read_tools::register(&mut tools, api, doc)?;
+        Ok(tools)
+    }
+}
+
 #[tool_router]
 impl BillingdMcpHandler {
-    fn new(state: Arc<BillingdMcpState>) -> Self {
-        Self {
+    fn new(
+        state: Arc<BillingdMcpState>,
+        api: &Router,
+        doc: &utoipa::openapi::OpenApi,
+    ) -> anyhow::Result<Self> {
+        Ok(Self {
             state,
-            tool_router: Self::tool_router(),
+            tool_router: Self::tools(api, doc)?,
             prompt_router: Self::prompt_router(),
-        }
+        })
     }
 
     #[tool(
-        description = "The operator policy and posture this billingd deployment runs under: each [policy] setting (behg_regime, settlement_form) with its value, whether it was set or defaulted, and the primary source of the value. Read-only; a setting changes only by editing the config and restarting.",
+        description = "The operator policy and posture this billingd deployment runs under: each [policy] setting (settlement_form) with its value, whether it was set or defaulted, and the primary source of the value. Read-only; a setting changes only by editing the config and restarting.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_policy(&self) -> Result<CallToolResult, McpError> {
@@ -653,7 +636,7 @@ before billing.",
             { "category": "STROM", "description": "Standard electricity — Eintarif/Zweitarif/Mehrtarif", "required": ["arbeitspreis_ct_per_kwh"], "optional": ["grundpreis_ct_per_day", "arbeitspreis_ht_ct_per_kwh", "arbeitspreis_nt_ct_per_kwh", "dynamic_epex", "dynamic_epex_floor_ct_kwh"], "regulatory": "§41a EnWG for dynamic; §3 StromStG levy included" },
             { "category": "GAS", "description": "Natural gas with Brennwertkorrektur and CO₂ levies", "required": ["gas_arbeitspreis_ct_per_kwh_hs"], "optional": ["gas_grundpreis_ct_per_day", "energiesteuer_gas_ct_per_kwh_override", "behg_gas_ct_per_kwh_override"], "regulatory": "§25 Nr. 4 MessEV (Brennwertkorrektur), §2 EnergieStG, BEHG" },
             { "category": "WAERME", "description": "Fernwärme — Grundpreis, Arbeitspreis, Leistungspreis", "required": ["waerme_arbeitspreis_ct_per_kwh"], "optional": ["waerme_grundpreis_eur_per_month", "waerme_leistungspreis_eur_per_kw_month", "mwst_rate_override"], "regulatory": "District heating is standard-rated (19%); the 7% gas/Fernwärme window was §28 Abs. 5/6 UStG (2022–31.03.2024, expired) — set mwst_rate_override for a period inside it" },
-            { "category": "SOLAR", "description": "Solar self-consumption, Mieterstrom §21 Abs. 3 EEG, §42b EnWG GGV community solar", "required": ["solar_arbeitspreis_ct_per_kwh", "stromsteuer_tarif"], "optional": ["grundversorgung_arbeitspreis_ct_per_kwh", "gemeinschaft_rabatt_ct_per_kwh"], "regulatory": "§12 Abs. 3 UStG is the 0 % rate on the PV **hardware supply** — it never applies to the electricity. Consumption is 19 %; a feed-in Gutschrift is 0 % only when the operator is a §19 UStG Kleinunternehmer (declared on the plant, not here). The Mieterstromzuschlag (§21 Abs. 3 EEG) is the plant operator's claim against the Netzbetreiber, settled by einsd — never a surcharge on the tenant; set grundversorgung_arbeitspreis_ct_per_kwh and the §42a Abs. 4 EnWG 90 % cap is enforced. stromsteuer_tarif is required: {\"art\":\"KLEINANLAGE\",\"energietraeger\",\"nennleistung_kw\",\"entnahme\",\"entfernung_km\",\"erlaubnis_aktenzeichen\"?} claims §9 Abs. 1 Nr. 3 StromStG and is refused when the facts do not carry it (≤2 MW, ≤4,5 km, an Einzelerlaubnis above 1 MW); a Lieferant that does not operate the plant, or an operator renouncing the exemption (§9 Abs. 1b), states {\"art\":\"REGEL\"}" },
+            { "category": "SOLAR", "description": "Solar self-consumption, Mieterstrom §21 Abs. 3 EEG, §42b EnWG GGV community solar", "required": ["solar_arbeitspreis_ct_per_kwh", "stromsteuer_tarif", "solar_supply"], "optional": ["arbeitspreis_ct_per_kwh", "gemeinschaft_rabatt_ct_per_kwh"], "regulatory": "§12 Abs. 3 UStG is the 0 % rate on the PV **hardware supply** — it never applies to the electricity. Consumption is 19 %; a feed-in Gutschrift is 0 % only when the operator is a §19 UStG Kleinunternehmer (declared on the plant, not here). The Mieterstromzuschlag (§21 Abs. 3 EEG) is the plant operator's claim against the Netzbetreiber, settled by einsd — never a surcharge on the tenant; residential_mieterstrom requires a dated local reference and metered additional supply. The bill shows any reduction to 90 % of the gross reference total. stromsteuer_tarif is required: {\"art\":\"KLEINANLAGE\",\"energietraeger\",\"nennleistung_kw\",\"entnahme\",\"entfernung_km\",\"erlaubnis_aktenzeichen\"?} claims §9 Abs. 1 Nr. 3 StromStG and is refused when the facts do not carry it (≤2 MW, ≤4,5 km, an Einzelerlaubnis above 1 MW); a Lieferant that does not operate the plant, or an operator renouncing the exemption (§9 Abs. 1b), states {\"art\":\"REGEL\"}" },
             { "category": "EEG", "description": "EEG feed-in Vergütung — credit note to plant operator (LF role, contractual)", "required": ["eeg_verguetungssatz_ct_per_kwh"], "optional": ["eeg_marktpraemie_ct_per_kwh", "eeg_managementpraemie_ct_per_kwh"], "meter": "eeg_meter.einspeisung_kwh, eeg_meter.kwh_during_negative_epex (§51 contractual suspension)", "regulatory": "§21 EEG Vergütung; §20 EEG Marktprämie; §51 EEG Negativpreisregel (contractual for LF)" },
             { "category": "EINSPEISUNG", "description": "Direktvermarktung settlement — Marktwert minus Vermarktungsgebühr", "required": ["marktwert_ct_per_kwh"], "optional": ["vermarktungsgebuehr_ct_per_kwh"], "regulatory": "§20 EEG Direktvermarktung; Direktvermarkter bears negative-price risk (§51 does NOT apply)" },
             { "category": "WAERMEPUMPE", "description": "Heat pump electricity with §14a EnWG Steuerungsrabatt Modul 1/3", "required": ["strom.arbeitspreis_ct_per_kwh"], "optional": ["sect14a_modul1_pauschale_eur_per_year", "sect14a_steuerungsentschaedigung_eur_per_kw_year"], "meter": "meter.steuerung_stunden (Modul 3 only — Modul 1 is a flat annual amount and needs no Leistung)", "regulatory": "§14a EnWG; BNetzA BK8-22/010-A (23.11.2023), in force 01.01.2024 — applies to steuerbare Verbrauchseinrichtungen above 4.2 kW Netzanschlussleistung" },
@@ -959,54 +942,6 @@ before billing.",
     }
 
     #[tool(
-        description = "The webhook endpoints billingd delivers its CloudEvents to, a page ordered by name: each with its URL, event-type patterns, extension filter, owner (`config` for the endpoint `default` the configuration names, `api` for one registered through REST), whether it is active, and the last delivery status. Secrets are never shown. The twin of GET /api/v1/webhooks/endpoints.",
-        annotations(read_only_hint = true, open_world_hint = false),
-        output_schema = rmcp::handler::server::tool::schema_for_output::<mako_service::page::Page<mako_service::subscriptions::Endpoint>>()
-    )]
-    async fn list_webhook_endpoints(
-        &self,
-        Parameters(params): Parameters<ListWebhookEndpointsParams>,
-    ) -> Result<CallToolResult, McpError> {
-        let page = mako_service::page::PageQuery {
-            limit: params.limit,
-            cursor: params.cursor,
-        };
-        mako_service::mcp::answer(self.state.subs.list_endpoints(None, &page).await)
-    }
-
-    #[tool(
-        description = "The deliveries of one webhook endpoint, newest first: the event, its type, the attempts, the last HTTP status and latency, and whether it was delivered, is still owed or was dead-lettered. `status` narrows to `pending`, `delivered` or `failed`. The twin of GET /api/v1/webhooks/endpoints/{id}/deliveries.",
-        annotations(read_only_hint = true, open_world_hint = false),
-        output_schema = rmcp::handler::server::tool::schema_for_output::<mako_service::page::Page<mako_service::subscriptions::Delivery>>()
-    )]
-    async fn list_webhook_deliveries(
-        &self,
-        Parameters(params): Parameters<ListWebhookDeliveriesParams>,
-    ) -> Result<CallToolResult, McpError> {
-        let status = match params.status {
-            None => mako_service::subscriptions::DeliveryFilter::All,
-            Some(s) => match serde_json::from_value(serde_json::Value::String(s)) {
-                Ok(f) => f,
-                Err(_) => {
-                    return Ok(CallToolResult::error(vec![ContentBlock::text(
-                        "status_invalid: status is one of all, pending, delivered, failed",
-                    )]));
-                }
-            },
-        };
-        let page = mako_service::page::PageQuery {
-            limit: params.limit,
-            cursor: params.cursor,
-        };
-        mako_service::mcp::answer(
-            self.state
-                .subs
-                .list_deliveries(None, &params.endpoint_id, status, &page)
-                .await,
-        )
-    }
-
-    #[tool(
         description = "The analyst review queue: the undecided billing records the risk gate banded REVIEW (dispatched, queued until reviewed through POST /api/v1/billing/{id}/reviewed) or HELD (not dispatched until released through POST /api/v1/billing/{id}/release), the highest risk score first, each with the coded findings behind its score. A reviewed or released record has left the queue. `saturated` means at least `limit` records matched.",
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<Pruefliste>()
@@ -1248,12 +1183,11 @@ unpriced intervals would silently under-bill.",
                 **Statutory rates (dated series; a year outside one is refused):**\n\
                 | Rate | 2026 | Legal basis |\n\
                 |---|---|---|\n\
-                | Energiesteuer | 0.55 ct/kWh_Hs | §2 Abs. 3 Satz 1 Nr. 4 EnergieStG, series 2006–2026 |\n\
-                | BEHG CO₂ | 1.08836784 ct/kWh_Hs | 60 EUR/t CO₂ × 0.18139464 kg/kWh_Hs \
-                 (§ 4 Abs. 1 Nr. 2 CO2KostAufG Mittelwert); productd's `nehs_prices` series prices \
-                 a period from a point set in its own year. 2027 has no statutory price: it is \
-                 refused until a series point or a `[rates] behg_eur_per_t` row supplies one, \
-                 checked against `[policy] behg_regime` (`rvo_bezugspreis` or `korridor` 55–65 EUR/t) |\n\
+                | Energiesteuer | 0.55 ct/kWh_Hs | §2 Abs. 3 Satz 1 Nr. 4 EnergieStG, series 2006–2027 |\n\
+                | BEHG CO₂ | Supplier acquisition price × 0.018139464 ct/kWh_Hs per EUR/t | \
+                 Use a delivery-year point from productd or `[rates] behg_eur_per_t`. In 2026 and 2027, \
+                 the acquisition phase determines the permitted price (§ 10 BEHG, §§ 14–15 BEHV). \
+                 The 2026 cost-sharing disclosure uses 60 EUR/t independently (§ 4 Abs. 1 Nr. 2 CO2KostAufG). |\n\
                 | MwSt | 19% | Gas and Fernwärme are standard-rated. The 7% window was \
                 §28 Abs. 5/6 UStG (01.10.2022–31.03.2024) and has expired; billingd resolves \
                 it automatically for periods inside it and refuses periods that straddle the \
@@ -1271,7 +1205,7 @@ unpriced intervals would silently under-bill.",
     }
 }
 
-#[tool_handler]
+#[tool_handler(router = self.tool_router)]
 #[prompt_handler]
 impl ServerHandler for BillingdMcpHandler {
     /// The revisions every mako MCP server speaks, not the SDK's set.
@@ -1344,15 +1278,19 @@ async fn mcp_auth_middleware(
     state.auth.authenticate(request, next).await
 }
 
-pub fn router(state: Arc<BillingdMcpState>, _shutdown: CancellationToken) -> Router {
-    let handler = BillingdMcpHandler::new(Arc::clone(&state));
+pub fn router(
+    state: Arc<BillingdMcpState>,
+    api: &Router,
+    doc: &utoipa::openapi::OpenApi,
+) -> anyhow::Result<Router> {
+    let handler = BillingdMcpHandler::new(Arc::clone(&state), api, doc)?;
     let service = mako_service::mcp::service(
         move || Ok(handler.clone()),
         StreamableHttpServerConfig::default(),
     );
-    Router::new()
+    Ok(Router::new()
         .route_service("/mcp", service)
-        .layer(middleware::from_fn_with_state(state, mcp_auth_middleware))
+        .route_layer(middleware::from_fn_with_state(state, mcp_auth_middleware)))
 }
 
 /// Read one `mako:`-namespaced `ZusatzAttribut` off a serialised BO4E value.
@@ -1379,9 +1317,11 @@ mod contract_tests {
 
     /// The served tool contract is the committed `mcp.snapshot.json`
     /// (`BLESS_MCP_SNAPSHOT=1` rewrites it); the Desk generates its types from it.
-    #[test]
-    fn the_tool_contract_matches_the_snapshot() {
-        let tools: Vec<serde_json::Value> = BillingdMcpHandler::tool_router()
+    #[tokio::test]
+    async fn the_tool_contract_matches_the_snapshot() {
+        let doc = crate::openapi::document();
+        let tools: Vec<serde_json::Value> = BillingdMcpHandler::tools(&Router::new(), &doc)
+            .unwrap()
             .list_all()
             .iter()
             .map(serde_json::to_value)
@@ -1427,8 +1367,11 @@ mod contract_tests {
     /// The two webhook tools answer with the type their REST twins document.
     #[tokio::test]
     async fn the_webhook_tools_are_twins_of_the_rest_reads() {
-        let tools = BillingdMcpHandler::tool_router().list_all();
-        let doc = serde_json::to_value(crate::openapi::document()).expect("serializes");
+        let doc = crate::openapi::document();
+        let tools = BillingdMcpHandler::tools(&Router::new(), &doc)
+            .unwrap()
+            .list_all();
+        let doc = serde_json::to_value(doc).unwrap();
         mako_service::mcp::conformance::assert_rest_twin(
             &tools,
             "list_webhook_endpoints",

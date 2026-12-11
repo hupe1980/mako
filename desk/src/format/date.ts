@@ -12,6 +12,14 @@ import { type Sprache, sprache } from "../i18n";
 import type { BusinessDate, Instant } from "./brands";
 import { perSprache } from "./locale";
 
+/** Parse an operator-entered instant with an explicit UTC offset. */
+export function parseInstant(value: string): Instant | undefined {
+  return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i.test(value) &&
+    Number.isFinite(Date.parse(value))
+    ? (value as Instant)
+    : undefined;
+}
+
 const BERLIN = "Europe/Berlin";
 
 const berlin = perSprache(

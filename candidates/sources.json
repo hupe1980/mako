@@ -1,4 +1,0 @@
-{
-  "_comment": "A consultation entry names the MIG and AHB files, their reviewed mig_sha256 and ahb_sha256, and the binding Formatversion in against. Generated candidates are loaded at runtime.",
-  "candidates": {}
-}

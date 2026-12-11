@@ -132,7 +132,7 @@ pub struct ConfigEndpoint {
 }
 
 const fn default_retention_days() -> u32 {
-    30
+    7
 }
 
 impl Default for SubscriptionsConfig {
@@ -188,6 +188,14 @@ impl SubscriptionsConfig {
                     format!("{path}.url"),
                     "a config endpoint needs a URL",
                 ));
+            }
+            for (name, value) in &e.extensions {
+                if let Err(error) = mako_events::envelope::filter::Filter::exact(name, value) {
+                    out.push(Befund::blockiert(
+                        format!("{path}.extensions.{name}"),
+                        error.to_string(),
+                    ));
+                }
             }
             let silent = silent_patterns(&e.event_types);
             if !silent.is_empty() {
@@ -623,20 +631,14 @@ mod tests {
     #[tokio::test]
     async fn the_list_tools_are_twins_of_the_rest_reads() {
         let doc = document();
-        let tools = [
-            rmcp::model::Tool::new(
-                "list_webhook_endpoints",
-                "endpoints",
-                Arc::new(serde_json::Map::new()),
-            )
-            .with_output_schema::<crate::page::Page<Endpoint>>(),
-            rmcp::model::Tool::new(
-                "list_webhook_deliveries",
-                "deliveries",
-                Arc::new(serde_json::Map::new()),
-            )
-            .with_output_schema::<crate::page::Page<Delivery>>(),
-        ];
+        let mut router = rmcp::handler::server::router::tool::ToolRouter::<()>::new();
+        crate::mcp::read_tools::register(
+            &mut router,
+            &axum::Router::new(),
+            &serde_json::from_value(doc.clone()).expect("document"),
+        )
+        .expect("webhook reads");
+        let tools = router.list_all();
         crate::mcp::conformance::assert_rest_twin(
             &tools,
             "list_webhook_endpoints",

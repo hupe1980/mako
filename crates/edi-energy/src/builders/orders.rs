@@ -2,12 +2,12 @@
 
 use std::marker::PhantomData;
 
-use edifact::Writer;
+use edifact::{MessageBuilder, OwnedSegment};
 
 use crate::AgencyCode;
 use crate::{Error, Release};
 
-use super::{Set, Unset, bytes_to_segments};
+use super::{Set, Unset};
 
 #[derive(Debug, Clone)]
 struct OrdersBuilderInner {
@@ -402,7 +402,7 @@ impl<S, R> OrdersBuilder<S, R> {
     }
 
     /// The `SG29` positions, numbered from 1.
-    fn emit_positions<W: std::io::Write>(&self, w: &mut Writer<W>) -> Result<(), Error> {
+    fn emit_positions(&self, w: &mut MessageBuilder) -> Result<(), Error> {
         for (n, position) in self.inner.positions.iter().enumerate() {
             if let Some(h) = &position.handlung {
                 emit_seg!(w, "LIN", &(n + 1).to_string(), h);
@@ -440,7 +440,7 @@ impl<S, R> OrdersBuilder<S, R> {
 
     /// `SG2`: the sender (with its `SG5`), the receiver (with its `LOC`),
     /// the Meldepunkt (with its `SG3 RFF`s) and every further party.
-    fn emit_parties<W: std::io::Write>(&self, w: &mut Writer<W>) -> Result<(), Error> {
+    fn emit_parties(&self, w: &mut MessageBuilder) -> Result<(), Error> {
         // ── SG2: parties + location ──────────────────────────────────────────
         if let Some(id) = &self.inner.sender_id {
             emit_comp!(
@@ -491,15 +491,12 @@ impl<S, R> OrdersBuilder<S, R> {
         Ok(())
     }
 
-    fn to_bytes(&self) -> Result<Vec<u8>, Error> {
+    fn segments(&self) -> Result<Vec<OwnedSegment>, Error> {
         let dtm_val = self
             .inner
             .document_date
             .as_deref()
             .map_or_else(super::now_ccyymmddhhmm, str::to_owned);
-
-        let mut buf = Vec::new();
-        let mut w = Writer::new(&mut buf);
 
         let code = self.inner.document_code.as_deref().unwrap_or("");
         // BGM DE 1004 is the **Dokumentennummer**, never the Prüfidentifikator
@@ -509,12 +506,12 @@ impl<S, R> OrdersBuilder<S, R> {
             .document_id
             .as_deref()
             .unwrap_or(&self.inner.message_ref);
-        emit_comp!(
-            w,
-            "UNH",
-            [&self.inner.message_ref],
-            ["ORDERS", "D", "09B", "UN", self.inner.release.as_str()]
-        );
+        let mut w = super::message_builder(
+            &self.inner.message_ref,
+            "ORDERS",
+            "09B",
+            &self.inner.release,
+        )?;
         emit_seg!(w, "BGM", code, doc_id);
         // `DTM+137` Dokumentendatum. Every EDI@Energy AHB gives DE 2379 as
         // `303` (`CCYYMMDDHHMMZZZ`) with condition `[931]` fixing the zone to
@@ -591,9 +588,7 @@ impl<S, R> OrdersBuilder<S, R> {
         self.emit_positions(&mut w)?;
         // Section control — ORDERS requires UNS between header and summary.
         emit_seg!(w, "UNS", "S");
-        w.finish_unt(&self.inner.message_ref)
-            .map_err(Error::write)?;
-        Ok(buf)
+        w.finish().map_err(Error::write)
     }
     /// Build and serialize the message to EDIFACT bytes.
     ///
@@ -601,24 +596,22 @@ impl<S, R> OrdersBuilder<S, R> {
     ///
     /// Returns an [`Error`] if serialization fails.
     pub fn serialize(self) -> Result<Vec<u8>, Error> {
-        self.to_bytes()
+        edifact::segments_to_bytes(&self.segments()?).map_err(Error::write)
     }
 }
 
 impl OrdersBuilder<Set, Set> {
-    /// Build and return a fully-parsed [`crate::messages::orders::OrdersMessage`].
+    /// Build a typed [`crate::messages::orders::OrdersMessage`].
     ///
     /// # Errors
     ///
-    /// Returns an [`Error`] if EDIFACT serialization or parsing fails.
+    /// Returns an [`Error`] if message construction fails.
     pub fn build(self) -> Result<crate::messages::orders::OrdersMessage, Error> {
-        let message_ref = self.inner.message_ref.clone();
-        let assoc_code = self.inner.release.as_str().to_owned();
-        let segments = bytes_to_segments(&self.to_bytes()?)?;
+        let segments = self.segments()?;
         Ok(crate::messages::orders::OrdersMessage::from_parts(
             segments,
-            message_ref.as_str(),
-            assoc_code.as_str(),
+            self.inner.message_ref,
+            self.inner.release.as_str(),
             None,
         ))
     }

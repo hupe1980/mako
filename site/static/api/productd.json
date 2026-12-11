@@ -10,7 +10,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.53.0"
+    "version": "0.54.0"
   },
   "paths": {
     "/api/v1/angebote": {
@@ -60,6 +60,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_angebote",
+          "level": "read"
         }
       },
       "post": {
@@ -188,6 +192,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_angebot",
+          "level": "read"
         }
       },
       "put": {
@@ -638,6 +646,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_comparison_feed",
+          "level": "read"
         }
       }
     },
@@ -934,6 +946,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_epex_price",
+          "level": "read"
         }
       }
     },
@@ -1129,7 +1145,7 @@
           "marktpreise"
         ],
         "summary": "`PUT /api/v1/nehs-prices/{date}`",
-        "description": "Import one dated nEHS certificate price (EUR/t CO₂) — an EEX auction\nclearing price (weekly from 01.07.2026), the Verkaufsphase price (68 EUR/t)\nor a manual entry. Body: `{ \"eur_per_t\": \"63.50\", \"source\": \"auktion\" }`.",
+        "description": "Import a supplier acquisition price for its effective date in the certificate year.\nThe reported source must support the price under § 10 BEHG or §§ 14–15 BEHV.",
         "operationId": "put_nehs_price",
         "parameters": [
           {
@@ -1285,6 +1301,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_products",
+          "level": "read"
         }
       }
     },
@@ -1476,6 +1496,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_product",
+          "level": "read"
         }
       },
       "put": {
@@ -1655,6 +1679,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_product_energiemix",
+          "level": "read"
         }
       },
       "put": {
@@ -1834,6 +1862,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_product_history",
+          "level": "read"
         }
       }
     },
@@ -1949,6 +1981,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_webhook_endpoints",
+          "level": "read"
         }
       },
       "post": {
@@ -2214,6 +2250,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_webhook_deliveries",
+          "level": "read"
         }
       }
     },

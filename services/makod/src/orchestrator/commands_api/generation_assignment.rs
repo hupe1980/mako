@@ -377,12 +377,12 @@ mod tests {
                         .replace("SEQ+ZF3", "SEQ+Z15'QTY+11:50:P1'CCI+Z37++ZD1'SEQ+ZF3");
                 }
                 let reset_count = |wire: &str| {
-                    let (prefix, end) = wire.split_once("UNT+").unwrap();
+                    let (prefix, end) = wire.rsplit_once("UNT+").unwrap();
                     let (_, reference) = end.split_once('+').unwrap();
-                    format!(
-                        "{prefix}UNT+{}+{reference}",
-                        prefix.matches('\'').count() + 1
-                    )
+                    let count = edifact::from_bytes(wire.as_bytes())
+                        .try_fold(0, |count, segment| segment.map(|_| count + 1))
+                        .unwrap();
+                    format!("{prefix}UNT+{count}+{reference}")
                 };
                 let wire = reset_count(&wire);
                 let m = announcement(wire.clone(), on)
@@ -397,11 +397,11 @@ mod tests {
                 let step = reset_count(
                     &wire
                         .replace("BGM+E01", "BGM+Z89")
-                        .replace("RFF+Z13:55607'", "RFF+Z13:55607'RFF+TN:ANNOUNCE'"),
+                        .replace("RFF+Z13:55607'", "RFF+Z13:55607'RFF+TN:ANN?'OUNCE'"),
                 );
                 let second = announcement(step.clone(), on)
                     .unwrap_or_else(|e| panic!("{case} step 3 {}: {e:?}", profile.release()));
-                assert_eq!(second.original.unwrap().as_str(), "ANNOUNCE");
+                assert_eq!(second.original.unwrap().as_str(), "ANN'OUNCE");
                 assert!(announcement(format!("{step}{step}"), on).is_err());
             }
         }

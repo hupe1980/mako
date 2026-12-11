@@ -187,15 +187,25 @@ async fn public_sites_bind_the_exact_account_and_resume_only_its_uncommissioned_
     assert!(konto::pull(&pool, tenant, &up).await.is_err());
     assert_eq!(event_count().await.unwrap(), 1);
 
-    bindings.lock().unwrap().remove(&a.to_string());
-    let resume =
+    let mut resume =
         json!({"id":"lift","action":"resume","product":{"id":product},"site":{"component":a}});
+    let mut private = resume.clone();
+    private["extensions"] =
+        json!({"de.konto":{"lifts":{"client_reference":"konto:suspend/1","item":"first"}}});
+    publish(order("untargeted", vec![private]));
+    konto::pull(&pool, tenant, &up).await.unwrap();
+    publish(order("konto:suspend/concurrent", vec![first.clone()]));
+    konto::pull(&pool, tenant, &up).await.unwrap();
+    bindings.lock().unwrap().remove(&a.to_string());
+    resume["lifts"] = json!({"client_reference":"konto:suspend/1","item":"first"});
     publish(order("konto:resume/1", vec![resume.clone()]));
     konto::pull(&pool, tenant, &up).await.unwrap();
-    assert_eq!(event_count().await.unwrap(), 3);
+    assert_eq!(event_count().await.unwrap(), 5);
     let read = |r: &'static str| {
         sqlx::query_scalar::<_,String>("SELECT state FROM konto_order_items WHERE reference=$1 AND item_id IN ('first','lift')").bind(r).fetch_one(&pool)
     };
+    assert_eq!(read("untargeted").await.unwrap(), "held");
+    assert_eq!(read("konto:suspend/concurrent").await.unwrap(), "held");
     assert_eq!(read("konto:suspend/1").await.unwrap(), "cancelled");
     assert_eq!(read("konto:resume/1").await.unwrap(), "completed");
     let origin: (String,String) = sqlx::query_as("SELECT original_reference,original_item_id FROM konto_order_items WHERE tenant=$1 AND reference='konto:resume/1'").bind(tenant).fetch_one(&pool).await.unwrap();
@@ -210,14 +220,14 @@ async fn public_sites_bind_the_exact_account_and_resume_only_its_uncommissioned_
     first["site"].as_object_mut().unwrap().remove("contract");
     publish(order("konto:suspend/2", vec![first.clone()]));
     konto::pull(&pool, tenant, &up).await.unwrap();
-    let mut resume = resume;
+    resume["lifts"]["item"] = json!("unknown");
     resume["site"]["contract"] = json!(format!("mako:vertrag/{product}"));
     publish(order("konto:resume/late", vec![resume]));
     konto::pull(&pool, tenant, &up).await.unwrap();
     assert_eq!(read("konto:resume/late").await.unwrap(), "held");
     assert_eq!(read("konto:suspend/2").await.unwrap(), "held");
     bindings.lock().unwrap().remove(&b.to_string());
-    let mut pending = first;
+    let mut pending = first.clone();
     pending["id"] = json!("waiting");
     pending["site"] = json!({"component":b,"contract":contract});
     let mut waiting = order("suspend-binding-absent", vec![pending]);
@@ -234,7 +244,7 @@ async fn public_sites_bind_the_exact_account_and_resume_only_its_uncommissioned_
         pending().await.unwrap(),
         ("held".into(), None, b.to_string())
     );
-    let lift_b = json!({"id":"lift","action":"resume","product":{"id":product},"site":{"component":b,"contract":contract}});
+    let lift_b = json!({"id":"lift","action":"resume","lifts":{"client_reference":"suspend-binding-absent","item":"waiting"},"product":{"id":product},"site":{"component":b,"contract":contract}});
     publish(order("miss-other-debtor", vec![lift_b.clone()]));
     konto::pull(&pool, tenant, &up).await.unwrap();
     assert_eq!(read("miss-other-debtor").await.unwrap(), "held");
@@ -250,6 +260,15 @@ async fn public_sites_bind_the_exact_account_and_resume_only_its_uncommissioned_
         pending().await.unwrap(),
         ("cancelled".into(), None, b.to_string())
     );
+    let invalid = json!({"id":"invalid-resume","action":"resume","product":{"id":product},"site":{"component":a},"lifts":{"client_reference":"konto:suspend/1","item":""}});
+    let mut invalid_suspend = first;
+    invalid_suspend["id"] = json!("invalid-suspend");
+    invalid_suspend["lifts"] = json!({"client_reference":"konto:suspend/1","item":"first"});
+    publish(order("invalid-targets", vec![invalid, invalid_suspend]));
+    konto::pull(&pool, tenant, &up).await.unwrap();
+    let rejected: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM konto_order_items WHERE tenant=$1 AND reference='invalid-targets' AND state='rejected' AND reason='order.invalid'")
+        .bind(tenant).fetch_one(&pool).await.unwrap();
+    assert_eq!(rejected, 2);
     let count = event_count().await.unwrap();
     konto::pull(&pool, tenant, &up).await.unwrap();
     assert_eq!(event_count().await.unwrap(), count);

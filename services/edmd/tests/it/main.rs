@@ -8,8 +8,6 @@ mod kafka_ingest;
 mod mcp_round_trips;
 mod meterstore_integration;
 mod openapi_coverage;
-#[path = "../../../../crates/mako-service/tests/it/support/mod.rs"]
-mod postgres_fixture;
 mod router_builds;
 mod schema_code_guard;
 mod seed_payloads;
@@ -24,7 +22,7 @@ async fn postgres(
     testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
 ) {
     use sqlx::ConnectOptions as _;
-    let (pool, pg) = postgres_fixture::postgres(max_connections).await;
+    let (pool, pg) = mako_test_support::postgres::postgres(max_connections).await;
     let url = (*pool.connect_options())
         .clone()
         .ssl_mode(sqlx::postgres::PgSslMode::Disable)

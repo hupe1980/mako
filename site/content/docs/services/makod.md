@@ -1,6 +1,6 @@
 +++
 title = "makod Operator Guide"
-description = "makod operator guide: ports, CLI flags, the config file, persistent and volatile storage, AS4 inbound, the REST API and Kubernetes deployment."
+description = "Configure makod for AS4 and EDIFACT, run a three-participant supplier switch, and retrieve the original sent and received market messages."
 weight = 21
 +++
 `makod` runs the Mako process engine on a durable
@@ -22,6 +22,59 @@ which PID belongs to which process is the [process map](@/docs/reference/process
 
 ---
 
+## Run a three-participant switch
+
+The fixture in `deploy/supplier-switch/`
+gives the new supplier, grid operator and incumbent separate stores and AS4 identities.
+Each participant signs its webhook with its own generated key.
+The NB reads its dated assignment from its own marktd and PostgreSQL. From a fresh checkout:
+
+```sh
+cargo run -p makod --example supplier_switch_pki -- target/supplier-switch
+docker compose -f deploy/supplier-switch/compose.yaml up --build --wait
+START=$(python3 -c 'from datetime import date, timedelta; print(date.today() + timedelta(days=7))')
+uv run deploy/supplier-switch/exchange.py "$START" target/switch-recording
+```
+
+Choose a future supply date on the participants’ clock. The exercise issues the demo
+parties’ acceptance commands. It verifies both signed event deliveries and the original
+bytes on each side for 55001, 55010, 55036, 55011, 55002 and 55037. Run
+`makotest first-look target/switch-recording/interchanges` to validate the captured
+EDIFACT offline. The recording includes the synthetic household’s personal data. Docker Desktop
+can reach the recorder on loopback. On Linux, pass `--bind` with the host gateway address.
+
+The local HTTP ports are 18801 (LFN), 18802 (NB), 18803 (LFA) and 18804 (NB master
+data). Each makod uses its own `dev-<role>-operator` token. Run
+`python3 deploy/supplier-switch/run.py clock` to read all three clocks, or append an
+RFC 3339 instant to advance them together. The AS4 peers verify each other over mutual
+TLS using the fixture CA and its seven-day CRL.
+
+## Read an exchanged market message
+
+A verified AS4 exchange publishes one `de.mako.message.sent` at the sender
+and one `de.mako.message.received` at the receiver for each parsed EDI@Energy
+member. The sender records the physical first-attempt time signed into the AS4 message. The receiver uses its signed
+receipt time. Use `data.from`, `data.to` and the UNH `data.reference` to
+identify the member. Each instance supplies its own process UUID in
+`correlationid` when it can identify the process.
+
+Use the local `data.archive_id` at `GET /api/v1/market-messages/{archive_id}`
+to retrieve the full EDIFACT interchange. The default conservative policy
+grants `ReadMarketMessage` to `erp-operator`. Raw bytes can include names and
+addresses. The event carries neither.
+
+## Simulate a deadline
+
+For a development instance, set `[development]` with
+`clock = "simulated:2026-12-11T08:00:00Z"`. On its authenticated HTTP port,
+`GET /api/v1/dev/clock` reads the frozen instant. Send `{"hours": 24}` to
+`POST /api/v1/dev/clock/advance` or `{"now": "2026-12-14T08:00:00Z"}`
+to `PUT /api/v1/dev/clock`. The instant moves forward and persists in the instance's store.
+The deadline scheduler, GPKE command timestamps and direct EDIFACT intake
+use that time. A signed AS4 receipt retains its physical timestamp.
+The conservative policy grants `ManageDevClock` to `erp-operator`.
+
+
 ## Port Layout
 
 | Port | Flag | Serves |
@@ -31,7 +84,8 @@ which PID belongs to which process is the [process map](@/docs/reference/process
 | `:8090` | `--api-webdienste-addr` | API-Webdienste Strom (iMS REST/JSON) |
 
 Each port is optional and enabled independently. `/health`, `/health/live` and
-`/health/ready` are mounted on every enabled port.
+`/health/ready` are mounted on every enabled port. Run `makod --probe-ready`
+with the service configuration to query readiness on its HTTP port.
 
 Daemons `makod` exchanges commands and events with most directly:
 
@@ -932,6 +986,8 @@ All on the `--http-addr` port.
 | `POST` | `/mcp` | Bearer · `UseMcp` | [MCP server](#mcp-server) |
 | `GET` | `/api/v1/openapi.json` | public | OpenAPI 3.1 document — open it in any Swagger UI or Redoc |
 | `GET` | `/health/live` · `/health/ready` · `/health` | public | [Probes](#health-checks) |
+
+The Rechnung endpoint reads the line’s unit price and time unit from a single `PRI+CAL`. Repeated price segments leave both fields unavailable. A single `QTY+Z17:-1` reverses the unit price. An invalid or repeated correction factor leaves the unit price unavailable. The stated line amount remains available as `gesamtpreis`. [INVOIC MIG 2.8e, SG26 and SG29, pp. 44, 50](https://www.bdew-mako.de/api/downloadFile/11590)
 
 Every `/api/v1` route is mounted through `OpenApiRouter` with its document
 entry, and `services/makod/openapi.json` commits the document
@@ -2414,7 +2470,7 @@ Informationsmeldung inside a Strom range.
 
 ## CONTRL — Empfangsbestätigung und Syntaxfehlermeldung {#contrl}
 
-Makod stores the acknowledged UNB address and fault locations at receipt. After a restart it renders the same report from the outbox. Contradictory stored evidence stops delivery.
+Makod stores the acknowledged UNB address and each faulty message’s original UNH identity and checked fault location at receipt. After a restart it renders the same report from the outbox. Contradictory stored evidence stops delivery.
 
 (**CONTRL AHB 1.0** Kap. 2)
 
@@ -2841,8 +2897,7 @@ curl -s http://localhost:8080/admin/partners \
 
 ### WiM Steuerungsauftrag — VPP dispatch billing
 
-`wim.steuerungsauftrag.bestaetigen` on a Konfiguration (PID 55168 positive
-Endantwort) enqueues a `DispatchConfirmed` outbox message, delivered as
+`wim.steuerungsauftrag.bestaetigen` takes the original `tx_id` and the MSB execution record’s `reference_id`. Confirming a Control Measures Konfiguration enqueues a `DispatchConfirmed` outbox message, delivered as
 `de.mako.vpp.dispatch.confirmed`:
 
 ```json

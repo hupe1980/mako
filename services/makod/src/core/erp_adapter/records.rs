@@ -8,6 +8,49 @@ use serde_json::Value;
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct WireMessage<D> {
+    message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    check_id: Option<u32>,
+    direction: D,
+    from: String,
+    to: String,
+    reference: String,
+    #[schemars(regex(pattern = "^[a-f0-9]{64}$"))]
+    archive_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    market_location: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("format" = "date-time"))]
+    delivery_start: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("format" = "date-time"))]
+    delivery_end: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("format" = "uuid"))]
+    process: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum Sent {
+    Sent,
+}
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum Received {
+    Received,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(transparent)]
+struct MessageSent(WireMessage<Sent>);
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(transparent)]
+struct MessageReceived(WireMessage<Received>);
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct AperakNotice {
     pid: u32,
     message_ref: String,
@@ -231,6 +274,8 @@ macro_rules! contracts {
 }
 
 contracts! {
+    ErpEventType::MessageSent => MessageSent => mako_events::mako::MESSAGE_SENT,
+    ErpEventType::MessageReceived => MessageReceived => mako_events::mako::MESSAGE_RECEIVED,
     ErpEventType::ProcessInitiated => super::lifecycle::ProcessInitiated => mako_events::mako::PROCESS_INITIATED,
     ErpEventType::ProcessCompleted => super::lifecycle::ProcessCompleted => mako_events::mako::PROCESS_COMPLETED,
     ErpEventType::AperakAccepted => AperakAccepted => mako_events::mako::APERAK_ACCEPTED,

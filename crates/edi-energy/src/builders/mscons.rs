@@ -2,13 +2,13 @@
 
 use std::marker::PhantomData;
 
-use edifact::Writer;
+use edifact::OwnedSegment;
 use rubo4e::identifiers::ObisCode;
 
 use crate::AgencyCode;
 use crate::{Error, Pruefidentifikator, Release};
 
-use super::{Set, Unset, bytes_to_segments};
+use super::{Set, Unset};
 
 /// DE 7143 code marking a `PIA` value as an OBIS-Kennzahl (MSCONS AHB 3.2, SG9).
 ///
@@ -305,7 +305,7 @@ impl<S, R> MsconsBuilder<S, R> {
         clippy::too_many_lines,
         reason = "one linear procedure; splitting it would scatter its steps across helpers used once"
     )]
-    fn to_bytes(&self) -> Result<Vec<u8>, Error> {
+    fn segments(&self) -> Result<Vec<OwnedSegment>, Error> {
         let pid_str = self
             .inner
             .pruefidentifikator
@@ -326,15 +326,12 @@ impl<S, R> MsconsBuilder<S, R> {
             .as_deref()
             .map_or_else(super::now_ccyymmddhhmm, str::to_owned);
 
-        let mut buf = Vec::new();
-        let mut w = Writer::new(&mut buf);
-
-        emit_comp!(
-            w,
-            "UNH",
-            [&self.inner.message_ref],
-            ["MSCONS", "D", "04B", "UN", self.inner.release.as_str()]
-        );
+        let mut w = super::message_builder(
+            &self.inner.message_ref,
+            "MSCONS",
+            "04B",
+            &self.inner.release,
+        )?;
         // BGM DE 1004 is the Dokumentennummer. The Prüfidentifikator travels in
         // SG1 RFF+Z13 (MSCONS AHB 3.2), which is what the receiver routes on —
         // putting it in BGM leaves the message with no detectable PID.
@@ -498,9 +495,7 @@ impl<S, R> MsconsBuilder<S, R> {
                 }
             }
         }
-        w.finish_unt(&self.inner.message_ref)
-            .map_err(Error::write)?;
-        Ok(buf)
+        w.finish().map_err(Error::write)
     }
     /// Build and serialize the message to EDIFACT bytes.
     ///
@@ -508,28 +503,26 @@ impl<S, R> MsconsBuilder<S, R> {
     ///
     /// Returns an [`Error`] if serialization fails.
     pub fn serialize(self) -> Result<Vec<u8>, Error> {
-        self.to_bytes()
+        edifact::segments_to_bytes(&self.segments()?).map_err(Error::write)
     }
 }
 
 impl MsconsBuilder<Set, Set> {
-    /// Build and return a fully-parsed [`crate::messages::mscons::MsconsMessage`].
+    /// Build a typed [`crate::messages::mscons::MsconsMessage`].
     ///
     /// # Errors
     ///
-    /// Returns an [`Error`] if EDIFACT serialization or parsing fails.
+    /// Returns an [`Error`] if message construction fails.
     pub fn build(self) -> Result<crate::messages::mscons::MsconsMessage, Error> {
         let pid = self
             .inner
             .pruefidentifikator
             .map(super::super::pruefidentifikator::Pruefidentifikator::as_u32);
-        let message_ref = self.inner.message_ref.clone();
-        let assoc_code = self.inner.release.as_str().to_owned();
-        let segments = bytes_to_segments(&self.to_bytes()?)?;
+        let segments = self.segments()?;
         Ok(crate::messages::mscons::MsconsMessage::from_parts(
             segments,
-            message_ref.as_str(),
-            assoc_code.as_str(),
+            self.inner.message_ref,
+            self.inner.release.as_str(),
             pid,
         ))
     }

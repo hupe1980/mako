@@ -427,6 +427,11 @@
             "null"
           ]
         },
+        "contract": {
+          "type": "string",
+          "pattern": "^mako:vertrag/\\S+$",
+          "maxLength": 160
+        },
         "product": {
           "$ref": "#/$defs/SupplyProduct"
         },
@@ -444,6 +449,7 @@
         "profile",
         "state",
         "previous_state",
+        "contract",
         "product",
         "effective",
         "sector",
@@ -613,6 +619,11 @@
             "null"
           ]
         },
+        "contract": {
+          "type": "string",
+          "pattern": "^mako:vertrag/\\S+$",
+          "maxLength": 160
+        },
         "product": {
           "$ref": "#/$defs/SupplyProduct"
         },
@@ -630,6 +641,7 @@
         "profile",
         "state",
         "previous_state",
+        "contract",
         "product",
         "effective",
         "sector",

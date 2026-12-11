@@ -90,6 +90,7 @@
 )]
 
 pub mod builder;
+pub mod clock;
 pub mod dead_letter;
 pub mod deadline;
 pub mod driver;

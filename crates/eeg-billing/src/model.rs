@@ -540,6 +540,7 @@ pub struct CapacityBlock {
 /// the engine can apply the correct version-specific guards automatically.
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 pub struct SettleInput {
     // ── Settlement scheme — HOW remuneration is determined ────────────────
     /// Which regulatory formula to apply.
@@ -878,14 +879,8 @@ pub struct SettleInput {
     /// to [`SettlementScheme::TemporaryFeedInTariff`]; ignored elsewhere.
     pub sect51_abs3_unreported_days: u32,
 
-    /// §3 Nr. 37 EEG 2023 — **Pilotwindenergieanlage an Land**.
-    ///
-    /// Every Fassung of §51 carves these out of the Negativpreisregel, whatever
-    /// their size. The status is a BNetzA/FGW certification fact about the
-    /// turbine, so it is declared rather than derived.
-    ///
-    /// Default: `false`.
-    pub ist_pilotwindanlage: bool,
+    /// Registered wind pilot designation for negative-price settlement.
+    pub pilot_wind_basis: Option<crate::negativpreis::PilotWindBasis>,
 }
 
 impl SettleInput {

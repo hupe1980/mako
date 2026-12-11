@@ -589,13 +589,7 @@ pub fn pflichtzahlung_je_monat(violation: &crate::model::Pflichtverstoss) -> (De
 /// Korrekturfaktor that reflects the ratio of local to reference yield.
 /// Factors are certified by a BNetzA-accredited Gutachter.
 ///
-/// ## Korrekturfaktor interpretation
-///
-/// | Gütegrad (local/reference yield) | Korrekturfaktor | Effect |
-/// |---|---|---|
-/// | ≥ 150 % | 0.70–0.84 | Lower AW (excellent wind site) |
-/// | 100 % | 1.00 | No change (reference site) |
-/// | 80 % | 1.10–1.15 | Higher AW (poor wind site) |
+/// See [the statutory factor table](crate::wind::korrekturfaktor_fuer_guetefaktor).
 ///
 /// ## When to use
 ///

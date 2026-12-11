@@ -1368,5 +1368,4 @@ cargo test -p accountingd --all-features   # unit, pure-logic and guard tests
 just test-accountingd-db                   # DB scenarios against a throwaway PostgreSQL
 ```
 
-The DB scenarios live in `tests/it/db_scenarios.rs` (`#[ignore]` without
-`DATABASE_URL`).
+Each ledger and receivables scenario starts its own PostgreSQL database through Docker. It also checks the demo router, Desk money routes, OpenAPI coverage and MCP conformance.

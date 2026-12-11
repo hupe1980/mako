@@ -549,6 +549,66 @@ pub struct WaterProduct {
     pub mwst_rate_override: Option<Decimal>,
 }
 
+/// Contract use and the local reference tariff agreed for the residential supply.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SolarSupply {
+    /// Self-consumption, commercial use or a separate GGV supply.
+    Other {},
+    /// Residential comprehensive supply under EnWG § 42a(4).
+    ResidentialMieterstrom(ResidentialTariff),
+}
+
+impl Default for SolarSupply {
+    fn default() -> Self {
+        Self::Other {}
+    }
+}
+
+/// Frozen reference and contract base prices applicable to a residential Mieterstrom delivery.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResidentialTariff {
+    /// Identifier of the dated local Grundversorgung price sheet.
+    pub reference: String,
+    /// First delivery day covered by the price sheet.
+    #[serde(with = "solar_date")]
+    pub valid_from: time::Date,
+    /// Last delivery day covered by the price sheet, inclusive.
+    #[serde(with = "solar_date")]
+    pub valid_to: time::Date,
+    /// Contractual net daily base price before VAT.
+    pub base_net_eur_per_day: Decimal,
+    /// Reference prices include VAT and all supply charges.
+    pub reference_base_gross_eur_per_day: Decimal,
+    /// Gross consumption price in cents per kWh.
+    pub reference_energy_gross_ct_per_kwh: Decimal,
+}
+impl ResidentialTariff {
+    /// Validate the price sheet independently of any invoice.
+    ///
+    /// # Errors
+    /// Returns the reason the snapshot cannot price a delivery.
+    #[must_use = "an invalid snapshot cannot price a delivery"]
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.reference.trim().is_empty() || self.valid_from > self.valid_to {
+            return Err("a price sheet needs a reference and an ordered validity period");
+        }
+        if [
+            self.base_net_eur_per_day,
+            self.reference_base_gross_eur_per_day,
+            self.reference_energy_gross_ct_per_kwh,
+        ]
+        .iter()
+        .any(|p| *p < Decimal::ZERO)
+        {
+            return Err("base and consumption prices must be non-negative");
+        }
+        Ok(())
+    }
+}
+time::serde::format_description!(solar_date, Date, "[year]-[month]-[day]");
+
 /// Solar PV / Eigenverbrauch / §42b EnWG GGV / §21 Abs. 3 EEG Mieterstrom product — SOLAR.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -568,19 +628,8 @@ pub struct SolarProduct {
     /// When not set, `solar_arbeitspreis_ct_per_kwh` is used as fallback.
     #[serde(default)]
     pub arbeitspreis_ct_per_kwh: Option<Decimal>,
-    /// § 42a Abs. 4 EnWG — the Grundversorgungs-Arbeitspreis (ct/kWh) the
-    /// Mieterstrompreis is capped against.
-    ///
-    /// A Mieterstromvertrag may charge at most **90 %** of the ortsüblichen
-    /// Grundversorgungstarifs. Set this and the provider refuses a
-    /// `solar_arbeitspreis_ct_per_kwh` above the cap.
-    ///
-    /// The **Mieterstromzuschlag (§ 21 Abs. 3 EEG 2023)** deliberately has no
-    /// field here: it is the *Anlagenbetreiber's* claim against the
-    /// *Netzbetreiber*, settled by `eeg-billing`'s `TenantElectricity` scheme,
-    /// not a surcharge on the tenant.
-    #[serde(default)]
-    pub grundversorgung_arbeitspreis_ct_per_kwh: Option<Decimal>,
+    /// The contract's explicit supply model and, for residential Mieterstrom, its reference tariff.
+    pub solar_supply: SolarSupply,
     /// §42b EnWG GGV community energy discount (ct/kWh).
     #[serde(default)]
     pub gemeinschaft_rabatt_ct_per_kwh: Option<Decimal>,
@@ -941,7 +990,7 @@ impl Product {
                 let mwst = rates.effective_mwst_solar(p);
                 BillingEngine::new()
                     .small_enterprise(p.kleinunternehmer_19_ustg && mwst.is_zero())
-                    .add(SolarProvider::new(p.clone()))
+                    .add(SolarProvider::new(p.clone(), mwst))
                     .add(MwStProvider::new(mwst))
             }
             Self::Eeg(p) => {

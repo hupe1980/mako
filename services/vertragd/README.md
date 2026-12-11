@@ -18,7 +18,7 @@ speaks no EDIFACT: Anmeldung and Kündigung reach the market through `processd`.
 
 Subscribe by `dataschema`. Completed `order@1` items give the supply start for each point. `product-lifecycle@1` identifies the terminating party or a withdrawal. `product-notice@1` gives the effective day of a price change, term end or renewal.
 
-With `[konto]` configured, vertragd verifies the account binding for each requested suspension site, reports each item through `order@1` and withdraws an uncommissioned suspension when the resume identifies its account and site.
+With `[konto]` configured, vertragd verifies the account binding for each requested suspension site, reports each item through `order@1` and withdraws an uncommissioned suspension when the resume names its original order and item in `item.lifts` and matches the account and site.
 
 The customer record holds verified electricity reseller documents under `electricity_reseller_evidence`. Billing receives them with the invoice recipient for the supply period.
 
@@ -61,7 +61,7 @@ HTTP 422 `lieferbeginn_zu_frueh` returns the latest of the frozen offer minimum,
 
 On acceptance, `de.mako.vertrag.bestellung.angenommen` emits two events. Subscribers use `dataschema` to select the order outcome or the new product. Both carry the original order reference. An Ersatzversorgung announces the active product from its Lieferbeginn without an order reference.
 
-An operator-created contract emits `de.mako.vertrag.erstellt` with `product-lifecycle@1`, the contract ID as its subject and its creation date in Europe/Berlin.
+Every `product-lifecycle@1` identifies the contract as `mako:vertrag/<contract number>`, matching billingd’s contract-rated charges. The product ID is the contract UUID. Vertragd omits `product.account` because site bindings do not establish an account for the whole contract.
 
 `de.mako.vertrag.belieferung.beendet` carries `product-lifecycle@1` with state
 `terminated`. Its `dataschema` is `urn:open-utility-stack:product-lifecycle:1`.

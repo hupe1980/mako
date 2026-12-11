@@ -48,6 +48,12 @@ does not replace EDIFACT; participants in scope for iMS need both.
 
 ---
 
+A sender such as FMS submits Control Measures v1 to the authenticated `makod` Webdienste listener at `POST /[Post]/steuerbefehl/konfiguration/`. The `202 Accepted` response acknowledges receipt of a Steuerungsauftrag. Retry with the same transaction UUID, sender, target and command. Conflicting reuse returns `409`. Device execution requires a separate confirmation.
+
+To reconcile FMS evidence, use the order’s `transactionId` as the `get_process` business key, then read `get_process_history`. Each admitted SR limit or release has a `control_admission` entry. Save one entry per line and run `fmsd reconcile-ingress controller.jsonl ingress.jsonl`. Its `received_at` is Mako’s local event-append time. FMS retains the grid result and first-issue timestamps. [FMS protocol guide](https://hupe1980.github.io/fms/docs/protocol-lab/)
+
+The MSB records its execution reference or refusal through the ERP command API. A peer callback requires the commissioned MSB transport.
+
 ## When to use each crate
 
 ### EDIFACT/AS4 channel — `edi-energy` + `mako-engine` + `makod`
@@ -111,7 +117,8 @@ control measure reception.
 sequenceDiagram
     participant MSB as Messstellenbetreiber
     participant NB_AS4 as makod :4080<br/>(AS4 inbound)
-    participant NB_WEB as makod :8090<br/>(Webdienste)
+    participant NB as Netzbetreiber
+    participant MSB_WEB as makod :8090<br/>(Webdienste)
     participant engine as mako-engine<br/>(GPKE / WiM)
     participant dir as Verzeichnisdienst<br/>(BDEW)
 
@@ -122,11 +129,13 @@ sequenceDiagram
     NB_AS4-->>MSB: AS4 Receipt + APERAK
 
     Note over MSB,dir: Channel 2 — REST/JSON (iMS Steuerbefehl)
-    MSB->>dir: GET /record/{provider_id}/controlMeasuresV1/1/v1<br/>(endpoint lookup)
-    dir-->>MSB: ApiRecord + X-BDEW-CERT / X-BDEW-SIGNATURE
-    MSB->>NB_WEB: POST /[Post]/steuerbefehl/konfiguration/<br/>(iMS Konfigurationsbefehl)
-    NB_WEB-->>MSB: 200 OK (receipt)
+    NB->>dir: GET /record/{provider_id}/controlMeasuresV1/1/v1<br/>(endpoint lookup)
+    dir-->>NB: ApiRecord + X-BDEW-CERT / X-BDEW-SIGNATURE
+    NB->>MSB_WEB: POST /[Post]/steuerbefehl/konfiguration/<br/>(iMS Konfigurationsbefehl)
+    MSB_WEB-->>NB: 202 Accepted (order recorded)
 ```
+
+For grid-oriented control, record when the NB had the grid-state result and when it initiated the reduction toward the MSB. VDE FNN confirms the five-minute window for these two NB timestamps. An HTTP 202 records acceptance of the order. The physical result requires separate evidence from the metering operator. [BNetzA BK6-22-300, Annex 1, § 4.2, p. 3](https://www.bundesnetzagentur.de/DE/Beschlusskammern/1_GZ/BK6-GZ/2022/BK6-22-300/Beschluss/BK6-22-300_Beschluss_Anlage1.pdf?__blob=publicationFile&v=1#page=3) · [VDE FNN recommendation 2g, ch. 3, p. 9](https://www.vde.com/resource/blob/2384604/7bdc1bf1263e07c040d53aa0d01381b4/vde-fnn-hinweis-gueltigkeitsdauer-netzzustandsermittlung-data.pdf#page=9)
 
 `DirectoryServiceClient::get_record(provider_id, api_id, major_version, signers)`
 returns the record only when its JWS verifies against one of `signers` — the

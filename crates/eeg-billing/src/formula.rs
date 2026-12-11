@@ -123,24 +123,20 @@ fn sect51b_zeitraum_geteilt(input: &SettleInput) -> Option<SettleOutput> {
 /// plant. Passing a single block's capacity would let a 180 kWp plant split into
 /// three 60 kWp blocks escape §51 entirely.
 fn sect51_greift(
-    kwh_during_negative_epex: Option<Decimal>,
+    input: &SettleInput,
     leistung_kwp: Option<Decimal>,
-    regime: crate::negativpreis::NegativpreisRegime,
-    erzeugungsart: Option<crate::technology::ErzeugungsArt>,
-    has_imesys: bool,
-    ist_pilotwindanlage: bool,
-    ist_biogas_sect51b: bool,
+    regime: NegativpreisRegime,
 ) -> bool {
-    // §51b Satz 2: „Die §§ 51 und 51a sind auf diese Anlagen nicht anzuwenden."
-    // A biogas Ausschreibungsanlage is reduced by §51b's own 2-ct threshold
-    // instead, so §51 must not also bite.
-    if ist_biogas_sect51b {
-        return false;
-    }
-    if kwh_during_negative_epex.is_none_or(|k| k <= Decimal::ZERO) {
-        return false;
-    }
-    !regime.ist_befreit(leistung_kwp, erzeugungsart, has_imesys, ist_pilotwindanlage)
+    !sect51b_verdraengt_sect51(input)
+        && input
+            .kwh_during_negative_epex
+            .is_some_and(|kwh| kwh > Decimal::ZERO)
+        && !regime.ist_befreit(
+            leistung_kwp,
+            input.erzeugungsart,
+            input.has_imesys,
+            input.pilot_wind_basis,
+        )
 }
 
 /// §52 Abs. 5 EEG 2023 — the Pflichtzahlung after the per-Kalendermonat cap.
@@ -371,15 +367,7 @@ fn calculate_with_capacity_blocks(
 
         // §51 Negativpreisregel — the size test runs on the aggregated plant
         // (§51 Abs. 2 Satz 2 i.V.m. §24), the deduction on this block's share.
-        if sect51_greift(
-            input.kwh_during_negative_epex,
-            Some(total_kwp),
-            regime,
-            input.erzeugungsart,
-            input.has_imesys,
-            input.ist_pilotwindanlage,
-            sect51b_verdraengt_sect51(input),
-        ) {
+        if sect51_greift(input, Some(total_kwp), regime) {
             // This block's share of the negative-price hours, split the same
             // way the energy is.
             let neg_share = negative_kwh_split[0];
@@ -413,13 +401,9 @@ fn calculate_with_capacity_blocks(
         // §51 regime is keyed on that date — a block added after the
         // Solarspitzengesetz is governed by it even when the primary block is not.
         if sect51_greift(
-            input.kwh_during_negative_epex,
+            input,
             Some(total_kwp),
             crate::negativpreis::NegativpreisRegime::fuer_inbetriebnahme(block.inbetriebnahme),
-            input.erzeugungsart,
-            input.has_imesys,
-            input.ist_pilotwindanlage,
-            sect51b_verdraengt_sect51(input),
         ) {
             let neg_share = negative_kwh_split[idx + 1];
             block_kwh = apply_negativpreis(block_kwh, neg_share);
@@ -513,6 +497,36 @@ pub fn calculate_settlement(input: &SettleInput) -> SettleOutput {
             };
         }
     };
+    if let Some(basis) = input.pilot_wind_basis {
+        let technology = basis.technology();
+        let reason = if input.erzeugungsart != Some(technology) {
+            Some(format!(
+                "pilot_wind_basis requires erzeugungsart {}",
+                technology.to_db_str()
+            ))
+        } else if regime == NegativpreisRegime::Eeg2017
+            && input
+                .kwh_during_negative_epex
+                .is_some_and(|kwh| kwh > Decimal::ZERO)
+            && !regime.ist_befreit(
+                aggregierte_leistung_kwp(input),
+                Some(technology),
+                input.has_imesys,
+                None,
+            )
+            && input.billing_date.is_none_or(|day| day.year() < 2017)
+        {
+            Some("Verify the delivery date and EEG 2014 demonstration-project evidence".to_owned())
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            return SettleOutput {
+                positions: vec![pos(reason, "§51 EEG", Decimal::ZERO, Decimal::ZERO)],
+                ..Default::default()
+            };
+        }
+    }
     if let Some(geteilt) = sect51b_zeitraum_geteilt(input) {
         return geteilt;
     }
@@ -599,15 +613,7 @@ pub fn calculate_settlement(input: &SettleInput) -> SettleOutput {
         && let Some(lost_qh) = input.negative_price_quarter_hours.filter(|&q| q > 0)
         && input.scheme.negativpreis_rule_applicable()
         && regime.verlaengerungsanspruch(input.gebotstermin.is_some())
-        && sect51_greift(
-            input.kwh_during_negative_epex,
-            aggregierte_leistung_kwp(input),
-            regime,
-            input.erzeugungsart,
-            input.has_imesys,
-            input.ist_pilotwindanlage,
-            sect51b_verdraengt_sect51(input),
-        )
+        && sect51_greift(input, aggregierte_leistung_kwp(input), regime)
     {
         let is_solar = input.erzeugungsart.is_some_and(|a| a.is_solar());
         result.verlaengerungsanspruch_qh =
@@ -1287,15 +1293,7 @@ fn settle_normal_body(input: &SettleInput, regime: NegativpreisRegime) -> Settle
 
     // ── Effective §51 application ─────────────────────────────────────────────
     let apply_neg = input.scheme.negativpreis_rule_applicable()
-        && sect51_greift(
-            input.kwh_during_negative_epex,
-            aggregierte_leistung_kwp(input),
-            regime,
-            input.erzeugungsart,
-            input.has_imesys,
-            input.ist_pilotwindanlage,
-            sect51b_verdraengt_sect51(input),
-        );
+        && sect51_greift(input, aggregierte_leistung_kwp(input), regime);
     let neg_kwh = if apply_neg {
         input.kwh_during_negative_epex
     } else {

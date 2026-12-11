@@ -2820,7 +2820,7 @@ mod tests {
     /// stated net. It is checked here, on the engine's own output, because that
     /// is where a position can be built inconsistently — the renderer copies all
     /// three fields verbatim.
-    fn multiplies_out(p: &SettlementPosition) -> bool {
+    pub(super) fn multiplies_out(p: &SettlementPosition) -> bool {
         const PPM: Decimal = dec!(10_000);
         const MILLION: Decimal = dec!(1_000_000);
         let computed = p.quantity * p.unit_price_eur;
@@ -4288,7 +4288,6 @@ mod tests {
             })
             .count();
         assert_eq!(levies, 3);
-        // The caller's §19 rate replaces the reserved row, so nothing is said.
         assert!(
             r.warnings
                 .iter()
@@ -4296,21 +4295,17 @@ mod tests {
         );
     }
 
-    /// A 2027 period priced from the tabled §19 row says the ÜNB published it
-    /// under the § 24d EnWG reservation, and still settles at the published rate.
     #[test]
-    fn a_2027_period_priced_from_the_reserved_row_says_so() {
+    fn a_2027_period_uses_the_final_grid_surcharge() {
         let mut i = base_nne();
         i.letztverbrauchergruppe = crate::umlagen::Letztverbrauchergruppe::A;
         i.period = SettlementPeriod::new(date!(2027 - 01 - 01), date!(2027 - 01 - 31)).unwrap();
         let r = settle_nne(&i).expect("the 2027 rows are tabled");
-        let w: Vec<_> = r
-            .warnings
-            .iter()
-            .filter(|w| w.code == "UMLAGE_UNTER_VORBEHALT")
-            .collect();
-        assert_eq!(w.len(), 1);
-        assert!(w[0].message.contains("07.12.2026"), "{}", w[0].message);
+        assert!(
+            r.warnings
+                .iter()
+                .all(|w| w.code != "UMLAGE_UNTER_VORBEHALT")
+        );
         let s19 = r
             .positions
             .iter()
@@ -4382,10 +4377,7 @@ mod tests {
         assert!(kwkg[1].text.contains("2027"), "{}", kwkg[1].text);
         let sum: Decimal = positions.iter().map(|p| p.net_eur).sum();
         assert_eq!(sum, summe);
-        // The real 2027 §19 row was published under a reservation; the run says
-        // so and says nothing else.
-        let codes: Vec<&str> = warnings.iter().map(|w| w.code).collect();
-        assert_eq!(codes, ["UMLAGE_UNTER_VORBEHALT"]);
+        assert!(warnings.is_empty());
     }
 
     /// An override is one rate; across 1 January it would price both years at
@@ -5837,27 +5829,11 @@ mod proptests {
                 },
             ] {
                 input.arbeitspreis = arbeitspreis;
-                let Ok(result) = settle_nne(&input) else { continue };
+                let result = settle_nne(&input).expect("published rates cover the generated period");
                 let reversal = reverse(&result, KorrekturGrund::Messwertkorrektur);
                 for settlement in [&result, &reversal] {
                     for p in &settlement.positions {
-                        let computed = p.quantity * p.unit_price_eur;
-                        if computed.is_zero() {
-                            prop_assert!(p.net_eur.is_zero(), "{p:?}");
-                            continue;
-                        }
-                        // `invoic-checker`'s own rule: |stated − computed| × 10⁶
-                        // ≤ |computed| × ppm.
-                        prop_assert!(
-                            (p.net_eur - computed).abs() * Decimal::from(1_000_000u32)
-                                <= computed.abs() * Decimal::from(10_000u32),
-                            "{} states {} × {} = {} but nets {}",
-                            p.text,
-                            p.quantity,
-                            p.unit_price_eur,
-                            computed,
-                            p.net_eur,
-                        );
+                        prop_assert!(super::tests::multiplies_out(p), "{p:?}");
                     }
                 }
             }

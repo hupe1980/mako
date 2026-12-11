@@ -145,6 +145,7 @@ function stub(opts: {
   rolle?: string;
   freigaben?: unknown[];
   cases?: unknown[];
+  briefing?: unknown;
   projection?: Record<string, unknown>;
   posts?: { url: string; body: unknown }[];
   /** processd lists `get_process` with another output schema than the snapshot. */
@@ -185,6 +186,8 @@ function stub(opts: {
           };
         else if (tool === "processd/get_process")
           result = { structuredContent: projection(opts.projection) };
+        else if (tool === "processd/get_switch_briefing")
+          result = { structuredContent: opts.briefing };
         else if (tool === "processd/list_klaerfaelle")
           result = { structuredContent: { klaerfaelle: opts.cases ?? [] } };
         else if (tool === "processd/list_pending_approvals")
@@ -242,6 +245,48 @@ function stub(opts: {
 }
 
 describe("the Prozess page", () => {
+  it("shows a verified grid receipt with its observation time, raw interchange and reopened count", async () => {
+    const archive = "a".repeat(64);
+    stub({
+      deadlines: [],
+      briefing: {
+        application_id: "p-1",
+        as_of: "2026-12-11T08:15:00Z",
+        inquiries: [
+          {
+            process_id: "child",
+            supplier: "9900357000028",
+            grid_operator: "9900357000004",
+            request_pid: 55010,
+            expected_reply_pids: [55011, 55012],
+            due_at: "2026-12-11T08:00:00Z",
+            finding: "received_in_time",
+            next_action: "inspect_supplier_reply",
+            source: "GPKE Teil 2",
+            evidence: [
+              {
+                event_id: "receipt",
+                kind: "receipt",
+                reference: "UNH-1",
+                archive_id: archive,
+                occurred_at: "2026-12-11T07:59:00Z",
+                observed_at: "2026-12-11T08:12:00Z",
+              },
+            ],
+          },
+        ],
+        cases: { opened: 2, explained: 1, unknown: 1, closed: 1, reopened: 1 },
+      },
+    });
+    await open(`/prozess?key=${KEY}`);
+    fireEvent.click(await screen.findByText("Antwort des Altlieferanten"));
+    expect(await screen.findByText(/Fristgerecht eingegangen/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "UNH-1" }).getAttribute("href")).toBe(
+      `/svc/makod/api/v1/market-messages/${archive}`,
+    );
+    expect(screen.getByText(/wiedereröffnet 1/)).toBeTruthy();
+  });
+
   it("opens the original closed Klärfall from the business key in the NB role", async () => {
     const entry = {
       process_id: "p-1",
@@ -599,6 +644,37 @@ describe("the Prozess page", () => {
       expect(screen.queryByText("Zustellnachweis ausstehend")).toBeNull();
     },
   );
+
+  it("shows a control order as received at the MSB", async () => {
+    const reference = "f62898e6-940f-4e5d-a32e-803282dd9fae";
+    stub({
+      deadlines: [],
+      history: [
+        HISTORY[0],
+        {
+          ...eintrag(
+            2,
+            "2031-01-01T10:00:00Z",
+            "WimSteuerungsauftragKonfigurationReceived",
+            "eingang",
+            null,
+          ),
+          control_admission: {
+            version: 1,
+            order_reference: reference,
+            operation: { kind: "limit", watts: 7560 },
+            resource: "C1137355923",
+            received_at: "2031-01-01T10:00:00Z",
+          },
+        },
+      ],
+    });
+    await open(`/prozess?key=${KEY}`);
+    expect(
+      await screen.findByText("Leistungsgrenze für C1137355923 empfangen · 7.560 W"),
+    ).toBeTruthy();
+    expect(screen.getByText(reference)).toBeTruthy();
+  });
 
   it("keeps the original Anmeldung on its own displaced assignment", async () => {
     const source = "e9ffabc2-b56a-48a0-9530-613022791bf1";

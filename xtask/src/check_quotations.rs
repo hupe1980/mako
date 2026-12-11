@@ -77,6 +77,10 @@ const DOCUMENTS: &[Document] = &[
         path: "regulatories/bentza/BK6-24-174_WiM_Teil2_Lesefassung.pdf",
     },
     Document {
+        name: r"Übertragungsweg 1\.11",
+        path: "regulatories/bdew-mako/Regelungen_zum_Übertragungsweg_1.11.pdf",
+    },
+    Document {
         name: r"Übertragungsweg für AS4 2\.6",
         path: "regulatories/bdew-mako/Regelungen_Uebertragungsweg_AS4_2.6.pdf",
     },
@@ -453,6 +457,37 @@ mod tests {
 
     fn mabis() -> Vec<Index> {
         vec![Index::new(MABIS_3_10)]
+    }
+
+    #[test]
+    fn each_transport_change_has_a_sourced_mapping() {
+        let path = "site/content/docs/reference/as4-bdew.md";
+        let guide =
+            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(path))
+                .unwrap();
+        let rules = Rules::new();
+        for (id, location, channel) in [
+            (12498, "7, S. 13", "AS2"),
+            (12499, "7.4, S. 14", "AS2"),
+            (12500, "10.2, S. 19–20", "REST"),
+            (12501, "10.2, S. 20", "REST"),
+            (12502, "10.2, S. 20", "REST"),
+            (12503, "13, S. 31", "SFTP"),
+        ] {
+            let prefix = format!("| {id} |");
+            let mut rows = guide.lines().filter(|line| line.starts_with(&prefix));
+            let row = rows.next().unwrap_or_else(|| panic!("missing Änd-ID {id}"));
+            assert!(rows.next().is_none(), "duplicate Änd-ID {id}");
+            assert!(row.ends_with(&format!("| No {channel} channel |")), "{row}");
+            let quotes = quotations(row, true);
+            assert!(
+                quotes.iter().any(|q| q.lead.contains(location)
+                    && rules.attribute(path, &q.lead).is_some_and(|doc| doc
+                        .path
+                        .ends_with("Regelungen_zum_Übertragungsweg_1.11.pdf"))),
+                "missing attributed quotation for Änd-ID {id}"
+            );
+        }
     }
 
     #[test]

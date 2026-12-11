@@ -6,6 +6,7 @@
 //! just test-outbox-db
 //! ```
 
+use mako_test_support::postgres::{Database, postgres};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -21,8 +22,8 @@ use utoipa_axum::router::OpenApiRouter;
 
 const TENANT: &str = "t1";
 
-async fn pg_pool() -> super::support::Database {
-    let (pool, container) = super::support::postgres(8).await;
+async fn pg_pool() -> Database {
+    let (pool, container) = postgres(8).await;
     outbox::ensure_schema(&pool).await.expect("outbox schema");
     subscriptions::ensure_schema(&pool)
         .await
@@ -592,6 +593,34 @@ async fn a_crash_before_commit_refans_the_event() {
             .unwrap();
     assert_eq!(rows, 1);
     assert_eq!(subs.fan_out_once().await.unwrap(), 0, "fanned once");
+}
+
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn retention_starts_when_the_last_delivery_finishes() {
+    let (pool, _postgres) = pg_pool().await;
+    let subs = module(&pool);
+    let (app, _) = app(&subs, POLICY);
+    let (_rx, url) = receiver().await;
+    create(&app, "erp", &url, None).await;
+    let id = emit(&pool, "de.mako.vertrag.aktiv", "A", None).await;
+    subs.fan_out_once().await.unwrap();
+    sqlx::query("UPDATE event_outbox SET created_at = now() - interval '90 days', fanned_out_at = now() - interval '90 days' WHERE event_id = $1")
+        .bind(&id).execute(&pool).await.unwrap();
+    sqlx::query(
+        "UPDATE webhook_deliveries SET created_at = now() - interval '90 days' WHERE event_id = $1",
+    )
+    .bind(&id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(subs.prune().await.unwrap(), 0);
+    subs.drain().await;
+    assert!(delivery_state(&pool, &id).await.1);
+    assert_eq!(subs.prune().await.unwrap(), 0);
+    sqlx::query("UPDATE webhook_deliveries SET delivered_at = now() - interval '90 days' WHERE event_id = $1")
+        .bind(&id).execute(&pool).await.unwrap();
+    assert_eq!(subs.prune().await.unwrap(), 1);
 }
 
 #[tokio::test]

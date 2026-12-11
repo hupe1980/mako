@@ -769,6 +769,15 @@ async fn health_check<D: Daemon>() -> anyhow::Result<()> {
         .next()
         .unwrap_or("8080")
         .to_owned();
+    probe_readiness(port.parse().context("configured HTTP port")?).await
+}
+
+/// Probes the running service's HTTP readiness on the local port.
+///
+/// # Errors
+///
+/// Returns an error when the service is unreachable or reports an unhealthy status.
+pub async fn probe_readiness(port: u16) -> anyhow::Result<()> {
     let url = format!("http://127.0.0.1:{port}/health/ready");
     let resp = crate::http::default_client()
         .get(&url)
@@ -929,6 +938,7 @@ mod listener_tests {
             }
         };
         assert_eq!(get(extra, "/health/live").await, 200);
+        super::probe_readiness(main).await.unwrap();
         assert_eq!(get(extra, "/api/x").await, 401);
         assert_eq!(get(main, "/health/live").await, 200);
         ct.cancel();

@@ -1,13 +1,7 @@
-//! Guard: no BEHG price table carries a year no statute has priced.
+//! Guard: no single supplier price is assumed for an auction year.
 //!
-//! § 10 Abs. 2 BEHG fixes Festpreise for 2021–2025 and a 55–65 EUR/t corridor
-//! for 2026. For 2027 the law in force names no figure: § 10 Abs. 3 Satz 2
-//! Nr. 4/Nr. 5 BEHG tie the price to the „mengengewichteten Durchschnittspreis
-//! der Versteigerungen … in dem jeweils vorletzten vorangegangenen Quartal",
-//! which is not knowable in advance, and the 3. BEHG-ÄndG that would replace it
-//! with a corridor (BT-Drs. 21/7869) is a Gesetzentwurf. A 2027 row in a price
-//! table is therefore a guess, and on an invoice it reads exactly like a
-//! statutory price.
+//! From 2026 § 10 Abs. 2 Satz 4 BEHG sets an auction corridor. §§ 14–15 BEHV
+//! set separate purchase prices. No single statutory supplier cost covers these years.
 //!
 //! Refused, in every `.rs` file under `crates/` and `services/`:
 //!
@@ -21,9 +15,9 @@
 
 use std::path::{Path, PathBuf};
 
-/// The first calendar year no enacted statute prices. Raising it is an edit
+/// The first certificate year without a universal fixed supplier price. Raising it is an edit
 /// that cites the promulgated Fassung of § 10 BEHG.
-const FIRST_UNPRICED_YEAR: u32 = 2027;
+const FIRST_UNPRICED_YEAR: u32 = 2026;
 
 /// A single offending site: file, 1-based line, the line itself.
 type Finding = (PathBuf, usize, String);
@@ -60,9 +54,9 @@ pub fn run(workspace_root: &Path) -> bool {
         eprintln!("{}:{line}: {}", path.display(), text.trim());
     }
     eprintln!(
-        "check-behg-prices: {} BEHG price row(s) for a year no enacted statute prices \
+        "check-behg-prices: {} fixed BEHG price row(s) for an auction year \
          (from {FIRST_UNPRICED_YEAR}). Supply such a price per period through billingd's \
-         `[rates] behg_eur_per_t`, checked against `behg_regime`, never as a table row.",
+         `[rates] behg_eur_per_t`, checked for its acquisition phase, never as a table row.",
         findings.len()
     );
     false
@@ -174,7 +168,6 @@ mod tests {
 const BEHG_EUR_PER_T: &[(i32, u32)] = &[
     (2021, 25),
     (2025, 55),
-    (2026, 60),
 ];
 const ERDGAS_EMISSIONSFAKTOR_T_PER_GJ: &[(i32, Decimal)] = &[(2027, dec!(0.0558))];
 ";
@@ -187,7 +180,7 @@ const ERDGAS_EMISSIONSFAKTOR_T_PER_GJ: &[(i32, Decimal)] = &[(2027, dec!(0.0558)
     /// The defect the guard exists for: a 2027 row nobody can source.
     #[test]
     fn a_2027_row_in_a_behg_table_is_refused() {
-        let planted = TODAY.replace("    (2026, 60),", "    (2026, 60),\n    (2027, 60),");
+        let planted = TODAY.replace("    (2025, 55),", "    (2025, 55),\n    (2027, 60),");
         let hits = scan(&planted, false);
         assert_eq!(hits.len(), 1, "{hits:?}");
         assert!(hits[0].1.contains("(2027, 60)"));
@@ -205,7 +198,7 @@ const ERDGAS_EMISSIONSFAKTOR_T_PER_GJ: &[(i32, Decimal)] = &[(2027, dec!(0.0558)
         let arm = "        2022 | 2023 => 30,\n        2027 => 60,\n";
         assert_eq!(scan(arm, true).len(), 1);
         assert_eq!(scan("    (jahr == 2027).then(|| x)", true).len(), 1);
-        assert!(scan("    (jahr == 2026).then(|| x)", true).is_empty());
+        assert_eq!(scan("    (jahr == 2026).then(|| x)", true).len(), 1);
         assert!(scan(arm, false).is_empty(), "only behg.rs is read for arms");
     }
 }

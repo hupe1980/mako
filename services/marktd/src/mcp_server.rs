@@ -66,7 +66,6 @@ use rmcp::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
-use tokio_util::sync::CancellationToken;
 
 // ── Shared state ──────────────────────────────────────────────────────────────
 
@@ -78,40 +77,6 @@ pub struct MdmdMcpState {
     pub auth: mako_service::mcp_auth::McpAuth,
     /// The operator policy and posture the runner built at boot.
     pub policy: mako_service::policy::PolicyReport,
-    /// The webhook endpoints and deliveries the two webhook tools read.
-    pub subscriptions: mako_service::subscriptions::Subscriptions,
-}
-
-/// A page of the webhook endpoints.
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct ListWebhookEndpointsParams {
-    /// Rows per page, 1–200; 50 when absent.
-    pub limit: Option<u32>,
-    /// The `next_cursor` of the previous page.
-    pub cursor: Option<String>,
-}
-
-/// A page of one endpoint's deliveries.
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct ListWebhookDeliveriesParams {
-    /// The endpoint's id.
-    pub endpoint_id: String,
-    /// `all` (default), `pending`, `delivered` or `failed`.
-    pub status: Option<String>,
-    /// Rows per page, 1–200; 50 when absent.
-    pub limit: Option<u32>,
-    /// The `next_cursor` of the previous page.
-    pub cursor: Option<String>,
-}
-
-/// An `ApiError` from the subscription reads as the MCP error of its status.
-fn api_to_mcp(e: &mako_service::ApiError) -> McpError {
-    let text = e.to_string();
-    if e.status().is_client_error() {
-        McpError::invalid_params(text, None)
-    } else {
-        McpError::internal_error(text, None)
-    }
 }
 
 // ── Tool parameters ───────────────────────────────────────────────────────────
@@ -318,10 +283,6 @@ fn partner_name(
 #[derive(Clone)]
 pub struct MdmdMcpHandler {
     state: Arc<MdmdMcpState>,
-    #[expect(
-        dead_code,
-        reason = "rmcp's `#[tool_handler]` / `#[prompt_handler]` call `Self::tool_router()` / `Self::prompt_router()` per request; the stored router is never read"
-    )]
     tool_router: ToolRouter<MdmdMcpHandler>,
     #[expect(
         dead_code,
@@ -332,12 +293,18 @@ pub struct MdmdMcpHandler {
 
 #[tool_router]
 impl MdmdMcpHandler {
-    fn new(state: Arc<MdmdMcpState>) -> Self {
-        Self {
+    fn new(
+        state: Arc<MdmdMcpState>,
+        api: &Router,
+        doc: &utoipa::openapi::OpenApi,
+    ) -> anyhow::Result<Self> {
+        let mut tool_router = Self::tool_router();
+        mako_service::mcp::read_tools::register(&mut tool_router, api, doc)?;
+        Ok(Self {
             state,
-            tool_router: Self::tool_router(),
+            tool_router,
             prompt_router: Self::prompt_router(),
-        }
+        })
     }
 
     #[tool(
@@ -348,69 +315,6 @@ impl MdmdMcpHandler {
         ContentBlock::json(serde_json::to_value(&self.state.policy).unwrap_or_default())
             .map(|b| CallToolResult::success(vec![b]))
             .map_err(|e| McpError::internal_error(e.message, None))
-    }
-
-    /// The agent twin of `GET /api/v1/webhooks/endpoints`.
-    #[tool(
-        description = "List the webhook endpoints marktd delivers its events to, a page ordered by name: url, event-type patterns, extension filters (marktsparte, marktrole), owner (`config` for the in-cluster receivers of [[subscriptions.endpoints]] — makod, processd, edmd, invoicd; `api` for one registered through REST), whether it is active and the last delivery status. Secrets are never listed. Page on `next_cursor`.",
-        annotations(read_only_hint = true, open_world_hint = false),
-        output_schema = rmcp::handler::server::tool::schema_for_output::<mako_service::page::Page<mako_service::subscriptions::Endpoint>>()
-    )]
-    async fn list_webhook_endpoints(
-        &self,
-        Parameters(p): Parameters<ListWebhookEndpointsParams>,
-    ) -> Result<CallToolResult, McpError> {
-        let page = mako_service::page::PageQuery {
-            limit: p.limit,
-            cursor: p.cursor,
-        };
-        let endpoints = self
-            .state
-            .subscriptions
-            .list_endpoints(None, &page)
-            .await
-            .map_err(|e| api_to_mcp(&e))?;
-        serde_json::to_value(endpoints)
-            .map(CallToolResult::structured)
-            .map_err(|e| McpError::internal_error(e.to_string(), None))
-    }
-
-    /// The agent twin of `GET /api/v1/webhooks/endpoints/{id}/deliveries`.
-    #[tool(
-        description = "List one webhook endpoint's deliveries, newest first: the CloudEvent id and type, attempts, the last HTTP status, latency and error, and whether it was delivered or dead-lettered. `status` narrows to `pending`, `delivered` or `failed` — `failed` is where a receiver that stopped taking marktd's events shows. Page on `next_cursor`.",
-        annotations(read_only_hint = true, open_world_hint = false),
-        output_schema = rmcp::handler::server::tool::schema_for_output::<mako_service::page::Page<mako_service::subscriptions::Delivery>>()
-    )]
-    async fn list_webhook_deliveries(
-        &self,
-        Parameters(p): Parameters<ListWebhookDeliveriesParams>,
-    ) -> Result<CallToolResult, McpError> {
-        use mako_service::subscriptions::DeliveryFilter;
-        let status = match p.status.as_deref().unwrap_or("all") {
-            "all" => DeliveryFilter::All,
-            "pending" => DeliveryFilter::Pending,
-            "delivered" => DeliveryFilter::Delivered,
-            "failed" => DeliveryFilter::Failed,
-            other => {
-                return Err(McpError::invalid_params(
-                    format!("status {other:?} is none of all, pending, delivered, failed"),
-                    None,
-                ));
-            }
-        };
-        let page = mako_service::page::PageQuery {
-            limit: p.limit,
-            cursor: p.cursor,
-        };
-        let deliveries = self
-            .state
-            .subscriptions
-            .list_deliveries(None, &p.endpoint_id, status, &page)
-            .await
-            .map_err(|e| api_to_mcp(&e))?;
-        serde_json::to_value(deliveries)
-            .map(CallToolResult::structured)
-            .map_err(|e| McpError::internal_error(e.to_string(), None))
     }
 
     /// Read a Marktlokation (MaLo) record by its 11-digit ID.
@@ -1548,7 +1452,7 @@ impl MdmdMcpHandler {
     }
 }
 
-#[tool_handler]
+#[tool_handler(router = self.tool_router)]
 #[prompt_handler]
 impl ServerHandler for MdmdMcpHandler {
     /// The revisions every mako MCP server speaks, not the SDK's set.
@@ -1644,19 +1548,18 @@ async fn mcp_auth_middleware(
 // ── Router ────────────────────────────────────────────────────────────────────
 
 /// Build the `/mcp` Axum router for `marktd`.
-pub fn router(state: Arc<MdmdMcpState>, _shutdown: CancellationToken) -> Router {
+pub fn router(
+    state: Arc<MdmdMcpState>,
+    api: &Router,
+    doc: &utoipa::openapi::OpenApi,
+) -> anyhow::Result<Router> {
     let config = StreamableHttpServerConfig::default()
         .with_sse_keep_alive(Some(std::time::Duration::from_secs(30)));
 
-    let mcp_service = mako_service::mcp::service(
-        {
-            let state = state.clone();
-            move || Ok(MdmdMcpHandler::new(state.clone()))
-        },
-        config,
-    );
+    let handler = MdmdMcpHandler::new(state.clone(), api, doc)?;
+    let mcp_service = mako_service::mcp::service(move || Ok(handler.clone()), config);
 
-    Router::new()
+    Ok(Router::new()
         .route_service("/mcp", mcp_service)
         // `route_layer`: the auth runs on `/mcp` alone. A `layer` would also
         // wrap the fallback this router brings into the merge, so every
@@ -1664,7 +1567,7 @@ pub fn router(state: Arc<MdmdMcpState>, _shutdown: CancellationToken) -> Router 
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             mcp_auth_middleware,
-        ))
+        )))
 }
 
 #[cfg(test)]
@@ -1673,10 +1576,9 @@ mod contract_tests {
 
     /// The served tool contract is the committed `mcp.snapshot.json`
     /// (`BLESS_MCP_SNAPSHOT=1` rewrites it); the Desk generates its types from it.
-    #[test]
-    fn the_tool_contract_matches_the_snapshot() {
-        let tools: Vec<serde_json::Value> = MdmdMcpHandler::tool_router()
-            .list_all()
+    #[tokio::test]
+    async fn the_tool_contract_matches_the_snapshot() {
+        let tools: Vec<serde_json::Value> = tools()
             .iter()
             .map(serde_json::to_value)
             .collect::<Result<_, _>>()
@@ -1688,7 +1590,14 @@ mod contract_tests {
     }
 
     fn tools() -> Vec<rmcp::model::Tool> {
-        MdmdMcpHandler::tool_router().list_all()
+        let mut router = MdmdMcpHandler::tool_router();
+        mako_service::mcp::read_tools::register(
+            &mut router,
+            &Router::new(),
+            &crate::openapi::openapi_document(),
+        )
+        .unwrap();
+        router.list_all()
     }
 
     fn zuordnung() -> crate::reads::Zuordnung {

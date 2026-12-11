@@ -178,6 +178,30 @@ RUN cargo auditable build --profile ${PROFILE} \\
     }
 
     #[test]
+    fn makod_image_gives_its_writer_the_volume_and_probes_the_running_process() {
+        let dockerfile = include_str!("../../Dockerfile");
+        let (_, runtime) = dockerfile
+            .split_once("FROM runtime-base AS runtime\n")
+            .unwrap();
+        let lines = logical_lines(runtime);
+        let volume = lines
+            .iter()
+            .find(|line| line.starts_with("COPY ") && line.ends_with(" /var/lib/makod"))
+            .unwrap();
+        assert!(
+            volume
+                .split_whitespace()
+                .any(|arg| arg == "--chown=65532:65532")
+        );
+        assert!(volume.split_whitespace().any(|arg| arg == "--chmod=0700"));
+        let probe = lines
+            .iter()
+            .find(|line| line.starts_with("HEALTHCHECK "))
+            .unwrap();
+        assert!(probe.ends_with(r#"CMD ["/usr/local/bin/makod", "--probe-ready"]"#));
+    }
+
+    #[test]
     fn the_real_dockerfile_passes() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let text = std::fs::read_to_string(root.join("Dockerfile")).unwrap();

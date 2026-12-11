@@ -138,9 +138,8 @@ the terminator
 - requires a client certificate and verifies it against the SM-PKI root (and
   its CRLs) — a connection without one is refused before it reaches makod.
 
-The repository ships no AS4 terminator configuration (`desk/deploy/` serves the
-Desk, not the AS4 port); whichever proxy an operator puts in front of
-`--as4-addr` carries these settings. It must pass the request through
+The three-participant development fixture generates an nginx terminator and test CRL.
+An operator-configured production proxy in front of `--as4-addr` carries these settings. It must pass the request through
 unaltered: `asx` refuses a request with a repeated `Content-Type` header, and a
 MIME part with a repeated `Content-ID` or `Content-Type`, as malformed, so a
 proxy that adds its own `Content-Type` beside the sender's makes every message
@@ -504,13 +503,16 @@ Nr. 58) is the document for E-Mail, AS2, SFTP and REST, and every change it
 makes over 1.10 (Kap. 18, Änd-ID 12498–12503, S. 41–43) is in one of those
 channels:
 
-| Änd-ID | Kap., S. | Change | In makod |
+| Änd-ID | Change | Source wording | In makod |
 |---|---|---|---|
-| 12498 | 7, S. 13 | AS2-Steckbrief Version 4 | No AS2 channel |
-| 12499 | 7.4, S. 14 | AS2 over https on port 443 becomes a MUSS | No AS2 channel |
-| 12500–12502 | 10.2, S. 19–20 | REST: one TLS server certificate per MP-ID; the client certificate needs the TLS-Clientauthentifizierung EKU and may be the server certificate or the S/MIME certificate of Kap. 5 | No REST (`/data`, `/comtest`) channel, and no S/MIME certificate anywhere |
-| 12503 | 13, S. 31 | BSI TR-02102-4 (SSH) Stand 27.01.2026 | No SFTP channel |
+| 12498 | Use version 4 of the AS2 connection form. | Übertragungsweg 1.11 Kap. 7, S. 13: „AS2-Steckbrief Version 4“ | No AS2 channel |
+| 12499 | AS2 requires HTTPS on port 443. | Übertragungsweg 1.11 Kap. 7.4, S. 14: „https über Port 443“ | No AS2 channel |
+| 12500 | The REST client may reuse its server or S/MIME certificate if it has the client-authentication EKU. | Übertragungsweg 1.11 Kap. 10.2, S. 19–20: „EKU zur Clientauthentifizierung“ | No REST channel |
+| 12501 | Each MP-ID needs its own TLS server certificate for receiving documents. | Übertragungsweg 1.11 Kap. 10.2, S. 20: „ein eigenes TLS-Zertifikat für den Dokumentenempfang“ | No REST channel |
+| 12502 | The certificate rules drop the requirement for identical issuer and subject DNs on the sending and receiving certificates. The renewal rule still applies. | Übertragungsweg 1.11 Kap. 10.2, S. 20: „bei Zertifikatserneuerungen gleich bleiben“ | No REST channel |
+| 12503 | SFTP references the 27 January 2026 edition of BSI TR-02102-4. | Übertragungsweg 1.11 Kap. 13, S. 31: „Verwendung von Secure Shell“ | No SFTP channel |
 
+REST here means the general document’s `/data` and `/comtest` endpoints.
 AS4 takes its certificates from Regelungen zum Übertragungsweg für AS4 2.6 —
 the SM-PKI Zertifikatstripel of signing, encryption and TLS certificate
 (Kap. 1.3, S. 3) — and the API-Webdienste from Regelungen zum Übertragungsweg

@@ -47,6 +47,7 @@ use crate::{
 
 /// State every port needs, built once in `async_main` and shared by reference.
 pub(crate) struct ServerDeps {
+    pub simulated: Option<Arc<crate::api::dev_clock::SimulatedClock>>,
     pub store: SlateDbStore,
     pub pid_router: mako_engine::pid_router::PidRouter,
     pub mp_id_registry: Arc<MpIdRegistry>,
@@ -287,6 +288,11 @@ pub(crate) async fn serve_http(
         invoic_api_state,
         Arc::clone(&einrichtung_state),
         format_impact_state,
+        Arc::new(crate::api::dev_clock::ClockState {
+            simulated: deps.simulated.clone(),
+            cedar: deps.cedar.clone(),
+            tenant: deps.tenant.to_string(),
+        }),
     )
     .split_for_parts();
     let app = app

@@ -117,7 +117,7 @@ export function CommandPalette({
   const [input, setInput] = useState("");
   const [stufe, setStufe] = useState<Stufe>(SUCHE);
   const navigate = useNavigate();
-  const { shadowReview } = useLaufzeit();
+  const { shadowReview, hydrogenBalances } = useLaufzeit();
   const { rolle, held, wear } = useRolle();
   const { contains } = useFilter({ sensitivity: "base" });
 
@@ -228,7 +228,7 @@ export function CommandPalette({
       : [];
 
   const views: Command[] = [
-    ...navigation(t, rolle, shadowReview).flatMap((group) =>
+    ...navigation(t, rolle, shadowReview, hydrogenBalances).flatMap((group) =>
       group.items.map((item) => ({
         id: item.to,
         label: item.label,

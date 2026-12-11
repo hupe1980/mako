@@ -16,6 +16,7 @@
 //!   row through its attempts to `dead_lettered_at`, listable + requeueable.
 //! - **Permanent 4xx** — dead-lettered immediately, no wasted retries.
 
+use mako_test_support::postgres::{Database, postgres};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -27,8 +28,8 @@ use sqlx::postgres::PgPoolOptions;
 
 // ── PostgreSQL ──────────────────────────────────────────────────────────────
 
-async fn boot() -> super::support::Database {
-    let (pool, container) = super::support::postgres(5).await;
+async fn boot() -> Database {
+    let (pool, container) = postgres(5).await;
     sqlx::query("CREATE EXTENSION IF NOT EXISTS pgcrypto")
         .execute(&pool)
         .await
@@ -231,24 +232,21 @@ async fn prune_removes_old_delivered_rows_only() {
         .await
         .unwrap();
 
-    // Not old enough yet → retained.
-    assert_eq!(
-        outbox::prune_delivered(&pool, Duration::from_secs(3600))
-            .await
-            .unwrap(),
-        0
-    );
-    // Backdate the delivery and prune with zero retention → gone.
-    sqlx::query("UPDATE event_outbox SET delivered_at = now() - INTERVAL '2 days'")
+    let retention = OutboxConfig::default().retention;
+    assert_eq!(retention, Duration::from_hours(168));
+    for (days_ago, removed) in [(6_i32, 0), (8, 1)] {
+        sqlx::query(
+            "UPDATE event_outbox SET delivered_at = now() - $1::integer * INTERVAL '1 day'",
+        )
+        .bind(days_ago)
         .execute(&pool)
         .await
         .unwrap();
-    assert_eq!(
-        outbox::prune_delivered(&pool, Duration::from_secs(0))
-            .await
-            .unwrap(),
-        1
-    );
+        assert_eq!(
+            outbox::prune_delivered(&pool, retention).await.unwrap(),
+            removed
+        );
+    }
     let n: i64 = sqlx::query_scalar("SELECT count(*) FROM event_outbox")
         .fetch_one(&pool)
         .await

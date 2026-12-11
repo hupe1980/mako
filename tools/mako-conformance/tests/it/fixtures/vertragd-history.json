@@ -126,7 +126,8 @@
         "vertrag_id": "00000000-0000-4000-8000-000000000001",
         "lieferbeginn": "2026-05-01"
       }
-    }
+    },
+    "contract": "mako:vertrag/REF-V1"
   },
   "de.mako.vertrag.autoerneuerung.ankuendigung": {
     "profile": "product-notice@1",
@@ -175,7 +176,8 @@
         "status": "ABGELAUFEN"
       }
     },
-    "previous_state": "pendingTerminate"
+    "previous_state": "pendingTerminate",
+    "contract": "mako:vertrag/REF-V1"
   },
   "de.mako.vertrag.bestellung.abgelehnt": {
     "profile": "order@1",
@@ -300,7 +302,8 @@
     },
     "reason": {
       "code": "terminated-by-customer"
-    }
+    },
+    "contract": "mako:vertrag/REF-V1"
   },
   "de.mako.vertrag.kuendigung": {
     "vertrag_id": "00000000-0000-4000-8000-000000000001",
@@ -385,7 +388,8 @@
         "vertrag_id": "00000000-0000-4000-8000-000000000001",
         "withdrawn_on": "2026-05-22"
       }
-    }
+    },
+    "contract": "mako:vertrag/REF-V1"
   },
   "de.mako.vertrag.lieferbeginn.abgelehnt": {
     "vertrag_id": "00000000-0000-4000-8000-000000000001",
@@ -430,7 +434,8 @@
       "energy": {
         "marktlokation": "51238696012"
       }
-    }
+    },
+    "contract": "mako:vertrag/REF-V1"
   },
   "de.mako.vertrag.preisaenderung.ankuendigung": {
     "profile": "product-notice@1",

@@ -4,7 +4,7 @@
 //!
 //! Builders let you create well-formed EDIFACT messages without writing raw
 //! EDIFACT bytes by hand. Each builder is configured with a release and
-//! optional metadata, then produces a fully-parsed, typed message struct.
+//! optional metadata, then produces a typed message from owned segments.
 //!
 //! # Type-state safety
 //!
@@ -150,10 +150,15 @@ pub struct Unset;
 // ── Shared helpers (pub(super) for child modules) ─────────────────────────────
 
 #[cfg(text_builder)]
-pub(super) fn bytes_to_segments(bytes: &[u8]) -> Result<Vec<edifact::OwnedSegment>, crate::Error> {
-    edifact::from_reader(bytes)
-        .collect::<Result<_, _>>()
-        .map_err(crate::Error::Parse)
+fn message_builder(
+    reference: &str,
+    message: &str,
+    directory: &str,
+    release: &crate::Release,
+) -> Result<edifact::MessageBuilder, crate::Error> {
+    let header = edifact::MessageIdentifier::new(reference, message, "D", directory, "UN")
+        .with_association_code(release.as_str());
+    edifact::MessageBuilder::new(header).map_err(crate::Error::write)
 }
 
 /// The `CCYYMMDDHHMM+00` value DE 2379 format `303` asks for, with the offset
@@ -224,10 +229,10 @@ pub(super) fn now_ccyymmddhhmm() -> String {
 //
 // One shared pair for every builder.
 //
-// `emit_seg!` writes simple elements through `Writer::write_simple`, which
+// `emit_seg!` writes simple elements through `MessageBuilder::write_simple`, which
 // escapes every separator inside a value: a `:` there is data, never a
 // component boundary. `emit_comp!` writes explicit element/component structure
-// through `Writer::write_composites`: each `[...]` group is one element, its
+// through `MessageBuilder::write_composites`: each `[...]` group is one element, its
 // entries the components, and a separator inside a value is escaped as well.
 // Reach for `emit_comp!` whenever an element has components.
 //
@@ -245,7 +250,6 @@ pub(super) fn now_ccyymmddhhmm() -> String {
     feature = "ordchg",
     feature = "orders",
     feature = "ordrsp",
-    feature = "partin",
     feature = "pricat",
     feature = "quotes",
     feature = "remadv",
@@ -278,8 +282,8 @@ macro_rules! emit_comp {
 /// Write one logical FTX value, using the five DE 4440 slots for SM-PKI names.
 #[cfg(any(feature = "reqote", feature = "utilmd"))]
 #[must_use = "the name may not fit in C108"]
-fn write_free_text<W: std::io::Write>(
-    writer: &mut edifact::Writer<W>,
+fn write_free_text(
+    writer: &mut edifact::MessageBuilder,
     qualifier: &str,
     mut value: &str,
 ) -> Result<(), crate::Error> {

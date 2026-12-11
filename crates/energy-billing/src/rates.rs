@@ -8,89 +8,18 @@ use rust_decimal::Decimal;
 use rust_decimal::dec;
 use serde::{Deserialize, Serialize};
 
-// ── BEHG CO₂ price table ──────────────────────────────────────────────────────
-
-/// BEHG CO₂ price in EUR/t by calendar year.
-///
-/// 2021–2025: the Festpreise of § 10 Abs. 2 Satz 2 BEHG. 2026: the Mittelwert
-/// of the § 10 Abs. 2 Satz 4 BEHG 55–65 corridor, which § 4 Abs. 1 Nr. 2
-/// CO2KostAufG makes the maßgeblicher Preis. No statute fixes a price for a
-/// later year, so none is tabled; `cargo xtask check-behg-prices` refuses a
-/// row for one.
-///
-/// | Year | EUR/t | ct/kWh_Hs |
-/// |---|---|---|
-/// | 2021 | 25   | 0.4551 |
-/// | 2022 | 30   | 0.5461 |
-/// | 2023 | 30   | 0.5442 |
-/// | 2024 | 45   | 0.8163 |
-/// | 2025 | 55   | 0.9977 |
-/// | 2026 | 60   | 1.0884 |
-const BEHG_EUR_PER_T: &[(i32, u32)] = &[
-    (2021, 25),
-    (2022, 30),
-    (2023, 30),
-    (2024, 45),
-    (2025, 55),
-    (2026, 60),
-];
-
-// ── Erdgas emission factor (EBeV Anlage) ─────────────────────────────────────
-//
-// German gas is metered and billed in **kWh_Hs** (Brennwert), while the EBeV
-// emission factor is *heizwertbezogen* (Hi). The ordinance closes that gap in
-// its own Umrechnungsfaktor column rather than leaving it to the reader:
-// Anlage 2 EBeV 2030 Nr. 6 gives Erdgas as `3,2508 GJ/MWh`, and states the
-// derivation — „3,6 GJ/MWh · 0,903 GJ/GJ". Taking the bare 3,6 instead treats a
-// billed Brennwert quantity as if it were a Heizwert one and overstates the
-// CO₂ component by about 11 %.
-
-/// Umrechnungsfaktor Erdgas — GJ (Hi) per MWh as billed (Hs).
-///
-/// Anlage 2 EBeV 2030 Nr. 6 Spalte 4, and identically Anlage 1 Teil 4 EBeV 2022.
-/// `3,6 GJ/MWh · 0,903 GJ/GJ`, so the Brennwert→Heizwert step is already in it.
-pub const ERDGAS_UMRECHNUNGSFAKTOR_GJ_PER_MWH: Decimal = dec!(3.2508);
-
-/// Heizwertbezogener Emissionsfaktor für Erdgas in t CO₂/GJ, by calendar year.
-///
-/// EBeV 2022 Anlage 1 Teil 4 for 2021–2022, EBeV 2030 Anlage 2 Nr. 6 from 2023.
-/// The ordinance publishes **one** Erdgas row — there is no separate H-Gas and
-/// L-Gas Standardwert, and § 3 Abs. 2 CO2KostAufG requires the BEHG
-/// Standardwerte, so a network-specific factor has no place in this disclosure.
-const ERDGAS_EMISSIONSFAKTOR_T_PER_GJ: &[(i32, Decimal)] = &[
-    (2021, dec!(0.056)),
-    (2022, dec!(0.056)),
-    (2023, dec!(0.0558)),
-    (2024, dec!(0.0558)),
-    (2025, dec!(0.0558)),
-    (2026, dec!(0.0558)),
-    (2027, dec!(0.0558)),
-    (2028, dec!(0.0558)),
-    (2029, dec!(0.0558)),
-    (2030, dec!(0.0558)),
-];
-
-/// The Erdgas emission factor for a year, in **kg CO₂ per kWh_Hs** — the unit
-/// § 3 Abs. 1 Nr. 3 CO2KostAufG asks for, against the quantity the invoice bills.
-///
-/// `kg/kWh_Hs = Umrechnungsfaktor GJ/MWh × Emissionsfaktor t/GJ`, the t/kg and
-/// MWh/kWh factors of 1 000 cancelling.
-///
-/// Returns `None` for a year outside the EBeV tables; EBeV 2030 runs to 2030.
-///
-/// # Example
-/// ```rust
-/// use energy_billing::rates::erdgas_emissionsfaktor_kg_per_kwh;
-/// use rust_decimal::dec;
-/// // 3,2508 GJ/MWh × 0,0558 t CO₂/GJ
-/// assert_eq!(erdgas_emissionsfaktor_kg_per_kwh(2026), Some(dec!(0.18139464)));
-/// ```
+/// Standard natural-gas emissions in kg CO₂ per billed kWh (Brennwert).
 #[must_use]
 pub fn erdgas_emissionsfaktor_kg_per_kwh(year: i32) -> Option<Decimal> {
-    ERDGAS_EMISSIONSFAKTOR_T_PER_GJ
-        .iter()
-        .find(|(y, _)| *y == year)
-        .map(|(_, t_per_gj)| ERDGAS_UMRECHNUNGSFAKTOR_GJ_PER_MWH * t_per_gj)
+    // Anlage 2 Nr. 6 EBeV 2030 fixes the same natural-gas factor through 2030.
+    let factor_year = if (2028..=2030).contains(&year) {
+        2027
+    } else {
+        year
+    };
+    abgaben::emission_factor(factor_year, abgaben::Fuel::NaturalGas)
+        .ok()
+        .map(|rate| rate.value)
 }
 
 // ── Dated statutory series ───────────────────────────────────────────────────
@@ -155,213 +84,129 @@ pub fn energiesteuer_gas_for_year(year: i32) -> Option<Decimal> {
     zeile_fuer(ENERGIESTEUER_GAS_SERIE, year).map(|z| z.ct_per_kwh)
 }
 
-/// Compute BEHG ct/kWh_Hs for a calendar year from the § 10 BEHG price table.
-///
-/// Returns `None` when the year has no tabled price or no EBeV emission
-/// factor. From 2027 no statutory price exists; the caller resolves one
-/// through a [`BehgRegime`] or refuses the period.
-///
-/// # Example
-/// ```rust
-/// use energy_billing::rates::behg_ct_per_kwh_for_year;
-/// // 2024: 45 EUR/t × 0.18139464 kg/kWh_Hs ÷ 10
-/// let ct = behg_ct_per_kwh_for_year(2024).unwrap();
-/// assert!(ct > rust_decimal::dec!(0.81) && ct < rust_decimal::dec!(0.82));
-/// assert!(behg_ct_per_kwh_for_year(2027).is_none());
-/// ```
+/// The statutory fixed acquisition price converted to ct/kWh, when one exists.
 #[must_use]
 pub fn behg_ct_per_kwh_for_year(year: i32) -> Option<Decimal> {
-    behg_eur_per_t_for_year(year).and_then(|eur_per_t| behg_ct_per_kwh_from_price(eur_per_t, year))
+    behg_ct_per_kwh_from_price(behg_eur_per_t_for_year(year)?, year).ok()
 }
 
-/// The § 10 BEHG price (EUR/t) tabled for a year, if any.
+/// The statutory fixed acquisition price in EUR/t.
 #[must_use]
 pub fn behg_eur_per_t_for_year(year: i32) -> Option<Decimal> {
-    BEHG_EUR_PER_T
-        .iter()
-        .find(|(y, _)| *y == year)
-        .map(|(_, eur_per_t)| Decimal::from(*eur_per_t))
+    match abgaben::carbon_price(year).ok()? {
+        abgaben::CarbonPrice::Fixed(rate) => Some(rate.value),
+        _ => None,
+    }
 }
 
-/// The first year the BEHG prices: § 10 Abs. 2 Satz 2 Nr. 1 BEHG opens the
-/// Festpreise „im Zeitraum vom 1. Januar 2021". A period before it carries no
-/// CO₂ component — zero, not missing.
+/// First certificate year under § 10 Abs. 2 Satz 2 Nr. 1 BEHG.
 pub const BEHG_ERSTES_JAHR: i32 = 2021;
 
-/// The legal basis of a tabled BEHG year, for the invoice trace.
+/// Statutory basis for a year with a fixed price or no emissions trading.
 #[must_use]
 pub fn behg_rechtsgrundlage_for_year(year: i32) -> Option<&'static str> {
-    match year {
-        ..BEHG_ERSTES_JAHR => {
-            Some("kein Brennstoffemissionshandel vor 2021 (§ 10 Abs. 2 Satz 2 Nr. 1 BEHG)")
-        }
-        2021..=2025 => Some("§ 10 Abs. 2 Satz 2 BEHG (Festpreis)"),
-        2026 => Some(
-            "§ 4 Abs. 1 Nr. 2 CO2KostAufG (Mittelwert des Preiskorridors nach § 10 Abs. 2 Satz 4 BEHG)",
-        ),
+    if year < BEHG_ERSTES_JAHR {
+        return Some("kein Brennstoffemissionshandel vor 2021 (§ 10 Abs. 2 Satz 2 Nr. 1 BEHG)");
+    }
+    match abgaben::carbon_price(year).ok()? {
+        abgaben::CarbonPrice::Fixed(rate) => Some(rate.law),
         _ => None,
     }
 }
 
-/// The Umweltbundesamt's published § 4 Abs. 1 Nr. 3 CO2KostAufG prices, one
-/// row per year: `(Jahr, EUR/t, Veröffentlichung)`.
-///
-/// From 2027 the maßgeblicher Preis is the average of the § 10 Abs. 1 BEHG
-/// auctions from 1 July to 30 November of the preceding year, which the UBA
-/// publishes at the latest ten Werktage before the year begins (§ 4 Abs. 2
-/// CO2KostAufG). It is a published figure, not a statute's: a row is added
-/// with the publication it was read from, and a year without one is refused.
-const CO2KOSTAUFG_UBA_EUR_PER_T: &[(i32, Decimal, &str)] = &[];
-
-/// The maßgeblicher Preis der Emissionszertifikate of § 4 Abs. 1 CO2KostAufG
-/// for `year`, in EUR/t CO₂, and the provision it comes from.
-///
-/// This is the figure a Rechnung or a quotation discloses as the CO2KostAufG
-/// price, and it is not the supplier's own CO₂ cost: § 4 Abs. 1 fixes it per
-/// year — Nr. 1 the § 10 Abs. 2 Satz 2 BEHG Festpreis up to 2025, Nr. 2 the
-/// midpoint of the § 10 Abs. 2 Satz 4 BEHG corridor in 2026, Nr. 3 from 2027
-/// the UBA's published auction average (`CO2KOSTAUFG_UBA_EUR_PER_T`) — while
-/// the supplier's cost follows its own auction purchases. The figure is the
-/// same under either [`BehgRegime`].
-///
-/// `None` for a year before 2021 and for a year from 2027 whose UBA figure is
-/// not recorded: the caller refuses, never substitutes a neighbouring year.
+/// Published § 4 CO2KostAufG disclosure price. A provisional estimate cannot support an invoice.
 #[must_use]
 pub fn co2kostaufg_preis_eur_per_t(year: i32) -> Option<(Decimal, &'static str)> {
-    match year {
-        BEHG_ERSTES_JAHR..=2025 => behg_eur_per_t_for_year(year).map(|p| {
-            (
-                p,
-                "§ 4 Abs. 1 Nr. 1 CO2KostAufG (Festpreis nach § 10 Abs. 2 Satz 2 BEHG)",
-            )
-        }),
-        2026 => behg_eur_per_t_for_year(year).map(|p| {
-            (
-                p,
-                "§ 4 Abs. 1 Nr. 2 CO2KostAufG (Mittelwert des Preiskorridors nach § 10 Abs. 2 Satz 4 BEHG)",
-            )
-        }),
-        2027.. => CO2KOSTAUFG_UBA_EUR_PER_T
-            .iter()
-            .find(|(y, _, _)| *y == year)
-            .map(|(_, p, quelle)| (*p, *quelle)),
-        _ => None,
-    }
+    let rate = abgaben::carbon_price_for_cost_sharing(year).ok()?;
+    rate.reservation.is_none().then_some((rate.value, rate.law))
 }
 
-/// Convert an nEHS certificate price (EUR/t CO₂) into the Gas CO₂ cost
-/// component in ct/kWh_Hs, at the year's EBeV emission factor.
+/// Convert a supplier price to ct/kWh on the gas Brennwert basis, refusing any loss of precision.
 ///
-/// Since 2026 nEHS certificates are **auctioned** (§10 Abs. 1 BEHG: weekly EEX
-/// auctions from 01.07.2026 inside the 55–65 EUR/t corridor of §10 Abs. 2,
-/// followed by a Verkaufsphase at 68 EUR/t), so the CO₂ component is
-/// market-formed rather than a statutory fixed price. Callers supply the
-/// supplier's actual acquisition price (CO2KostAufG §3 passes through the
-/// **tatsächlich aufgewendete** CO₂ costs) — e.g. from a dated market-price
-/// series.
-///
-/// The factor is the year's, not the caller's: § 3 Abs. 2 CO2KostAufG requires
-/// the BEHG Standardwerte, and the EBeV publishes one Erdgas row for the whole
-/// market.
-///
-/// `ct/kWh_Hs = EUR/t × Emissionsfaktor kg/kWh_Hs ÷ 10`
-///
-/// Returns `None` for a year outside the EBeV tables.
-#[must_use]
-pub fn behg_ct_per_kwh_from_price(eur_per_t: Decimal, year: i32) -> Option<Decimal> {
-    erdgas_emissionsfaktor_kg_per_kwh(year).map(|factor| eur_per_t * factor / dec!(10))
+/// # Errors
+/// Returns a dated refusal for an uncovered year or an unrepresentable price.
+#[must_use = "A price must be representable before it is charged"]
+pub fn behg_ct_per_kwh_from_price(eur_per_t: Decimal, year: i32) -> ResolvedRate {
+    abgaben::carbon_cost(year, abgaben::Fuel::NaturalGas, eur_per_t)
+        .map(|rate| rate.value)
+        .map_err(|error| {
+            let reason = match error {
+                abgaben::Error::InvalidPrice => {
+                    "CO₂-Kosten mit diesem Preis nicht exakt darstellbar"
+                }
+                _ => "kein EBeV-Emissionsfaktor für Erdgas hinterlegt",
+            };
+            RateRefusal::new("BEHG", year, reason)
+        })
 }
 
-// ── The 2027 BEHG price regime ───────────────────────────────────────────────
-
-/// Which law prices nEHS certificates in 2027 — a deployment choice, because
-/// the two candidates are incompatible and only one can bind.
-///
-/// | Regime | Legal basis | Supplied 2027 price |
-/// |---|---|---|
-/// | [`RvoBezugspreis`](Self::RvoBezugspreis) | § 10 Abs. 3 Satz 2 Nr. 4/Nr. 5 BEHG in force: the sale price „in jedem Quartal des Jahres 2027" is the „mengengewichteten Durchschnittspreis der Versteigerungen von Berechtigungen nach § 10 des Treibhausgas-Emissionshandelsgesetzes in dem jeweils vorletzten vorangegangenen Quartal" | any positive price; nothing to bound it by |
-/// | [`Korridor`](Self::Korridor) | § 10 Abs. 2 Satz 4 BEHG as the 3. BEHG-ÄndG (BT-Drs. 21/7869, Art. 1 Nr. 4 a) would word it: „Für die Jahre 2026 und 2027 wird ein Preiskorridor mit einem Mindestpreis von 55 Euro … und einem Höchstpreis von 65 Euro … festgelegt" | inside 55–65 EUR/t |
-///
-/// `RvoBezugspreis` is the default because it is the law in force; the
-/// corridor is a Gesetzentwurf. Neither regime carries a 2027 price: no
-/// statute fixes one in advance, so a 2027 Gas period refuses until a price
-/// is supplied, under either.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BehgRegime {
-    /// § 10 Abs. 3 Satz 2 Nr. 4/Nr. 5 BEHG — the enacted Verordnungsermächtigung.
-    #[default]
-    RvoBezugspreis,
-    /// The 55–65 EUR/t corridor of the 3. BEHG-ÄndG (BT-Drs. 21/7869).
-    Korridor,
+/// The certificate acquisition phase that supports a price.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum CertificatePhase {
+    /// Statutory introductory price.
+    Fixed,
+    /// Auction inside the statutory corridor.
+    Auction,
+    /// Surplus sale under § 14 BEHV.
+    Surplus,
+    /// Later purchase under § 15 BEHV.
+    LaterPurchase,
 }
 
-/// Mindestpreis of the corridor regime — BT-Drs. 21/7869, Art. 1 Nr. 4 a).
-pub const BEHG_KORRIDOR_MIN_EUR_PER_T: Decimal = dec!(55);
-/// Höchstpreis of the corridor regime — BT-Drs. 21/7869, Art. 1 Nr. 4 a).
-pub const BEHG_KORRIDOR_MAX_EUR_PER_T: Decimal = dec!(65);
-
-impl BehgRegime {
-    /// The legal basis an invoice trace names for a price set under this regime.
-    #[must_use]
-    pub const fn rechtsgrundlage(self) -> &'static str {
-        match self {
-            Self::RvoBezugspreis => {
-                "§ 10 Abs. 3 Satz 2 Nr. 4/Nr. 5 BEHG (Bezugspreis der TEHG-Versteigerungen)"
+/// Validate a certificate purchase and return the provision for its price.
+///
+/// # Errors
+/// Returns a refusal outside a fixed, auction, surplus-sale or later-purchase price.
+#[must_use = "A price must be validated before billing"]
+pub fn certificate_price_basis(
+    year: i32,
+    price: Decimal,
+) -> Result<(CertificatePhase, &'static str), RateRefusal> {
+    match abgaben::carbon_price(year) {
+        Ok(abgaben::CarbonPrice::Fixed(rate)) if price == rate.value => {
+            Ok((CertificatePhase::Fixed, rate.law))
+        }
+        Ok(abgaben::CarbonPrice::Auction {
+            min,
+            max,
+            sale,
+            later,
+            ..
+        }) => {
+            if (min.value..=max.value).contains(&price) {
+                behg_ct_per_kwh_from_price(price, year)
+                    .map(|_| (CertificatePhase::Auction, min.law))
+            } else if price == sale.value {
+                Ok((CertificatePhase::Surplus, sale.law))
+            } else if price == later.value {
+                Ok((CertificatePhase::LaterPurchase, later.law))
+            } else {
+                Err(RateRefusal::new(
+                    "BEHG",
+                    year,
+                    format!(
+                        "{price} EUR/t: kein Erwerbspreis im Preiskorridor {}–{} EUR/t ({}), bei Überschuss ({}) oder Nachkauf (§ 15 BEHV)",
+                        min.value, max.value, min.law, sale.law
+                    ),
+                ))
             }
-            Self::Korridor => "§ 10 Abs. 2 Satz 4 BEHG i. d. F. des 3. BEHG-ÄndG (BT-Drs. 21/7869)",
         }
-    }
-
-    /// Check a supplied price for a year with no tabled § 10 BEHG price.
-    ///
-    /// # Errors
-    ///
-    /// The price is not positive, or — under [`Korridor`](Self::Korridor) —
-    /// lies outside 55–65 EUR/t.
-    pub fn pruefe(self, eur_per_t: Decimal, year: i32) -> Result<(), RateRefusal> {
-        if eur_per_t <= Decimal::ZERO {
-            return Err(RateRefusal::new(
-                "BEHG",
-                year,
-                format!("{eur_per_t} EUR/t ist kein Zertifikatspreis"),
-            ));
-        }
-        if self == Self::Korridor
-            && !(BEHG_KORRIDOR_MIN_EUR_PER_T..=BEHG_KORRIDOR_MAX_EUR_PER_T).contains(&eur_per_t)
-        {
-            return Err(RateRefusal::new(
-                "BEHG",
-                year,
-                format!(
-                    "{eur_per_t} EUR/t liegt außerhalb des Preiskorridors \
-                     {BEHG_KORRIDOR_MIN_EUR_PER_T}–{BEHG_KORRIDOR_MAX_EUR_PER_T} EUR/t ({})",
-                    self.rechtsgrundlage()
-                ),
-            ));
-        }
-        Ok(())
-    }
-
-    /// The refusal for a year with no tabled price and none supplied.
-    #[must_use]
-    pub fn fehlender_preis(self, year: i32) -> RateRefusal {
-        let was = match self {
-            Self::RvoBezugspreis => {
-                "der mengengewichtete Durchschnittspreis der TEHG-Versteigerungen des \
-                 vorletzten vorangegangenen Quartals"
-            }
-            Self::Korridor => "ein Zertifikatspreis innerhalb des Preiskorridors",
-        };
-        RateRefusal::new(
+        _ => Err(RateRefusal::new(
             "BEHG",
             year,
-            format!(
-                "kein gesetzlicher Preis für {year}; {was} ist nicht hinterlegt ({})",
-                self.rechtsgrundlage()
-            ),
-        )
+            format!("kein gesetzlicher Erwerbspreis von {price} EUR/t"),
+        )),
     }
+}
+
+/// Missing supplier acquisition evidence for a delivery year.
+#[must_use]
+pub fn missing_certificate_price(year: i32) -> RateRefusal {
+    RateRefusal::new(
+        "BEHG",
+        year,
+        "kein eigener nEHS-Erwerbspreis für das Lieferjahr hinterlegt",
+    )
 }
 
 // ── Refusal ──────────────────────────────────────────────────────────────────
@@ -417,6 +262,64 @@ pub type ResolvedRate = Result<Decimal, RateRefusal>;
 
 // ── RegulatoryRates ───────────────────────────────────────────────────────────
 
+/// The operator's record of an annual UBA publication under § 4 Abs. 2 CO2KostAufG.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublishedCarbonPrice {
+    /// Calendar year of delivery.
+    pub year: i32,
+    /// Published cost-sharing price in EUR per tonne.
+    pub eur_per_t: Decimal,
+    /// Link to the official UBA or DEHSt publication naming the figure.
+    pub publication: String,
+}
+
+impl PublishedCarbonPrice {
+    /// Check the year, price and official publication reference.
+    #[must_use = "Validate the publication before applying the price"]
+    pub fn validate(&self) -> Result<(), RateRefusal> {
+        let official = ["https://www.umweltbundesamt.de/", "https://www.dehst.de/"]
+            .iter()
+            .any(|base| {
+                self.publication
+                    .strip_prefix(base)
+                    .is_some_and(|path| !path.is_empty() && !path.starts_with(['?', '#']))
+            });
+        if self.year < 2027
+            || self.eur_per_t <= Decimal::ZERO
+            || self.publication.contains(char::is_whitespace)
+            || !official
+        {
+            return Err(RateRefusal::new(
+                "CO2KostAufG",
+                self.year,
+                "Preis ab 2027 mit positivem Betrag und Link zur Veröffentlichung des Umweltbundesamts erforderlich",
+            ));
+        }
+        // The published average covers only the preceding year's auctions (§ 4 Abs. 1 Nr. 3).
+        if let Ok(abgaben::CarbonPrice::Auction { min, max, .. }) =
+            abgaben::carbon_price(self.year - 1)
+            && !(min.value..=max.value).contains(&self.eur_per_t)
+        {
+            return Err(RateRefusal::new(
+                "CO2KostAufG",
+                self.year,
+                "Durchschnittspreis außerhalb des Versteigerungskorridors im Vorjahr",
+            ));
+        }
+        if let Some((published, _)) = co2kostaufg_preis_eur_per_t(self.year)
+            && self.eur_per_t != published
+        {
+            return Err(RateRefusal::new(
+                "CO2KostAufG",
+                self.year,
+                "Abweichung vom veröffentlichten Jahrespreis",
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// The statutory rates resolved for one billing period.
 ///
 /// Each per-kWh tax is a [`ResolvedRate`]: the rate, or the reason there is
@@ -439,6 +342,9 @@ pub struct RegulatoryRates {
     /// The legal basis the BEHG price was set under — named on the CO₂ line
     /// and in its trace.
     pub behg_rechtsgrundlage: String,
+    /// Official annual disclosure evidence when supplied for this period.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_carbon_price: Option<PublishedCarbonPrice>,
     /// Standard MwSt rate (fraction, e.g. `0.19`).
     pub mwst_rate: Decimal,
     /// Reduced MwSt rate (§ 12 Abs. 2 UStG, fraction, e.g. `0.07`).
@@ -460,13 +366,9 @@ impl Default for RegulatoryRates {
         Self {
             stromsteuer_ct_per_kwh: Ok(STROMSTEUER_REGELSATZ_CT_PER_KWH),
             energiesteuer_gas_ct_per_kwh: Ok(ENERGIESTEUER_GAS_CT_PER_KWH),
-            // 60 EUR/t — § 4 Abs. 1 Nr. 2 CO2KostAufG bills the *Mittelwert* of
-            // the § 10 Abs. 2 BEHG 55–65 corridor, not its Höchstpreis —
-            // × 0.18139464 kg_CO₂/kWh_Hs ÷ 10
-            behg_gas_ct_per_kwh: Ok(dec!(1.08836784)),
-            behg_rechtsgrundlage: behg_rechtsgrundlage_for_year(2026)
-                .unwrap_or_default()
-                .to_owned(),
+            behg_gas_ct_per_kwh: Err(missing_certificate_price(2026)),
+            behg_rechtsgrundlage: String::new(),
+            published_carbon_price: None,
             mwst_rate: dec!(0.19),
             mwst_rate_reduced: dec!(0.07),
         }
@@ -480,7 +382,6 @@ impl RegulatoryRates {
     /// [`Default`] ones; a caller resolving a real period sets them.
     #[must_use]
     pub fn for_year(year: i32) -> Self {
-        let regime = BehgRegime::default();
         Self {
             stromsteuer_ct_per_kwh: stromsteuer_for_year(year).ok_or_else(|| {
                 RateRefusal::ausserhalb_der_serie("Stromsteuer", STROMSTEUER_SERIE, year)
@@ -494,9 +395,9 @@ impl RegulatoryRates {
             }),
             behg_gas_ct_per_kwh: behg_ct_per_kwh_for_year(year)
                 .or_else(|| (year < BEHG_ERSTES_JAHR).then_some(Decimal::ZERO))
-                .ok_or_else(|| regime.fehlender_preis(year)),
+                .ok_or_else(|| missing_certificate_price(year)),
             behg_rechtsgrundlage: behg_rechtsgrundlage_for_year(year)
-                .unwrap_or(regime.rechtsgrundlage())
+                .unwrap_or_default()
                 .to_owned(),
             ..Self::default()
         }
@@ -583,9 +484,7 @@ impl RegulatoryRates {
     /// where the period has a lawful price**.
     ///
     /// Unlike the two taxes, an override does not stand in for a missing
-    /// BEHG price: a product price for a year no law has priced yet is the
-    /// same unsourced figure the refusal exists to stop, with a product name
-    /// on it.
+    /// BEHG price. A contract-specific charge still needs a sourced certificate price for the delivery year.
     ///
     /// # Errors
     ///
@@ -617,27 +516,10 @@ fn resolve(
 mod tests {
     use super::*;
 
-    /// 2026 bills the corridor **midpoint**, not its ceiling.
-    ///
-    /// § 4 Abs. 1 Nr. 2 CO2KostAufG: „Dem **Mittelwert** des Preiskorridors nach
-    /// § 10 Absatz 2 Satz 4 des Brennstoffemissionshandelsgesetzes". § 10 Abs. 2
-    /// BEHG sets that corridor at „einem Mindestpreis von 55 Euro … und einem
-    /// Höchstpreis von 65 Euro", so the price a supplier must bill is 60 EUR/t.
-    /// Taking 65 — the price a supplier may *pay* at auction — overcharged the
-    /// CO₂ line of every 2026 gas invoice by 8.33 %.
     #[test]
-    fn behg_year_table_2026_is_the_corridor_midpoint_not_the_ceiling() {
-        let ct = behg_ct_per_kwh_for_year(2026).unwrap();
-        // 60 EUR/t × 0.18139464 kg/kWh_Hs ÷ 10 = 1.08836784 ct/kWh
-        let expected = dec!(60) * dec!(0.18139464) / dec!(10);
-        assert_eq!(ct, expected);
-        assert_eq!(ct, dec!(1.08836784));
-        assert_ne!(
-            ct,
-            dec!(65) * dec!(0.18139464) / dec!(10),
-            "65 EUR/t is the § 10 Abs. 2 BEHG Höchstpreis, not the § 4 Abs. 1 \
-             Nr. 2 CO2KostAufG Mittelwert"
-        );
+    fn a_disclosure_price_does_not_establish_a_suppliers_cost() {
+        assert!(behg_ct_per_kwh_for_year(2026).is_none());
+        assert_eq!(co2kostaufg_preis_eur_per_t(2026).unwrap().0, dec!(60));
     }
 
     #[test]
@@ -696,9 +578,9 @@ mod tests {
     fn there_is_one_erdgas_factor_for_the_whole_market() {
         assert_eq!(
             behg_ct_per_kwh_from_price(dec!(65), 2026),
-            Some(dec!(65) * dec!(0.18139464) / dec!(10))
+            Ok(dec!(65) * dec!(0.18139464) / dec!(10))
         );
-        assert!(behg_ct_per_kwh_from_price(dec!(65), 2031).is_none());
+        assert!(behg_ct_per_kwh_from_price(dec!(65), 2031).is_err());
     }
 
     /// Each series ends at the last year the statute was read for, so the
@@ -750,14 +632,13 @@ mod tests {
         );
     }
 
-    /// 2027 has no § 10 BEHG price, and a product override does not stand in
-    /// for one: it is the same unsourced figure with a product name on it.
+    /// A contractual gas price does not establish a certificate acquisition price.
     #[test]
-    fn a_2027_behg_price_is_refused_override_or_not() {
+    fn a_contractual_override_requires_acquisition_evidence() {
         let rates = RegulatoryRates::for_year(2027);
         let err = rates
             .effective_behg_gas(None)
-            .expect_err("2027 has no price");
+            .expect_err("the acquisition price is missing");
         assert!(err.to_string().contains("2027"), "{err}");
         assert!(rates.effective_behg_gas(Some(dec!(1.2))).is_err());
         assert_eq!(
@@ -768,32 +649,28 @@ mod tests {
         );
     }
 
-    /// The corridor regime bounds a supplied price; the RVO regime has
-    /// nothing to bound it by.
     #[test]
-    fn the_corridor_regime_bounds_the_price_and_the_rvo_regime_does_not() {
-        let k = BehgRegime::Korridor;
-        assert!(k.pruefe(dec!(54), 2027).is_err());
-        assert!(k.pruefe(dec!(66), 2027).is_err());
-        assert!(k.pruefe(dec!(55), 2027).is_ok());
-        assert!(k.pruefe(dec!(60), 2027).is_ok());
-        assert!(k.pruefe(dec!(65), 2027).is_ok());
-        let r = BehgRegime::RvoBezugspreis;
-        assert!(r.pruefe(dec!(80), 2027).is_ok());
-        assert!(r.pruefe(dec!(0), 2027).is_err());
-        assert_eq!(BehgRegime::default(), BehgRegime::RvoBezugspreis);
-        assert!(
-            r.fehlender_preis(2027)
-                .grund
-                .contains("vorletzten vorangegangenen Quartals")
-        );
+    fn auction_and_sale_prices_name_the_law_for_their_own_year() {
+        for (year, sale, later) in [(2026, dec!(68), dec!(70)), (2027, dec!(71), dec!(73))] {
+            for price in [dec!(55), dec!(62.5), dec!(65)] {
+                assert_eq!(
+                    certificate_price_basis(year, price).unwrap().1,
+                    "§ 10 Abs. 2 Satz 4 BEHG"
+                );
+            }
+            assert_eq!(certificate_price_basis(year, sale).unwrap().1, "§ 14 BEHV");
+            assert_eq!(certificate_price_basis(year, later).unwrap().1, "§ 15 BEHV");
+            for price in [dec!(54), dec!(66), dec!(74)] {
+                assert!(certificate_price_basis(year, price).is_err());
+            }
+        }
     }
 
     /// The § 4 Abs. 1 CO2KostAufG price is keyed by year: the Festpreis to
     /// 2025, the corridor midpoint in 2026, and from 2027 only a recorded UBA
     /// publication — never the 2026 figure carried forward.
     #[test]
-    fn the_co2kostaufg_price_is_keyed_by_year_and_2027_is_not_recorded() {
+    fn cost_sharing_uses_only_the_published_price_for_the_delivery_year() {
         assert_eq!(
             co2kostaufg_preis_eur_per_t(2025).map(|p| p.0),
             Some(dec!(55))
@@ -801,6 +678,9 @@ mod tests {
         let (p, quelle) = co2kostaufg_preis_eur_per_t(2026).expect("2026 is Nr. 2");
         assert_eq!(p, dec!(60));
         assert!(quelle.contains("§ 4 Abs. 1 Nr. 2"), "{quelle}");
+        let auction_average = abgaben::carbon_price_for_cost_sharing(2027).unwrap();
+        assert_eq!(auction_average.value, dec!(65));
+        assert!(auction_average.reservation.is_some());
         assert_eq!(co2kostaufg_preis_eur_per_t(2027), None);
         assert_eq!(co2kostaufg_preis_eur_per_t(2020), None);
     }
@@ -1198,11 +1078,7 @@ mod stichtag_tests {
     /// and that leg refuses on its own.
     #[test]
     fn a_year_the_behg_table_does_not_cover_is_a_stichtag() {
-        let last_tabled = BEHG_EUR_PER_T
-            .iter()
-            .map(|(y, _)| *y)
-            .max()
-            .expect("the § 10 BEHG table is not empty");
+        let last_tabled = 2025;
         let von = time::Date::from_calendar_date(last_tabled, time::Month::December, 1)
             .expect("1 December exists");
         let bis = time::Date::from_calendar_date(last_tabled + 1, time::Month::January, 31)

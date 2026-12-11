@@ -12,9 +12,10 @@ who is on it — that assignment lives in `vertragd`.
 | **Port** | 9080 (`deploy/ports.toml`) |
 | **Database** | PostgreSQL, `public` schema — `products`, `epex_prices`, `nehs_prices`, `angebote`, `endkunden_angebote` (append-only) |
 | **MCP** | 16 tools, 3 prompts at `/mcp` |
+| **Read tools** | Catalogue, quotation, market-price, comparison-feed and webhook reads use the documented GET parameters and the caller’s REST permissions. |
 | **Emits** | `de.mako.tarif.product.updated` to every webhook subscriber; `de.mako.tarif.angebot.angenommen` to `erp_webhook_url` (vertragd) — both through the transactional outbox |
 | **Consumes** | none |
-| **Depends on** | billingd (`[policy] behg_regime`), marktd (Preisblätter for an Endkunden-Angebot) |
+| **Depends on** | marktd (Preisblätter for an Endkunden-Angebot) |
 
 The catalogue holds 14 categories: 13 are billable `energy_billing::Product`
 kinds, and `BUNDLE` expands into its component products before billing sees it.
@@ -24,7 +25,7 @@ kinds, and `BUNDLE` expands into its component products before billing sees it.
 ```bash
 just dev    # the whole estate, productd on deploy/demo/productd.toml, seeded
 PRODUCTD_CONFIG=deploy/demo/productd.toml cargo run -p productd -- --check-config
-just test-productd-db
+just test-productd-db  # requires Docker; each case uses an isolated PostgreSQL database
 ```
 
 ## API
@@ -45,18 +46,13 @@ just test-productd-db
 
 `tenant` (the isolation key), `lf_mp_id` (required — the Lieferant's MP-ID the
 catalogue sells under; a write to any other `{lf_mp_id}` is `403
-foreign_catalogue`), `billingd_url` (without it a Gas
-position in a year § 10 BEHG fixes no price for is refused `BEHG_PREIS_FEHLT`),
+foreign_catalogue`),
 `marktd_url` (without it the Endkunden-Angebot route answers `503`; the
 Messentgelt is read under the gMSB marktd records for the NB, and an unrecorded
 link refuses `422 eingabe_fehlt`),
 `erp_webhook_url` / `erp_hmac_secret` (the webhook endpoint `default`),
 `[subscriptions]` (`retention_days`, `allow_loopback` for `just dev`),
 `[database]`, `[oidc]`, `[mcp]`.
-productd has no `[policy]` of its own; a `behg_regime` key is refused at
-startup because billingd's
-[`behg_regime`](https://hupe1980.github.io/mako/docs/services/billingd/#policy-behg-regime)
-decides it.
 
 The [operator guide](https://hupe1980.github.io/mako/docs/services/productd/)
 covers the catalogue model, the price series, the Endkunden-Angebot, quotations,

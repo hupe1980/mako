@@ -24,6 +24,7 @@ fn rates_2026() -> RegulatoryRates {
         energiesteuer_gas_ct_per_kwh: Ok(dec!(0.55)),
         behg_gas_ct_per_kwh: Ok(dec!(0.62)),
         behg_rechtsgrundlage: "BEHG".to_owned(),
+        published_carbon_price: None,
         mwst_rate: dec!(0.19),
         mwst_rate_reduced: dec!(0.07),
     }
@@ -639,7 +640,7 @@ fn the_mieterstromzuschlag_never_reaches_the_tenants_invoice() {
     // A SOLAR product has no field for it, so a catalog entry carrying one is
     // refused rather than billed or silently dropped.
     let legacy = serde_json::from_str::<Product>(
-        r#"{"category":"SOLAR","stromsteuer_tarif":{"art":"KLEINANLAGE","energietraeger":"SONNENENERGIE","nennleistung_kw":"99","entnahme":"LETZTVERBRAUCHER","entfernung_km":"0.1"},"solar_arbeitspreis_ct_per_kwh":"25","mieterstrom_aufschlag_ct_per_kwh":1.5}"#,
+        r#"{"category":"SOLAR","solar_supply":{"kind":"other"},"stromsteuer_tarif":{"art":"KLEINANLAGE","energietraeger":"SONNENENERGIE","nennleistung_kw":"99","entnahme":"LETZTVERBRAUCHER","entfernung_km":"0.1"},"solar_arbeitspreis_ct_per_kwh":"25","mieterstrom_aufschlag_ct_per_kwh":1.5}"#,
     );
     let err = legacy.expect_err("no Mieterstrom surcharge reaches a tenant's product");
     assert!(
@@ -648,41 +649,15 @@ fn the_mieterstromzuschlag_never_reaches_the_tenants_invoice() {
     );
 }
 
-/// § 42a Abs. 4 EnWG caps the Mieterstrompreis at 90 % of the local
-/// Grundversorgungstarif. Above it there is no lawful invoice to issue.
 #[test]
-fn mieterstrom_above_ninety_percent_of_grundversorgung_is_refused() {
-    let (f, t) = period();
-    let over = j(
-        r#"{"category":"SOLAR","stromsteuer_tarif":{"art":"KLEINANLAGE","energietraeger":"SONNENENERGIE","nennleistung_kw":"99","entnahme":"LETZTVERBRAUCHER","entfernung_km":"0.1"},"solar_arbeitspreis_ct_per_kwh":"28","grundversorgung_arbeitspreis_ct_per_kwh":"30"}"#,
-    );
-    let ctx = ctx_for(f, t);
-    let q = Quantities {
-        solar: Some(SolarMeterInput {
-            eigenverbrauch_kwh: dec!(200),
-        }),
-        ..Default::default()
-    };
-    let err = over
-        .build_engine(&GridInput::default(), &RegulatoryRates::default())
-        .bill(ctx, &q)
-        .expect_err("28 ct/kWh exceeds 90 % of 30 ct/kWh");
-    assert!(format!("{err:?}").contains("MIETERSTROM_UEBER_90PCT_GRUNDVERSORGUNG"));
-
-    // At the cap exactly (27 ct/kWh) it bills, and states the ceiling.
-    let at_cap = j(
-        r#"{"category":"SOLAR","stromsteuer_tarif":{"art":"KLEINANLAGE","energietraeger":"SONNENENERGIE","nennleistung_kw":"99","entnahme":"LETZTVERBRAUCHER","entfernung_km":"0.1"},"solar_arbeitspreis_ct_per_kwh":"27","grundversorgung_arbeitspreis_ct_per_kwh":"30"}"#,
-    );
-    let r = bill(
-        &at_cap,
-        Quantities {
-            solar: Some(SolarMeterInput {
-                eigenverbrauch_kwh: dec!(200),
-            }),
-            ..Default::default()
-        },
-    );
-    assert!(r.positions.iter().any(|p| p.has_tag("preisobergrenze")));
+fn solar_requires_an_explicit_contract_model_and_refuses_a_unit_only_reference() {
+    let mut product = serde_json::json!({"category":"SOLAR","stromsteuer_tarif":{"art":"REGEL"}});
+    assert!(serde_json::from_value::<Product>(product.clone()).is_err());
+    product["solar_supply"] = serde_json::json!({"kind":"residential_mieterstrom"});
+    assert!(serde_json::from_value::<Product>(product.clone()).is_err());
+    product["solar_supply"] = serde_json::json!({"kind":"other"});
+    product["grundversorgung_arbeitspreis_ct_per_kwh"] = serde_json::json!("30");
+    assert!(serde_json::from_value::<Product>(product).is_err());
 }
 
 // ── HEMS ──────────────────────────────────────────────────────────────────────
@@ -1657,13 +1632,14 @@ fn an_eeg_product_naming_a_kwkg_zuschlag_is_refused() {
 fn solar_gemeinschaft_rabatt_reduces_brutto() {
     let (_f, _t) = period();
     let base = j(
-        r#"{"category":"SOLAR","stromsteuer_tarif":{"art":"KLEINANLAGE","energietraeger":"SONNENENERGIE","nennleistung_kw":"99","entnahme":"LETZTVERBRAUCHER","entfernung_km":"0.1"},"solar_arbeitspreis_ct_per_kwh":"25"}"#,
+        r#"{"category":"SOLAR","solar_supply":{"kind":"other"},"stromsteuer_tarif":{"art":"KLEINANLAGE","energietraeger":"SONNENENERGIE","nennleistung_kw":"99","entnahme":"LETZTVERBRAUCHER","entfernung_km":"0.1"},"solar_arbeitspreis_ct_per_kwh":"25"}"#,
     );
     let with_r = j(
-        r#"{"category":"SOLAR","stromsteuer_tarif":{"art":"KLEINANLAGE","energietraeger":"SONNENENERGIE","nennleistung_kw":"99","entnahme":"LETZTVERBRAUCHER","entfernung_km":"0.1"},"solar_arbeitspreis_ct_per_kwh":"25","gemeinschaft_rabatt_ct_per_kwh":"2.0"}"#,
+        r#"{"category":"SOLAR","solar_supply":{"kind":"other"},"stromsteuer_tarif":{"art":"KLEINANLAGE","energietraeger":"SONNENENERGIE","nennleistung_kw":"99","entnahme":"LETZTVERBRAUCHER","entfernung_km":"0.1"},"solar_arbeitspreis_ct_per_kwh":"25","gemeinschaft_rabatt_ct_per_kwh":"2.0"}"#,
     );
     let m = SolarMeterInput {
         eigenverbrauch_kwh: dec!(300),
+        additional_supply_kwh: None,
     };
     let r0 = bill(
         &base,
@@ -2331,7 +2307,7 @@ fn strom_msb_gebuehr_appears_as_fee_position() {
 #[test]
 fn behg_year_aware_rate_differs_by_year() {
     let ct_2024 = behg_ct_per_kwh_for_year(2024).unwrap();
-    let ct_2026 = behg_ct_per_kwh_for_year(2026).unwrap();
+    let ct_2026 = energy_billing::behg_ct_per_kwh_from_price(dec!(60), 2026).unwrap();
     assert!(
         ct_2026 > ct_2024,
         "2026 CO2 price (65 EUR/t) must exceed 2024 (45 EUR/t)"
@@ -2799,7 +2775,7 @@ fn ggv_hybrid_billing_splits_pv_and_grid_portions() {
 
     // Build tariff: solar_arbeitspreis (PV) + arbeitspreis (grid fallback)
     let tariff: Product = serde_json::from_value(json!({
-        "category": "SOLAR",
+        "category": "SOLAR","solar_supply":{"kind":"other"},
         "stromsteuer_tarif": {"art":"KLEINANLAGE", "energietraeger":"SONNENENERGIE", "nennleistung_kw":"99", "entnahme":"LETZTVERBRAUCHER", "entfernung_km":"0.1"},
         "solar_arbeitspreis_ct_per_kwh": "22.0",    // GGV PV rate (cheaper)
         "arbeitspreis_ct_per_kwh": "30.0",           // Grid fallback rate
@@ -2882,7 +2858,7 @@ fn ggv_no_grid_when_pv_covers_full_consumption() {
     assert_eq!(ggv_input.pv_coverage_ratio(), dec!(1.0000));
 
     let tariff: Product = serde_json::from_value(json!({
-        "category": "SOLAR",
+        "category": "SOLAR","solar_supply":{"kind":"other"},
         "stromsteuer_tarif": {"art":"KLEINANLAGE", "energietraeger":"SONNENENERGIE", "nennleistung_kw":"99", "entnahme":"LETZTVERBRAUCHER", "entfernung_km":"0.1"},
         "solar_arbeitspreis_ct_per_kwh": "20.0",
         "arbeitspreis_ct_per_kwh": "29.0"  // Grid fallback (not used here)
@@ -2955,13 +2931,14 @@ fn ggv_nutzungsplan_allocate_uses_lrm_for_exact_sum() {
 #[test]
 fn solar_provider_simple_path_unchanged_without_ggv() {
     let tariff = j(
-        r#"{"category":"SOLAR","stromsteuer_tarif":{"art":"KLEINANLAGE","energietraeger":"SONNENENERGIE","nennleistung_kw":"99","entnahme":"LETZTVERBRAUCHER","entfernung_km":"0.1"},"solar_arbeitspreis_ct_per_kwh":"25.0","gemeinschaft_rabatt_ct_per_kwh":"1.5"}"#,
+        r#"{"category":"SOLAR","solar_supply":{"kind":"other"},"stromsteuer_tarif":{"art":"KLEINANLAGE","energietraeger":"SONNENENERGIE","nennleistung_kw":"99","entnahme":"LETZTVERBRAUCHER","entfernung_km":"0.1"},"solar_arbeitspreis_ct_per_kwh":"25.0","gemeinschaft_rabatt_ct_per_kwh":"1.5"}"#,
     );
     let invoice = bill(
         &tariff,
         Quantities {
             solar: Some(energy_billing::SolarMeterInput {
                 eigenverbrauch_kwh: dec!(200),
+                additional_supply_kwh: None,
             }),
             ..Default::default()
         },
@@ -3006,13 +2983,14 @@ fn solar_zero_mwst_produces_no_tax_position() {
     use energy_billing::PositionCategory;
     // Solar with mwst_rate_override=0 → no MwSt
     let tariff = j(
-        r#"{"category":"SOLAR","stromsteuer_tarif":{"art":"KLEINANLAGE","energietraeger":"SONNENENERGIE","nennleistung_kw":"99","entnahme":"LETZTVERBRAUCHER","entfernung_km":"0.1"},"solar_arbeitspreis_ct_per_kwh":"20.0","mwst_rate_override":"0.0"}"#,
+        r#"{"category":"SOLAR","solar_supply":{"kind":"other"},"stromsteuer_tarif":{"art":"KLEINANLAGE","energietraeger":"SONNENENERGIE","nennleistung_kw":"99","entnahme":"LETZTVERBRAUCHER","entfernung_km":"0.1"},"solar_arbeitspreis_ct_per_kwh":"20.0","mwst_rate_override":"0.0"}"#,
     );
     let invoice = bill(
         &tariff,
         Quantities {
             solar: Some(energy_billing::SolarMeterInput {
                 eigenverbrauch_kwh: dec!(100),
+                additional_supply_kwh: None,
             }),
             ..Default::default()
         },
@@ -4562,7 +4540,7 @@ fn a_kleinanlage_exemption_removes_the_levy() {
 #[test]
 fn a_solar_product_states_how_the_stromsteuer_applies() {
     let err = serde_json::from_str::<Product>(
-        r#"{"category":"SOLAR","solar_arbeitspreis_ct_per_kwh":"25"}"#,
+        r#"{"category":"SOLAR","solar_supply":{"kind":"other"},"solar_arbeitspreis_ct_per_kwh":"25"}"#,
     )
     .unwrap_err()
     .to_string();

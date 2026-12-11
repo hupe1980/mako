@@ -310,7 +310,7 @@ CREATE TABLE versorgungsvertraege (
     vertrags_nr             TEXT        NOT NULL DEFAULT
                                 'VV-' || to_char(heute(), 'YYYY') || '-' ||
                                 lpad(nextval('vertrags_nr_seq')::TEXT, 8, '0')
-                            CHECK (length(vertrags_nr) <= 64 AND vertrags_nr ~ '[^[:space:]]'),
+                            CONSTRAINT vv_contract_number CHECK (vertrags_nr COLLATE "C" ~ '^[!-~]{1,64}$'),
     -- Which supply regime governs this contract. Every notice period below
     -- branches on it, so it is a stored fact rather than a derived guess.
     vertragsart             TEXT        NOT NULL DEFAULT 'SONDERVERTRAG' CHECK (vertragsart IN (

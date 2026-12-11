@@ -36,35 +36,86 @@ export interface InvoicdTools {
   list_webhook_deliveries: {
     input: {
       /**
-       * The endpoint's id.
+       * The endpoint's id
        */
-      endpoint_id: string;
+      id: string;
       /**
-       * `all` (the default), `pending`, `delivered` or `failed`.
+       * Which deliveries; every one when absent.
        */
-      status?: string | null;
+      status?: "all" | "pending" | "delivered" | "failed";
       /**
        * Rows per page, 1–200; 50 when absent.
        */
-      limit?: number | null;
+      limit?: number;
       /**
        * The `next_cursor` of the previous page.
        */
-      cursor?: string | null;
+      cursor?: string;
     };
+    /**
+     * One page of a list.
+     */
     output: {
       /**
        * The rows of this page, in the list's order.
+       *
+       * Items: One event to one endpoint.
        */
-      items: Delivery[];
+      items: {
+        /**
+         * Attempts made.
+         */
+        attempts: number;
+        /**
+         * When the delivery was created.
+         */
+        created_at: Instant;
+        /**
+         * The endpoint delivered to.
+         */
+        endpoint_id: string;
+        /**
+         * The CloudEvent `id`, sent as `webhook-id`.
+         */
+        event_id: string;
+        /**
+         * The CloudEvent `type`.
+         */
+        event_type: string;
+        /**
+         * The delivery's id — what a single replay names.
+         */
+        id: string;
+        /**
+         * The last attempt's failure.
+         */
+        last_error?: string | null;
+        /**
+         * The HTTP status of the last attempt; absent when it got no answer.
+         */
+        last_status?: number | null;
+        /**
+         * How long the last answered attempt took, in milliseconds.
+         */
+        latency_ms?: number | null;
+        /**
+         * When the next attempt is due, while pending.
+         */
+        next_attempt_at?: Instant | null;
+        /**
+         * The aggregate the event is about; deliveries of one key arrive in order.
+         */
+        ordering_key?: string | null;
+        /**
+         * `pending`, `delivered` or `dead_lettered`.
+         */
+        status: "pending" | "delivered" | "dead_lettered";
+      }[];
       /**
        * The cursor of the next page; absent on the last.
        */
-      next_cursor: string | null;
-      /**
-       * How many rows the whole list holds, where the list counts them.
-       */
-      total_estimate?: TotalEstimate | null;
+      next_cursor?: string | null;
+      total_estimate?: null | TotalEstimate;
     };
   };
   list_webhook_endpoints: {
@@ -72,25 +123,85 @@ export interface InvoicdTools {
       /**
        * Rows per page, 1–200; 50 when absent.
        */
-      limit?: number | null;
+      limit?: number;
       /**
-       * The `next_cursor` of the previous page.
+       * The `next_cursor` of the previous page; absent for the first.
        */
-      cursor?: string | null;
+      cursor?: string;
     };
+    /**
+     * One page of a list.
+     */
     output: {
       /**
        * The rows of this page, in the list's order.
+       *
+       * Items: A webhook endpoint, as listed. Its secrets are never part of it.
        */
-      items: Endpoint[];
+      items: {
+        /**
+         * Whether deliveries are made. A `410 Gone` deactivates an endpoint.
+         */
+        active: boolean;
+        /**
+         * When the endpoint was registered.
+         */
+        created_at: Instant;
+        /**
+         * Why the endpoint was deactivated (`gone`).
+         */
+        deactivated_reason?: string | null;
+        /**
+         * `mako_events::matches` patterns; empty matches every type.
+         */
+        event_types: string[];
+        /**
+         * CloudEvent extensions an event must carry with these values
+         * (`marktsparte`, `marktrole`).
+         */
+        extensions: {
+          [k: string]: string | undefined;
+        };
+        /**
+         * The endpoint's id.
+         */
+        id: string;
+        /**
+         * Unique per service; `default` is the config URL.
+         */
+        name: string;
+        /**
+         * `config` or `api`.
+         */
+        owner: "config" | "api";
+        /**
+         * The Vertriebspartner the endpoint is bound to; it receives only events
+         * stamped with that partner.
+         */
+        partner?: string | null;
+        /**
+         * The patterns of `event_types` that match no event type mako emits.
+         * They deliver nothing; replace them.
+         */
+        patterns_matching_nothing: string[];
+        /**
+         * Until when the previous secret still signs, after a rotation.
+         */
+        previous_secret_expires_at?: Instant | null;
+        /**
+         * Where deliveries are POSTed.
+         */
+        url: string;
+        /**
+         * The version `If-Match` names.
+         */
+        version: number;
+      }[];
       /**
        * The cursor of the next page; absent on the last.
        */
-      next_cursor: string | null;
-      /**
-       * How many rows the whole list holds, where the list counts them.
-       */
-      total_estimate?: TotalEstimate | null;
+      next_cursor?: string | null;
+      total_estimate?: null | TotalEstimate1;
     };
   };
 }
@@ -189,137 +300,34 @@ export interface GehalteneRechnung {
   offen: unknown[];
 }
 /**
- * One event to one endpoint.
- */
-export interface Delivery {
-  /**
-   * The delivery's id — what a single replay names.
-   */
-  id: string;
-  /**
-   * The endpoint delivered to.
-   */
-  endpoint_id: string;
-  /**
-   * The CloudEvent `id`, sent as `webhook-id`.
-   */
-  event_id: string;
-  /**
-   * The CloudEvent `type`.
-   */
-  event_type: string;
-  /**
-   * The aggregate the event is about; deliveries of one key arrive in order.
-   */
-  ordering_key: string | null;
-  /**
-   * `pending`, `delivered` or `dead_lettered`.
-   */
-  status: "pending" | "delivered" | "dead_lettered";
-  /**
-   * Attempts made.
-   */
-  attempts: number;
-  /**
-   * The HTTP status of the last attempt; absent when it got no answer.
-   */
-  last_status: number | null;
-  /**
-   * The last attempt's failure.
-   */
-  last_error: string | null;
-  /**
-   * How long the last answered attempt took, in milliseconds.
-   */
-  latency_ms: number | null;
-  /**
-   * When the next attempt is due, while pending.
-   */
-  next_attempt_at: Instant | null;
-  /**
-   * When the delivery was created.
-   */
-  created_at: Instant;
-}
-/**
- * A count bounded at [`COUNT_CAP`]: a list over a million rows reports
- * `{count: 10000, capped: true}` rather than counting them.
+ * How many rows the whole list holds, where the list counts them.
  */
 export interface TotalEstimate {
-  /**
-   * The rows counted, at most 10 000.
-   */
-  count: number;
   /**
    * `true` when there are more rows than `count`.
    */
   capped: boolean;
+  /**
+   * The rows counted, at most 10 000.
+   */
+  count: number;
 }
 /**
- * A webhook endpoint, as listed. Its secrets are never part of it.
+ * How many rows the whole list holds, where the list counts them.
  */
-export interface Endpoint {
+export interface TotalEstimate1 {
   /**
-   * The endpoint's id.
+   * `true` when there are more rows than `count`.
    */
-  id: string;
+  capped: boolean;
   /**
-   * Unique per service; `default` is the config URL.
+   * The rows counted, at most 10 000.
    */
-  name: string;
-  /**
-   * Where deliveries are POSTed.
-   */
-  url: string;
-  /**
-   * `mako_events::matches` patterns; empty matches every type.
-   */
-  event_types: string[];
-  /**
-   * The patterns of `event_types` that match no event type mako emits.
-   * They deliver nothing; replace them.
-   */
-  patterns_matching_nothing: string[];
-  /**
-   * CloudEvent extensions an event must carry with these values
-   * (`marktsparte`, `marktrole`).
-   */
-  extensions: {
-    [k: string]: string | undefined;
-  };
-  /**
-   * `config` or `api`.
-   */
-  owner: "config" | "api";
-  /**
-   * The Vertriebspartner the endpoint is bound to; it receives only events
-   * stamped with that partner.
-   */
-  partner: string | null;
-  /**
-   * Whether deliveries are made. A `410 Gone` deactivates an endpoint.
-   */
-  active: boolean;
-  /**
-   * Why the endpoint was deactivated (`gone`).
-   */
-  deactivated_reason: string | null;
-  /**
-   * Until when the previous secret still signs, after a rotation.
-   */
-  previous_secret_expires_at: Instant | null;
-  /**
-   * The version `If-Match` names.
-   */
-  version: number;
-  /**
-   * When the endpoint was registered.
-   */
-  created_at: Instant;
+  count: number;
 }
 
 /** Tools invoicd serves without an output schema: no view may read them. */
 export const invoicdUntyped = ["get_check_result","get_policy","get_receipt","get_zahlungsstatus","list_exceptions","list_overdue_remadv","summarize_billing_month"] as const;
 
 /** Each typed tool's fingerprint (src/data/oberflaeche.ts): what the drift banner compares. */
-export const invoicdOberflaeche: Record<string, string> = {"list_disputes":"105b60ac","list_held_receipts":"f0f76dbd","list_webhook_deliveries":"599f671b","list_webhook_endpoints":"532802a1"};
+export const invoicdOberflaeche: Record<string, string> = {"list_disputes":"105b60ac","list_held_receipts":"f0f76dbd","list_webhook_deliveries":"e800e762","list_webhook_endpoints":"834d761c"};

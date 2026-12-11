@@ -2,12 +2,12 @@
 
 use std::marker::PhantomData;
 
-use edifact::Writer;
+use edifact::OwnedSegment;
 
 use crate::AgencyCode;
 use crate::{Error, Release};
 
-use super::{Set, Unset, bytes_to_segments};
+use super::{Set, Unset};
 
 #[derive(Debug, Clone)]
 struct IftstaBuilderInner {
@@ -311,15 +311,12 @@ impl<S, R> IftstaBuilder<S, R> {
         self
     }
 
-    fn to_bytes(&self) -> Result<Vec<u8>, Error> {
+    fn segments(&self) -> Result<Vec<OwnedSegment>, Error> {
         let dtm_val = self
             .inner
             .document_date
             .as_deref()
             .map_or_else(super::now_ccyymmddhhmm, str::to_owned);
-
-        let mut buf = Vec::new();
-        let mut w = Writer::new(&mut buf);
 
         // `BGM` DE 1004 is the Dokumentennummer — the message reference unless
         // one is given.
@@ -328,12 +325,12 @@ impl<S, R> IftstaBuilder<S, R> {
             .document_id
             .as_deref()
             .unwrap_or(&self.inner.message_ref);
-        emit_comp!(
-            w,
-            "UNH",
-            [&self.inner.message_ref],
-            ["IFTSTA", "D", "18A", "UN", self.inner.release.as_str()]
-        );
+        let mut w = super::message_builder(
+            &self.inner.message_ref,
+            "IFTSTA",
+            "18A",
+            &self.inner.release,
+        )?;
         emit_seg!(w, "BGM", &self.inner.document_code, doc_id);
         // `DTM+137` Dokumentendatum. Every EDI@Energy AHB gives DE 2379 as
         // `303` (`CCYYMMDDHHMMZZZ`) with condition `[931]` fixing the zone to
@@ -444,9 +441,7 @@ impl<S, R> IftstaBuilder<S, R> {
             emit_comp!(w, "FTX", ["ACB"], [""], [""], [text]);
         }
 
-        w.finish_unt(&self.inner.message_ref)
-            .map_err(Error::write)?;
-        Ok(buf)
+        w.finish().map_err(Error::write)
     }
     /// Build and serialize the message to EDIFACT bytes.
     ///
@@ -454,25 +449,23 @@ impl<S, R> IftstaBuilder<S, R> {
     ///
     /// Returns an [`Error`] if serialization fails.
     pub fn serialize(self) -> Result<Vec<u8>, Error> {
-        self.to_bytes()
+        edifact::segments_to_bytes(&self.segments()?).map_err(Error::write)
     }
 }
 
 impl IftstaBuilder<Set, Set> {
-    /// Build and return a fully-parsed [`crate::messages::iftsta::IftstaMessage`].
+    /// Build a typed [`crate::messages::iftsta::IftstaMessage`].
     ///
     /// # Errors
     ///
-    /// Returns an [`Error`] if EDIFACT serialization or parsing fails.
+    /// Returns an [`Error`] if message construction fails.
     pub fn build(self) -> Result<crate::messages::iftsta::IftstaMessage, Error> {
-        let message_ref = self.inner.message_ref.clone();
-        let assoc_code = self.inner.release.as_str().to_owned();
-        let segments = bytes_to_segments(&self.to_bytes()?)?;
+        let segments = self.segments()?;
         let pruefidentifikator = self.inner.pruefidentifikator;
         Ok(crate::messages::iftsta::IftstaMessage::from_parts(
             segments,
-            message_ref.as_str(),
-            assoc_code.as_str(),
+            self.inner.message_ref,
+            self.inner.release.as_str(),
             pruefidentifikator,
         ))
     }

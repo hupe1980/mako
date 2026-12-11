@@ -109,8 +109,8 @@ pub use model::{
     SettlePosition, SettlementStatus,
 };
 pub use negativpreis::{
-    NegativpreisInterval, NegativpreisRegime, NegativpreisResult, derive_negativpreis,
-    derive_negativpreis_with_context,
+    NegativpreisInterval, NegativpreisRegime, NegativpreisResult, PilotWindBasis,
+    derive_negativpreis, derive_negativpreis_with_context,
 };
 pub use scheme::{
     ANLAGE1_NR2_STICHTAG, AusschreibungMetadata, CorrectionReason, MarktpreisKategorie,

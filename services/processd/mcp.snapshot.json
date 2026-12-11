@@ -2617,6 +2617,216 @@
     }
   },
   {
+    "name": "get_switch_briefing",
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false
+    },
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "required": [
+        "id"
+      ],
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "as_of": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "default": null
+        }
+      }
+    },
+    "outputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$defs": {
+        "InquiryBriefing": {
+          "type": "object",
+          "properties": {
+            "process_id": {
+              "type": "string"
+            },
+            "supplier": {
+              "type": "string"
+            },
+            "grid_operator": {
+              "type": "string"
+            },
+            "request_pid": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "expected_reply_pids": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              }
+            },
+            "due_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "finding": {
+              "$ref": "#/$defs/Finding"
+            },
+            "next_action": {
+              "$ref": "#/$defs/NextAction"
+            },
+            "source": {
+              "type": "string"
+            },
+            "evidence": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Evidence"
+              }
+            }
+          },
+          "required": [
+            "process_id",
+            "supplier",
+            "grid_operator",
+            "request_pid",
+            "expected_reply_pids",
+            "due_at",
+            "finding",
+            "next_action",
+            "source",
+            "evidence"
+          ]
+        },
+        "Finding": {
+          "type": "string",
+          "enum": [
+            "unknown",
+            "received_in_time",
+            "confirmed_by_silence",
+            "conflicting_evidence"
+          ]
+        },
+        "NextAction": {
+          "type": "string",
+          "enum": [
+            "obtain_grid_receipt_or_expiry",
+            "inspect_supplier_reply",
+            "continue_with_confirmation",
+            "review_receipt_and_expiry"
+          ]
+        },
+        "Evidence": {
+          "type": "object",
+          "properties": {
+            "event_id": {
+              "type": "string"
+            },
+            "reference": {
+              "type": "string"
+            },
+            "kind": {
+              "$ref": "#/$defs/EvidenceKind"
+            },
+            "archive_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "required": [
+            "event_id",
+            "reference",
+            "kind",
+            "archive_id",
+            "occurred_at",
+            "observed_at"
+          ]
+        },
+        "EvidenceKind": {
+          "type": "string",
+          "enum": [
+            "request",
+            "receipt",
+            "expiry"
+          ]
+        },
+        "CaseCounts": {
+          "description": "Operator cases on this application and its visible inquiries.",
+          "type": "object",
+          "properties": {
+            "opened": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "explained": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "unknown": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "closed": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "reopened": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "required": [
+            "opened",
+            "explained",
+            "unknown",
+            "closed",
+            "reopened"
+          ]
+        }
+      },
+      "type": "object",
+      "properties": {
+        "application_id": {
+          "type": "string"
+        },
+        "as_of": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "inquiries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/InquiryBriefing"
+          }
+        },
+        "cases": {
+          "$ref": "#/$defs/CaseCounts"
+        }
+      },
+      "required": [
+        "application_id",
+        "as_of",
+        "inquiries",
+        "cases"
+      ]
+    }
+  },
+  {
     "name": "list_affiliate_decisions",
     "annotations": {
       "readOnlyHint": true,
@@ -4223,212 +4433,183 @@
   {
     "name": "list_webhook_deliveries",
     "annotations": {
-      "readOnlyHint": true,
-      "openWorldHint": false
+      "readOnlyHint": true
     },
     "inputSchema": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "required": [
-        "endpoint_id"
-      ],
-      "additionalProperties": false,
       "type": "object",
       "properties": {
-        "endpoint_id": {
-          "description": "The endpoint's id.",
-          "type": "string"
+        "id": {
+          "type": "string",
+          "description": "The endpoint's id"
         },
         "status": {
-          "description": "`all` (default), `pending`, `delivered` or `failed`.",
-          "type": [
-            "string",
-            "null"
+          "type": "string",
+          "description": "Which deliveries; every one when absent.",
+          "enum": [
+            "all",
+            "pending",
+            "delivered",
+            "failed"
           ]
         },
         "limit": {
-          "description": "Rows per page, 1–200; 50 when absent.",
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint32",
-          "minimum": 0
+          "type": "integer",
+          "format": "int32",
+          "minimum": 0,
+          "description": "Rows per page, 1–200; 50 when absent."
         },
         "cursor": {
-          "description": "The `next_cursor` of the previous page.",
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      }
-    },
-    "outputSchema": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "$defs": {
-        "Delivery": {
-          "description": "One event to one endpoint.",
-          "type": "object",
-          "properties": {
-            "id": {
-              "description": "The delivery's id — what a single replay names.",
-              "type": "string",
-              "format": "uuid"
-            },
-            "endpoint_id": {
-              "description": "The endpoint delivered to.",
-              "type": "string",
-              "format": "uuid"
-            },
-            "event_id": {
-              "description": "The CloudEvent `id`, sent as `webhook-id`.",
-              "type": "string"
-            },
-            "event_type": {
-              "description": "The CloudEvent `type`.",
-              "type": "string"
-            },
-            "ordering_key": {
-              "description": "The aggregate the event is about; deliveries of one key arrive in order.",
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "status": {
-              "description": "`pending`, `delivered` or `dead_lettered`.",
-              "$ref": "#/$defs/DeliveryStatus"
-            },
-            "attempts": {
-              "description": "Attempts made.",
-              "type": "integer",
-              "format": "int16",
-              "minimum": -32768,
-              "maximum": 32767
-            },
-            "last_status": {
-              "description": "The HTTP status of the last attempt; absent when it got no answer.",
-              "type": [
-                "integer",
-                "null"
-              ],
-              "format": "int16",
-              "minimum": -32768,
-              "maximum": 32767
-            },
-            "last_error": {
-              "description": "The last attempt's failure.",
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "latency_ms": {
-              "description": "How long the last answered attempt took, in milliseconds.",
-              "type": [
-                "integer",
-                "null"
-              ],
-              "format": "int32"
-            },
-            "next_attempt_at": {
-              "description": "When the next attempt is due, while pending.",
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "date-time"
-            },
-            "created_at": {
-              "description": "When the delivery was created.",
-              "type": "string",
-              "format": "date-time"
-            }
-          },
-          "required": [
-            "id",
-            "endpoint_id",
-            "event_id",
-            "event_type",
-            "ordering_key",
-            "status",
-            "attempts",
-            "last_status",
-            "last_error",
-            "latency_ms",
-            "next_attempt_at",
-            "created_at"
-          ]
-        },
-        "DeliveryStatus": {
-          "description": "A delivery's state.",
-          "oneOf": [
-            {
-              "description": "Owed: not yet attempted, or retrying.",
-              "type": "string",
-              "const": "pending"
-            },
-            {
-              "description": "Accepted by the endpoint with a 2xx.",
-              "type": "string",
-              "const": "delivered"
-            },
-            {
-              "description": "Given up after its attempts, or refused with `410 Gone`.",
-              "type": "string",
-              "const": "dead_lettered"
-            }
-          ]
-        },
-        "TotalEstimate": {
-          "description": "A count bounded at [`COUNT_CAP`]: a list over a million rows reports\n`{count: 10000, capped: true}` rather than counting them.",
-          "type": "object",
-          "properties": {
-            "count": {
-              "description": "The rows counted, at most 10 000.",
-              "type": "integer",
-              "format": "int64"
-            },
-            "capped": {
-              "description": "`true` when there are more rows than `count`.",
-              "type": "boolean"
-            }
-          },
-          "required": [
-            "count",
-            "capped"
-          ]
+          "type": "string",
+          "description": "The `next_cursor` of the previous page."
         }
       },
       "required": [
-        "items",
-        "next_cursor"
+        "id"
       ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
       "type": "object",
+      "description": "One page of a list.",
+      "required": [
+        "items"
+      ],
       "properties": {
         "items": {
-          "description": "The rows of this page, in the list's order.",
           "type": "array",
           "items": {
-            "$ref": "#/$defs/Delivery"
-          }
+            "type": "object",
+            "description": "One event to one endpoint.",
+            "required": [
+              "id",
+              "endpoint_id",
+              "event_id",
+              "event_type",
+              "status",
+              "attempts",
+              "created_at"
+            ],
+            "properties": {
+              "attempts": {
+                "type": "integer",
+                "format": "int32",
+                "description": "Attempts made."
+              },
+              "created_at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "When the delivery was created."
+              },
+              "endpoint_id": {
+                "type": "string",
+                "format": "uuid",
+                "description": "The endpoint delivered to."
+              },
+              "event_id": {
+                "type": "string",
+                "description": "The CloudEvent `id`, sent as `webhook-id`."
+              },
+              "event_type": {
+                "type": "string",
+                "description": "The CloudEvent `type`."
+              },
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "description": "The delivery's id — what a single replay names."
+              },
+              "last_error": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The last attempt's failure."
+              },
+              "last_status": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "description": "The HTTP status of the last attempt; absent when it got no answer."
+              },
+              "latency_ms": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "description": "How long the last answered attempt took, in milliseconds."
+              },
+              "next_attempt_at": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time",
+                "description": "When the next attempt is due, while pending."
+              },
+              "ordering_key": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The aggregate the event is about; deliveries of one key arrive in order."
+              },
+              "status": {
+                "$ref": "#/$defs/DeliveryStatus",
+                "description": "`pending`, `delivered` or `dead_lettered`."
+              }
+            }
+          },
+          "description": "The rows of this page, in the list's order."
         },
         "next_cursor": {
-          "description": "The cursor of the next page; absent on the last.",
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "The cursor of the next page; absent on the last."
         },
         "total_estimate": {
-          "description": "How many rows the whole list holds, where the list counts them.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/TotalEstimate"
-            },
+          "oneOf": [
             {
               "type": "null"
+            },
+            {
+              "$ref": "#/$defs/TotalEstimate",
+              "description": "How many rows the whole list holds, where the list counts them."
             }
+          ]
+        }
+      },
+      "$defs": {
+        "TotalEstimate": {
+          "type": "object",
+          "description": "A count bounded at [`COUNT_CAP`]: a list over a million rows reports\n`{count: 10000, capped: true}` rather than counting them.",
+          "required": [
+            "count",
+            "capped"
+          ],
+          "properties": {
+            "capped": {
+              "type": "boolean",
+              "description": "`true` when there are more rows than `count`."
+            },
+            "count": {
+              "type": "integer",
+              "format": "int64",
+              "description": "The rows counted, at most 10 000."
+            }
+          }
+        },
+        "DeliveryStatus": {
+          "type": "string",
+          "description": "A delivery's state.",
+          "enum": [
+            "pending",
+            "delivered",
+            "dead_lettered"
           ]
         }
       }
@@ -4437,194 +4618,176 @@
   {
     "name": "list_webhook_endpoints",
     "annotations": {
-      "readOnlyHint": true,
-      "openWorldHint": false
+      "readOnlyHint": true
     },
     "inputSchema": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "additionalProperties": false,
+      "type": "object",
       "properties": {
         "limit": {
-          "description": "Rows per page, 1–200; 50 when absent.",
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint32",
-          "minimum": 0
+          "type": "integer",
+          "format": "int32",
+          "minimum": 0,
+          "description": "Rows per page, 1–200; 50 when absent."
         },
         "cursor": {
-          "description": "The `next_cursor` of the previous page.",
+          "type": "string",
+          "description": "The `next_cursor` of the previous page; absent for the first."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "description": "One page of a list.",
+      "required": [
+        "items"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "description": "A webhook endpoint, as listed. Its secrets are never part of it.",
+            "required": [
+              "id",
+              "name",
+              "url",
+              "event_types",
+              "patterns_matching_nothing",
+              "extensions",
+              "owner",
+              "active",
+              "version",
+              "created_at"
+            ],
+            "properties": {
+              "active": {
+                "type": "boolean",
+                "description": "Whether deliveries are made. A `410 Gone` deactivates an endpoint."
+              },
+              "created_at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "When the endpoint was registered."
+              },
+              "deactivated_reason": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Why the endpoint was deactivated (`gone`)."
+              },
+              "event_types": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "`mako_events::matches` patterns; empty matches every type."
+              },
+              "extensions": {
+                "type": "object",
+                "description": "CloudEvent extensions an event must carry with these values\n(`marktsparte`, `marktrole`).",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "propertyNames": {
+                  "type": "string"
+                }
+              },
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "description": "The endpoint's id."
+              },
+              "name": {
+                "type": "string",
+                "description": "Unique per service; `default` is the config URL."
+              },
+              "owner": {
+                "$ref": "#/$defs/Owner",
+                "description": "`config` or `api`."
+              },
+              "partner": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The Vertriebspartner the endpoint is bound to; it receives only events\nstamped with that partner."
+              },
+              "patterns_matching_nothing": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "The patterns of `event_types` that match no event type mako emits.\nThey deliver nothing; replace them."
+              },
+              "previous_secret_expires_at": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time",
+                "description": "Until when the previous secret still signs, after a rotation."
+              },
+              "url": {
+                "type": "string",
+                "description": "Where deliveries are POSTed."
+              },
+              "version": {
+                "type": "integer",
+                "format": "int64",
+                "description": "The version `If-Match` names."
+              }
+            }
+          },
+          "description": "The rows of this page, in the list's order."
+        },
+        "next_cursor": {
           "type": [
             "string",
             "null"
+          ],
+          "description": "The cursor of the next page; absent on the last."
+        },
+        "total_estimate": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/TotalEstimate",
+              "description": "How many rows the whole list holds, where the list counts them."
+            }
           ]
         }
       },
-      "type": "object"
-    },
-    "outputSchema": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
       "$defs": {
-        "Endpoint": {
-          "description": "A webhook endpoint, as listed. Its secrets are never part of it.",
-          "type": "object",
-          "properties": {
-            "id": {
-              "description": "The endpoint's id.",
-              "type": "string",
-              "format": "uuid"
-            },
-            "name": {
-              "description": "Unique per service; `default` is the config URL.",
-              "type": "string"
-            },
-            "url": {
-              "description": "Where deliveries are POSTed.",
-              "type": "string"
-            },
-            "event_types": {
-              "description": "`mako_events::matches` patterns; empty matches every type.",
-              "type": "array",
-              "items": {
-                "type": "string"
-              }
-            },
-            "patterns_matching_nothing": {
-              "description": "The patterns of `event_types` that match no event type mako emits.\nThey deliver nothing; replace them.",
-              "type": "array",
-              "items": {
-                "type": "string"
-              }
-            },
-            "extensions": {
-              "description": "CloudEvent extensions an event must carry with these values\n(`marktsparte`, `marktrole`).",
-              "type": "object",
-              "additionalProperties": {
-                "type": "string"
-              }
-            },
-            "owner": {
-              "description": "`config` or `api`.",
-              "$ref": "#/$defs/Owner"
-            },
-            "partner": {
-              "description": "The Vertriebspartner the endpoint is bound to; it receives only events\nstamped with that partner.",
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "active": {
-              "description": "Whether deliveries are made. A `410 Gone` deactivates an endpoint.",
-              "type": "boolean"
-            },
-            "deactivated_reason": {
-              "description": "Why the endpoint was deactivated (`gone`).",
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "previous_secret_expires_at": {
-              "description": "Until when the previous secret still signs, after a rotation.",
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "date-time"
-            },
-            "version": {
-              "description": "The version `If-Match` names.",
-              "type": "integer",
-              "format": "int64"
-            },
-            "created_at": {
-              "description": "When the endpoint was registered.",
-              "type": "string",
-              "format": "date-time"
-            }
-          },
-          "required": [
-            "id",
-            "name",
-            "url",
-            "event_types",
-            "patterns_matching_nothing",
-            "extensions",
-            "owner",
-            "partner",
-            "active",
-            "deactivated_reason",
-            "previous_secret_expires_at",
-            "version",
-            "created_at"
-          ]
-        },
-        "Owner": {
-          "description": "Who owns an endpoint.",
-          "oneOf": [
-            {
-              "description": "The service's config names it (`default`); listed, delivered to and\nreplayable, never writable through the API.",
-              "type": "string",
-              "const": "config"
-            },
-            {
-              "description": "Registered through the API.",
-              "type": "string",
-              "const": "api"
-            }
-          ]
-        },
         "TotalEstimate": {
-          "description": "A count bounded at [`COUNT_CAP`]: a list over a million rows reports\n`{count: 10000, capped: true}` rather than counting them.",
           "type": "object",
-          "properties": {
-            "count": {
-              "description": "The rows counted, at most 10 000.",
-              "type": "integer",
-              "format": "int64"
-            },
-            "capped": {
-              "description": "`true` when there are more rows than `count`.",
-              "type": "boolean"
-            }
-          },
+          "description": "A count bounded at [`COUNT_CAP`]: a list over a million rows reports\n`{count: 10000, capped: true}` rather than counting them.",
           "required": [
             "count",
             "capped"
-          ]
-        }
-      },
-      "required": [
-        "items",
-        "next_cursor"
-      ],
-      "type": "object",
-      "properties": {
-        "items": {
-          "description": "The rows of this page, in the list's order.",
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/Endpoint"
+          ],
+          "properties": {
+            "capped": {
+              "type": "boolean",
+              "description": "`true` when there are more rows than `count`."
+            },
+            "count": {
+              "type": "integer",
+              "format": "int64",
+              "description": "The rows counted, at most 10 000."
+            }
           }
         },
-        "next_cursor": {
-          "description": "The cursor of the next page; absent on the last.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "total_estimate": {
-          "description": "How many rows the whole list holds, where the list counts them.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/TotalEstimate"
-            },
-            {
-              "type": "null"
-            }
+        "Owner": {
+          "type": "string",
+          "description": "Who owns an endpoint.",
+          "enum": [
+            "config",
+            "api"
           ]
         }
       }

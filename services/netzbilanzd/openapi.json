@@ -10,7 +10,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.53.0"
+    "version": "0.54.0"
   },
   "paths": {
     "/api/v1/billing/audit": {
@@ -1202,6 +1202,153 @@
         }
       }
     },
+    "/api/v1/hydrogen/balances": {
+      "post": {
+        "summary": "Import one operator-supplied ContinuousBalancing v0.9 snapshot.",
+        "operationId": "import",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportFile"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Receipt for the imported revision",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Receipt"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicting revision",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/hydrogen/balances/{id}": {
+      "get": {
+        "summary": "Read a balance receipt with exact kWh quantities encoded as strings.",
+        "operationId": "get",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Balance"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/mabis/datenstatus": {
       "post": {
         "tags": [
@@ -2352,6 +2499,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_webhook_endpoints",
+          "level": "read"
         }
       },
       "post": {
@@ -2617,6 +2768,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_webhook_deliveries",
+          "level": "read"
         }
       }
     },
@@ -2865,6 +3020,30 @@
         },
         "additionalProperties": true
       },
+      "Balance": {
+        "type": "object",
+        "description": "BALANCING v0.9 data with quantities retained as decimal text.",
+        "required": [
+          "message",
+          "parties",
+          "balancingData"
+        ],
+        "properties": {
+          "balancingData": {
+            "$ref": "#/components/schemas/Data",
+            "description": "Reported balance data."
+          },
+          "message": {
+            "$ref": "#/components/schemas/Message",
+            "description": "Document header."
+          },
+          "parties": {
+            "$ref": "#/components/schemas/Parties",
+            "description": "Sender and recipient."
+          }
+        },
+        "additionalProperties": false
+      },
       "CompareRequest": {
         "type": "object",
         "required": [
@@ -2951,6 +3130,44 @@
             }
           }
         ]
+      },
+      "Data": {
+        "type": "object",
+        "description": "Quantities for one balancing group and data timestamp.",
+        "required": [
+          "clusterId",
+          "internalAccount",
+          "unit",
+          "asOfDate",
+          "balancingFigures"
+        ],
+        "properties": {
+          "asOfDate": {
+            "type": "string",
+            "format": "date-time",
+            "description": "UTC data timestamp."
+          },
+          "balancingFigures": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Figure"
+            },
+            "description": "Reported quantity series."
+          },
+          "clusterId": {
+            "type": "string",
+            "description": "Network cluster."
+          },
+          "internalAccount": {
+            "type": "string",
+            "description": "Balancing group account."
+          },
+          "unit": {
+            "type": "string",
+            "description": "Reported quantity unit."
+          }
+        },
+        "additionalProperties": false
       },
       "Delivery": {
         "type": "object",
@@ -3241,6 +3458,41 @@
         },
         "additionalProperties": false
       },
+      "Figure": {
+        "type": "object",
+        "description": "Reported series of a single quantity type.",
+        "required": [
+          "quantityType",
+          "values"
+        ],
+        "properties": {
+          "quantityType": {
+            "type": "string",
+            "description": "Market quantity type."
+          },
+          "values": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Period"
+            },
+            "description": "Periods in reporting order."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ImportFile": {
+        "type": "object",
+        "required": [
+          "document"
+        ],
+        "properties": {
+          "document": {
+            "type": "string",
+            "description": "Original JSON text preserves exact numeric quantities across the browser boundary."
+          }
+        },
+        "additionalProperties": false
+      },
       "LocationRequest": {
         "type": "object",
         "required": [
@@ -3309,6 +3561,41 @@
           },
           "tr_id": {
             "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Message": {
+        "type": "object",
+        "description": "Versioned market document header.",
+        "required": [
+          "type",
+          "subType",
+          "version",
+          "documentNumber",
+          "creationDateTime"
+        ],
+        "properties": {
+          "creationDateTime": {
+            "type": "string",
+            "format": "date-time",
+            "description": "UTC creation timestamp."
+          },
+          "documentNumber": {
+            "type": "string",
+            "description": "Source document number."
+          },
+          "subType": {
+            "type": "string",
+            "description": "Message subtype."
+          },
+          "type": {
+            "type": "string",
+            "description": "Message family."
+          },
+          "version": {
+            "type": "string",
+            "description": "Message format version."
           }
         },
         "additionalProperties": false
@@ -3613,6 +3900,94 @@
           }
         }
       },
+      "Parties": {
+        "type": "object",
+        "description": "Declared participants in the exchange.",
+        "required": [
+          "sender",
+          "recipient"
+        ],
+        "properties": {
+          "recipient": {
+            "$ref": "#/components/schemas/Party",
+            "description": "Addressed participant."
+          },
+          "sender": {
+            "$ref": "#/components/schemas/Party",
+            "description": "Declaring participant."
+          }
+        },
+        "additionalProperties": false
+      },
+      "Party": {
+        "type": "object",
+        "description": "Participant code and market role.",
+        "required": [
+          "partnerCode",
+          "partnerRole"
+        ],
+        "properties": {
+          "partnerCode": {
+            "type": "string",
+            "description": "Hydrogen market participant code."
+          },
+          "partnerRole": {
+            "type": "string",
+            "description": "Role in the hydrogen market."
+          }
+        },
+        "additionalProperties": false
+      },
+      "Period": {
+        "type": "object",
+        "description": "Reported interval and exact quantity in kWh.",
+        "required": [
+          "periodStart",
+          "periodEnd",
+          "quantity",
+          "quality"
+        ],
+        "properties": {
+          "helperCauser": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Reported designation of the cumulative balance."
+          },
+          "periodEnd": {
+            "type": "string",
+            "format": "date-time",
+            "description": "UTC interval end."
+          },
+          "periodStart": {
+            "type": "string",
+            "format": "date-time",
+            "description": "UTC interval start."
+          },
+          "quality": {
+            "type": "string",
+            "description": "Reported data quality."
+          },
+          "quantity": {
+            "type": "string",
+            "description": "Exact JSON number token."
+          }
+        },
+        "additionalProperties": false
+      },
+      "Receipt": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
       "ReplayWindow": {
         "type": "object",
         "description": "The body of `POST /api/v1/webhooks/endpoints/{id}/replay`.",
@@ -3842,8 +4217,9 @@
           },
           "minutes_per_sample": {
             "type": "integer",
-            "format": "int32",
-            "minimum": 0
+            "format": "int64",
+            "maximum": 4294967295,
+            "minimum": 1
           },
           "month": {
             "type": "array",
@@ -3883,7 +4259,7 @@
                 }
               ]
             },
-            "description": "One nonnegative twelve-month mean factor per distinct nonnegative bin index."
+            "description": "One nonnegative twelve-month mean factor per distinct bin index (0 through 4294967295)."
           }
         },
         "additionalProperties": false

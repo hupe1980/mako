@@ -5,6 +5,7 @@
 mod authorization_guard;
 mod demo_config;
 mod documented_examples;
+mod hydrogen_pg;
 mod invoice_drafts_pg;
 mod mabis;
 mod mcp_round_trips;

@@ -165,39 +165,20 @@ impl Daemon for Productd {
                 &cfg.tenant,
             ),
             policy: Arc::new(ctx.einrichtung.policy.clone()),
-            subscriptions: subs.clone(),
         });
-
-        // ── The 2027 BEHG regime: billingd's `[policy] behg_regime` ──────────
-        let regime_quelle = match &cfg.billingd_url {
-            Some(url) => crate::billingd::BehgRegimeQuelle::billingd(
-                url,
-                cfg.billingd_api_key.clone(),
-                ctx.http.clone(),
-            ),
-            None => {
-                tracing::warn!(
-                    "productd: no billingd_url — a Gas quotation for a year § 10 BEHG fixes \
-                     no price for is refused BEHG_PREIS_FEHLT"
-                );
-                crate::billingd::BehgRegimeQuelle::keine()
-            }
-        };
 
         let (api, doc) = api(&subs).split_for_parts();
         let app = Router::new()
-            .merge(mcp_server::router(mcp_state, ctx.shutdown.clone()))
             // ── Readiness and operator posture: GET /admin/einrichtung (Cedar
             // `read-config`) and GET /api/v1/policy (Cedar `read-policy`) ──────
             .merge(mako_service::setup::router(Arc::clone(&ctx.einrichtung)))
             .merge(api)
-            .merge(mako_service::openapi::serve(doc))
+            .merge(mako_service::openapi::serve(doc.clone()))
             .layer(Extension(mako_service::oidc::ExpectedTenant(
                 cfg.tenant.clone(),
             )))
             .layer(Extension(oidc))
             .layer(Extension(cedar))
-            .layer(Extension(Arc::new(regime_quelle)))
             .layer(Extension(Arc::new(
                 crate::endkunden_angebot::MarktdQuelle::new(
                     cfg.marktd_url.as_deref(),
@@ -207,6 +188,9 @@ impl Daemon for Productd {
             )))
             .layer(Extension(Arc::clone(&cfg)))
             .layer(Extension(pool.clone()));
+
+        let mcp = mcp_server::router(mcp_state, &app, &doc)?;
+        let app = app.merge(mcp);
 
         info!("productd starting");
 

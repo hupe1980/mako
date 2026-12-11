@@ -2,12 +2,12 @@
 
 use std::marker::PhantomData;
 
-use edifact::Writer;
+use edifact::OwnedSegment;
 
 use crate::AgencyCode;
 use crate::{Error, Release};
 
-use super::{Set, Unset, bytes_to_segments, ccyymmddhhmm_utc, now_ccyymmddhhmm};
+use super::{Set, Unset, ccyymmddhhmm_utc, now_ccyymmddhhmm};
 
 #[derive(Debug, Clone)]
 struct ReqoteBuilderInner {
@@ -340,7 +340,7 @@ impl<S, R> ReqoteBuilder<S, R> {
         Ok(())
     }
 
-    fn to_bytes(&self) -> Result<Vec<u8>, Error> {
+    fn segments(&self) -> Result<Vec<OwnedSegment>, Error> {
         self.check_smgw_line()?;
         // `DTM+137` is DE 2379 format `303` on every REQOTE Anwendungsfall the
         // AHB defines (1.1 Kap. 4.2 for PID 35002, Kap. 4.3 for 35003), with condition
@@ -351,9 +351,6 @@ impl<S, R> ReqoteBuilder<S, R> {
             .as_deref()
             .map_or_else(now_ccyymmddhhmm, str::to_owned);
 
-        let mut buf = Vec::new();
-        let mut w = Writer::new(&mut buf);
-
         let code = self.inner.document_code.as_deref().unwrap_or("311");
         // BGM DE 1004 is the **Dokumentennummer**, never the Prüfidentifikator
         // (REQOTE AHB 1.2). It defaults to the message reference so the
@@ -363,12 +360,12 @@ impl<S, R> ReqoteBuilder<S, R> {
             .document_id
             .as_deref()
             .unwrap_or(&self.inner.message_ref);
-        emit_comp!(
-            w,
-            "UNH",
-            [&self.inner.message_ref],
-            ["REQOTE", "D", "10A", "UN", self.inner.release.as_str()]
-        );
+        let mut w = super::message_builder(
+            &self.inner.message_ref,
+            "REQOTE",
+            "10A",
+            &self.inner.release,
+        )?;
         emit_seg!(w, "BGM", code, doc_id);
         emit_comp!(
             w,
@@ -475,9 +472,7 @@ impl<S, R> ReqoteBuilder<S, R> {
         }
         // `UNS+S` — Muss on every Anwendungsfall.
         emit_seg!(w, "UNS", "S");
-        w.finish_unt(&self.inner.message_ref)
-            .map_err(Error::write)?;
-        Ok(buf)
+        w.finish().map_err(Error::write)
     }
     /// Build and serialize the message to EDIFACT bytes.
     ///
@@ -485,24 +480,22 @@ impl<S, R> ReqoteBuilder<S, R> {
     ///
     /// Returns an [`Error`] if serialization fails.
     pub fn serialize(self) -> Result<Vec<u8>, Error> {
-        self.to_bytes()
+        edifact::segments_to_bytes(&self.segments()?).map_err(Error::write)
     }
 }
 
 impl ReqoteBuilder<Set, Set> {
-    /// Build and return a fully-parsed [`crate::messages::reqote::ReqoteMessage`].
+    /// Build a typed [`crate::messages::reqote::ReqoteMessage`].
     ///
     /// # Errors
     ///
-    /// Returns an [`Error`] if EDIFACT serialization or parsing fails.
+    /// Returns an [`Error`] if message construction fails.
     pub fn build(self) -> Result<crate::messages::reqote::ReqoteMessage, Error> {
-        let message_ref = self.inner.message_ref.clone();
-        let assoc_code = self.inner.release.as_str().to_owned();
-        let segments = bytes_to_segments(&self.to_bytes()?)?;
+        let segments = self.segments()?;
         Ok(crate::messages::reqote::ReqoteMessage::from_parts(
             segments,
-            message_ref.as_str(),
-            assoc_code.as_str(),
+            self.inner.message_ref,
+            self.inner.release.as_str(),
             None,
         ))
     }

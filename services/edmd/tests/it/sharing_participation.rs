@@ -34,6 +34,8 @@ async fn a_participant_is_found_by_its_own_malo_and_not_by_the_plants() {
         ("VIRT-A2", melo(2), tenant_a, melo(11)),
     ] {
         let rule = VirtualMeterRule::CommunityShare {
+            members: None,
+            additional_plants: vec![],
             plant,
             tenant: tenant_melo,
             key: AllocationKey::EqualShares,
@@ -204,6 +206,9 @@ async fn all_sharing_reads_require_a_billable_electricity_value_for_every_quarte
             .unwrap(),
         rust_decimal::dec!(6)
     );
+    assert_eq!(share["trace"]["from"], start);
+    assert_eq!(share["trace"]["step_minutes"], 15);
+    assert_eq!(share["trace"]["values"], json!(["3", "0", "3"]));
     let (status, grid) = get(&community, &bounds).await;
     assert_eq!(status, StatusCode::OK, "{grid}");
     assert_eq!(grid["production"][1]["quality"], "SUBSTITUTED");
@@ -211,6 +216,37 @@ async fn all_sharing_reads_require_a_billable_electricity_value_for_every_quarte
     let (status, draw) = get(virtual_meter, &bounds).await;
     assert_eq!(status, StatusCode::OK, "{draw}");
     assert_eq!(draw["interval_count"], 3, "{draw}");
+    // The second plant can supply only the demand still open in the middle quarter.
+    let second = "DE0001234567890000000000000000003";
+    let second_malo = "51238696781";
+    let agreements = json!([{"plant":second,"members":[MEMBER],"key":{"kind":"EQUAL_SHARES"}}]);
+    sqlx::query("UPDATE virtual_meter_configs SET rule_json = jsonb_set(jsonb_set(rule_json,
+        '{COMMUNITY_SHARE,additional_plants}', $1), ARRAY['COMMUNITY_SHARE','sources',$2], to_jsonb($3::text))
+        WHERE tenant='stadtwerke-musterstadt' AND virtual_malo_id='10001234558'")
+        .bind(agreements).bind(second).bind(second_malo).execute(&pool).await.unwrap();
+    let (status, missing) = get(&participant, &bounds).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(missing["melo_id"], second);
+    for (from, to) in [(start, middle), (middle, last), (last, end)] {
+        put(second_malo, second, "1-0:2.29.0", from, to, "8", "MEASURED").await;
+    }
+    let (status, credited) = get(&participant, &bounds).await;
+    assert_eq!(status, StatusCode::OK, "{credited}");
+    assert_eq!(credited["trace"]["values"], json!(["3", "2", "3"]));
+    assert_eq!(credited["allocated_kwh"], "8");
+    let (status, community_doc) = get(&community, &bounds).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(community_doc["plant_order"], json!([PLANT, second]));
+    assert_eq!(
+        community_doc["production"][1]["plants"][second]["credits"][MEMBER]
+            .as_str()
+            .unwrap()
+            .parse::<rust_decimal::Decimal>()
+            .unwrap(),
+        rust_decimal::Decimal::TWO
+    );
+    sqlx::query("UPDATE virtual_meter_configs SET rule_json = rule_json #- '{COMMUNITY_SHARE,additional_plants}'
+        WHERE tenant='stadtwerke-musterstadt' AND virtual_malo_id='10001234558'").execute(&pool).await.unwrap();
     for (malo, melo, obis) in [
         (PLANT_MALO, PLANT, "1-0:2.29.0"),
         (MEMBER_MALO, MEMBER, "1-0:1.29.0"),
@@ -627,8 +663,13 @@ async fn erasure_preserves_only_unavailable_dates_and_retires_a_key_naming_the_s
             if index == 3 && malo == ERASED {
                 continue;
             }
-            let rule = json!({"COMMUNITY_SHARE":{"plant":plant,"tenant":melo,"key":key,
+            let mut rule = json!({"COMMUNITY_SHARE":{"plant":plant,"tenant":melo,"key":key,
                "sources":{(plant):"51238696129",(melo):malo}}});
+            if index == 3 {
+                rule["COMMUNITY_SHARE"]["key"] = json!({"kind":"EQUAL_SHARES"});
+                rule["COMMUNITY_SHARE"]["additional_plants"] =
+                    json!([{"plant":PLANTS[0],"members":[REMOVED_MELO,OTHER_MELO],"key":key}]);
+            }
             sqlx::query("INSERT INTO virtual_meter_configs (virtual_malo_id, rule_type, rule_json, sparte, valid_from, tenant)
                         VALUES ($1,'COMMUNITY_SHARE',$2,'STROM',$3,'stadtwerke-musterstadt')")
               .bind(format!("{index}-{malo}")).bind(rule)

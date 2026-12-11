@@ -29,9 +29,8 @@ use super::structure::{InstanceId, Kind, NodeId, Resolution, Structure};
 
 /// Rule id prefix of a Formatbedingung finding (`FMT-<pid>-<nr>-<tag>-<de>-<n>`).
 ///
-/// A Formatbedingung finding is a `Warning`, never an `Error`: a receiver
-/// decides whether it refuses the message. A sender does not send one — see
-/// [`bars_sending`]. See [`super::formatbedingung`].
+/// A format finding is reported separately from structural errors. It bars
+/// transmission and identifies a format violation for the receiving Prüfschablone.
 pub const FMT_PREFIX: &str = "FMT-";
 
 /// Sending requires an applied AHB column and a message free of errors and format findings.
@@ -39,8 +38,7 @@ pub const FMT_PREFIX: &str = "FMT-";
 /// The Prüfschablone fixes „welche Formatdefinitionen für die Inhalte einzelner
 /// Datenelemente gelten" (APERAK AHB 1.1 Kap. 2.1.2, S. 10), and a receiver
 /// answers a violation with „Z35 Format nicht eingehalten" (Kap. 2.1.2.1,
-/// S. 12). A validator that only warns leaves the receiver to decide; a sender
-/// has no such choice to leave.
+/// S. 12).
 #[must_use]
 pub fn bars_sending(issue: &ValidationIssue) -> bool {
     matches!(
@@ -112,7 +110,15 @@ pub(crate) fn validate_using(
         Selected::Some(af) => Some(*af),
         _ => None,
     };
-    mig_checks(structure, &res, segments, af, &mut issues);
+    mig_checks(
+        structure,
+        &res,
+        segments,
+        af,
+        inputs.decimal_mark,
+        &mut issues,
+    );
+    let mig_count = issues.len();
     match selected {
         Selected::Some(af) => {
             ahb_checks(profile, af, &res, segments, inputs, &mut issues);
@@ -138,6 +144,17 @@ pub(crate) fn validate_using(
                 .with_rule_id(AHB_SKIP_NO_PID),
             ),
         },
+    }
+    let (mig, ahb) = issues.split_at_mut(mig_count);
+    for (findings, pack) in [
+        (mig, crate::report::MIG_PACK),
+        (ahb, crate::report::AHB_PACK),
+    ] {
+        let pack = std::sync::Arc::<str>::from(pack);
+        for issue in findings {
+            issue.pack = Some(pack.clone());
+            issue.layer = Some(edifact::ValidationLayer::Profile);
+        }
     }
     issues
 }
@@ -285,6 +302,7 @@ fn mig_checks(
     res: &Resolution,
     segments: &[Segment<'_>],
     af: Option<&Anwendungsfall>,
+    decimal_mark: char,
     issues: &mut Vec<ValidationIssue>,
 ) {
     for &i in &res.unresolved {
@@ -405,7 +423,7 @@ fn mig_checks(
         let Some(layout) = structure.layout(a.node) else {
             continue;
         };
-        element_checks(layout, seg, i, af, issues);
+        element_checks(layout, seg, i, af, decimal_mark, issues);
     }
 }
 
@@ -479,6 +497,7 @@ fn element_checks(
     seg: &Segment<'_>,
     index: usize,
     af: Option<&Anwendungsfall>,
+    decimal_mark: char,
     issues: &mut Vec<ValidationIssue>,
 ) {
     let nr = &layout.nr;
@@ -494,7 +513,19 @@ fn element_checks(
     for (ei, el) in layout.elements.iter().enumerate() {
         checked_positions = ei + 1;
         if el.components.is_empty() {
-            check_leaf(el, seg, ei, 0, nr, tag, index, true, listed(el), issues);
+            check_leaf(
+                el,
+                seg,
+                ei,
+                0,
+                nr,
+                tag,
+                index,
+                true,
+                listed(el),
+                decimal_mark,
+                issues,
+            );
         } else {
             // A composite's own status: R/M means at least its first
             // component is filled.
@@ -544,6 +575,7 @@ fn element_checks(
                     index,
                     present,
                     listed(comp),
+                    decimal_mark,
                     issues,
                 );
             }
@@ -607,6 +639,7 @@ fn check_leaf(
     index: usize,
     composite_used: bool,
     listed: bool,
+    decimal_mark: char,
     issues: &mut Vec<ValidationIssue>,
 ) {
     let value = seg.component_str(ei, ci).unwrap_or("");
@@ -644,7 +677,7 @@ fn check_leaf(
         return;
     }
     if let Some(format) = &el.format
-        && let Some(problem) = format_problem(format, value)
+        && let Some(problem) = format_problem(format, value, decimal_mark)
     {
         issues.push(at(ValidationIssue::new(
             ValidationSeverity::Error,
@@ -671,7 +704,7 @@ fn check_leaf(
 }
 
 /// Check `value` against a representation such as `an..35`, `n11`, `a1`.
-fn format_problem(format: &str, value: &str) -> Option<String> {
+fn format_problem(format: &str, value: &str, decimal_mark: char) -> Option<String> {
     let (kind, rest) = if let Some(r) = format.strip_prefix("an") {
         ("an", r)
     } else if let Some(r) = format.strip_prefix('a') {
@@ -691,11 +724,7 @@ fn format_problem(format: &str, value: &str) -> Option<String> {
     } else {
         value.chars().count()
     };
-    if kind == "n"
-        && !value
-            .chars()
-            .all(|c| c.is_ascii_digit() || matches!(c, '-' | '.' | ',' | 'E' | 'e'))
-    {
+    if kind == "n" && !crate::decimal::is_wire_decimal(value, decimal_mark) {
         return Some("is not numeric".into());
     }
     if kind == "a" && value.chars().any(|c| c.is_ascii_digit()) {
@@ -2357,12 +2386,12 @@ mod tests {
 
     #[test]
     fn representations() {
-        assert_eq!(format_problem("an..35", "9900357000004"), None);
-        assert!(format_problem("an..3", "ABCD").is_some());
-        assert_eq!(format_problem("n11", "51238696781"), None);
-        assert!(format_problem("n11", "5123869678").is_some());
-        assert!(format_problem("n..6", "12a").is_some());
-        assert_eq!(format_problem("a1", "C"), None);
-        assert!(format_problem("a1", "1").is_some());
+        assert_eq!(format_problem("an..35", "9900357000004", '.'), None);
+        assert!(format_problem("an..3", "ABCD", '.').is_some());
+        assert_eq!(format_problem("n11", "51238696781", '.'), None);
+        assert!(format_problem("n11", "5123869678", '.').is_some());
+        assert!(format_problem("n..6", "12a", '.').is_some());
+        assert_eq!(format_problem("a1", "C", '.'), None);
+        assert!(format_problem("a1", "1", '.').is_some());
     }
 }

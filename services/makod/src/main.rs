@@ -668,6 +668,10 @@ struct Cli {
     #[arg(long, env = "MAKOD_CHECK", default_value_t = false)]
     check: bool,
 
+    /// Query the running instance on its HTTP port and exit successfully when ready.
+    #[arg(long, conflicts_with_all = ["check", "check_config"])]
+    probe_ready: bool,
+
     /// Print every configuration finding — path, severity, source — and exit
     /// non-zero on a blocking one. Opens no store, binds nothing, writes
     /// nothing; runs right after the config is loaded.
@@ -840,6 +844,11 @@ struct Cli {
     /// checklist asks.
     #[arg(skip)]
     einrichtung: config::EinrichtungConfig,
+
+    #[arg(skip)]
+    development_clock: Option<time::OffsetDateTime>,
+    #[arg(skip)]
+    development_routes: Vec<(String, std::net::SocketAddr)>,
 
     /// `[format_impact]` loaded from `makod.toml`.
     #[arg(skip)]
@@ -1017,6 +1026,13 @@ async fn async_main(
     cli: Cli,
     writer_lock: &mut Option<startup::LockedDataDir>,
 ) -> anyhow::Result<()> {
+    if cli.probe_ready {
+        let addr = cli
+            .http_addr
+            .context("HTTP listener required for --probe-ready")?;
+        return mako_service::service::probe_readiness(addr.port()).await;
+    }
+
     // Hold the guard for the process lifetime — dropping it flushes OTel spans.
     // `--check-config` installs none: its stdout is the report, and a log line
     // there would break `--check-config --json` for every consumer.
@@ -1047,6 +1063,7 @@ async fn async_main(
         parties: &cli.parties,
         registry: r,
         as4: &cli.as4,
+        development_routes: &cli.development_routes,
         policy: &cli.policy,
         as4_inbound_enabled: cli.as4_addr.is_some(),
         http_enabled: cli.http_addr.is_some(),
@@ -1194,7 +1211,14 @@ async fn async_main(
         cli.marktrollen.iter().map(|s| s.to_uppercase()).collect()
     };
 
-    let store = open_store(&cli, writer_lock).await?;
+    let mut store = open_store(&cli, writer_lock).await?;
+    let simulated = if let Some(at) = cli.development_clock {
+        let clock = Arc::new(api::dev_clock::SimulatedClock::open(store.clone(), at).await?);
+        store = store.with_business_clock(clock.clock());
+        Some(clock)
+    } else {
+        None
+    };
     // Apply per-stream event quota — a circuit-breaker that prevents
     // runaway streams from causing unbounded replay latency.  Disabled when
     // --max-stream-events=0.
@@ -1497,6 +1521,7 @@ async fn async_main(
         .collect();
 
     let server_deps = startup::servers::ServerDeps {
+        simulated,
         store: store.clone(),
         pid_router: ctx.pid_router().clone(),
         mp_id_registry: Arc::clone(&mp_id_registry),
@@ -2084,6 +2109,25 @@ fn apply_config_file(
 
     // ── [format_impact] ───────────────────────────────────────────────────────
     cli.format_impact = cfg.format_impact;
+    if let Some(development) = cfg.development {
+        for (host, addr) in development.as4_routes {
+            anyhow::ensure!(
+                (host.ends_with(".test") || host == "crl.testkit.example")
+                    && (addr.ip().is_loopback()
+                        || matches!(addr.ip(), std::net::IpAddr::V4(v4) if v4.is_private())),
+                "development.as4_routes requires an explicit test hostname and a private development socket"
+            );
+            cli.development_routes.push((host, addr));
+        }
+        let value = development
+            .clock
+            .strip_prefix("simulated:")
+            .context("development.clock must be simulated:<RFC3339 instant>")?;
+        cli.development_clock = Some(
+            time::OffsetDateTime::parse(value, &time::format_description::well_known::Rfc3339)
+                .context("invalid development.clock instant")?,
+        );
+    }
 
     // ── [redispatch_eiv] ──────────────────────────────────────────────────────
     cli.redispatch_eiv = cfg.redispatch_eiv.unwrap_or_default();
@@ -2688,6 +2732,8 @@ mod config_surface_tests {
             // One-shot validation mode; a config that turned itself into a
             // check-only run would never start.
             "check",
+            // A readiness probe queries the running process and exits.
+            "probe_ready",
             // The configuration check and its output format, likewise.
             "check_config",
             "json",

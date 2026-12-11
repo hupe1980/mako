@@ -163,6 +163,7 @@ pub const VALID_PREISTYPEN: &[&str] = &[
     "PROVISION",
     // ── mako extensions: EEG / KWKG / Direktvermarktung / §14a ──────────────
     "SOLAR_ARBEITSPREIS",
+    "ZUSATZSTROM_ARBEITSPREIS",
     "EEG_VERGUETUNG",
     "EEG_MARKTPRAEMIE",
     "EEG_MANAGEMENTPRAEMIE",
@@ -173,7 +174,6 @@ pub const VALID_PREISTYPEN: &[&str] = &[
     // retail Preistyp: it is the Anlagenbetreiber's claim against the
     // Netzbetreiber, settled by `einsd`/`eeg-billing`. Carrying it as a price
     // position here would invite billing it to the tenant.
-    "GRUNDVERSORGUNG_ARBEITSPREIS",
     "GEMEINSCHAFT_RABATT",
     "STEUERUNGSRABATT_MODUL1",
     // A Steuerungsentschädigung pays for a dimming that happened; it is not one
@@ -505,6 +505,7 @@ pub async fn put_product(
 /// `GET /api/v1/products/{lf_mp_id}/{product_code}`
 #[utoipa::path(
     get,
+    extensions(("x-mcp" = json!({"tool":"get_product","level":"read"}))),
     path = "/api/v1/products/{lf_mp_id}/{product_code}",
     tag = "products",
     params(
@@ -538,6 +539,7 @@ pub async fn get_product(
 /// `GET /api/v1/products/{lf_mp_id}`
 #[utoipa::path(
     get,
+    extensions(("x-mcp" = json!({"tool":"list_products","level":"read"}))),
     path = "/api/v1/products/{lf_mp_id}",
     tag = "products",
     params(
@@ -574,6 +576,7 @@ pub async fn list_products_handler(
 /// `GET /api/v1/products/{lf_mp_id}/{product_code}/history`
 #[utoipa::path(
     get,
+    extensions(("x-mcp" = json!({"tool":"get_product_history","level":"read"}))),
     path = "/api/v1/products/{lf_mp_id}/{product_code}/history",
     tag = "products",
     params(
@@ -768,6 +771,7 @@ pub async fn put_epex_prices(
 /// expanded to quarter-hours). Used by `billingd` for §41a dynamic billing.
 #[utoipa::path(
     get,
+    extensions(("x-mcp" = json!({"tool":"get_epex_price","level":"read"}))),
     path = "/api/v1/epex-prices/{date}/quarter-hourly",
     tag = "marktpreise",
     params(
@@ -869,9 +873,8 @@ pub async fn get_epex_monthly_average(
 
 /// `PUT /api/v1/nehs-prices/{date}`
 ///
-/// Import one dated nEHS certificate price (EUR/t CO₂) — an EEX auction
-/// clearing price (weekly from 01.07.2026), the Verkaufsphase price (68 EUR/t)
-/// or a manual entry. Body: `{ "eur_per_t": "63.50", "source": "auktion" }`.
+/// Import a supplier acquisition price for its effective date in the certificate year.
+/// The reported source must support the price under § 10 BEHG or §§ 14–15 BEHV.
 #[utoipa::path(
     put,
     path = "/api/v1/nehs-prices/{date}",
@@ -1034,6 +1037,7 @@ pub async fn put_energiemix(
 /// Returns 404 if the product has no Energiemix set.
 #[utoipa::path(
     get,
+    extensions(("x-mcp" = json!({"tool":"get_product_energiemix","level":"read"}))),
     path = "/api/v1/products/{lf_mp_id}/{product_code}/energiemix",
     tag = "products",
     params(
@@ -1247,6 +1251,8 @@ pub mod grund {
     pub const KEINE_PREISSTAFFEL: &str = "KEINE_PREISSTAFFEL";
     /// A Zweitarif product was quoted without the HT/NT split of the volume.
     pub const HT_NT_AUFTEILUNG_FEHLT: &str = "HT_NT_AUFTEILUNG_FEHLT";
+    /// An annual total cannot allocate consumption between solar and additional supply.
+    pub const SOLAR_SPLIT_REQUIRED: &str = "SOLAR_SPLIT_REQUIRED";
     /// A product with a Leistungspreis was quoted without a `leistung_kw`.
     pub const LEISTUNG_FEHLT: &str = "LEISTUNG_FEHLT";
     /// No nEHS certificate price for the Stichtag and no explicit override.
@@ -1324,25 +1330,10 @@ const FEED_PRICING_CONTEXT: PricingContext = PricingContext {
 
 /// The Erdgas CO₂ cost in ct/kWh_Hs a quotation is priced at for its Stichtag.
 ///
-/// The same resolution `billingd` bills a period with: a point of the nEHS
-/// series counts only when it was set in the Stichtag's own year (a 2026
-/// auction never prices 2027); without one the § 10 BEHG table prices the year;
-/// a year § 10 BEHG fixes no price for takes a series price only through
-/// billingd's [`energy_billing::BehgRegime`], which checks it, and is refused
-/// otherwise. The price is converted at the year's EBeV emission factor
-/// ([`energy_billing::behg_ct_per_kwh_from_price`]).
-///
-/// `regime` is consulted only for a year § 10 BEHG fixes no price for; its
-/// `Err` is why billingd gave none, and refuses that year.
-///
-/// # Errors
-///
-/// Why the year has no price — no regime, the regime's refusal, or no EBeV
-/// factor.
+/// Uses the statutory fixed price or a validated acquisition in the delivery year.
 pub fn behg_gas_fuer_stichtag(
     stichtag: time::Date,
     punkt: Option<(time::Date, Decimal)>,
-    regime: Result<energy_billing::BehgRegime, String>,
 ) -> Result<Decimal, String> {
     let year = stichtag.year();
     let tabled = energy_billing::RegulatoryRates::for_year(year)
@@ -1350,29 +1341,17 @@ pub fn behg_gas_fuer_stichtag(
         .ok();
     let to_ct = |eur_per_t: Decimal| {
         energy_billing::behg_ct_per_kwh_from_price(eur_per_t, year)
-            .ok_or_else(|| format!("BEHG {year}: kein EBeV-Emissionsfaktor für Erdgas"))
+            .map_err(|error| error.to_string())
     };
     if let Some((datum, eur_per_t)) = punkt.filter(|(datum, _)| datum.year() == year) {
-        if tabled.is_none() {
-            regime?
-                .pruefe(eur_per_t, year)
-                .map_err(|e| format!("nEHS-Zertifikatspreis vom {datum}: {e}"))?;
-        }
+        energy_billing::certificate_price_basis(year, eur_per_t)
+            .map_err(|e| format!("nEHS-Zertifikatspreis vom {datum}: {e}"))?;
         return to_ct(eur_per_t);
     }
     if let Some(ct) = tabled {
         return Ok(ct);
     }
-    Err(regime?.fehlender_preis(year).to_string())
-}
-
-/// Whether a quotation for `stichtag` needs billingd's regime: only a year
-/// § 10 BEHG fixes no price for does.
-#[must_use]
-pub fn braucht_behg_regime(stichtag: time::Date) -> bool {
-    energy_billing::RegulatoryRates::for_year(stichtag.year())
-        .behg_gas_ct_per_kwh
-        .is_err()
+    Err(energy_billing::missing_certificate_price(year).to_string())
 }
 
 /// The Umsatzsteuersatz a position is quoted at, as a fraction of the net.
@@ -1494,6 +1473,13 @@ pub fn compute_cost_breakdown(
         }
     };
 
+    if positionen
+        .iter()
+        .any(|position| mako_markt::bo4e::position_preistyp(position) == "ZUSATZSTROM_ARBEITSPREIS")
+    {
+        return Err(Unpreisbar::new(grund::SOLAR_SPLIT_REQUIRED,
+            "Ein Jahresverbrauch allein reicht für die Aufteilung in Mieterstrom und Zusatzstrom nicht aus.".to_owned()));
+    }
     let verbrauch = pos.jahresverbrauch_kwh;
 
     // A Zweitarif product prices two bands, so it needs two volumes. Without
@@ -1839,30 +1825,13 @@ fn unpreisbar_response(errors: &[PositionPricingError]) -> axum::response::Respo
 
 /// Resolve the statutory inputs a quotation is priced under for its Stichtag.
 ///
-/// billingd is asked for its `[policy] behg_regime` only when the Stichtag's
-/// year needs it ([`braucht_behg_regime`]).
 pub(crate) async fn pricing_context(
     pool: &PgPool,
-    regime_quelle: &crate::billingd::BehgRegimeQuelle,
     stichtag: time::Date,
     reverse_charge_13b: bool,
 ) -> PricingContext {
-    let regime = if braucht_behg_regime(stichtag) {
-        regime_quelle.regime().await.inspect_err(|e| {
-            tracing::warn!(
-                error = %e,
-                "productd: kein BEHG-Regime von billingd — Gaspositionen des Jahres ohne \
-                 eigenen CO₂-Preis werden abgelehnt"
-            );
-        })
-    } else {
-        Err(format!(
-            "{} hat einen § 10 BEHG-Preis; das Regime wird nicht gefragt",
-            stichtag.year()
-        ))
-    };
     match crate::pg::latest_nehs_price(pool, stichtag).await {
-        Ok(punkt) => pricing_context_fuer(stichtag, punkt, regime, reverse_charge_13b),
+        Ok(punkt) => pricing_context_fuer(stichtag, punkt, reverse_charge_13b),
         Err(e) => {
             tracing::error!(
                 error = %e,
@@ -1871,14 +1840,14 @@ pub(crate) async fn pricing_context(
             );
             PricingContext {
                 behg_gas_ct_per_kwh: Err("die nEHS-Preisreihe ist nicht lesbar".to_owned()),
-                ..pricing_context_fuer(stichtag, None, regime, reverse_charge_13b)
+                ..pricing_context_fuer(stichtag, None, reverse_charge_13b)
             }
         }
     }
 }
 
 /// The statutory inputs for `stichtag`, given the nEHS series point at or
-/// before it and billingd's regime — the pure half of the resolution.
+/// before it.
 ///
 /// The CO₂ line carries two figures: the supplier's own cost
 /// ([`behg_gas_fuer_stichtag`], from its auction point), and beside it the
@@ -1888,13 +1857,20 @@ pub(crate) async fn pricing_context(
 pub fn pricing_context_fuer(
     stichtag: time::Date,
     punkt: Option<(time::Date, Decimal)>,
-    regime: Result<energy_billing::BehgRegime, String>,
     reverse_charge_13b: bool,
 ) -> PricingContext {
     let jahr = stichtag.year();
     PricingContext {
-        behg_gas_ct_per_kwh: behg_gas_fuer_stichtag(stichtag, punkt, regime),
+        behg_gas_ct_per_kwh: behg_gas_fuer_stichtag(stichtag, punkt),
         co2kostaufg_preis: energy_billing::co2kostaufg_preis_eur_per_t(jahr).ok_or_else(|| {
+            if let Ok(rate) = abgaben::carbon_price_for_cost_sharing(jahr)
+                && rate.reservation.is_some()
+            {
+                return format!(
+                    "Vorläufiger Auktionsdurchschnitt für {jahr}: {} EUR/t ({}). Die Veröffentlichung des Umweltbundesamts nach § 4 Abs. 2 CO2KostAufG steht aus.",
+                    rate.value, rate.source.url
+                );
+            }
             format!(
                 "für {jahr} ist kein maßgeblicher Preis nach § 4 Abs. 1 CO2KostAufG erfasst — ab \
                  2027 der vom Umweltbundesamt nach § 4 Abs. 2 veröffentlichte Durchschnittspreis"
@@ -1961,7 +1937,6 @@ pub async fn post_angebot(
     Extension(cedar): Authz,
     Extension(pool): Extension<PgPool>,
     Extension(cfg): Extension<std::sync::Arc<ProductdConfig>>,
-    Extension(regime_quelle): Extension<std::sync::Arc<crate::billingd::BehgRegimeQuelle>>,
     Json(req): Json<CreateAngebotRequest>,
 ) -> impl IntoResponse {
     if let Err(e) = authorize(&cedar, &claims, "write-angebot", &cfg.tenant) {
@@ -2031,7 +2006,7 @@ pub async fn post_angebot(
     // Lieferbeginn where the quotation names one: the CO₂ certificate price it
     // is quoted at is the one in force when supply starts.
     let stichtag = lieferbeginn.unwrap_or_else(mako_fristen::heute);
-    let ctx = pricing_context(&pool, &regime_quelle, stichtag, req.wiederverkaeufer_13b).await;
+    let ctx = pricing_context(&pool, stichtag, req.wiederverkaeufer_13b).await;
     let mut cache = ProductCache::new();
 
     let priced = match price_positionen(
@@ -2173,6 +2148,7 @@ pub struct AngebotListQuery {
 /// `GET /api/v1/angebote`
 #[utoipa::path(
     get,
+    extensions(("x-mcp" = json!({"tool":"list_angebote","level":"read"}))),
     path = "/api/v1/angebote",
     tag = "angebote",
     params(
@@ -2211,6 +2187,7 @@ pub async fn list_angebote_handler(
 /// `GET /api/v1/angebote/{id}`
 #[utoipa::path(
     get,
+    extensions(("x-mcp" = json!({"tool":"get_angebot","level":"read"}))),
     path = "/api/v1/angebote/{id}",
     tag = "angebote",
     params(
@@ -2247,10 +2224,6 @@ pub async fn get_angebot_handler(
 /// `201` with the stored offer and its `content_sha256`; `422` with a stable
 /// `code` for every refusal — `eingabe_fehlt` names each missing Preisblatt,
 /// position or series year at once.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "an axum handler: each argument is an extractor the route needs"
-)]
 #[utoipa::path(
     post,
     path = "/api/v1/products/{lf_mp_id}/endkunden-angebote",
@@ -2271,21 +2244,13 @@ pub async fn post_endkunden_angebot(
     Extension(cedar): Authz,
     Extension(pool): Extension<PgPool>,
     Extension(cfg): Extension<std::sync::Arc<ProductdConfig>>,
-    Extension(regime_quelle): Extension<std::sync::Arc<crate::billingd::BehgRegimeQuelle>>,
     Extension(marktd): crate::endkunden_angebot::MarktdExt,
     Path(lf_mp_id): Path<String>,
     Json(req): Json<crate::endkunden_angebot::RetailOfferRequest>,
 ) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
     authorize(&cedar, &claims, "quote-endkunde", &cfg.tenant)?;
-    let angebot = crate::endkunden_angebot::erstelle(
-        &pool,
-        &cfg.tenant,
-        &lf_mp_id,
-        &marktd,
-        &regime_quelle,
-        &req,
-    )
-    .await?;
+    let angebot =
+        crate::endkunden_angebot::erstelle(&pool, &cfg.tenant, &lf_mp_id, &marktd, &req).await?;
     Ok((StatusCode::CREATED, Json(angebot)))
 }
 
@@ -2382,7 +2347,6 @@ pub async fn get_angebot_comparison(
     Extension(cedar): Authz,
     Extension(pool): Extension<PgPool>,
     Extension(cfg): Extension<std::sync::Arc<ProductdConfig>>,
-    Extension(regime_quelle): Extension<std::sync::Arc<crate::billingd::BehgRegimeQuelle>>,
     Path(id): Path<uuid::Uuid>,
 ) -> impl IntoResponse {
     if let Err(e) = authorize(&cedar, &claims, "read-angebot", &cfg.tenant) {
@@ -2411,13 +2375,7 @@ pub async fn get_angebot_comparison(
     // the CO₂ certificate price it is priced at is the one in force when supply
     // starts.
     let stichtag = angebot.lieferbeginn.unwrap_or_else(mako_fristen::heute);
-    let ctx = pricing_context(
-        &pool,
-        &regime_quelle,
-        stichtag,
-        angebot.wiederverkaeufer_13b,
-    )
-    .await;
+    let ctx = pricing_context(&pool, stichtag, angebot.wiederverkaeufer_13b).await;
     let mut cache = ProductCache::new();
 
     // One row per scenario: the base quotation first, then each variant with
@@ -2798,7 +2756,6 @@ pub async fn put_angebot(
     Extension(cedar): Authz,
     Extension(pool): Extension<PgPool>,
     Extension(cfg): Extension<std::sync::Arc<ProductdConfig>>,
-    Extension(regime_quelle): Extension<std::sync::Arc<crate::billingd::BehgRegimeQuelle>>,
     Path(id): Path<uuid::Uuid>,
     Json(req): Json<UpdateAngebotRequest>,
 ) -> impl IntoResponse {
@@ -2825,13 +2782,7 @@ pub async fn put_angebot(
     let (positionen_json, total_netto_opt, total_brutto_opt) =
         if let Some(ref new_pos) = req.positionen {
             let stichtag = existing.lieferbeginn.unwrap_or_else(mako_fristen::heute);
-            let ctx = pricing_context(
-                &pool,
-                &regime_quelle,
-                stichtag,
-                existing.wiederverkaeufer_13b,
-            )
-            .await;
+            let ctx = pricing_context(&pool, stichtag, existing.wiederverkaeufer_13b).await;
             let mut cache = ProductCache::new();
             let priced = match price_positionen(
                 &pool,
@@ -3543,6 +3494,7 @@ pub async fn get_comparison_feed_bo4e(
 /// without affecting subsequent pages.
 #[utoipa::path(
     get,
+    extensions(("x-mcp" = json!({"tool":"get_comparison_feed","level":"read"}))),
     path = "/api/v1/comparison-feed",
     tag = "comparison-feed",
     params(

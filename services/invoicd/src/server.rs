@@ -207,13 +207,18 @@ pub fn subscriptions(
 /// Build the domain router: the inbound webhook, the documented `/api/v1`
 /// routes with their document, and the internal metrics.
 pub fn router(state: HandlerState, subs: &Subscriptions) -> Router {
+    domain_routes(state, subs).0
+}
+
+fn domain_routes(state: HandlerState, subs: &Subscriptions) -> (Router, utoipa::openapi::OpenApi) {
     let (api, doc) = api(subs).split_for_parts();
-    Router::new()
+    let router = Router::new()
         .route("/webhook", post(handle_webhook))
         .route("/invoicd/metrics", get(metrics))
         .merge(api)
-        .merge(mako_service::openapi::serve(doc))
-        .with_state(state)
+        .merge(mako_service::openapi::serve(doc.clone()))
+        .with_state(state);
+    (router, doc)
 }
 
 // ── Metrics ───────────────────────────────────────────────────────────────────
@@ -1061,7 +1066,6 @@ pub async fn build(cfg: Arc<Config>, ctx: ServiceContext) -> anyhow::Result<Rout
             &tenant,
         ),
         policy: ctx.einrichtung.policy.clone(),
-        subs: subs.clone(),
     });
 
     if cfg.erp.webhook_url.is_none() {
@@ -1076,12 +1080,14 @@ pub async fn build(cfg: Arc<Config>, ctx: ServiceContext) -> anyhow::Result<Rout
     crate::payment_overdue::spawn(pool.clone(), tenant.clone(), ctx.shutdown.clone());
 
     let expected_tenant = mako_service::oidc::ExpectedTenant(state.tenant.clone());
-    Ok(router(state, &subs)
+    let (api, doc) = domain_routes(state, &subs);
+    let api = api
         // Read-only: GET /admin/einrichtung (Cedar `read-config`) and
         // GET /api/v1/policy (Cedar `read-policy`), from the boot report.
         .merge(mako_service::setup::router(ctx.einrichtung.clone()))
         .layer(Extension(cedar))
         .layer(Extension(expected_tenant))
-        .layer(Extension(oidc))
-        .merge(crate::mcp_server::router(mcp_state, ctx.shutdown.clone())))
+        .layer(Extension(oidc));
+    let mcp = crate::mcp_server::router(mcp_state, &api, &doc)?;
+    Ok(api.merge(mcp))
 }

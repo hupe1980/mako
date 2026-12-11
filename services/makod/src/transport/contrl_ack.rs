@@ -63,7 +63,7 @@
 use std::sync::Arc;
 
 use edi_energy::{AnyMessage, EdiEnergyMessage as _};
-use edifact::{ContrlLocation, RecoveredInterchange, RecoveryConfig};
+use edifact::{ContrlLocation, MessageIdentity, RecoveredInterchange, RecoveryConfig};
 use mako_engine::{
     deadline::Deadline,
     error::EngineError,
@@ -184,129 +184,34 @@ pub enum Syntaxpruefung {
     Fehlerfrei,
     /// Faults located inside messages: the Kap. 3 column „Syntaxfehlermeldung
     /// in der Nachricht" — `UCI` DE 0083 = `4`, one `SG1 UCM` per broken message.
-    Nachrichten(Vec<NachrichtenFehler>),
+    Nachrichten(Vec<MessageFault>),
     /// A fault that cannot be placed on a message: the column
     /// „Syntaxfehlermeldung in der Übertragungsdatei", `UCI` DE 0083 = `4` with
     /// its DE 0085 code.
     Uebertragungsdatei(SyntaxFehler),
 }
 
-/// One broken message of an Übertragungsdatei — its `SG1 UCM` and what goes
-/// beneath it.
+/// Original UNH identity and its fault in the ordered CONTRL report.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct NachrichtenFehler {
-    /// `UCM` DE 0062 — the message's `UNH` reference.
-    pub message_ref: String,
-    /// `UCM` S009 DE 0065.
-    pub message_type: String,
-    /// `UCM` S009 DE 0052.
-    pub version: String,
-    /// `UCM` S009 DE 0054.
-    pub release: String,
-    /// `UCM` S009 DE 0051.
-    pub agency: String,
-    /// `UCM` S009 DE 0057, the BDEW Versionsnummer.
-    pub association: Option<String>,
-    /// Where in the message the fault is.
-    pub fehler: Fehlerort,
+#[serde(deny_unknown_fields)]
+pub struct MessageFault {
+    pub identity: MessageIdentity,
+    pub location: ContrlLocation,
 }
 
-/// Where a fault inside a message sits (CONTRL AHB 1.0 Kap. 3, MIG 2.0b).
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(tag = "ebene", rename_all = "snake_case")]
-pub enum Fehlerort {
-    /// A fault in `UNH` or `UNT`: `UCM` DE 0085 with the service segment in
-    /// DE 0013, and no `SG2`.
-    Nachricht {
-        /// `UCM` DE 0085.
-        code: String,
-        /// `UCM` DE 0013 — `UNH` or `UNT`.
-        service_segment: String,
-    },
-    /// A fault in a segment between them: `SG2 UCS`, and `UCD` when the data
-    /// element is known.
-    Segment {
-        /// `UCS` DE 0096 — the segment's position, `UNH` counting as 1.
-        position: u32,
-        /// `UCS` DE 0085 — only when no `UCD` can be given (MIG 2.0b).
-        code: Option<String>,
-        /// `UCD` — the data element.
-        datenelement: Option<Datenelement>,
-    },
-}
-
-/// A `UCD` — the faulty data element of the segment its `UCS` names.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct Datenelement {
-    /// `UCD` DE 0085.
-    pub code: String,
-    /// `UCD` DE 0098 — the segment tag is position 1, each data element or
-    /// composite after it one more (CONTRL MIG 2.0b).
-    pub position: u32,
-    /// `UCD` DE 0104 — the component inside a composite, from 1.
-    pub komponente: Option<u32>,
-}
-
-impl NachrichtenFehler {
-    fn identity(&self) -> Result<edifact::MessageIdentity, edifact::EdifactError> {
-        let identity = edifact::MessageIdentity::new(
-            &self.message_ref,
-            &self.message_type,
-            &self.version,
-            &self.release,
-            &self.agency,
-        )?;
-        match &self.association {
-            Some(code) => identity.with_association_code(code),
-            None => Ok(identity),
-        }
-    }
-
-    /// Revalidate the durable BDEW decision before emitting its report.
-    pub(crate) fn report(
-        &self,
-        index: usize,
-    ) -> Result<(edifact::MessageIdentity, ContrlLocation), String> {
-        use edifact::contrl::ReportingLevel;
-        let code_at = |level, value: &str| {
-            edi_energy::builders::contrl_syntax_error(level, value)
-                .ok_or_else(|| format!("invalid DE 0085 at reported level: {value}"))
-        };
-        let location = match &self.fehler {
-            Fehlerort::Nachricht {
-                code,
-                service_segment,
-            } => ContrlLocation::ucm(index, code_at(ReportingLevel::Message, code)?)
-                .and_then(|location| location.with_service_segment(service_segment)),
-            Fehlerort::Segment {
-                position,
-                code: Some(code),
-                datenelement: None,
-            } => ContrlLocation::ucs(index, *position, code_at(ReportingLevel::Segment, code)?),
-            Fehlerort::Segment {
-                position,
-                code: None,
-                datenelement: Some(element),
-            } => {
-                let location = ContrlLocation::ucd(
-                    index,
-                    *position,
-                    element.position,
-                    code_at(ReportingLevel::DataElement, &element.code)?,
-                );
-                match element.komponente {
-                    Some(component) => {
-                        location.and_then(|location| location.with_component(component))
-                    }
-                    None => location,
-                }
-            }
-            Fehlerort::Segment { .. } => {
-                return Err("a segment fault requires exactly one UCS or UCD error code".into());
-            }
-        }
-        .map_err(|e| e.to_string())?;
-        Ok((self.identity().map_err(|e| e.to_string())?, location))
+/// A recovering scan can read a partial UNH that is insufficient to identify a UCM.
+fn checked_identity(original: &MessageIdentity) -> Option<MessageIdentity> {
+    let identity = MessageIdentity::new(
+        original.message_ref(),
+        original.message_type(),
+        original.version(),
+        original.release(),
+        original.controlling_agency(),
+    )
+    .ok()?;
+    match original.association_code() {
+        "" => Some(identity),
+        code => identity.with_association_code(code).ok(),
     }
 }
 
@@ -353,32 +258,20 @@ pub fn syntaxpruefung(
     for (index, window) in recovered.messages().iter().enumerate() {
         let location = match results.get(index) {
             Some(Ok(_)) => continue,
-            Some(Err(error)) => fehlerort(&recovered, &faults, index, error),
+            Some(Err(error)) => fehlerort(&recovered, &faults, index, fehler.len(), error),
             // The streaming parser stops on a bad segment. A later message can
             // still be named when the complete recovery scan proves its fault.
             None => faults
                 .iter()
                 .find(|(_, at)| at.message() == Some(index))
-                .and_then(|(_, at)| ort_of(&recovered, index, at)),
+                .and_then(|(_, at)| report_location(&recovered, index, fehler.len(), at)),
         };
-        let (Some(ort), Some(identity)) = (location, window.identity()) else {
+        let (Some(location), Some(identity)) =
+            (location, window.identity().and_then(checked_identity))
+        else {
             return whole_file;
         };
-        let report = NachrichtenFehler {
-            message_ref: identity.message_ref().to_owned(),
-            message_type: identity.message_type().to_owned(),
-            version: identity.version().to_owned(),
-            release: identity.release().to_owned(),
-            agency: identity.controlling_agency().to_owned(),
-            association: Some(identity.association_code())
-                .filter(|a| !a.is_empty())
-                .map(str::to_owned),
-            fehler: ort,
-        };
-        if report.identity().is_err() {
-            return whole_file;
-        }
-        fehler.push(report);
+        fehler.push(MessageFault { identity, location });
     }
     Syntaxpruefung::Nachrichten(fehler)
 }
@@ -388,16 +281,8 @@ pub fn syntaxpruefung(
 ///
 /// An error of the EDIFACT parser is placed by [`RecoveredInterchange::locate`]
 /// — or, when it is one of the scan's own faults inside that message, by that
-/// fault — and the [`ContrlLocation`] maps as follows:
-///
-/// | `ContrlLocation` | `Fehlerort` |
-/// |---|---|
-/// | `UCM` with service segment `UNH` / `UNT` | [`Fehlerort::Nachricht`]: DE 0085, DE 0013 |
-/// | `UCS` | [`Fehlerort::Segment`]: DE 0096, DE 0085, no `UCD` |
-/// | `UCD` | [`Fehlerort::Segment`]: DE 0096 and a [`Datenelement`] with DE 0085, DE 0098, DE 0104 |
-/// | anything else, or another message | `None` — the `UCI` |
-///
-/// Each code must also be one the AHB lists for that segment; a code it does not list goes to the `UCI`.
+/// fault. Only a service-segment UCM or a located UCS/UCD permitted by the AHB
+/// can enter the per-message report.
 ///
 /// # An inexact location is not a `UCS`
 ///
@@ -422,35 +307,38 @@ fn fehlerort(
     recovered: &RecoveredInterchange<'_>,
     faults: &[(&edifact::EdifactError, ContrlLocation)],
     message: usize,
+    report_index: usize,
     error: &edi_energy::Error,
-) -> Option<Fehlerort> {
+) -> Option<ContrlLocation> {
     match error {
         edi_energy::Error::UnknownMessageType { .. }
         | edi_energy::Error::FeatureNotEnabled { .. }
         | edi_energy::Error::MissingRelease
         | edi_energy::Error::InvalidRelease(_)
-        | edi_energy::Error::ProfileNotFound { .. } => Some(Fehlerort::Nachricht {
-            code: edifact::contrl::SyntaxError::InvalidValue.code().to_owned(),
-            service_segment: "UNH".to_owned(),
-        }),
+        | edi_energy::Error::ProfileNotFound { .. } => {
+            ContrlLocation::ucm(report_index, edifact::contrl::SyntaxError::InvalidValue)
+                .and_then(|location| location.with_service_segment("UNH"))
+                .ok()
+        }
         edi_energy::Error::Parse(inner) => {
             let location = faults
                 .iter()
                 .find(|(fault, at)| *fault == inner && at.message() == Some(message))
                 .map(|(_, at)| at.clone())
                 .or_else(|| recovered.locate(inner, Some(message)))?;
-            ort_of(recovered, message, &location)
+            report_location(recovered, message, report_index, &location)
         }
         _ => None,
     }
 }
 
 /// `location` as the `SG1 UCM` / `SG2` of message `message`; see [`fehlerort`].
-fn ort_of(
+fn report_location(
     recovered: &RecoveredInterchange<'_>,
     message: usize,
+    report_index: usize,
     location: &ContrlLocation,
-) -> Option<Fehlerort> {
+) -> Option<ContrlLocation> {
     use edifact::contrl::ReportingLevel as L;
     if location.message() != Some(message) {
         return None;
@@ -458,35 +346,25 @@ fn ort_of(
     let code =
         edi_energy::builders::contrl_syntax_error(location.level(), location.error().code())?;
     match location.level() {
-        L::Message => {
-            let service_segment = location.service_segment()?;
-            Some(Fehlerort::Nachricht {
-                code: code.code().to_owned(),
-                service_segment: service_segment.to_owned(),
-            })
-        }
+        L::Message => ContrlLocation::ucm(report_index, code)
+            .ok()?
+            .with_service_segment(location.service_segment()?)
+            .ok(),
         level @ (L::Segment | L::DataElement) => {
             let position = location.segment_position()?;
             if !location.is_exact() && !tag_is_unique(recovered, message, position) {
                 return None;
             }
             if level == L::Segment {
-                return Some(Fehlerort::Segment {
-                    position,
-                    code: Some(code.code().to_owned()),
-                    datenelement: None,
-                });
+                return ContrlLocation::ucs(report_index, position, code).ok();
             }
-            let element = location.element_position()?;
-            Some(Fehlerort::Segment {
-                position,
-                code: None,
-                datenelement: Some(Datenelement {
-                    code: code.code().to_owned(),
-                    position: element,
-                    komponente: location.component_position(),
-                }),
-            })
+            let at =
+                ContrlLocation::ucd(report_index, position, location.element_position()?, code)
+                    .ok()?;
+            match location.component_position() {
+                Some(component) => at.with_component(component).ok(),
+                None => Some(at),
+            }
         }
         _ => None,
     }
@@ -909,7 +787,7 @@ impl ContrlAckService {
         &self,
         interchange: &[u8],
         header: &edi_energy::InterchangeHeader,
-        fehler: &[NachrichtenFehler],
+        fehler: &[MessageFault],
         received_at: time::OffsetDateTime,
         receipt: &str,
     ) -> Result<(), EngineError> {
@@ -936,7 +814,7 @@ impl ContrlAckService {
         header: &edi_energy::InterchangeHeader,
         verdict: Verdict,
         anlass: mako_fristen::ContrlAnlass,
-        fehler: &[NachrichtenFehler],
+        fehler: &[MessageFault],
         received_at: time::OffsetDateTime,
         receipt: &str,
     ) -> Result<(), EngineError> {
@@ -1685,22 +1563,20 @@ mod tests {
             panic!("an exact fault is reported on the message");
         };
         assert_eq!(fehler.len(), 1);
-        assert_eq!(fehler[0].message_ref, "1");
-        assert_eq!(fehler[0].message_type, "UTILMD");
-        assert_eq!(fehler[0].association.as_deref(), Some("S2.1"));
+        assert_eq!(fehler[0].identity.message_ref(), "1");
+        assert_eq!(fehler[0].identity.message_type(), "UTILMD");
+        assert_eq!(fehler[0].identity.association_code(), "S2.1");
         assert_eq!(
-            fehler[0].fehler,
-            Fehlerort::Segment {
-                position: 4,
-                code: None,
-                datenelement: Some(Datenelement {
-                    // `21` „Ungültige(s) Zeichen"; C507 is element 2, DE 2380
-                    // its second component.
-                    code: "21".to_owned(),
-                    position: 2,
-                    komponente: Some(2),
-                }),
-            }
+            fehler[0].location,
+            ContrlLocation::ucd(
+                0,
+                4,
+                2,
+                edifact::contrl::SyntaxError::from_code("21").unwrap()
+            )
+            .unwrap()
+            .with_component(2)
+            .unwrap()
         );
     }
 
@@ -1732,16 +1608,14 @@ mod tests {
             panic!("a unique tag places the fault");
         };
         assert_eq!(
-            fehler[0].fehler,
-            Fehlerort::Segment {
-                position: 2,
-                code: None,
-                datenelement: Some(Datenelement {
-                    code: "13".to_owned(),
-                    position: 3,
-                    komponente: None,
-                }),
-            }
+            fehler[0].location,
+            ContrlLocation::ucd(
+                0,
+                2,
+                3,
+                edifact::contrl::SyntaxError::from_code("13").unwrap()
+            )
+            .unwrap()
         );
     }
 
@@ -1754,11 +1628,11 @@ mod tests {
             panic!("reported on the message");
         };
         assert_eq!(
-            fehler[0].fehler,
-            Fehlerort::Nachricht {
-                code: "12".to_owned(),
-                service_segment: "UNH".to_owned(),
-            }
+            fehler[0].location,
+            ContrlLocation::ucm(0, edifact::contrl::SyntaxError::InvalidValue)
+                .unwrap()
+                .with_service_segment("UNH")
+                .unwrap()
         );
     }
 

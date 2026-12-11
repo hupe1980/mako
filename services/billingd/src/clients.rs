@@ -368,6 +368,7 @@ fn extract_tariff_from_product_data(
             // hundredfold error on a demand charge, so it is reported instead.
             ("LEISTUNGSPREIS", other) => dropped.push(format!("LEISTUNGSPREIS ({other})")),
 
+            ("ZUSATZSTROM_ARBEITSPREIS", "SOLAR") => arbeitspreis_ct_per_kwh = preis,
             ("SOLAR_ARBEITSPREIS", _) => solar_arbeitspreis_ct_per_kwh = preis,
             // The Mieterstromzuschlag (§ 21 Abs. 3 EEG) is the plant operator's
             // claim against the Netzbetreiber, settled by `einsd`. A catalog
@@ -483,6 +484,27 @@ fn extract_tariff_from_product_data(
         })?;
         Ok(Some(v.clone()))
     };
+    if category == "SOLAR"
+        && (grundversorgung_arbeitspreis_ct_per_kwh.is_some()
+            || data.is_some_and(|d| d.get("grundversorgung_arbeitspreis_ct_per_kwh").is_some()))
+    {
+        return Err(crate::error::BillingError::unprocessable(
+            "MIETERSTROM_TARIFF_INCOMPLETE",
+            "use abrechnung.solar_supply with the dated base and consumption prices",
+        ));
+    }
+    if category == "SOLAR"
+        && grundpreis_ct_per_day.is_some()
+        && setting("solar_supply")
+            .and_then(|s| s.get("kind"))
+            .and_then(|v| v.as_str())
+            == Some("residential_mieterstrom")
+    {
+        return Err(crate::error::BillingError::unprocessable(
+            "MIETERSTROM_BASE_PRICE_DUPLICATE",
+            "state the residential contract base price once in solar_supply.base_net_eur_per_day",
+        ));
+    }
     let stromsteuer_tarif = tarif("stromsteuer_tarif")?;
     if category == "SOLAR" && stromsteuer_tarif.is_none() {
         return Err(crate::error::BillingError::unprocessable(
@@ -490,6 +512,12 @@ fn extract_tariff_from_product_data(
             "the SOLAR product states no stromsteuer_tarif. § 9 Abs. 1 Nr. 3 StromStG turns \
              on the plant and on who supplies, so the catalog states it: \
              {\"art\":\"KLEINANLAGE\", …} with the plant's facts, or {\"art\":\"REGEL\"}",
+        ));
+    }
+    if category == "SOLAR" && setting("solar_supply").is_none() {
+        return Err(crate::error::BillingError::unprocessable(
+            "SOLAR_SUPPLY_REQUIRED",
+            "set abrechnung.solar_supply on the SOLAR product",
         ));
     }
     let energiesteuer_tarif = tarif("energiesteuer_tarif")?;
@@ -538,6 +566,7 @@ fn extract_tariff_from_product_data(
     }));
     // What the catalog states outright: product metadata and typed `data` keys.
     let mut rest = present(serde_json::json!({
+        "solar_supply": setting("solar_supply"),
         "product_code": stated("product_code").and_then(|v| v.as_str()),
         "register_count": register_count,
         "leistungspreis_strom_ct_per_kw_month": get_decimal("leistungspreis_strom_ct_per_kw_month"),
@@ -716,7 +745,7 @@ const SOLAR_FIELDS: &[&str] = &[
     "product_code",
     "solar_arbeitspreis_ct_per_kwh",
     "arbeitspreis_ct_per_kwh",
-    "grundversorgung_arbeitspreis_ct_per_kwh",
+    "solar_supply",
     "gemeinschaft_rabatt_ct_per_kwh",
     "stromsteuer_tarif",
     "anlage_kwp",
@@ -1087,7 +1116,10 @@ impl EdmdClient {
         community_id: &str,
         period_from: time::Date,
         period_to: time::Date,
-    ) -> Result<Option<energy_billing::EnergyShareMeterInput>, crate::error::BillingError> {
+    ) -> Result<
+        Option<(energy_billing::EnergyShareMeterInput, serde_json::Value)>,
+        crate::error::BillingError,
+    > {
         use crate::error::BillingError;
         use mako_service::http::UpstreamError;
 
@@ -1190,13 +1222,42 @@ impl EdmdClient {
                 serde_json::json!({"malo_id":malo_id,"allocated_kwh":allocated_kwh}),
             ));
         }
-        Ok(Some(energy_billing::EnergyShareMeterInput {
-            allocated_kwh,
-            total_plant_generation_kwh: decimal_from_json(body.get("total_production_kwh")),
-            // Capping each quarter at consumption gives no fixed fraction for the period.
-            allocation_fraction: None,
-            gemeinschaft_id: Some(community_id.to_owned()),
-        }))
+        let trace = &body["trace"];
+        let values = trace["values"].as_array();
+        let sum = values.and_then(|rows| {
+            rows.iter()
+                .try_fold(rust_decimal::Decimal::ZERO, |sum, row| {
+                    let quantity = rust_decimal::Decimal::from_str_exact(row.as_str()?).ok()?;
+                    (quantity >= rust_decimal::Decimal::ZERO).then_some(())?;
+                    billing::exact::add(sum, quantity).ok()
+                })
+        });
+        let trace_from = trace["from"]
+            .as_str()
+            .and_then(|s| time::OffsetDateTime::parse(s, &rfc3339).ok());
+        if trace_from != Some(from_dt)
+            || trace["step_minutes"] != 15
+            || trace["unit"] != "KWH"
+            || values.map(Vec::len) != usize::try_from(expected).ok()
+            || sum != Some(allocated_kwh)
+        {
+            return Err(BillingError::unprocessable(
+                "SHARING_TRACE_INVALID",
+                "The quarter-hour quantities must cover the billing window and sum exactly to the allocation.",
+            ));
+        }
+        let trace = serde_json::json!({"from":from_dt.to_offset(time::UtcOffset::UTC).format(&rfc3339).context("format UTC start")?,
+            "step_minutes":15,"unit":"KWH","values":trace["values"]});
+        Ok(Some((
+            energy_billing::EnergyShareMeterInput {
+                allocated_kwh,
+                total_plant_generation_kwh: decimal_from_json(body.get("total_production_kwh")),
+                // Capping each quarter at consumption gives no fixed fraction for the period.
+                allocation_fraction: None,
+                gemeinschaft_id: Some(community_id.to_owned()),
+            },
+            trace,
+        )))
     }
 
     /// Fetch the MaLo's quarter-hour **Bezug** series for §41a dynamic billing.
@@ -2387,7 +2448,7 @@ mod vertragsart_tests {
         let mut product = serde_json::json!({ "product_code": "P-TIER", "category": category });
         // A SOLAR product states its Stromsteuer; these tests are about prices.
         if category == "SOLAR" {
-            product["abrechnung"] = serde_json::json!({ "stromsteuer_tarif": { "art": "REGEL" } });
+            product["abrechnung"] = serde_json::json!({ "solar_supply":{"kind":"other"}, "stromsteuer_tarif": { "art": "REGEL" } });
         }
         extract_tariff_from_product_data(Some(&data), Some(&product), jahresverbrauch_kwh)
     }
@@ -2446,6 +2507,43 @@ mod vertragsart_tests {
         }
     }
 
+    #[test]
+    fn residential_catalogue_preserves_both_supply_prices_and_the_reference() {
+        let data = serde_json::json!({"tarifpreise": [
+            {"zusatzAttribute":[{"name":"mako:preistyp","wert":"SOLAR_ARBEITSPREIS"}],"preisstaffeln":[{"preis":"25"}]},
+            {"zusatzAttribute":[{"name":"mako:preistyp","wert":"ZUSATZSTROM_ARBEITSPREIS"}],"preisstaffeln":[{"preis":"40"}]}
+        ]});
+        let product = serde_json::json!({"product_code":"SOLAR-R","category":"SOLAR","abrechnung":{
+            "stromsteuer_tarif":{"art":"REGEL"},
+            "solar_supply":{"kind":"residential_mieterstrom","reference":"GV-1",
+                "valid_from":"2026-01-01","valid_to":"2026-12-31","base_net_eur_per_day":"0.2",
+                "reference_base_gross_eur_per_day":"0.5","reference_energy_gross_ct_per_kwh":"36"}
+        }});
+        let Product::Solar(solar) =
+            extract_tariff_from_product_data(Some(&data), Some(&product), None).unwrap()
+        else {
+            panic!("expected solar product")
+        };
+        assert_eq!(solar.solar_arbeitspreis_ct_per_kwh, Some(dec!(25)));
+        assert_eq!(solar.arbeitspreis_ct_per_kwh, Some(dec!(40)));
+        let energy_billing::SolarSupply::ResidentialMieterstrom(snapshot) = solar.solar_supply
+        else {
+            panic!("expected residential snapshot")
+        };
+        assert_eq!(snapshot.reference, "GV-1");
+        let mut duplicate = data;
+        duplicate["tarifpreise"]
+            .as_array_mut()
+            .unwrap()
+            .push(position("GRUNDPREIS", "50"));
+        assert_eq!(
+            extract_tariff_from_product_data(Some(&duplicate), Some(&product), None)
+                .unwrap_err()
+                .code(),
+            "MIETERSTROM_BASE_PRICE_DUPLICATE"
+        );
+    }
+
     /// A SOLAR catalog entry that states no Stromsteuer treatment is refused,
     /// a malformed one too, and a stated one is passed as stated.
     #[test]
@@ -2468,7 +2566,7 @@ mod vertragsart_tests {
 
         let product = serde_json::json!({
             "product_code": "SOLAR-REGEL", "category": "SOLAR",
-            "abrechnung": { "stromsteuer_tarif": { "art": "REGEL" } },
+            "abrechnung": { "solar_supply":{"kind":"other"}, "stromsteuer_tarif": { "art": "REGEL" } },
         });
         let Product::Solar(solar) =
             extract_tariff_from_product_data(Some(&data), Some(&product), None).expect("maps")

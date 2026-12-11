@@ -51,6 +51,9 @@ pub struct ProductUpsertRequest {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Abrechnung {
+    /// Agreed use and dated reference prices for a SOLAR tariff.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solar_supply: Option<energy_billing::SolarSupply>,
     /// § 3 / § 9 StromStG. Required for `SOLAR`, whose treatment turns on the
     /// plant; any other supply without one is taxed at the Regelsatz.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -87,6 +90,17 @@ impl Abrechnung {
     /// The sentence naming the setting and the rule it fails.
     #[must_use = "an unchecked setting reaches the first invoice"]
     pub fn pruefen(&self, category: &str) -> Result<(), String> {
+        if category == "SOLAR" && self.solar_supply.is_none() {
+            return Err("a SOLAR product requires abrechnung.solar_supply".into());
+        }
+        if let Some(supply) = &self.solar_supply {
+            if category != "SOLAR" {
+                return Err("only SOLAR products accept abrechnung.solar_supply".into());
+            }
+            if let energy_billing::SolarSupply::ResidentialMieterstrom(snapshot) = supply {
+                snapshot.validate().map_err(str::to_owned)?;
+            }
+        }
         match &self.stromsteuer_tarif {
             None if category == "SOLAR" => {
                 return Err(
@@ -850,13 +864,7 @@ pub struct NehsImportRequest {
     pub source: Option<String>,
 }
 
-/// Check an nEHS price point against § 10 BEHG for its date.
-///
-/// The CO₂ component of every Gas and Wärme invoice is derived from this
-/// series, so a decimal slip here mis-bills every gas customer at once and is
-/// invisible on any single invoice. What the statute pins is checked exactly,
-/// what it bounds is bounded, and what it leaves open is accepted — see
-/// [`crate::behg`].
+/// Validate the certificate year's acquisition price and its declared phase.
 ///
 /// # Errors
 ///
@@ -1903,17 +1911,18 @@ mod nehs_validation_tests {
             .expect_err("6.35 EUR/t is a typo, not a clearing price");
         let msg = err.to_string();
         assert!(msg.contains("Preiskorridor"), "got: {msg}");
-        assert!(msg.contains("§ 10 Abs. 2 BEHG"), "got: {msg}");
+        assert!(msg.contains("§ 10 Abs. 2 Satz 4 BEHG"), "got: {msg}");
     }
 
     #[test]
-    fn the_nachkauf_price_is_not_the_corridor() {
+    fn the_surplus_sale_price_is_not_the_auction_price() {
         assert!(
-            validate_nehs_import(&req(dec!(68), Some("nachkauf")), date!(2026 - 11 - 10)).is_ok()
+            validate_nehs_import(&req(dec!(68), Some("verkaufsphase")), date!(2026 - 11 - 10))
+                .is_ok()
         );
         assert!(
             validate_nehs_import(&req(dec!(68), Some("auktion")), date!(2026 - 11 - 10)).is_err(),
-            "68 EUR/t is above the auction corridor — it is the Mehrmengenpreis"
+            "68 EUR/t is above the auction corridor — it is the surplus sale price"
         );
     }
 
@@ -1960,16 +1969,36 @@ mod abrechnung_tests {
         assert_eq!(Abrechnung::default().pruefen("STROM"), Ok(()));
 
         let claim = |kw: &str, az: Option<&str>| {
-            parse(serde_json::json!({ "stromsteuer_tarif": {
-                "art": "KLEINANLAGE", "energietraeger": "SONNENENERGIE",
-                "nennleistung_kw": kw, "entnahme": "LETZTVERBRAUCHER",
-                "entfernung_km": "0.3", "erlaubnis_aktenzeichen": az,
-            }}))
+            parse(
+                serde_json::json!({ "solar_supply":{"kind":"other"}, "stromsteuer_tarif": {
+                    "art": "KLEINANLAGE", "energietraeger": "SONNENENERGIE",
+                    "nennleistung_kw": kw, "entnahme": "LETZTVERBRAUCHER",
+                    "entfernung_km": "0.3", "erlaubnis_aktenzeichen": az,
+                }}),
+            )
         };
         assert_eq!(claim("750", None).pruefen("SOLAR"), Ok(()));
         let err = claim("1500", None).pruefen("SOLAR").unwrap_err();
         assert!(err.contains("Einzelerlaubnis"), "{err}");
         assert_eq!(claim("1500", Some("E-1/26")).pruefen("SOLAR"), Ok(()));
+    }
+
+    #[test]
+    fn solar_supply_rejects_mixed_models_and_incomplete_references() {
+        for supply in [
+            serde_json::json!({"kind":"other","reference":"GV"}),
+            serde_json::json!({"kind":"residential_mieterstrom","reference":"GV"}),
+        ] {
+            assert!(
+                serde_json::from_value::<Abrechnung>(serde_json::json!({"solar_supply": supply}))
+                    .is_err()
+            );
+        }
+        assert!(
+            parse(serde_json::json!({"solar_supply":{"kind":"other"}}))
+                .pruefen("GAS")
+                .is_err()
+        );
     }
 
     #[test]

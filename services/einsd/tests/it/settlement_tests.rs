@@ -5,6 +5,7 @@
 //!
 //! Run: `cargo test -p einsd --test settlement_tests`
 
+use eeg_billing::negativpreis::PilotWindBasis;
 use eeg_billing::{
     AusschreibungMetadata, CapacityBlock, EegGesetz, ErzeugungsArt, Pflichtverstoss, SanktionsTyp,
     SettleInput, SettlementScheme, SettlementStatus, TariffSource, calculate_settlement, rates,
@@ -750,20 +751,24 @@ fn negativpreis_threshold_at_boundary() {
     use eeg_billing::NegativpreisRegime as R;
     // The Solarspitzengesetz boundary sits inside 2025.
     assert_eq!(
-        R::fuer_inbetriebnahme(date!(2025 - 02 - 24)).minimum_run_quarters(2025),
+        R::fuer_inbetriebnahme(date!(2025 - 02 - 24))
+            .minimum_run_quarters(date!(2025 - 01 - 01).try_into().unwrap()),
         Some(12)
     );
     assert_eq!(
-        R::fuer_inbetriebnahme(date!(2025 - 02 - 25)).minimum_run_quarters(2025),
+        R::fuer_inbetriebnahme(date!(2025 - 02 - 25))
+            .minimum_run_quarters(date!(2025 - 01 - 01).try_into().unwrap()),
         Some(1)
     );
     // The §100 Abs. 1 Satz 4 EEG 2017 boundary sits at 01.01.2016.
     assert_eq!(
-        R::fuer_inbetriebnahme(date!(2015 - 12 - 31)).minimum_run_quarters(2025),
+        R::fuer_inbetriebnahme(date!(2015 - 12 - 31))
+            .minimum_run_quarters(date!(2025 - 01 - 01).try_into().unwrap()),
         None
     );
     assert_eq!(
-        R::fuer_inbetriebnahme(date!(2016 - 01 - 01)).minimum_run_quarters(2025),
+        R::fuer_inbetriebnahme(date!(2016 - 01 - 01))
+            .minimum_run_quarters(date!(2025 - 01 - 01).try_into().unwrap()),
         Some(24)
     );
 }
@@ -1317,7 +1322,10 @@ use eeg_billing::NegativpreisRegime as Regime;
 /// Run length and capacity exemption for deliveries in 2025.
 fn regel(ibn: time::Date, art: Option<ErzeugungsArt>) -> (Option<usize>, Option<Decimal>) {
     let r = Regime::fuer_inbetriebnahme(ibn);
-    (r.minimum_run_quarters(2025), r.kw_grenze(art))
+    (
+        r.minimum_run_quarters(date!(2025 - 01 - 01).try_into().unwrap()),
+        r.kw_grenze(art),
+    )
 }
 
 #[test]
@@ -1359,12 +1367,15 @@ fn negativpreis_eeg2023_as_enacted_is_staged_and_400kw() {
 #[test]
 fn negativpreis_solarspitzen_is_the_first_quarter_hour() {
     let r = Regime::fuer_inbetriebnahme(date!(2025 - 06 - 01));
-    assert_eq!(r.minimum_run_quarters(2025), Some(1));
+    assert_eq!(
+        r.minimum_run_quarters(date!(2025 - 01 - 01).try_into().unwrap()),
+        Some(1)
+    );
     assert_eq!(r.kw_grenze(None), Some(Decimal::from(100)));
-    assert!(r.ist_befreit(Some(Decimal::from(50)), None, false, false));
-    assert!(!r.ist_befreit(Some(Decimal::from(50)), None, true, false));
+    assert!(r.ist_befreit(Some(Decimal::from(50)), None, false, None));
+    assert!(!r.ist_befreit(Some(Decimal::from(50)), None, true, None));
     assert!(
-        r.ist_befreit(Decimal::from_str_exact("1.5").ok(), None, true, false),
+        r.ist_befreit(Decimal::from_str_exact("1.5").ok(), None, true, None),
         "below 2 kW an iMSys does not lift the exemption"
     );
 }
@@ -1381,7 +1392,7 @@ fn negativpreis_pilotwindanlage_is_exempt_up_to_eeg2023_only() {
             Some(Decimal::from(6000)),
             Some(ErzeugungsArt::WindOnshore),
             true,
-            true
+            Some(PilotWindBasis::OnshoreResearch)
         ),
         "the Solarspitzengesetz Fassung names only the 100 kW and 2 kW thresholds"
     );
@@ -1395,11 +1406,78 @@ fn negativpreis_pilotwindanlage_is_exempt_up_to_eeg2023_only() {
                 Some(Decimal::from(6000)),
                 Some(ErzeugungsArt::WindOnshore),
                 true,
-                true
+                Some(PilotWindBasis::OnshoreResearch)
             ),
             "IBN {ibn}"
         );
     }
+}
+
+#[test]
+fn the_registered_pilot_basis_decides_billable_energy() {
+    for (basis, eligible) in [
+        (PilotWindBasis::OnshorePrototype, dec!(90)),
+        (PilotWindBasis::OnshoreResearch, dec!(100)),
+        (PilotWindBasis::OffshorePilot, dec!(100)),
+    ] {
+        let input = SettleInput {
+            scheme: SettlementScheme::FeedInTariff {
+                verguetungssatz_ct: dec!(8),
+            },
+            einspeisemenge_kwh: Some(dec!(100)),
+            inbetriebnahme: Some(date!(2023 - 07 - 01)),
+            leistung_kwp: Some(dec!(6000)),
+            kwh_during_negative_epex: Some(dec!(10)),
+            eeg_gesetz: EegGesetz::Eeg2023,
+            erzeugungsart: Some(basis.technology()),
+            pilot_wind_basis: Some(basis),
+            ..Default::default()
+        };
+        let out = calculate_settlement(&input);
+        assert_eq!(out.eligible_kwh, Some(eligible), "{basis:?}");
+        assert_eq!(out.settlement_eur, Some(eligible * dec!(0.08)), "{basis:?}");
+    }
+}
+
+#[test]
+fn historical_pilot_evidence_requires_the_applicable_delivery_period() {
+    let mut input = SettleInput {
+        scheme: SettlementScheme::FeedInTariff {
+            verguetungssatz_ct: dec!(8),
+        },
+        einspeisemenge_kwh: Some(dec!(100)),
+        inbetriebnahme: Some(date!(2016 - 01 - 01)),
+        leistung_kwp: Some(dec!(6000)),
+        kwh_during_negative_epex: Some(dec!(10)),
+        erzeugungsart: Some(ErzeugungsArt::WindOnshore),
+        pilot_wind_basis: Some(PilotWindBasis::OnshoreResearch),
+        ..Default::default()
+    };
+    for day in [None, Some(date!(2016 - 06 - 01))] {
+        input.billing_date = day;
+        let result = calculate_settlement(&input);
+        assert!(result.settlement_eur.is_none());
+        assert!(
+            result
+                .positions
+                .iter()
+                .any(|p| p.description.contains("demonstration-project"))
+        );
+    }
+    input.billing_date = Some(date!(2024 - 06 - 01));
+    assert_eq!(calculate_settlement(&input).eligible_kwh, Some(dec!(100)));
+}
+
+#[test]
+fn an_unrecognised_settlement_field_cannot_silently_discard_evidence() {
+    let mut json = serde_json::to_value(SettleInput::default()).unwrap();
+    json["ist_pilotwindanlage"] = true.into();
+    assert!(
+        serde_json::from_value::<SettleInput>(json)
+            .unwrap_err()
+            .to_string()
+            .contains("ist_pilotwindanlage")
+    );
 }
 
 #[test]
@@ -1410,8 +1488,12 @@ fn negativpreis_pre_2016_never_applies() {
         date!(2004 - 06 - 01),
     ] {
         let r = Regime::fuer_inbetriebnahme(ibn);
-        assert_eq!(r.minimum_run_quarters(2025), None, "IBN {ibn}");
-        assert!(r.ist_befreit(Some(Decimal::from(9999)), None, true, false));
+        assert_eq!(
+            r.minimum_run_quarters(date!(2025 - 01 - 01).try_into().unwrap()),
+            None,
+            "IBN {ibn}"
+        );
+        assert!(r.ist_befreit(Some(Decimal::from(9999)), None, true, None));
     }
 }
 

@@ -2,12 +2,12 @@
 
 use std::marker::PhantomData;
 
-use edifact::Writer;
+use edifact::OwnedSegment;
 
 use crate::AgencyCode;
 use crate::{Error, Release};
 
-use super::{Set, Unset, bytes_to_segments};
+use super::{Set, Unset};
 
 #[derive(Debug, Clone)]
 struct ComdisBuilderInner {
@@ -169,15 +169,15 @@ impl<S, R> ComdisBuilder<S, R> {
         self
     }
 
-    fn to_bytes(&self, notice: Option<&InvoiceCorrectness<'_>>) -> Result<Vec<u8>, Error> {
+    fn segments(
+        &self,
+        notice: Option<&InvoiceCorrectness<'_>>,
+    ) -> Result<Vec<OwnedSegment>, Error> {
         let dtm_val = self
             .inner
             .document_date
             .as_deref()
             .map_or_else(super::now_ccyymmddhhmm, str::to_owned);
-
-        let mut buf = Vec::new();
-        let mut w = Writer::new(&mut buf);
 
         // `BGM` DE 1004 is the Dokumentennummer — the message reference unless
         // one is given.
@@ -186,12 +186,12 @@ impl<S, R> ComdisBuilder<S, R> {
             .document_id
             .as_deref()
             .unwrap_or(&self.inner.message_ref);
-        emit_comp!(
-            w,
-            "UNH",
-            [&self.inner.message_ref],
-            ["COMDIS", "D", "17A", "UN", self.inner.release.as_str()]
-        );
+        let mut w = super::message_builder(
+            &self.inner.message_ref,
+            "COMDIS",
+            "17A",
+            &self.inner.release,
+        )?;
         emit_seg!(w, "BGM", &self.inner.document_code, doc_id);
         if let Some(pid) = self.inner.pruefidentifikator {
             emit_comp!(w, "RFF", ["Z13", &pid.to_string()]);
@@ -242,9 +242,7 @@ impl<S, R> ComdisBuilder<S, R> {
             emit_seg!(w, "DOC", doc_type, doc_ref);
             emit_seg!(w, "AJT", ajt_reason);
         }
-        w.finish_unt(&self.inner.message_ref)
-            .map_err(Error::write)?;
-        Ok(buf)
+        w.finish().map_err(Error::write)
     }
     /// Build and serialize the message to EDIFACT bytes.
     ///
@@ -252,7 +250,7 @@ impl<S, R> ComdisBuilder<S, R> {
     ///
     /// Returns an [`Error`] if serialization fails.
     pub fn serialize(self) -> Result<Vec<u8>, Error> {
-        self.to_bytes(None)
+        edifact::segments_to_bytes(&self.segments(None)?).map_err(Error::write)
     }
 }
 
@@ -338,11 +336,9 @@ impl ComdisBuilder<Set, Set> {
             ));
         }
         self.inner.pruefidentifikator = Some(29001);
-        let wire = String::from_utf8(self.to_bytes(Some(notice))?)
-            .map_err(|e| Error::Serialize(e.to_string()))?;
+        let segments = self.segments(Some(notice))?;
         let roles =
             crate::profile::PartnerContext::from_roles(Some("MSB".into()), Some(payer_role.into()));
-        let segments = edifact::from_bytes(wire.as_bytes()).collect::<Result<Vec<_>, _>>()?;
         let failures: Vec<_> = profile
             .validate_with_partners(
                 &segments,
@@ -357,7 +353,8 @@ impl ComdisBuilder<Set, Set> {
         if !failures.is_empty() {
             return Err(Error::Serialize(failures.join(", ")));
         }
-        drop(segments);
+        let wire = String::from_utf8(edifact::segments_to_bytes(&segments).map_err(Error::write)?)
+            .map_err(|e| Error::Serialize(e.to_string()))?;
         edifact::Charset::UnoC
             .encode(&wire)
             .map_err(|e| Error::Serialize(e.to_string()))?;
@@ -372,20 +369,18 @@ impl ComdisBuilder<Set, Set> {
         })
     }
 
-    /// Build and return a fully-parsed [`crate::messages::comdis::ComdisMessage`].
+    /// Build a typed [`crate::messages::comdis::ComdisMessage`].
     ///
     /// # Errors
     ///
-    /// Returns an [`Error`] if EDIFACT serialization or parsing fails.
+    /// Returns an [`Error`] if message construction fails.
     pub fn build(self) -> Result<crate::messages::comdis::ComdisMessage, Error> {
         let pid = self.inner.pruefidentifikator;
-        let message_ref = self.inner.message_ref.clone();
-        let assoc_code = self.inner.release.as_str().to_owned();
-        let segments = bytes_to_segments(&self.to_bytes(None)?)?;
+        let segments = self.segments(None)?;
         Ok(crate::messages::comdis::ComdisMessage::from_parts(
             segments,
-            message_ref.as_str(),
-            assoc_code.as_str(),
+            self.inner.message_ref,
+            self.inner.release.as_str(),
             pid,
         ))
     }

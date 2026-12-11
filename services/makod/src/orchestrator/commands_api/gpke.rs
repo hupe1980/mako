@@ -647,13 +647,13 @@ pub(super) async fn dispatch_lf_anmeldung(
     // directions — it fires on a Saturday for a Friday Anmeldung, and it
     // reports a Tuesday-morning Frist as still running until Tuesday night.
     //
-    // The instant is taken from `now_utc()` here so the window starts when the
+    // The command captures business time here so the window starts when the
     // ERP request is received, not when the store write completes.
     //
     // The label must be the one `GpkeLfAnmeldungWorkflow::on_deadline` matches;
     // a label it does not know produces a deadline that fires into `_ => None`
     // and never transitions the process. `deadline_labels.rs` pins that.
-    let sent_at = time::OffsetDateTime::now_utc();
+    let sent_at = state.store.business_clock().now();
     let window = mako_fristen::antwort::operator_window(pid_code, sent_at);
     if !window.is_regulatory {
         tracing::warn!(
@@ -1726,7 +1726,8 @@ pub(super) async fn dispatch_lf_neuanlage(
         super::eog_stammdaten::refuse_what_the_gate_refuses(state, &format_version, &out.outbox)?;
     }
 
-    let window = mako_fristen::antwort::operator_window(body.pid, time::OffsetDateTime::now_utc());
+    let window =
+        mako_fristen::antwort::operator_window(body.pid, state.store.business_clock().now());
     let mut keys = vec![vorgang_key];
     keys.extend(marktlokation.map(|m| m.as_str().to_owned()));
     let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
@@ -2078,7 +2079,7 @@ pub(super) async fn dispatch_gpke_sperrung_ausfuehrung(
         || (durchgefuehrt && report.fertigstellung.is_none())
         || report
             .fertigstellung
-            .is_some_and(|at| !durchgefuehrt || at > time::OffsetDateTime::now_utc())
+            .is_some_and(|at| !durchgefuehrt || at > state.store.business_clock().now())
     {
         return Err(DispatchError::InvalidPayload("the field outcome requires its matching status and a past completion instant on success".into()));
     }
@@ -2296,7 +2297,7 @@ pub(super) async fn dispatch_gpke_sperrung_lf_beauftragen(
     let body: SupplierOrderBody = serde_json::from_value(payload.clone())
         .map_err(|error| DispatchError::InvalidPayload(error.to_string()))?;
     let malo_id = MaLo::new(body.malo_id.as_ref());
-    let sent_at = time::OffsetDateTime::now_utc();
+    let sent_at = state.store.business_clock().now();
     let order_id = body.order_id.unwrap_or_default();
     let message_ref = MessageRef::new(order_id.as_uuid().simple().to_string());
 
@@ -2761,7 +2762,7 @@ pub(super) async fn dispatch_gpke_eog_anmelden(
     // is a reason to answer in time, not to track a looser clock.
     let deadlines: Vec<(&'static str, time::OffsetDateTime)> = mako_gpke::eog_antwort_due_at(
         mako_gpke::EOG_ANMELDUNG_PID,
-        time::OffsetDateTime::now_utc(),
+        state.store.business_clock().now(),
     )
     .map(|due_at| (mako_gpke::EOG_RESPONSE_WINDOW_LABEL, due_at))
     .into_iter()
@@ -3312,7 +3313,13 @@ async fn dispatch_gpke_beendigung_zuordnung_anfragen(
     let nb = state.own_mp_id(&["NB"], "")?;
     let vorgangsnummer = super::vorgangsnummer::neu("ANF");
     let reply_key = mako_gpke::beendigung_zuordnung::antwort_key(&nb, &lfa_mp_id, &vorgangsnummer);
+    let due_at = mako_fristen::antwort::antwort_deadline(
+        mako_gpke::beendigung_zuordnung::ANFRAGE_PID,
+        eingang,
+    )
+    .ok_or_else(|| DispatchError::InvalidPayload("no deadline for the 55010 inquiry".into()))?;
     let domain_cmd = mako_gpke::BeendigungZuordnungCommand::Anfragen {
+        due_at,
         sender: MarktpartnerCode::new(nb),
         receiver: MarktpartnerCode::new(lfa_mp_id),
         location_id: malo_id.clone(),
@@ -3341,14 +3348,7 @@ async fn dispatch_gpke_beendigung_zuordnung_anfragen(
     // 09:00 Uhr des 1. WT nach dem ÜT der Anmeldung — `mako_fristen::antwort`
     // resolves it from the trigger PID, the same table `makod` sizes every
     // other process window from.
-    let mut deadlines: Vec<(&'static str, time::OffsetDateTime)> =
-        mako_fristen::antwort::antwort_deadline(
-            mako_gpke::beendigung_zuordnung::ANFRAGE_PID,
-            eingang,
-        )
-        .map(|due_at| (mako_gpke::NB_ANFRAGE_WINDOW_LABEL, due_at))
-        .into_iter()
-        .collect();
+    let mut deadlines = vec![(mako_gpke::NB_ANFRAGE_WINDOW_LABEL, due_at)];
     let [information, end] = match trigger {
         55_001 => [
             mako_fristen::meldung::meldepflicht(55_001, 55_036),

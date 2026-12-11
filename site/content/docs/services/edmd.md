@@ -246,7 +246,7 @@ erp_webhook_url    = "https://erp.example/events"  # outbound CloudEvent target:
 erp_webhook_secret = "env:EDMD_ERP_WEBHOOK_SECRET" # signs them
 
 [subscriptions]                       # endpoints registered under /api/v1/webhooks/endpoints
-retention_days = 30                   # default — delivered events kept for replay and the feed
+retention_days = 7                   # default — delivered events kept for replay and the feed
 allow_loopback = false                # default — true admits http/loopback endpoints (dev only)
 
 [oidc]
@@ -1308,7 +1308,7 @@ tagged with:
 | `rule_type` | Arithmetic | Basis |
 |---|---|---|
 | `FORMULA` | `metering::allocation::formula::Formula::eval` over Messlokation registers | UTILTS AHB 1.1 Berechnungsformel (PID 25001) |
-| `COMMUNITY_SHARE` | one participant's `net_grid_draw` from `metering::allocation::community::allocate` over every rule naming the same plant | §42b Abs. 5 EnWG in a building; §42c EnWG via the public grid, told apart by `legal_basis` (BNetzA Mitteilung Nr. 73, BK6-06-009) |
+| `COMMUNITY_SHARE` | one participant’s supplementary supply from `metering::allocation::sharing::allocate` | §42b Abs. 5 EnWG in a building; §42c EnWG via the public grid, told apart by `legal_basis` (BNetzA Mitteilung Nr. 73, BK6-06-009) |
 
 Both read **Messlokationen**, and edmd files readings under the Marktlokation
 they were delivered for, so every rule carries `sources` — for each Messlokation
@@ -1358,6 +1358,10 @@ curl -X POST http://edmd:8380/api/v1/virtual \
 
 **`COMMUNITY_SHARE`** names the `plant`, this `tenant` and the `key`
 agreed by all participants. Record one rule per participant and use the same plant MaLo throughout the community.
+For several plants, list `additional_plants` after the first plant in contractual order. Set `members` on the first plant when its contract covers a subset of the community.
+Each entry names its `plant` MeLo, `members` (consumption MeLos) and `key`. Include each generating MeLo in `sources`.
+Every participant rule carries the same ordered agreements. Each plant can credit only demand left by its predecessors.
+
 The shared contract for allocation keys, rounding and refusal codes is the [energy-sharing contract](https://hupe1980.github.io/open-utility-stack/contracts/common/energy-sharing.md).
 
 ### §42c allocation and readiness
@@ -1392,7 +1396,7 @@ Both allocation endpoints report signed generation in `total_production_kwh` and
 
 `GET /api/v1/sharing/participants/{malo_id}/allocation` accepts the plant MeLo as
 `community_id`. It returns `404` when the selected community has no agreement for
-that participant. An unqualified lookup with multiple communities returns `422`.
+that participant. The response includes a UTC `trace` with 15-minute allocated kWh values in delivery order. An unqualified lookup with multiple communities returns `422`.
 
 `GET /api/v1/sharing/readiness` answers whether the quarter-hour series §42c
 Abs. 1 EnWG requires is **arriving** (marktd
@@ -1477,6 +1481,14 @@ administers, monitors and maintains the iMSys and reports security deficiencies
 to the BSI) and **BSI TR-03109**. A silent gateway breaches the **§ 60 Abs. 1
 MsbG** delivery duty. The §14a Konfigurationsprodukt is **BK6-22-300**. The
 90/30/7-day certificate ladder is an operational choice.
+
+Configure imsys to deliver `de.imsys.gateway.state.changed` to `POST /webhook/imsys`. Both ends use a dedicated Standard Webhooks key. The source must exactly match the configured publisher. Set the installed gateway’s `device_id` to its DIN identification. Its current TR edition, TLS certificate expiry, firmware and last contact appear under `imsys` on `GET /api/v1/smgw/{malo_id}`. Visible household meter identifiers are discarded. Installation details, CLS channels and per-certificate serials come from the MSB.
+
+```toml
+[smgw.imsys]
+source = "https://gwa.example/tenants/stadtwerk/imsys"
+signing_secret = "env:EDMD_IMSYS_SIGNING_SECRET"
+```
 
 `PUT /api/v1/smgw/{malo_id}` takes an `SmgwSession`; a key it does not
 declare, at any depth, is `422`. The call runs the check below at once.
@@ -1712,7 +1724,7 @@ action.
 | `get_annual_forecast` | § 40a Abs. 2 EnWG Verbrauchsschätzung |
 | `get_gas_quality` | PID 13007 Brennwert + Zustandszahl |
 | `list_webhook_endpoints` | The webhook endpoints, a page (`Page<Endpoint>`) — twin of `GET /api/v1/webhooks/endpoints` (`manage-subscription`) |
-| `list_webhook_deliveries` | One endpoint's deliveries, newest first (`Page<Delivery>`) — twin of `GET /api/v1/webhooks/endpoints/{id}/deliveries` (`manage-subscription`) |
+| `list_webhook_deliveries` | Deliveries for endpoint `id`, newest first. Filter by `status` and page with `limit` and `cursor`. Same read as `GET /api/v1/webhooks/endpoints/{id}/deliveries` (`manage-subscription`) |
 
 Prompts: `analyze-consumption`, `submit-mscons`, `quality-assessment`,
 `jahresablesung-workflow`, `reading-order-lifecycle`.
@@ -1775,3 +1787,11 @@ the same transaction as the rule. Subscribe marktd's `/webhooks/edmd/formulas`
 endpoint using its `webhook.edmd_formula_secret`. An identical write keeps the
 original revision and notification time. To retire a published formula, set
 `valid_to` on its rule. You can delete it after that date.
+
+## Meter exchange and device evidence
+
+The changed object in 55643, 55653 and 55663 is the Strom **Messlokation**. Select the recipient from the role on that location. The MSB sends 55643 to the NB (reply 55648), 55653 to the LF (reply 55658) and 55663 to the other MSB (reply 55669). Keep the MeLo identifier, effective change time, parties, document and transaction references. Describe the affected device and registers under the applicable PID column. The device number, OBIS code and register metadata identify the equipment. The precise groups depend on the transaction reason and equipment. [BDEW UTILMD AHB Strom 2.2, ch. 9.3.6, pp. 524–546](https://www.bdew-mako.de/api/downloadFile/12279#page=524)
+
+For a Gas master-data change, the MSB sends 44116 (with dependencies) or 44159 (without) to the NB. The NB forwards the applicable change to the LF as 44117 or 44160. The replies are 44119 and 44161 respectively on each leg. [BDEW PID-Übersicht 4.0, pp. 71–72, rows 37950–38020](https://www.bdew-mako.de/api/downloadFile/12150)
+
+Meter readings travel separately. In a WiM exchange between incoming and outgoing MSBs, the removal reading and instant use MSCONS 13017 for Strom and 13002 for Gas. The Gas process also lists 13007 for gas quality. Both sectors use 17009 for the exchange intention, 19015/19016 for its answer and 21036 for the removal status. Distinguish the old and new device, the reading instant, register, unit and reading quality before mapping a field record. [BDEW PID-Übersicht 4.0, pp. 58 and 76, rows 30490–30550 and 39400–39500](https://www.bdew-mako.de/api/downloadFile/12150#page=58)

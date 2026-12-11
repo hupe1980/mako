@@ -770,7 +770,7 @@ fn the_unt_segment_count_a_builder_writes_is_correct() {
         .pruefidentifikator(70_001)
         .message_datetime(datetime!(2026-03-01 04:00 UTC))
         .validity_period(gas_day)
-        .clearingnummer("CLR1")
+        .clearingnummer("CLR'1")
         .sender("A")
         .receiver("B")
         .position(
@@ -785,16 +785,17 @@ fn the_unt_segment_count_a_builder_writes_is_correct() {
         .build()
         .unwrap();
 
-    let rendered = String::from_utf8(wire).unwrap();
-    let declared: usize = rendered
-        .split('\'')
-        .find(|s| s.starts_with("UNT+"))
-        .and_then(|s| s.split('+').nth(1))
-        .unwrap()
-        .parse()
+    let segments = edifact::from_bytes(&wire)
+        .collect::<Result<Vec<_>, _>>()
         .unwrap();
-    let actual = rendered.matches('\'').count();
-    assert_eq!(declared, actual, "UNT DE 0074 counts UNH…UNT inclusive");
+    let trailer = segments.last().unwrap();
+    assert_eq!(trailer.tag, "UNT");
+    let declared: usize = trailer.component_str(0, 0).unwrap().parse().unwrap();
+    assert_eq!(
+        declared,
+        segments.len(),
+        "UNT DE 0074 counts UNH…UNT inclusive"
+    );
 }
 
 /// A value carrying an EDIFACT service character must not close the segment.

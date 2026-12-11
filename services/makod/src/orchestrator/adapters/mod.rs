@@ -1071,7 +1071,7 @@ coverage_table! {
     gpke_allokationsliste_ordrsp_registry,
     gpke_anfrage_bestellung_registry,
     gpke_ankuendigung_zuordnung_lf_registry,
-    gpke_beendigung_zuordnung_antwort_registry,
+    gpke_beendigung_zuordnung_antwort_registry(time::OffsetDateTime::UNIX_EPOCH),
     gpke_beendigung_zuordnung_registry,
     gpke_kuendigung_registry,
     gpke_datenabruf_registry,
@@ -1516,18 +1516,26 @@ fn build_position(
                 })
             })
     };
-    let pri = group
-        .iter()
-        .find(|s| s.tag == "PRI" && s.component_str(0, 0) == Some("CAL"));
-    // `QTY+Z17` Korrekturfaktor (MIG 2.8e 00037): „(MOA+203) = (QTY+Z17) *
-    // (QTY+47) * (PRI+CAL)", so the price BO4E states — quantity × price =
-    // net — is the factor times `PRI`.
-    let korrektur = group
-        .iter()
-        .find(|s| s.tag == "QTY" && s.component_str(0, 0) == Some("Z17"))
-        .and_then(|s| s.component_str(0, 1))
-        .and_then(|v| decimal(v, mark))
-        .unwrap_or(Decimal::ONE);
+    // INVOIC MIG 2.8e, SG29 00043, p. 50: one CAL supplies both price and time unit.
+    let mut prices = group.iter().filter(|s| s.tag == "PRI");
+    let pri = match (prices.next(), prices.next()) {
+        (Some(price), None) if price.component_str(0, 0) == Some("CAL") => Some(price),
+        _ => None,
+    };
+    // INVOIC MIG 2.8e, SG26 00037, p. 44: an optional -1 reverses the line price.
+    let einzelpreis = pri.and_then(|s| {
+        use edi_energy::profile::formatbedingung::{FormatVerdict, evaluate};
+        let price = decimal(s.component_str(0, 1)?, mark)?;
+        let mut factors = group
+            .iter()
+            .filter(|s| s.tag == "QTY" && s.component_str(0, 0) == Some("Z17"));
+        let Some(factor) = factors.next() else {
+            return Some(price);
+        };
+        let value = factor.component_str(0, 1)?;
+        (factors.next().is_none() && evaluate("927", value, mark) == FormatVerdict::Holds)
+            .then(|| -price)
+    });
     let execution = wim_service
         .then(|| {
             // SG27 MOA starts the first nested group after the SG26 dates (INVOIC MIG 2.8e, 00038–00042).
@@ -1553,13 +1561,10 @@ fn build_position(
         zeiteinheit: pri
             .and_then(|s| s.component_str(0, 5))
             .and_then(zeit_einheit),
-        einzelpreis: pri
-            .and_then(|s| s.component_str(0, 1))
-            .and_then(|v| decimal(v, mark))
-            .map(|d| bo4e::Preis {
-                wert: Some(d * korrektur),
-                ..Default::default()
-            }),
+        einzelpreis: einzelpreis.map(|wert| bo4e::Preis {
+            wert: Some(wert),
+            ..Default::default()
+        }),
         gesamtpreis: moa(group, "203", mark),
         steuerbetrag: group.iter().find(|s| s.tag == "TAX").map(|s| {
             let (steuerart, steuersatz, kategorie) = tax(s, mark);
@@ -2862,6 +2867,83 @@ mod rechnung_ustg_tests {
             invoic_checker::ustg::steuerkategorie(steuer).as_deref(),
             Some("S")
         );
+    }
+
+    #[test]
+    fn one_calculation_price_per_line() {
+        let first = "PRI+CAL:0.45::::DAY'";
+        let second = "LIN+2++9990001100002:Z01'PRI+CAL:2::::DAY'UNS+S'";
+        for (price_segments, usable) in [
+            (first.to_owned(), true),
+            (String::new(), false),
+            ("PRI+AAA:3'".to_owned(), false),
+            (format!("{first}{first}"), false),
+            (format!("{first}PRI+CAL:3'"), false),
+            (format!("{first}PRI+AAA:3'"), false),
+            (format!("PRI+AAA:3'{first}"), false),
+        ] {
+            let wire = INVOIC
+                .replace("PRI+CAL:0.45'", &price_segments)
+                .replace("UNS+S'", second);
+            let lines = build_rechnung(&segments(&wire), '.')
+                .rechnungspositionen
+                .unwrap();
+            assert_eq!(lines.len(), 2);
+            let price =
+                |line: &bo4e::Rechnungsposition| line.einzelpreis.as_ref().and_then(|p| p.wert);
+            assert_eq!(
+                price(&lines[0]),
+                usable.then_some(Decimal::new(45, 2)),
+                "{price_segments}"
+            );
+            assert_eq!(
+                lines[0].zeiteinheit,
+                usable.then(|| zeit_einheit("DAY").unwrap())
+            );
+            assert_eq!(
+                lines[0].gesamtpreis.as_ref().and_then(|p| p.wert),
+                Some(Decimal::new(1395, 2))
+            );
+            assert_eq!(price(&lines[1]), Some(Decimal::from(2)));
+            assert_eq!(lines[1].zeiteinheit, zeit_einheit("DAY"));
+        }
+    }
+
+    #[test]
+    fn correction_factor_controls_only_its_lines_unit_price() {
+        let price = Decimal::new(45, 2);
+        for (factor, expected) in [
+            ("", Some(price)),
+            ("QTY+Z17:-1'", Some(-price)),
+            ("QTY+Z17:-1.00'", Some(-price)),
+            ("QTY+Z17'", None),
+            ("QTY+Z17:ABC'", None),
+            ("QTY+Z17:0'", None),
+            ("QTY+Z17:1'", None),
+            ("QTY+Z17:-0.99999999999999999999999999999'", None),
+            ("QTY+Z17:-1'QTY+Z17:-1'", None),
+        ] {
+            for mark in ['.', ','] {
+                let wire = INVOIC
+                    .replace("MOA+203:", &format!("{factor}MOA+203:"))
+                    .replace('.', &mark.to_string());
+                let invoice = build_rechnung(&segments(&wire), mark);
+                let line = &invoice.rechnungspositionen.as_ref().unwrap()[0];
+                assert_eq!(
+                    line.einzelpreis.as_ref().and_then(|p| p.wert),
+                    expected,
+                    "{factor:?}, {mark}"
+                );
+                assert_eq!(
+                    line.gesamtpreis.as_ref().and_then(|p| p.wert),
+                    Some(Decimal::new(1395, 2))
+                );
+                assert_eq!(
+                    line.positions_menge.as_ref().and_then(|q| q.wert),
+                    Some(Decimal::from(31))
+                );
+            }
+        }
     }
 
     /// Without the `SG3 RFF` the leistende Unternehmer states neither number,

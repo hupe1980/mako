@@ -12,6 +12,7 @@
 //! ledger `einsd` builds from `GET /api/v1/eeg/enfg-zahlungen` cannot attribute
 //! it.
 
+use mako_test_support::postgres::postgres;
 use sqlx::ConnectOptions as _;
 use testcontainers::ContainerAsync;
 use testcontainers_modules::postgres::Postgres;
@@ -34,7 +35,7 @@ async fn app_with(
     auto_payout: bool,
     anpassen: impl FnOnce(&mut toml::map::Map<String, toml::Value>),
 ) -> Option<(axum::Router, sqlx::PgPool, ContainerAsync<Postgres>)> {
-    let (pool, pg) = crate::postgres_fixture::postgres(4).await;
+    let (pool, pg) = postgres(4).await;
     let url = pool.connect_options().to_url_lossy().to_string();
     let mut cfg: toml::Value =
         toml::from_str(include_str!("../../../../deploy/demo/accountingd.toml"))

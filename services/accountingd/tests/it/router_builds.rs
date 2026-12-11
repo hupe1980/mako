@@ -6,49 +6,29 @@
 //! daemon's `build` connects a ledger store of its own from `[database] url`,
 //! so it starts against a real PostgreSQL (`just test-accountingd-db`).
 
-use testcontainers::{ContainerAsync, ImageExt as _, runners::AsyncRunner as _};
+use mako_test_support::postgres::postgres;
+use sqlx::ConnectOptions as _;
+use testcontainers::ContainerAsync;
 use testcontainers_modules::postgres::Postgres;
 
-/// A throwaway PostgreSQL and its URL, or `None` when Docker is unavailable.
-async fn postgres() -> Option<(ContainerAsync<Postgres>, String, sqlx::PgPool)> {
-    let pg = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .ok()?;
-    let port = pg.get_host_port_ipv4(5432).await.expect("port");
-    let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test connects straight to its throwaway container; pool sizing is a deployment concern"
-    )]
-    let pool = sqlx::PgPool::connect(&url).await.expect("connect");
-    Some((pg, url, pool))
-}
-
-/// Build the router from `cfg` with its `[database] url` pointed at `url`.
-async fn build(mut cfg: toml::Value, url: String, pool: sqlx::PgPool) -> axum::Router {
-    cfg["database"]["url"] = toml::Value::String(url);
-    // One role in the throwaway container: it migrates and serves.
+/// Build the demo router and keep its disposable ledger database alive.
+pub(crate) async fn dev_app() -> (axum::Router, sqlx::PgPool, ContainerAsync<Postgres>) {
+    let (pool, pg) = postgres(5).await;
+    let mut cfg: toml::Value =
+        toml::from_str(include_str!("../../../../deploy/demo/accountingd.toml"))
+            .expect("the demo configuration parses");
+    cfg["database"]["url"] = toml::Value::String(pool.connect_options().to_url_lossy().to_string());
+    // The disposable database uses one role for migrations and runtime queries.
     if let Some(db) = cfg["database"].as_table_mut() {
         db.remove("migration_url");
     }
     let cfg = cfg
         .try_into()
         .expect("the configuration is an accountingd one");
-    mako_service::build_for_test_on::<accountingd::Accountingd>(cfg, pool)
+    let app = mako_service::build_for_test_on::<accountingd::Accountingd>(cfg, pool.clone())
         .await
-        .expect("the router builds")
-}
-
-/// The router `just dev` and `just demo` start, over a throwaway PostgreSQL, with
-/// a pool on the same database and the container that must outlive both.
-pub(crate) async fn dev_app() -> Option<(axum::Router, sqlx::PgPool, ContainerAsync<Postgres>)> {
-    let (pg, url, pool) = postgres().await?;
-    let cfg = toml::from_str(include_str!("../../../../deploy/demo/accountingd.toml"))
-        .expect("the demo configuration parses");
-    let app = build(cfg, url, pool.clone()).await;
-    Some((app, pool, pg))
+        .expect("the router builds");
+    (app, pool, pg)
 }
 
 pub(crate) async fn call(
@@ -79,9 +59,7 @@ fn seal_request(period: &str) -> axum::http::Request<axum::body::Body> {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_ledger_store_failure_under_a_seal_answers_500() {
-    let Some((app, pool, _pg)) = dev_app().await else {
-        return;
-    };
+    let (app, pool, _pg) = dev_app().await;
     sqlx::query("DROP TABLE ledger.seals CASCADE")
         .execute(&pool)
         .await
@@ -102,9 +80,7 @@ async fn a_ledger_store_failure_under_a_seal_answers_500() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_period_the_ledger_refuses_answers_422() {
-    let Some((app, _pool, _pg)) = dev_app().await else {
-        return;
-    };
+    let (app, _pool, _pg) = dev_app().await;
     let (status, body) = call(app, seal_request("1999-01")).await;
     assert_eq!(
         status,
@@ -121,9 +97,7 @@ async fn a_period_the_ledger_refuses_answers_422() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_entry_proof_tells_absence_from_a_store_failure() {
-    let Some((app, pool, _pg)) = dev_app().await else {
-        return;
-    };
+    let (app, pool, _pg) = dev_app().await;
     let unknown = "/api/v1/entries/6f1c0c5e-2b7a-4c1e-9d3f-0a1b2c3d4e5f/proof";
     let get = || {
         axum::http::Request::get(unknown)
@@ -153,9 +127,7 @@ async fn an_entry_proof_tells_absence_from_a_store_failure() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_clearing_the_ledger_refuses_answers_422() {
-    let Some((app, pool, _pg)) = dev_app().await else {
-        return;
-    };
+    let (app, pool, _pg) = dev_app().await;
     sqlx::query(
         "INSERT INTO accounts (malo_id, mp_id, tenant) VALUES ('51238696012', '', 'stadtwerke-musterstadt')",
     )
@@ -182,12 +154,7 @@ async fn a_clearing_the_ledger_refuses_answers_422() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_demo_config_builds_a_router() {
-    let Some((_pg, url, pool)) = postgres().await else {
-        return;
-    };
-    let cfg = toml::from_str(include_str!("../../../../deploy/demo/accountingd.toml"))
-        .expect("the demo configuration parses");
-    let _app = build(cfg, url, pool).await;
+    let (_app, _pool, _pg) = dev_app().await;
 }
 
 /// A payment to match carries the payer's IBAN, so it is posted as a body: no
@@ -212,9 +179,7 @@ async fn a_payment_match_logs_no_iban() {
         }
     }
 
-    let Some((app, _pool, _pg)) = dev_app().await else {
-        return;
-    };
+    let (app, _pool, _pg) = dev_app().await;
     let buf = Buf(Arc::new(Mutex::new(Vec::new())));
     let writer = buf.clone();
     let subscriber = tracing_subscriber::registry()
@@ -265,9 +230,7 @@ async fn a_payment_match_logs_no_iban() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_unknown_api_path_with_a_bearer_is_404() {
-    let Some((app, _pool, _pg)) = dev_app().await else {
-        return;
-    };
+    let (app, _pool, _pg) = dev_app().await;
     let (status, body) = call(
         app,
         axum::http::Request::post("/api/v1/no-such-route")

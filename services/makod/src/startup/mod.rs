@@ -430,6 +430,7 @@ pub(crate) fn build_engine(
     .register_many(modules)
     .with_deployment_roles(deployment_roles)
     .build()
+    .with_business_clock(store.business_clock().clone())
 }
 
 // ── adapter_befunde ─────────────────────────────────────────────────

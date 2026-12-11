@@ -30,6 +30,12 @@ A crate's integration tests are one binary, `tests/it/main.rs`, with one
 module per file under `tests/it/`. Add a test file there and name it in
 `main.rs`. Filter one module with `cargo test -p <crate> --test it <module>::`.
 
+Select each database suite by package and suite name in a `test-*-db` recipe with `--include-ignored` or `--ignored`. For nested suites, use the full module path or its parent, such as `obs::` for the process read-model tests. Run `just check-db-suites` to verify the entries.
+
+Use `mako-test-support` as a dev-dependency for disposable PostgreSQL tests.
+Keep the container returned by `mako_test_support::postgres::postgres` alive
+while using its pool.
+
 ## Run the estate
 
 ```bash

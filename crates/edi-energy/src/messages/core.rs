@@ -386,6 +386,8 @@ fn dtm_value_issues(segments: &[OwnedSegment]) -> Vec<edifact::ValidationIssue> 
                 ),
             )
             .with_rule_id("SEM-DTM-VALUE".to_owned())
+            .with_layer(edifact::ValidationLayer::Profile)
+            .with_pack(crate::report::SEMANTIC_PACK)
             .with_segment("DTM".to_owned()),
         );
     }

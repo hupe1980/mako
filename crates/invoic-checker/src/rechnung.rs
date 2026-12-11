@@ -313,7 +313,7 @@ fn rechenfehler(pos: &Rechnungsposition, config: &CheckConfig) -> bool {
     let (Some(computed), Some(stated)) = (euro(product), euro(gesamt)) else {
         return true;
     };
-    !computed.within_tolerance_ppm(stated, config.arithmetic_tolerance_ppm)
+    !crate::amount::line_amount_matches(stated, computed, config.arithmetic_tolerance_ppm)
 }
 
 /// Prüfschritt 60 — „Ist der fällige Betrag ≥ Null?"
@@ -562,6 +562,16 @@ mod tests {
             }),
             ..Rechnungsposition::default()
         }
+    }
+
+    #[test]
+    fn a_subcent_position_can_have_zero_stated_net() {
+        let config = CheckConfig::default();
+        assert!(!rechenfehler(
+            &pos(1, "test", "0.0001", "1", "0.00"),
+            &config
+        ));
+        assert!(rechenfehler(&pos(1, "test", "0.02", "1", "0.00"), &config));
     }
 
     /// `TAX` DE 5305 `S`, as makod's inbound adapter records it.

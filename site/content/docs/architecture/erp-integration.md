@@ -176,7 +176,7 @@ which may be `env:VAR`, `event_types`, `extensions`), config-owned the same way
 and deactivated once the config drops it; the receiver registers nothing. A partner
 credential sees only its own endpoints, and they receive only events whose
 `vertriebspartner` extension names it. Events stay replayable for
-`[subscriptions] retention_days` (default 30); older is `outside_retention`,
+`[subscriptions] retention_days` (default 7); older is `outside_retention`,
 naming `oldest_replayable`.
 
 Every type is `de.mako.<domain>.<fact>`, and a pattern has to match at least

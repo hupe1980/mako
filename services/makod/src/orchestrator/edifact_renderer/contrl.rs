@@ -47,7 +47,7 @@ pub(super) fn render_contrl(
             require_str(p, mt, "original_sender_qualifier")?,
             require_str(p, mt, "original_receiver_qualifier")?,
         );
-    let fehler: Vec<crate::contrl_ack::NachrichtenFehler> = match p.get("messages") {
+    let fehler: Vec<crate::contrl_ack::MessageFault> = match p.get("messages") {
         Some(v) if !v.is_null() => {
             serde_json::from_value(v.clone()).map_err(|e| RenderError::MissingField {
                 message_type: mt.into(),
@@ -61,9 +61,7 @@ pub(super) fn render_contrl(
         (true, None, true) => builder.accept().serialize(),
         (false, Some(_), true) => builder.reject(require_str(p, mt, "syntax_error")?).serialize(),
         (false, None, false) => {
-            let reports = fehler.iter().enumerate()
-                .map(|(index, fault)| fault.report(index))
-                .collect::<Result<Vec<_>, _>>().map_err(RenderError::BuilderError)?;
+            let reports = fehler.into_iter().map(|fault| (fault.identity, fault.location)).collect();
             builder.serialize_message_rejection(reports)
         }
         _ => return Err(RenderError::BuilderError(

@@ -826,6 +826,10 @@ impl EdifactIngestDispatcher {
         self
     }
 
+    pub(crate) fn now(&self) -> time::OffsetDateTime {
+        self.store.business_clock().now()
+    }
+
     pub(crate) fn market_directory(&self) -> Option<&mako_markt::marktd_client::MarktdClient> {
         self.marktd_client.as_deref()
     }

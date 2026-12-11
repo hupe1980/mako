@@ -84,6 +84,8 @@ pub struct PreflightInput<'a> {
     pub registry: &'a crate::party_registry::MpIdRegistry,
     /// `[as4]`.
     pub as4: &'a crate::config::As4Config,
+    /// Explicit socket addresses for isolated development MSH and test CA hosts.
+    pub development_routes: &'a [(String, std::net::SocketAddr)],
     /// `[policy]`.
     pub policy: &'a crate::config::MakodPolicy,
     /// `--as4-addr` is set, so the inbound transport will start.
@@ -420,7 +422,11 @@ pub fn pruefe(input: &PreflightInput<'_>) -> Result<Preflight, Vec<Befund>> {
             None
         }
         Ok(None) => None,
-        Ok(Some(setup)) => match As4Clients::build(setup) {
+        Ok(Some(setup)) => match if input.development_routes.is_empty() {
+            As4Clients::build(setup)
+        } else {
+            As4Clients::build_with_resolve(setup, input.development_routes.to_vec())
+        } {
             Ok(clients) => Some(clients),
             Err(e) => {
                 out.push(
@@ -833,6 +839,7 @@ mod tests {
     fn base<'a>() -> PreflightInput<'a> {
         let f: &'static Fixture = &FIXTURE;
         PreflightInput {
+            development_routes: &[],
             tenant: "stadtwerke-test",
             parties: &f.parties,
             registry: &f.registry,

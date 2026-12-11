@@ -286,11 +286,15 @@ fn befund(
         ValidationSeverity::Warning => "warnung",
         _ => "hinweis",
     };
-    // A Formatbedingung (`FMT-…`) is the AHB's [9xx] condition on a value's
-    // format, which `RuleOrigin` files under no layer.
-    let herkunft = match issue.rule_id.as_deref() {
-        Some(r) if r.starts_with("FMT-") => "Format",
-        r => r.and_then(RuleOrigin::classify).map_or("Prüfung", herkunft),
+    let herkunft = match RuleOrigin::from_issue(issue) {
+        Some(RuleOrigin::Ahb)
+            if issue
+                .rule_id()
+                .is_some_and(|id| id.starts_with(edi_energy::profile::validate::FMT_PREFIX)) =>
+        {
+            "Format"
+        }
+        origin => origin.map_or("Prüfung", herkunft),
     };
     let segment = issue
         .span

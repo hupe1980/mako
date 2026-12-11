@@ -509,37 +509,44 @@ fn s51_regime_and_delivery_year_determine_the_threshold() {
     use time::macros::date;
 
     assert_eq!(
-        R::fuer_inbetriebnahme(date!(2015 - 12 - 31)).minimum_run_quarters(2026),
+        R::fuer_inbetriebnahme(date!(2015 - 12 - 31))
+            .minimum_run_quarters(date!(2026 - 01 - 01).try_into().unwrap()),
         None,
         "§100 Abs. 1 Satz 4 EEG 2017: §51 does not reach pre-2016 plants"
     );
     assert_eq!(
-        R::fuer_inbetriebnahme(date!(2016 - 01 - 01)).minimum_run_quarters(2026),
+        R::fuer_inbetriebnahme(date!(2016 - 01 - 01))
+            .minimum_run_quarters(date!(2026 - 01 - 01).try_into().unwrap()),
         Some(24),
         "EEG 2017: 6 consecutive hours"
     );
     assert_eq!(
-        R::fuer_inbetriebnahme(date!(2021 - 06 - 01)).minimum_run_quarters(2026),
+        R::fuer_inbetriebnahme(date!(2021 - 06 - 01))
+            .minimum_run_quarters(date!(2026 - 01 - 01).try_into().unwrap()),
         Some(16),
         "EEG 2021: 4 consecutive hours"
     );
     assert_eq!(
-        R::fuer_inbetriebnahme(date!(2023 - 06 - 01)).minimum_run_quarters(2026),
+        R::fuer_inbetriebnahme(date!(2023 - 06 - 01))
+            .minimum_run_quarters(date!(2026 - 01 - 01).try_into().unwrap()),
         Some(8),
         "two hours in delivery year 2026 for a 2023 plant"
     );
     assert_eq!(
-        R::fuer_inbetriebnahme(date!(2024 - 06 - 01)).minimum_run_quarters(2026),
+        R::fuer_inbetriebnahme(date!(2024 - 06 - 01))
+            .minimum_run_quarters(date!(2026 - 01 - 01).try_into().unwrap()),
         Some(8),
         "two hours in delivery year 2026 for a 2024 plant"
     );
     assert_eq!(
-        R::fuer_inbetriebnahme(date!(2025 - 02 - 24)).minimum_run_quarters(2026),
+        R::fuer_inbetriebnahme(date!(2025 - 02 - 24))
+            .minimum_run_quarters(date!(2026 - 01 - 01).try_into().unwrap()),
         Some(8),
         "the day before the Solarspitzengesetz: still the staged rule"
     );
     assert_eq!(
-        R::fuer_inbetriebnahme(date!(2025 - 02 - 25)).minimum_run_quarters(2026),
+        R::fuer_inbetriebnahme(date!(2025 - 02 - 25))
+            .minimum_run_quarters(date!(2026 - 01 - 01).try_into().unwrap()),
         Some(1),
         "Solarspitzengesetz: from the first negative quarter-hour"
     );

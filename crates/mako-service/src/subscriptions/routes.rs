@@ -247,16 +247,11 @@ fn check_filter(event_types: &[String], extensions: &BTreeMap<String, String>) -
         .with_code("event_type_pattern_matches_nothing")
         .with_fields(serde_json::json!({ "muster": silent })));
     }
-    if let Some(k) = extensions.keys().find(|k| {
-        k.is_empty()
-            || !k
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-    }) {
-        return Err(ApiError::unprocessable(format!(
-            "extension {k:?} is not a CloudEvents extension name (lowercase letters and digits)"
-        ))
-        .with_code("extension_invalid"));
+    for (name, value) in extensions {
+        mako_events::envelope::filter::Filter::exact(name, value).map_err(|error| {
+            ApiError::unprocessable(format!("extension {name:?}: {error}"))
+                .with_code("extension_invalid")
+        })?;
     }
     Ok(())
 }
@@ -438,6 +433,7 @@ pub async fn create_endpoint(
 /// The endpoints, a page ordered by name.
 #[utoipa::path(
     get, path = "/api/v1/webhooks/endpoints", tag = "webhooks",
+    extensions(("x-mcp" = json!({"tool":"list_webhook_endpoints","level":"read"}))),
     params(PageQuery),
     responses((status = 200, body = Page<Endpoint>), (status = 400, body = ApiError))
 )]
@@ -663,6 +659,7 @@ pub async fn test_endpoint(
 /// The deliveries of one endpoint, newest first.
 #[utoipa::path(
     get, path = "/api/v1/webhooks/endpoints/{id}/deliveries", tag = "webhooks",
+    extensions(("x-mcp" = json!({"tool":"list_webhook_deliveries","level":"read"}))),
     params(("id" = String, Path, description = "The endpoint's id"), DeliveryQuery),
     responses((status = 200, body = Page<Delivery>), (status = 404, body = ApiError))
 )]
@@ -745,8 +742,10 @@ impl Subscriptions {
             })));
         }
         let mut queued = 0i64;
+        let filters = endpoint.filters()?;
         for (event_id, ce_type, txid, seq, ordering_key, envelope) in &events {
-            if !endpoint.matches(envelope) {
+            let envelope = super::store::delivery_event(envelope)?;
+            if !endpoint.partner_accepts(&envelope) || !filters.matches(&envelope) {
                 continue;
             }
             let n = sqlx::query(
@@ -863,16 +862,18 @@ pub async fn replay_delivery(
 /// A `mako_events::matches` pattern as SQL `LIKE`, `\` escaping.
 fn like_pattern(glob: &str) -> String {
     let mut out = String::with_capacity(glob.len());
-    for c in glob.chars() {
+    let prefix = glob.strip_suffix('*');
+    for c in prefix.unwrap_or(glob).chars() {
         match c {
-            '*' => out.push('%'),
-            '?' => out.push('_'),
             '%' | '_' | '\\' => {
                 out.push('\\');
                 out.push(c);
             }
             c => out.push(c),
         }
+    }
+    if prefix.is_some() {
+        out.push('%');
     }
     out
 }
@@ -929,6 +930,6 @@ mod tests {
             super::like_pattern("de.mako.vertrag.*"),
             "de.mako.vertrag.%"
         );
-        assert_eq!(super::like_pattern("de.a_b?"), "de.a\\_b_");
+        assert_eq!(super::like_pattern("de.a_b?"), "de.a\\_b?");
     }
 }

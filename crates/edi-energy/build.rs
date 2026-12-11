@@ -8,7 +8,7 @@
 //!   Formatversion by identifier and a removed profile is a compile error.
 //!
 //! `any_message` enables shared parsing. `text_builder` enables the shared
-//! segment-writing helpers. CONTRL uses edifact's typed writer and INVOIC
+//! segment-writing helpers. PARTIN and CONTRL use typed edifact builders and INVOIC
 //! has no outbound builder here.
 
 use std::fmt::Write as _;
@@ -37,7 +37,7 @@ fn main() {
     }
     let text_builder = MESSAGE_FEATURES
         .iter()
-        .filter(|f| !matches!(**f, "invoic" | "contrl"))
+        .filter(|f| !matches!(**f, "invoic" | "contrl" | "partin"))
         .any(|f| std::env::var_os(format!("CARGO_FEATURE_{}", f.to_uppercase())).is_some());
     if text_builder {
         println!("cargo::rustc-cfg=text_builder");

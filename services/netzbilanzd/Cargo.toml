@@ -19,6 +19,7 @@ path = "src/main.rs"
 test = false
 
 [dependencies]
+hydrogen-market-messages = { workspace = true, features = ["review"] }
 mako-fristen = { workspace = true }
 mako-events = { workspace = true }
 grid-billing    = { workspace = true, features = ["bo4e"] }
@@ -40,7 +41,7 @@ axum            = { version = "0.8" }
 sqlx            = { workspace = true, features = ["rust_decimal"] }
 tokio           = { version = "1", features = ["full"] }
 serde           = { workspace = true, features = ["derive"] }
-serde_json      = { workspace = true }
+serde_json.workspace = true
 schemars        = { workspace = true }
 rust_decimal    = { workspace = true }
 reqwest         = { workspace = true }
@@ -59,6 +60,7 @@ utoipa-axum     = { workspace = true }
 tokio-util      = { workspace = true }
 
 [dev-dependencies]
+mako-test-support.workspace = true
 tower = { workspace = true }
 mako-service = { workspace = true, features = ["testing"] }
 # makod's INVOIC builder: the tests hold netzbilanzd's Rechnung to the message

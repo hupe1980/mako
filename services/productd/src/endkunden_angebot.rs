@@ -27,9 +27,9 @@
 //! | Grundzuständiger Messstellenbetreiber | `marktd` `GET /api/v1/netzbetreiber/{nb}/grundzustaendiger-msb?at=` — the MP-ID the gMSB of the NB's grid acts under on the day, its own and not the NB's |
 //! | Messstellenbetrieb | `marktd` `GET /api/v1/preisblaetter-messung/{gmsb}?date=` — the gMSB's sheet, position `MESSSTELLENBETRIEB` |
 //! | Konzessionsabgabe | `marktd` `GET /api/v1/preisblaetter-ka/{nb}?date=&sparte=&kundengruppe=` — position `KONZESSIONS_ABGABE` |
-//! | Strom: § 19 StromNEV-, Offshore-Netz-, KWKG-Umlage | `grid_billing::umlagen`, Letztverbrauchergruppe A′ |
+//! | Strom: § 19 StromNEV-, Offshore-Netz-, KWKG-Umlage | `abgaben`, Letztverbrauchergruppe A′ |
 //! | Strom: Stromsteuer | `grid_billing::stromsteuer_for_year` (§ 3 StromStG) |
-//! | Gas: Energiesteuer, BEHG | `energy_billing::energiesteuer_gas_for_year`, the nEHS series and billingd's `behg_regime` |
+//! | Gas: Energiesteuer, BEHG | `energy_billing::energiesteuer_gas_for_year`, the nEHS series |
 //!
 //! Every sheet is the one valid on the **gewünschte Lieferbeginn**, and every
 //! dated series is read for that day's year: the offer prices the first year of
@@ -887,34 +887,30 @@ pub fn bepreise(e: &Eingaben<'_>) -> Result<Angebot, Ablehnung> {
     };
     match sparte {
         Sparte::Strom => {
-            use grid_billing::umlagen::{self, Letztverbrauchergruppe as G};
-            let reihen: [(&str, &str, Option<Decimal>, Option<&str>); 3] = [
+            for (art, name, rate) in [
                 (
                     "SECT19_STROMNEV_UMLAGE",
-                    "Aufschlag für besondere Netznutzung (§ 19 StromNEV-Umlage)",
-                    umlagen::sect19_stromnev_ct_per_kwh(jahr, G::A),
-                    umlagen::sect19_stromnev_quelle(jahr),
+                    "Aufschlag für besondere Netznutzung",
+                    abgaben::grid_use_surcharge(jahr, abgaben::ConsumerGroup::A),
                 ),
                 (
                     "OFFSHORE_NETZUMLAGE",
                     "Offshore-Netzumlage",
-                    umlagen::offshore_netzumlage_ct_per_kwh(jahr, G::A),
-                    umlagen::offshore_netzumlage_quelle(jahr),
+                    abgaben::offshore_levy(jahr),
                 ),
-                (
-                    "KWKG_UMLAGE",
-                    "KWKG-Umlage",
-                    umlagen::kwkg_umlage_ct_per_kwh(jahr, G::A),
-                    umlagen::kwkg_umlage_quelle(jahr),
-                ),
-            ];
-            for (art, bez, satz, quelle) in reihen {
-                match satz {
-                    Some(s) => {
-                        umlagen += s;
-                        zeilen_serie.push(ct(art, bez, s, quelle.unwrap_or_default().to_owned()));
+                ("KWKG_UMLAGE", "KWKG-Umlage", abgaben::chp_levy(jahr)),
+            ] {
+                match rate {
+                    Ok(rate) => {
+                        umlagen += rate.value;
+                        zeilen_serie.push(ct(
+                            art,
+                            rate.name,
+                            rate.value,
+                            rate.source.url.to_owned(),
+                        ));
                     }
-                    None => fehlend.push(format!("{bez} {jahr} (kein Satz in der Reihe)")),
+                    Err(_) => fehlend.push(format!("{name} {jahr} (kein Satz in der Reihe)")),
                 }
             }
             match grid_billing::stromsteuer_for_year(jahr) {
@@ -1223,7 +1219,6 @@ pub async fn erstelle(
     tenant: &str,
     lf_mp_id: &str,
     marktd: &MarktdQuelle,
-    regime: &crate::billingd::BehgRegimeQuelle,
     request: &RetailOfferRequest,
 ) -> Result<serde_json::Value, ApiError> {
     let heute = mako_fristen::heute();
@@ -1307,7 +1302,7 @@ pub async fn erstelle(
             Some((code, data))
         }
     };
-    let ctx = crate::handlers::pricing_context(pool, regime, tag, false).await;
+    let ctx = crate::handlers::pricing_context(pool, tag, false).await;
     let mut priced = Vec::with_capacity(points.len());
     for (item, mut point, source) in points {
         if let Some((code, _)) = &vertragspreis {

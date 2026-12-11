@@ -29,6 +29,11 @@
       "type": "string",
       "const": "terminated"
     },
+    "contract": {
+      "type": "string",
+      "pattern": "^mako:vertrag/\\S+$",
+      "maxLength": 160
+    },
     "product": {
       "$ref": "#/$defs/SupplyProduct"
     },
@@ -46,6 +51,7 @@
     "previous_state",
     "profile",
     "state",
+    "contract",
     "product",
     "effective",
     "sector",

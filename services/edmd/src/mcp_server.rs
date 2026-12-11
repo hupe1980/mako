@@ -1,38 +1,4 @@
-//! MCP (Model Context Protocol) server for `edmd`.
-//!
-//! Exposes meter data time-series and billing-period summaries.
-//! Mounted at `/mcp` on the existing HTTP port.
-//!
-//! ## Tools (16)
-//!
-//! | Tool | Description |
-//! |---|---|
-//! | `get_timeseries`             | Meter data for a MaLo in a window, typed (`Messwerte`); REST twin `GET /api/v1/timeseries/{malo_id}` |
-//! | `get_coverage`               | One state per day (gemessen/ersatzwert/korrigiert/fehlt), typed (`Abdeckung`); REST twin `GET /api/v1/coverage/{malo_id}` |
-//! | `get_imbalance`              | Mehr-/Mindermengen imbalance report |
-//! | `get_billing_period`         | MeterBillingPeriod summary (arbeitsmenge, spitzenleistung, brennwert) |
-//! | `get_device_history`         | RAG: comprehensive device history for LanceDB indexing |
-//! | `get_quality_warnings`       | Quality verdict over a window (grade A/B/C/F), typed (`Qualitaetsbefund`); REST twin `GET /api/v1/quality/{malo_id}` |
-//! | `list_reading_orders`        | List Ablesesteuerung reading orders for a MaLo |
-//! | `list_overdue_reading_orders`| Reading orders past `ausfuehrt_bis` (§ 40b Abs. 1 EnWG compliance), typed, with `frist` |
-//! | `trigger_jahresablesung`     | Launch Jahresablesung campaign for a NB grid area |
-//! | `trigger_substitution`       | Generate + store § 60 Abs. 1 MsbG Ersatzwerte for a gap window |
-//! | `get_correction_history`     | § 147 Abs. 1 AO / § 146 Abs. 4 AO (GoBD) audit: corrections for a MaLo, typed (`Korrekturen`); REST twin `GET /api/v1/corrections/{malo_id}` |
-//! | `validate_timeseries`        | Run the metering validation rules on meter reads, per register |
-//! | `get_quality_assessments`    | Per-batch quality history (§ 147 Abs. 1 AO / § 146 Abs. 4 AO (GoBD)) |
-//! | `get_summenzeitreihe`        | Monthly aggregated kWh for MaBiS |
-//! | `get_annual_forecast`        | § 40a Abs. 2 EnWG Verbrauchsschätzung · § 13 Abs. 1 StromGVV Abschlagshöhe |
-//! | `get_gas_quality`            | PID 13007 Brennwert + Zustandszahl |
-//!
-//! ## Prompts (5)
-//!
-//! | Prompt | Description |
-//! |---|---|
-//! | `analyze-consumption`      | Step-by-step consumption analysis |
-//! | `submit-mscons`            | Step-by-step MSCONS ingestion guide |
-//! | `quality-assessment`       | Quality assessment guide |
-//! | `jahresablesung-workflow`  | § 40b Abs. 1 EnWG Jahresablesung campaign guide |
-//! | `reading-order-lifecycle`  | Reading order lifecycle: OFFEN → AUSGEFUEHRT |
+//! Meter data, reading orders and webhook deliveries. Served at `/mcp` over Streamable HTTP.
 
 use std::sync::Arc;
 
@@ -54,7 +20,6 @@ use rmcp::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Row};
-use tokio_util::sync::CancellationToken;
 
 use crate::domain::TimeSeriesQuery;
 // Brings the `query`/`store_reads` methods on `MeterStoreTimeSeriesRepository`
@@ -81,37 +46,9 @@ pub struct EdmdMcpState {
     pub marktd_api_key: secrecy::SecretString,
     /// The operator policy and posture this deployment runs under.
     pub policy: Arc<mako_service::policy::PolicyReport>,
-    /// The webhook subscriptions on edmd's `event_outbox` — the same module the
-    /// `/api/v1/webhooks/*` routes serve.
-    pub subscriptions: mako_service::subscriptions::Subscriptions,
 }
 
 // ── Tool parameters ───────────────────────────────────────────────────────────
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct ListWebhookEndpointsParams {
-    /// Rows per page, 1–200; 50 when absent.
-    #[serde(default)]
-    pub limit: Option<u32>,
-    /// The `next_cursor` of the previous page; absent for the first.
-    #[serde(default)]
-    pub cursor: Option<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct ListWebhookDeliveriesParams {
-    /// The endpoint's id (UUID).
-    pub endpoint_id: String,
-    /// `all`, `pending`, `delivered` or `failed`; every delivery when absent.
-    #[serde(default)]
-    pub status: Option<String>,
-    /// Rows per page, 1–200; 50 when absent.
-    #[serde(default)]
-    pub limit: Option<u32>,
-    /// The `next_cursor` of the previous page; absent for the first.
-    #[serde(default)]
-    pub cursor: Option<String>,
-}
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct GetTimeseriesParams {
@@ -420,10 +357,6 @@ pub struct GetGasQualityParams {
 #[derive(Clone)]
 pub struct EdmdMcpHandler {
     state: Arc<EdmdMcpState>,
-    #[expect(
-        dead_code,
-        reason = "rmcp's `#[tool_handler]` / `#[prompt_handler]` call `Self::tool_router()` / `Self::prompt_router()` per request; the stored router is never read"
-    )]
     tool_router: ToolRouter<EdmdMcpHandler>,
     #[expect(
         dead_code,
@@ -453,12 +386,18 @@ impl EdmdMcpHandler {
 
 #[tool_router]
 impl EdmdMcpHandler {
-    fn new(state: Arc<EdmdMcpState>) -> Self {
-        Self {
+    fn new(
+        state: Arc<EdmdMcpState>,
+        api: &Router,
+        doc: &utoipa::openapi::OpenApi,
+    ) -> anyhow::Result<Self> {
+        let mut tool_router = Self::tool_router();
+        mako_service::mcp::read_tools::register(&mut tool_router, api, doc)?;
+        Ok(Self {
             state,
-            tool_router: Self::tool_router(),
+            tool_router,
             prompt_router: Self::prompt_router(),
-        }
+        })
     }
 
     #[tool(
@@ -469,60 +408,6 @@ impl EdmdMcpHandler {
         ContentBlock::json(serde_json::to_value(&*self.state.policy).unwrap_or_default())
             .map(|b| CallToolResult::success(vec![b]))
             .map_err(|e| McpError::internal_error(e.message, None))
-    }
-
-    /// `list_webhook_endpoints` — the agent twin of
-    /// `GET /api/v1/webhooks/endpoints`.
-    #[tool(
-        description = "List the webhook endpoints edmd delivers its CloudEvents to, ordered by name, one page at a time: `default` is the configured ERP webhook, the others were registered under /api/v1/webhooks/endpoints. Same read as GET /api/v1/webhooks/endpoints.",
-        annotations(read_only_hint = true, open_world_hint = false),
-        output_schema = rmcp::handler::server::tool::schema_for_output::<mako_service::page::Page<mako_service::subscriptions::Endpoint>>()
-    )]
-    async fn list_webhook_endpoints(
-        &self,
-        Parameters(p): Parameters<ListWebhookEndpointsParams>,
-    ) -> Result<CallToolResult, McpError> {
-        let page = mako_service::page::PageQuery {
-            limit: p.limit,
-            cursor: p.cursor,
-        };
-        mako_service::mcp::answer(self.state.subscriptions.list_endpoints(None, &page).await)
-    }
-
-    /// `list_webhook_deliveries` — the agent twin of
-    /// `GET /api/v1/webhooks/endpoints/{id}/deliveries`.
-    #[tool(
-        description = "List the deliveries of one webhook endpoint, newest first, one page at a time, optionally only `pending`, `delivered` or `failed` ones: each names the event, its attempts, the last error and when it was delivered or dead-lettered. Same read as GET /api/v1/webhooks/endpoints/{id}/deliveries.",
-        annotations(read_only_hint = true, open_world_hint = false),
-        output_schema = rmcp::handler::server::tool::schema_for_output::<mako_service::page::Page<mako_service::subscriptions::Delivery>>()
-    )]
-    async fn list_webhook_deliveries(
-        &self,
-        Parameters(p): Parameters<ListWebhookDeliveriesParams>,
-    ) -> Result<CallToolResult, McpError> {
-        let status = match p.status {
-            None => mako_service::subscriptions::DeliveryFilter::All,
-            Some(raw) => {
-                serde_json::from_value(serde_json::Value::String(raw.clone())).map_err(|_| {
-                    McpError::invalid_params(
-                        format!(
-                            "status {raw:?} is not one of `all`, `pending`, `delivered`, `failed`"
-                        ),
-                        None,
-                    )
-                })?
-            }
-        };
-        let page = mako_service::page::PageQuery {
-            limit: p.limit,
-            cursor: p.cursor,
-        };
-        mako_service::mcp::answer(
-            self.state
-                .subscriptions
-                .list_deliveries(None, &p.endpoint_id, status, &page)
-                .await,
-        )
     }
 
     /// Read meter data time-series for a MaLo in a given date-time range.
@@ -1847,7 +1732,7 @@ impl EdmdMcpHandler {
     // ── New Phase-2 tools ─────────────────────────────────────────────────────
 }
 
-#[tool_handler]
+#[tool_handler(router = self.tool_router)]
 #[prompt_handler]
 impl ServerHandler for EdmdMcpHandler {
     /// The revisions every mako MCP server speaks, not the SDK's set.
@@ -1925,9 +1810,6 @@ fn tool_action(body: &[u8]) -> Option<&'static str> {
         "trigger_jahresablesung" => Some("write-reading-order"),
         "get_timeseries" | "get_quality_warnings" | "get_coverage" => Some("read-timeseries"),
         "get_correction_history" => Some("read-corrections"),
-        "list_webhook_endpoints" | "list_webhook_deliveries" => {
-            Some(mako_service::subscriptions::MANAGE)
-        }
         _ => None,
     }
 }
@@ -1961,24 +1843,18 @@ async fn mcp_auth_middleware(
 }
 // ── Router ────────────────────────────────────────────────────────────────────
 
-pub fn router(state: Arc<EdmdMcpState>, _shutdown: CancellationToken) -> Router {
+pub fn router(
+    state: Arc<EdmdMcpState>,
+    api: &Router,
+    doc: &utoipa::openapi::OpenApi,
+) -> anyhow::Result<Router> {
     let config = StreamableHttpServerConfig::default()
         .with_sse_keep_alive(Some(std::time::Duration::from_secs(30)));
-
-    let mcp_service = mako_service::mcp::service(
-        {
-            let state = state.clone();
-            move || Ok(EdmdMcpHandler::new(state.clone()))
-        },
-        config,
-    );
-
-    Router::new()
-        .route_service("/mcp", mcp_service)
-        .layer(middleware::from_fn_with_state(
-            state.clone(),
-            mcp_auth_middleware,
-        ))
+    let handler = EdmdMcpHandler::new(Arc::clone(&state), api, doc)?;
+    let service = mako_service::mcp::service(move || Ok(handler.clone()), config);
+    Ok(Router::new()
+        .route_service("/mcp", service)
+        .route_layer(middleware::from_fn_with_state(state, mcp_auth_middleware)))
 }
 
 #[cfg(test)]
@@ -2014,13 +1890,6 @@ mod auth_gate_tests {
             tool_action(&call("get_correction_history")),
             Some("read-corrections")
         );
-        for tool in ["list_webhook_endpoints", "list_webhook_deliveries"] {
-            assert_eq!(
-                tool_action(&call(tool)),
-                Some("manage-subscription"),
-                "{tool}"
-            );
-        }
     }
 
     #[test]
@@ -2038,12 +1907,18 @@ mod auth_gate_tests {
 mod contract_tests {
     use super::*;
 
+    fn served_tools() -> Vec<rmcp::model::Tool> {
+        let doc = crate::api::document();
+        let mut router = EdmdMcpHandler::tool_router();
+        mako_service::mcp::read_tools::register(&mut router, &Router::new(), &doc).unwrap();
+        router.list_all()
+    }
+
     /// The served tool contract is the committed `mcp.snapshot.json`
     /// (`BLESS_MCP_SNAPSHOT=1` rewrites it); the Desk generates its types from it.
     #[test]
     fn the_tool_contract_matches_the_snapshot() {
-        let tools: Vec<serde_json::Value> = EdmdMcpHandler::tool_router()
-            .list_all()
+        let tools: Vec<serde_json::Value> = served_tools()
             .iter()
             .map(serde_json::to_value)
             .collect::<Result<_, _>>()
@@ -2054,10 +1929,6 @@ mod contract_tests {
         }
     }
 
-    fn tools() -> Vec<rmcp::model::Tool> {
-        EdmdMcpHandler::tool_router().list_all()
-    }
-
     fn documented() -> serde_json::Value {
         serde_json::to_value(crate::api::document()).expect("the document serializes")
     }
@@ -2066,8 +1937,13 @@ mod contract_tests {
     /// the shape the REST twin documents — both derived from one type.
     fn holds(tool: &str, path: &str, sample: &impl Serialize) {
         let value = serde_json::to_value(sample).expect("the sample serializes");
-        mako_service::mcp::conformance::assert_structured_output(&tools(), tool, &value);
-        mako_service::mcp::conformance::assert_rest_twin(&tools(), tool, &documented(), path);
+        mako_service::mcp::conformance::assert_structured_output(&served_tools(), tool, &value);
+        mako_service::mcp::conformance::assert_rest_twin(
+            &served_tools(),
+            tool,
+            &documented(),
+            path,
+        );
     }
 
     /// The webhook list tools declare the page the REST reads document.
@@ -2075,13 +1951,13 @@ mod contract_tests {
     fn the_webhook_list_tools_are_twins_of_the_rest_reads() {
         let doc = documented();
         mako_service::mcp::conformance::assert_rest_twin(
-            &tools(),
+            &served_tools(),
             "list_webhook_endpoints",
             &doc,
             "/api/v1/webhooks/endpoints",
         );
         mako_service::mcp::conformance::assert_rest_twin(
-            &tools(),
+            &served_tools(),
             "list_webhook_deliveries",
             &doc,
             "/api/v1/webhooks/endpoints/{id}/deliveries",

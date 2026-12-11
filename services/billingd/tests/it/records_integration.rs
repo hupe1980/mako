@@ -3,6 +3,7 @@
 //!
 //! Each database case starts an isolated PostgreSQL container with the service schema.
 use billingd::pg;
+use mako_test_support::postgres::postgres;
 use rust_decimal::dec;
 use sqlx::PgPool;
 use time::macros::date;
@@ -12,7 +13,7 @@ const SCHEMA: &str = include_str!("../../migrations/0001_schema.sql");
 
 /// Provision a fresh billing schema and outbox for an isolated test.
 async fn test_pool(_test_name: &str) -> Option<(PgPool, PgContainer)> {
-    let (pool, container) = super::postgres_support::postgres(5).await;
+    let (pool, container) = postgres(5).await;
     sqlx::raw_sql(SCHEMA)
         .execute(&pool)
         .await
@@ -175,6 +176,82 @@ async fn rebilling_a_cancelled_charge_has_a_fresh_immutable_identity() {
             .await
             .unwrap();
     }
+}
+
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn sharing_evidence_is_private_until_issuance_and_scoped_to_its_tenant() {
+    use axum::{Extension, Router, routing::get};
+    use mako_service::{cedar::CedarEnforcer, oidc::OidcVerifier};
+    use serde_json::{Value, json};
+    use std::sync::Arc;
+    let (pool, _db) = test_pool("sharing_evidence").await.unwrap();
+    let mut line: Value =
+        serde_json::from_str(include_str!("../fixtures/rating/sharing.json")).unwrap();
+    let mut canonical = line.clone();
+    canonical
+        .as_object_mut()
+        .unwrap()
+        .remove("rating_evidence_digest");
+    let mut values = vec!["0"; 31 * 96];
+    values[0] = "-123.456789";
+    let trace =
+        json!({"from":"2026-06-30T22:00:00Z","step_minutes":15,"unit":"KWH","values":values});
+    let document = json!({"profile":"de.mako.rating-evidence@1","content":canonical,"trace":trace});
+    line["rating_evidence_digest"] = json!(format!(
+        "sha256:{}",
+        billingd::nachrechnen::seal(&document).unwrap()
+    ));
+    line["extensions"]["energy"]["quantity_trace"] = trace;
+    let make = |tenant| pg::NewBillingRecord {
+        tenant,
+        period_from: date!(2026 - 07 - 01),
+        period_to: date!(2026 - 07 - 31),
+        ..draft(dec!(-14.81), "EVIDENCE", &line)
+    };
+    let other = pg::insert_billing_record(
+        &pool,
+        &pg::NewBillingRecord {
+            rated_charges: std::slice::from_ref(&line),
+            ..make("another-tenant")
+        },
+    )
+    .await
+    .unwrap();
+    dispatch(&pool, other).await;
+    let id = pg::insert_billing_record(
+        &pool,
+        &pg::NewBillingRecord {
+            rated_charges: std::slice::from_ref(&line),
+            ..make(TENANT)
+        },
+    )
+    .await
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let app = Router::new()
+        .route(
+            "/api/v1/billing/charges/{reference}/evidence",
+            get(billingd::handlers::get_charge_evidence),
+        )
+        .layer(Extension(Arc::new(
+            CedarEnforcer::from_policy_str(include_str!("../../policies/billingd.cedar")).unwrap(),
+        )))
+        .layer(Extension(OidcVerifier::disabled(TENANT)))
+        .layer(Extension(discovery::deps(&base)))
+        .layer(Extension(pool.clone()));
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let url = format!(
+        "{base}/api/v1/billing/charges/{}/evidence",
+        line["client_reference"].as_str().unwrap()
+    );
+    assert_eq!(reqwest::get(&url).await.unwrap().status(), 404);
+    dispatch(&pool, id).await;
+    let response = reqwest::get(&url).await.unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.json::<Value>().await.unwrap(), document);
+    server.abort();
 }
 
 /// A re-run may replace a draft — same period, same product, new numbers.
@@ -2603,7 +2680,7 @@ async fn an_overlapping_original_is_refused() {
 async fn the_erp_webhook_receives_an_issued_event_signed_with_its_secret() {
     use mako_service::Daemon as _;
     use sqlx::ConnectOptions as _;
-    let (pool, _pg) = super::postgres_support::postgres(5).await;
+    let (pool, _pg) = postgres(5).await;
     let url = pool.connect_options().to_url_lossy().to_string();
 
     let (tx, mut rx) = tokio::sync::mpsc::channel::<(axum::http::HeaderMap, axum::body::Bytes)>(4);
@@ -2673,7 +2750,7 @@ async fn the_erp_webhook_receives_an_issued_event_signed_with_its_secret() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_lf_watch_checks_the_same_role_in_rest_and_mcp() {
-    let (pool, _db) = super::postgres_support::postgres(5).await;
+    let (pool, _db) = postgres(5).await;
     super::mcp_round_trips::check_lf_watch(pool).await;
 }
 

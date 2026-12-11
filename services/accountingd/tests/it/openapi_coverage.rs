@@ -92,9 +92,7 @@ fn probe(method: &str, uri: &str) -> axum::http::Request<axum::body::Body> {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn every_documented_operation_is_served() {
-    let Some((app, _pool, _pg)) = dev_app().await else {
-        return;
-    };
+    let (app, _pool, _pg) = dev_app().await;
     let reached = |status: axum::http::StatusCode, body: &serde_json::Value| {
         status == axum::http::StatusCode::UNAUTHORIZED && body["error"].is_string()
     };

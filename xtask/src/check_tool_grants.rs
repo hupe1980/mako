@@ -345,7 +345,32 @@ fn mcp_tools(workspace_root: &Path) -> BTreeMap<String, bool> {
     };
     for entry in entries.flatten() {
         let service = entry.file_name().to_string_lossy().into_owned();
-        for (path, src) in server_sources(&entry.path()) {
+        let sources = server_sources(&entry.path());
+        if sources
+            .iter()
+            .any(|(_, src)| src.contains("mcp::read_tools::register("))
+        {
+            let path = entry.path().join("openapi.json");
+            let doc: serde_json::Value = serde_json::from_slice(
+                &std::fs::read(&path)
+                    .expect("generated reads require a committed OpenAPI document"),
+            )
+            .expect("valid service OpenAPI");
+            for item in doc["paths"].as_object().expect("OpenAPI paths").values() {
+                if let Some(name) = item
+                    .pointer("/get/x-mcp/tool")
+                    .and_then(serde_json::Value::as_str)
+                {
+                    assert_eq!(
+                        item.pointer("/get/x-mcp/level")
+                            .and_then(serde_json::Value::as_str),
+                        Some("read")
+                    );
+                    out.insert(format!("{service}/{name}"), true);
+                }
+            }
+        }
+        for (path, src) in sources {
             // A `#[tool(…)]` outside the `#[tool_router]` impl is unreachable:
             // `rmcp` builds the router from that block alone, so the tool is
             // absent from `list_tools` and refused by `call_tool` while a

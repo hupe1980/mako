@@ -201,9 +201,9 @@ pub(crate) async fn get_virtual_lastgang(
         VirtualMeterRule::CommunityShare { plant, tenant, .. } => {
             match community_allocation(&state, plant, Some(&virtual_malo_id), from, to).await {
                 Ok(community) => {
-                    let mut draw = Vec::with_capacity(community.allocation.len());
-                    for row in &community.allocation {
-                        let Some(share) = row.share(tenant) else {
+                    let mut draw = Vec::with_capacity(community.allocation.rows().len());
+                    for row in community.allocation.rows() {
+                        let Some(share) = row.balance.members.get(tenant) else {
                             return unprocessable(format!(
                                 "no share for the addressed participant {tenant}"
                             ));
@@ -211,7 +211,7 @@ pub(crate) async fn get_virtual_lastgang(
                         match metering::MeterInterval::new(
                             row.from,
                             row.to,
-                            share.net_grid_draw(),
+                            share.supplementary_supply,
                             row.quality,
                         ) {
                             Ok(interval) => draw.push(interval),

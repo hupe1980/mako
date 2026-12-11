@@ -2,12 +2,12 @@
 
 use std::marker::PhantomData;
 
-use edifact::Writer;
+use edifact::OwnedSegment;
 
 use crate::AgencyCode;
 use crate::{Error, Release};
 
-use super::{Set, Unset, bytes_to_segments};
+use super::{Set, Unset};
 
 /// DE 2379 unit of a `DTM` that carries a **duration** rather than a date.
 ///
@@ -371,15 +371,12 @@ impl<S, R> QuotesBuilder<S, R> {
         self
     }
 
-    fn to_bytes(&self) -> Result<Vec<u8>, Error> {
+    fn segments(&self) -> Result<Vec<OwnedSegment>, Error> {
         let dtm_val = self
             .inner
             .document_date
             .as_deref()
             .map_or_else(super::now_ccyymmddhhmm, str::to_owned);
-
-        let mut buf = Vec::new();
-        let mut w = Writer::new(&mut buf);
 
         // BGM DE 1004 is the **Dokumentennummer** (QUOTES AHB 1.1a); the
         // Prüfidentifikator has its own `SG1 RFF+Z13`. Defaults to the message
@@ -389,12 +386,12 @@ impl<S, R> QuotesBuilder<S, R> {
             .document_id
             .as_deref()
             .unwrap_or(&self.inner.message_ref);
-        emit_comp!(
-            w,
-            "UNH",
-            [&self.inner.message_ref],
-            ["QUOTES", "D", "10A", "UN", self.inner.release.as_str()]
-        );
+        let mut w = super::message_builder(
+            &self.inner.message_ref,
+            "QUOTES",
+            "10A",
+            &self.inner.release,
+        )?;
         emit_seg!(
             w,
             "BGM",
@@ -503,9 +500,7 @@ impl<S, R> QuotesBuilder<S, R> {
         }
         // `UNS+S` — Muss on every Anwendungsfall.
         emit_seg!(w, "UNS", "S");
-        w.finish_unt(&self.inner.message_ref)
-            .map_err(Error::write)?;
-        Ok(buf)
+        w.finish().map_err(Error::write)
     }
     /// Build and serialize the message to EDIFACT bytes.
     ///
@@ -513,24 +508,22 @@ impl<S, R> QuotesBuilder<S, R> {
     ///
     /// Returns an [`Error`] if serialization fails.
     pub fn serialize(self) -> Result<Vec<u8>, Error> {
-        self.to_bytes()
+        edifact::segments_to_bytes(&self.segments()?).map_err(Error::write)
     }
 }
 
 impl QuotesBuilder<Set, Set> {
-    /// Build and return a fully-parsed [`crate::messages::quotes::QuotesMessage`].
+    /// Build a typed [`crate::messages::quotes::QuotesMessage`].
     ///
     /// # Errors
     ///
-    /// Returns an [`Error`] if EDIFACT serialization or parsing fails.
+    /// Returns an [`Error`] if message construction fails.
     pub fn build(self) -> Result<crate::messages::quotes::QuotesMessage, Error> {
-        let message_ref = self.inner.message_ref.clone();
-        let assoc_code = self.inner.release.as_str().to_owned();
-        let segments = bytes_to_segments(&self.to_bytes()?)?;
+        let segments = self.segments()?;
         Ok(crate::messages::quotes::QuotesMessage::from_parts(
             segments,
-            message_ref.as_str(),
-            assoc_code.as_str(),
+            self.inner.message_ref,
+            self.inner.release.as_str(),
             None,
         ))
     }

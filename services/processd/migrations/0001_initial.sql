@@ -210,6 +210,36 @@ CREATE TABLE abmeldeanfragen (
     PRIMARY KEY (anmeldung_process_id, tenant)
 );
 
+-- One NB inquiry per former supplier. The child process identifies which 55010 a receipt answers.
+CREATE TABLE switch_inquiries (
+    tenant TEXT NOT NULL,
+    process_id UUID NOT NULL,
+    application_id UUID NOT NULL,
+    supplier TEXT NOT NULL,
+    grid_operator TEXT NOT NULL,
+    observed_at TIMESTAMPTZ NOT NULL DEFAULT statement_timestamp(),
+    PRIMARY KEY (tenant, process_id),
+    UNIQUE (tenant, application_id, supplier),
+    FOREIGN KEY (application_id, tenant) REFERENCES abmeldeanfragen (anmeldung_process_id, tenant)
+);
+
+-- A recipient observation can arrive before the child-command acknowledgment.
+CREATE TABLE switch_evidence (
+    tenant TEXT NOT NULL,
+    process_id UUID NOT NULL,
+    event_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('request', 'receipt', 'expiry')),
+    grid_operator TEXT NOT NULL,
+    supplier TEXT NOT NULL,
+    reference TEXT NOT NULL CHECK (reference <> ''),
+    archive_id TEXT CHECK (archive_id ~ '^[0-9a-f]{64}$'),
+    CHECK ((kind <> 'expiry') = (archive_id IS NOT NULL)),
+    occurred_at TIMESTAMPTZ NOT NULL,
+    observed_at TIMESTAMPTZ NOT NULL DEFAULT statement_timestamp(),
+    PRIMARY KEY (tenant, event_id)
+);
+CREATE INDEX switch_evidence_history ON switch_evidence (tenant, process_id, observed_at);
+
 COMMENT ON TABLE abmeldeanfragen IS
     'NB two-phase Anmeldung decisions waiting on the LFA''s answer to a 55010. '
     'Written when mako-pruefung answers AnfrageErforderlich (GPKE Teil 2 Kap. 2.1.2 '
@@ -710,6 +740,7 @@ CREATE TABLE klaerfaelle (
         CHECK (state IN ('open','resolved','dispatched')),
     occurrences     INTEGER     NOT NULL DEFAULT 1,
     opened_at       TIMESTAMPTZ NOT NULL,
+    observed_at     TIMESTAMPTZ NOT NULL DEFAULT statement_timestamp(),
     last_signal_at  TIMESTAMPTZ NOT NULL,
     -- An approval_queue row's expires_at: the Frist less the operator's
     -- headroom, kept apart from the Frist itself (due_at is read from the

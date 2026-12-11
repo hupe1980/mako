@@ -1,32 +1,11 @@
 //! productd's events reach a webhook endpoint registered through the API,
 //! signed so the receiver verifies them with the secret it was shown once.
-#![expect(
-    clippy::disallowed_methods,
-    reason = "a test connects straight to its throwaway container; pool sizing and lifetimes are a deployment concern"
-)]
 
 use std::sync::Arc;
 
-use sqlx::PgPool;
+use mako_test_support::postgres::postgres;
+use sqlx::{ConnectOptions as _, PgPool};
 use tokio::sync::Mutex;
-
-type PgContainer = testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>;
-
-async fn pg() -> Option<(String, PgContainer)> {
-    use testcontainers::ImageExt;
-    use testcontainers::runners::AsyncRunner;
-    use testcontainers_modules::postgres::Postgres;
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .ok()?;
-    let port = container.get_host_port_ipv4(5432).await.ok()?;
-    Some((
-        format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres"),
-        container,
-    ))
-}
 
 /// What the receiver saw: the verified events, and any it refused.
 #[derive(Default)]
@@ -69,14 +48,14 @@ async fn receiver(secret: Arc<Mutex<String>>, seen: Arc<Mutex<Seen>>) -> String 
     format!("http://{addr}/hook")
 }
 
-/// productd on `url`'s database, admitting the loopback receiver.
-async fn serve(url: &str, pool: &PgPool) -> String {
+/// productd on the fixture database, admitting the loopback receiver.
+async fn serve(pool: &PgPool) -> String {
     let path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/demo/productd.toml");
     let mut cfg =
         mako_service::load_config_file::<productd::config::ProductdConfig>("productd", &path)
             .expect("the demo configuration loads");
-    cfg.database.url = url.to_owned();
+    cfg.database.url = pool.connect_options().to_url_lossy().to_string();
     cfg.subscriptions.allow_loopback = true;
     let app = mako_service::build_for_test_on::<productd::Productd>(cfg, pool.clone())
         .await
@@ -95,11 +74,8 @@ async fn serve(url: &str, pool: &PgPool) -> String {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_productd_endpoint_receives_a_verifying_delivery() {
-    let Some((url, _pg)) = pg().await else {
-        return;
-    };
-    let pool = PgPool::connect(&url).await.expect("connect");
-    let base = serve(&url, &pool).await;
+    let (pool, _pg) = postgres(5).await;
+    let base = serve(&pool).await;
     let secret = Arc::new(Mutex::new(String::new()));
     let seen = Arc::new(Mutex::new(Seen::default()));
     let hook = receiver(Arc::clone(&secret), Arc::clone(&seen)).await;

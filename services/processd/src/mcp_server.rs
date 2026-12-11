@@ -52,7 +52,6 @@ use rmcp::{
 use schemars::JsonSchema;
 use serde::Deserialize;
 use sqlx::PgPool;
-use tokio_util::sync::CancellationToken;
 
 /// processd's own base URL, derived from the configured `makod` URL.
 ///
@@ -122,43 +121,6 @@ pub struct ProcessdMcpState {
     pub makod_api_key: secrecy::SecretString,
     /// The operator policy and posture the runner built at boot.
     pub policy: mako_service::policy::PolicyReport,
-    /// The webhook endpoints and deliveries the two `list_webhook_*` tools read.
-    pub subscriptions: mako_service::subscriptions::Subscriptions,
-}
-
-/// A page of the webhook endpoints.
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ListWebhookEndpointsParams {
-    /// Rows per page, 1–200; 50 when absent.
-    pub limit: Option<u32>,
-    /// The `next_cursor` of the previous page.
-    pub cursor: Option<String>,
-}
-
-/// A page of one endpoint's deliveries.
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ListWebhookDeliveriesParams {
-    /// The endpoint's id.
-    pub endpoint_id: String,
-    /// `all` (default), `pending`, `delivered` or `failed`.
-    pub status: Option<String>,
-    /// Rows per page, 1–200; 50 when absent.
-    pub limit: Option<u32>,
-    /// The `next_cursor` of the previous page.
-    pub cursor: Option<String>,
-}
-
-/// A refusal of the shared subscription store as an MCP error: a caller's
-/// mistake is `invalid_params`, anything else `internal_error`.
-fn api_to_mcp(e: &mako_service::ApiError) -> McpError {
-    let text = e.to_string();
-    if e.status().is_client_error() {
-        McpError::invalid_params(text, None)
-    } else {
-        McpError::internal_error(text, None)
-    }
 }
 
 impl ProcessdMcpState {
@@ -264,6 +226,14 @@ pub struct ListQueueParams {
 pub struct GetKlaerfallParams {
     /// UUID of the Klärfall.
     pub id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SwitchBriefingParams {
+    pub id: String,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    #[schemars(with = "Option<String>", extend("format" = "date-time"))]
+    pub as_of: Option<time::OffsetDateTime>,
 }
 
 /// Parameters of the three tools that work a Klärfall.
@@ -384,20 +354,31 @@ pub struct ProcessdMcpHandler {
 }
 
 impl ProcessdMcpHandler {
-    /// Every tool and prompt this build serves, in one place for the handler
-    /// and the snapshot test.
-    fn routers() -> (ToolRouter<Self>, PromptRouter<Self>) {
-        let tool_router = Self::tool_router()
+    /// The tools shared by all market-role builds.
+    fn shared_tools(
+        api: &Router,
+        doc: &utoipa::openapi::OpenApi,
+    ) -> anyhow::Result<ToolRouter<Self>> {
+        let mut tools = Self::tool_router()
             + Self::obs_tool_router()
             + Self::decision_probe_tool_router()
             + Self::counterparty_tool_router();
+        mako_service::mcp::read_tools::register(&mut tools, api, doc)?;
+        Ok(tools)
+    }
+
+    fn routers(
+        api: &Router,
+        doc: &utoipa::openapi::OpenApi,
+    ) -> anyhow::Result<(ToolRouter<Self>, PromptRouter<Self>)> {
+        let tool_router = Self::shared_tools(api, doc)?;
         let prompt_router = Self::prompt_router() + Self::obs_prompt_router();
         #[cfg(any(feature = "role-nb-strom", feature = "role-nb-gas"))]
         let (tool_router, prompt_router) = (
             tool_router + Self::sperr_tool_router(),
             prompt_router + Self::sperr_prompt_router(),
         );
-        (tool_router, prompt_router)
+        Ok((tool_router, prompt_router))
     }
 }
 
@@ -456,13 +437,17 @@ impl ProcessdMcpHandler {
 
 #[tool_router]
 impl ProcessdMcpHandler {
-    fn new(state: Arc<ProcessdMcpState>) -> Self {
-        let (tool_router, prompt_router) = Self::routers();
-        Self {
+    fn new(
+        state: Arc<ProcessdMcpState>,
+        api: &Router,
+        doc: &utoipa::openapi::OpenApi,
+    ) -> anyhow::Result<Self> {
+        let (tool_router, prompt_router) = Self::routers(api, doc)?;
+        Ok(Self {
             state,
             tool_router,
             prompt_router,
-        }
+        })
     }
 
     #[tool(
@@ -473,69 +458,6 @@ impl ProcessdMcpHandler {
         ContentBlock::json(serde_json::to_value(&self.state.policy).unwrap_or_default())
             .map(|b| CallToolResult::success(vec![b]))
             .map_err(|e| McpError::internal_error(e.message, None))
-    }
-
-    /// The agent twin of `GET /api/v1/webhooks/endpoints`.
-    #[tool(
-        description = "List the webhook endpoints processd delivers its CloudEvents (de.mako.sperr.*) to, a page ordered by name: url, event-type patterns, extension filters, owner (`config` for the endpoint `default`, the configured [sperr] erp_webhook_url; `api` for one registered through REST), whether it is active and the last delivery status. Secrets are never listed. Page on `next_cursor`.",
-        annotations(read_only_hint = true, open_world_hint = false),
-        output_schema = rmcp::handler::server::tool::schema_for_output::<mako_service::page::Page<mako_service::subscriptions::Endpoint>>()
-    )]
-    async fn list_webhook_endpoints(
-        &self,
-        Parameters(p): Parameters<ListWebhookEndpointsParams>,
-    ) -> Result<CallToolResult, McpError> {
-        let page = mako_service::page::PageQuery {
-            limit: p.limit,
-            cursor: p.cursor,
-        };
-        let endpoints = self
-            .state
-            .subscriptions
-            .list_endpoints(None, &page)
-            .await
-            .map_err(|e| api_to_mcp(&e))?;
-        serde_json::to_value(endpoints)
-            .map(CallToolResult::structured)
-            .map_err(|e| McpError::internal_error(e.to_string(), None))
-    }
-
-    /// The agent twin of `GET /api/v1/webhooks/endpoints/{id}/deliveries`.
-    #[tool(
-        description = "List one webhook endpoint's deliveries, newest first: the CloudEvent id and type, attempts, the last HTTP status, latency and error, and whether it was delivered or dead-lettered. `status` narrows to `pending`, `delivered` or `failed`. Page on `next_cursor`.",
-        annotations(read_only_hint = true, open_world_hint = false),
-        output_schema = rmcp::handler::server::tool::schema_for_output::<mako_service::page::Page<mako_service::subscriptions::Delivery>>()
-    )]
-    async fn list_webhook_deliveries(
-        &self,
-        Parameters(p): Parameters<ListWebhookDeliveriesParams>,
-    ) -> Result<CallToolResult, McpError> {
-        use mako_service::subscriptions::DeliveryFilter;
-        let status = match p.status.as_deref().unwrap_or("all") {
-            "all" => DeliveryFilter::All,
-            "pending" => DeliveryFilter::Pending,
-            "delivered" => DeliveryFilter::Delivered,
-            "failed" => DeliveryFilter::Failed,
-            other => {
-                return Err(McpError::invalid_params(
-                    format!("status {other:?} is none of all, pending, delivered, failed"),
-                    None,
-                ));
-            }
-        };
-        let page = mako_service::page::PageQuery {
-            limit: p.limit,
-            cursor: p.cursor,
-        };
-        let deliveries = self
-            .state
-            .subscriptions
-            .list_deliveries(None, &p.endpoint_id, status, &page)
-            .await
-            .map_err(|e| api_to_mcp(&e))?;
-        serde_json::to_value(deliveries)
-            .map(CallToolResult::structured)
-            .map_err(|e| McpError::internal_error(e.to_string(), None))
     }
 
     #[tool(
@@ -721,6 +643,39 @@ Pass `originating_process_id` to retrieve only the process’s operator-decision
         .map_err(|e| McpError::internal_error(e.to_string(), None))?;
         Ok(CallToolResult::structured(
             serde_json::to_value(cases)
+                .map_err(|e| McpError::internal_error(e.to_string(), None))?,
+        ))
+    }
+
+    #[tool(description="Reconstruct an NB supplier-switch case from the evidence visible at as_of. Pass the original Anmeldung process UUID and an RFC 3339 instant.", annotations(read_only_hint=true,destructive_hint=false), output_schema=rmcp::handler::server::tool::schema_for_output::<crate::briefing::CaseBriefing>())]
+    async fn get_switch_briefing(
+        &self,
+        Parameters(params): Parameters<SwitchBriefingParams>,
+        rmcp::handler::server::tool::Extension(parts): rmcp::handler::server::tool::Extension<
+            axum::http::request::Parts,
+        >,
+    ) -> Result<CallToolResult, McpError> {
+        let roles = self.state.caller_roles(&parts.headers)?;
+        let id = params
+            .id
+            .parse()
+            .map_err(|_| McpError::invalid_params("invalid application UUID", None))?;
+        let result = crate::briefing::read(
+            &self.state.pool,
+            &self.state.tenant,
+            &roles,
+            id,
+            params.as_of.unwrap_or_else(time::OffsetDateTime::now_utc),
+        )
+        .await
+        .map_err(|e| match e {
+            mako_service::ApiError::NotFound => {
+                McpError::invalid_params("no visible inquiry", None)
+            }
+            _ => McpError::internal_error("could not read briefing", None),
+        })?;
+        Ok(CallToolResult::structured(
+            serde_json::to_value(result)
                 .map_err(|e| McpError::internal_error(e.to_string(), None))?,
         ))
     }
@@ -1235,7 +1190,7 @@ fn tool_action(name: &str) -> Option<&'static str> {
         | "get_stp_breakdown_by_erc"
         | "list_affiliate_decisions" => "read-decisions",
         "list_pending_approvals" | "get_queue_entry" | "rehearse_decision" => "read-queue",
-        "list_klaerfaelle" | "get_klaerfall" => "read-case",
+        "list_klaerfaelle" | "get_klaerfall" | "get_switch_briefing" => "read-case",
         // The same action as their REST twins under `/api/v1/webhooks`.
         "list_webhook_endpoints" | "list_webhook_deliveries" => "manage-subscription",
         "assign_klaerfall" => "assign-case",
@@ -1380,15 +1335,19 @@ async fn mcp_auth_middleware(
     state.auth.authenticate(request, next).await
 }
 
-pub fn router(state: Arc<ProcessdMcpState>, _shutdown: CancellationToken) -> Router {
-    let handler = ProcessdMcpHandler::new(Arc::clone(&state));
+pub fn router(
+    state: Arc<ProcessdMcpState>,
+    api: &Router,
+    doc: &utoipa::openapi::OpenApi,
+) -> anyhow::Result<Router> {
+    let handler = ProcessdMcpHandler::new(Arc::clone(&state), api, doc)?;
     let service = mako_service::mcp::service(
         move || Ok(handler.clone()),
         StreamableHttpServerConfig::default(),
     );
-    Router::new()
+    Ok(Router::new()
         .route_service("/mcp", service)
-        .layer(middleware::from_fn_with_state(state, mcp_auth_middleware))
+        .route_layer(middleware::from_fn_with_state(state, mcp_auth_middleware)))
 }
 
 #[cfg(test)]
@@ -1505,12 +1464,10 @@ mod tests {
     /// The role-independent tool contract — decisions and the read model —
     /// is the committed `mcp.snapshot.json` (`BLESS_MCP_SNAPSHOT=1` rewrites
     /// it). An NB build adds the Sperrauftrag tools, which no Desk view reads.
-    #[test]
-    fn the_tool_contract_matches_the_snapshot() {
-        let router = ProcessdMcpHandler::tool_router()
-            + ProcessdMcpHandler::obs_tool_router()
-            + ProcessdMcpHandler::decision_probe_tool_router()
-            + ProcessdMcpHandler::counterparty_tool_router();
+    #[tokio::test]
+    async fn the_tool_contract_matches_the_snapshot() {
+        let doc = crate::openapi::document();
+        let router = ProcessdMcpHandler::shared_tools(&Router::new(), &doc).unwrap();
         let tools: Vec<serde_json::Value> = router
             .list_all()
             .iter()
@@ -1527,9 +1484,11 @@ mod tests {
     /// shape their REST twins document, and need the action those check.
     #[tokio::test]
     async fn the_webhook_tools_are_twins_of_the_rest_reads() {
-        let doc =
-            serde_json::to_value(crate::openapi::document()).expect("the document serializes");
-        let tools = ProcessdMcpHandler::tool_router().list_all();
+        let doc = crate::openapi::document();
+        let tools = ProcessdMcpHandler::shared_tools(&Router::new(), &doc)
+            .unwrap()
+            .list_all();
+        let doc = serde_json::to_value(doc).unwrap();
         for (tool, path) in [
             ("list_webhook_endpoints", "/api/v1/webhooks/endpoints"),
             (

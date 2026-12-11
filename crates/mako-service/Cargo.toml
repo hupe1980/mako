@@ -53,7 +53,7 @@ metrics = ["dep:prometheus", "dep:mako-markt"]
 ## `mcp`: the MCP revisions every server speaks (`mcp::REVISIONS`) and the
 ## stateless Streamable HTTP service (`mcp::service`). With `testing`, the round
 ## trips each server's tests drive (`mcp::conformance`).
-mcp = ["dep:rmcp"]
+mcp = ["dep:rmcp", "dep:tower"]
 
 ## Enables `ServiceBuilder::with_rate_limit(RateLimitConfig)`.
 ## Adds a global GCRA rate limiter (429 when exhausted) via `governor`.
@@ -101,9 +101,7 @@ schemars   = { workspace = true }
 # document; `subscriptions` mounts its routes through `OpenApiRouter`.
 utoipa      = { workspace = true }
 utoipa-axum = { workspace = true }
-# `subscriptions`: the endpoint filter is `mako_events::matches`, and the test
-# delivery is `de.mako.webhook.test`. A zero-dependency leaf.
-mako-events = { workspace = true }
+mako-events = { workspace = true, features = ["envelope"] }
 
 # Optional OTel deps — only compiled when feature=otel is enabled
 opentelemetry             = { workspace = true, optional = true }
@@ -127,6 +125,7 @@ mako-markt                = { workspace = true, optional = true }
 
 # Optional rmcp dep — only compiled when feature=mcp is enabled
 rmcp                      = { workspace = true, optional = true }
+tower                     = { workspace = true, optional = true }
 
 # Optional governor dep — only compiled when feature=rate-limit is enabled
 governor                  = { version = "0.6", optional = true }
@@ -136,6 +135,7 @@ governor                  = { version = "0.6", optional = true }
 jsonschema                = { workspace = true, optional = true }
 
 [dev-dependencies]
+mako-test-support.workspace = true
 # Test-only: names the BO4E type the metrics test sends through the gate.
 rubo4e        = { workspace = true }
 tower         = { workspace = true }

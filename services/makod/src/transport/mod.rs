@@ -16,3 +16,5 @@ pub mod sendepruefung;
 pub mod sm_pki;
 pub mod verzeichnisdienst_worker;
 pub mod webdienste;
+
+pub(crate) mod message_evidence;

@@ -12,9 +12,17 @@ use sqlx::{PgPool, Row};
 use time::{Date, OffsetDateTime};
 use uuid::Uuid;
 
+fn serialize_rated_charges<S: serde::Serializer>(
+    lines: &[serde_json::Value],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    crate::rating::delivery_lines(lines).serialize(serializer)
+}
+
 /// Stored billing record returned by GET endpoints.
 #[derive(Debug, Serialize, sqlx::FromRow)]
 pub struct BillingRecordRow {
+    #[serde(serialize_with = "serialize_rated_charges")]
     pub rated_charges: sqlx::types::Json<Vec<serde_json::Value>>,
     #[serde(skip)]
     pub(crate) rating_basis:

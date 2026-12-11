@@ -26,7 +26,7 @@ enum SpecVersion {
 pub struct CloudEvent<E = serde_json::Map<String, Value>> {
     /// `CloudEvents` spec version — always `"1.0"`.
     specversion: SpecVersion,
-    /// Event id. Defaults to a fresh UUID v4; override with [`CloudEvent::with_id`]
+    /// Event id. Defaults to a fresh UUID v7; override with [`CloudEvent::with_id`]
     /// to carry an upstream idempotency key (dedup at the receiver keys on this).
     pub id: String,
     /// Emitting `source` URI — build with [`source`].
@@ -107,7 +107,7 @@ impl<E> CloudEvent<E> {
         let partitionkey = subject.clone();
         Self {
             specversion: SpecVersion::V1,
-            id: Uuid::new_v4().to_string(),
+            id: Uuid::now_v7().to_string(),
             source,
             ce_type,
             time: OffsetDateTime::now_utc(),
@@ -136,7 +136,7 @@ impl<E> CloudEvent<E> {
 
 impl CloudEvent {
     /// Construct a structured-mode `CloudEvent` with the canonical defaults:
-    /// `specversion = "1.0"`, `id` = fresh UUID v4, `time` = now (RFC3339 UTC),
+    /// `specversion = "1.0"`, `id` = fresh UUID v7, `time` = now (RFC3339 UTC),
     /// `datacontenttype = "application/json"`.
     #[must_use]
     pub fn new(
@@ -584,8 +584,7 @@ mod tests {
         );
         assert_eq!(ce.datacontenttype.as_deref(), Some("application/json"));
         assert_eq!(ce.subject.as_deref(), Some("51238696012"));
-        // id is a parseable UUID v4 by default.
-        assert!(Uuid::parse_str(&ce.id).is_ok());
+        assert_eq!(Uuid::parse_str(&ce.id).unwrap().get_version_num(), 7);
         let wire = serde_json::to_value(&ce).unwrap();
         assert_eq!(wire["specversion"], "1.0");
         assert!(

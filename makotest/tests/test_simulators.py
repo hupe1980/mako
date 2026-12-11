@@ -350,6 +350,14 @@ class TestAcknowledgementChoice:
         assert b"BGM+313" in reply.ack
         assert reply.business is None, "a strict partner does not answer what it refused"
 
+    def test_a_wrong_malo_check_digit_is_a_format_refusal(self, nb):
+        wire = utilmd_interchange(lokation="51238696782")
+        nb.on(55001).bestaetigung()
+        reply = nb.receive(wire)
+        assert reply.business is None
+        assert reply.ack_kind == "APERAK"
+        assert b"ERC+Z35" in reply.ack and b"FTX+Z02" in reply.ack
+
     def test_a_lenient_partner_can_be_made_to_answer_anyway(self):
         """Some counterparties do process a message they should have refused.
 

@@ -70,8 +70,8 @@ class TestCatalog:
         assert event_types_matching("de.nosuch.*") == []
 
     def test_the_matcher_is_the_platforms_own(self):
-        """`*` is any sequence and `?` exactly one character — not `startswith`."""
-        assert event_matches("de.*.rechnung.*", "de.mako.billing.rechnung.erstellt")
+        """A type selector is exact or ends in a single prefix wildcard."""
+        assert not event_matches("de.*.rechnung.*", "de.mako.billing.rechnung.erstellt")
         assert event_matches("*", "de.anything")
         assert not event_matches("de.mako.engine.*", "de.mako.markt.malo.updated")
 

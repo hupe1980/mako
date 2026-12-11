@@ -10,7 +10,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.53.0"
+    "version": "0.54.0"
   },
   "paths": {
     "/api/v1/billing": {
@@ -83,6 +83,56 @@
           },
           "403": {
             "description": "Cedar `read-billing` refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/billing/charges/{reference}/evidence": {
+      "get": {
+        "tags": [
+          "records"
+        ],
+        "summary": "The sealed interval evidence of an issued charge in the caller's tenant.",
+        "operationId": "get_charge_evidence",
+        "parameters": [
+          {
+            "name": "reference",
+            "in": "path",
+            "description": "Issued charge client_reference",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Rating evidence with the credited interval quantities",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "403": {
+            "description": "Cedar read-billing refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No issued interval evidence for this charge",
             "content": {
               "application/json": {
                 "schema": {
@@ -1824,6 +1874,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_webhook_endpoints",
+          "level": "read"
         }
       },
       "post": {
@@ -2089,6 +2143,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_webhook_deliveries",
+          "level": "read"
         }
       }
     },

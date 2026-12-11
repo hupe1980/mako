@@ -131,7 +131,7 @@ inbound_secret = "env:MAKOD_WEBHOOK_SECRET"   # required unless allow_insecure_n
 # How long events stay in event_outbox for replay and GET /api/v1/events. It
 # also bounds how far back processd's read model can be rebuilt
 # (POST /api/v1/obs/rebuild pages this feed).
-retention_days = 30                           # default
+retention_days = 7                           # default
 
 # One entry per in-cluster receiver; see „Fan-out".
 [[subscriptions.endpoints]]

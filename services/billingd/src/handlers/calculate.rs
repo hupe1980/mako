@@ -407,7 +407,7 @@ pub(super) async fn calculate(
         "billing_run_id": result.billing_run_id,
         "gebuehrenbescheid": bescheid_record,
         "rechnung": rechnung_json,
-        "rated_charges": rated_charges,
+        "rated_charges": crate::rating::delivery_lines(&rated_charges),
     });
     if let Some(correction) = correction {
         document["correction"] = correction;
@@ -1002,7 +1002,7 @@ pub async fn post_preview(
 pub fn preview_json(malo_id: &str, p: &Preview) -> serde_json::Value {
     serde_json::json!({
         "preview": true,
-        "rated_charges": p.rated_charges,
+        "rated_charges": crate::rating::delivery_lines(&p.rated_charges),
         "malo_id": malo_id,
         "period_from": p.period_from.to_string(),
         "period_to": p.period_to.to_string(),

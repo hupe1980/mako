@@ -208,19 +208,15 @@ CREATE INDEX epex_date ON epex_prices (price_date DESC);
 
 -- ── nEHS certificate prices (BEHG CO₂) ────────────────────────────────────────
 --
--- Since 2026 nEHS certificates are auctioned (§10 Abs. 1 BEHG: weekly EEX
--- auctions from 01.07.2026 within the §10 Abs. 2 corridor of 55–65 EUR/t,
--- Verkaufsphase at 68 EUR/t). The CO₂ component of Gas/Wärme billing is
--- therefore market-formed; this dated series carries the supplier's
--- acquisition prices (CO2KostAufG §3: pass through the actual CO₂ costs).
+-- Acquisition prices by effective date within the certificate year.
 CREATE TABLE nehs_prices (
     price_date      DATE           PRIMARY KEY,
     -- EUR per tonne CO₂ (auction clearing price or Verkaufsphase price)
-    eur_per_t       NUMERIC(10, 2) NOT NULL CHECK (eur_per_t > 0),
+    eur_per_t       NUMERIC        NOT NULL CHECK (eur_per_t > 0),
     -- Provenance of the price point:
     --   'auktion'       — EEX weekly auction clearing price
-    --   'verkaufsphase' — fixed Verkaufsphase price (68 EUR/t)
-    --   'nachkauf'      — supplementary purchase
+    --   'verkaufsphase' — introductory fixed price or surplus sale (§ 14 BEHV)
+    --   'nachkauf'      — later purchase (§ 15 BEHV)
     --   'manual'        — operator entry
     source          TEXT           NOT NULL DEFAULT 'manual'
                     CHECK (source IN ('auktion', 'verkaufsphase', 'nachkauf', 'manual')),
@@ -229,7 +225,7 @@ CREATE TABLE nehs_prices (
 
 COMMENT ON TABLE nehs_prices IS
     'BEHG/nEHS certificate prices (EUR/t CO₂), dated. Since 2026 auctioned at '
-    'EEX; used by billingd to derive the Gas CO₂ component per CO2KostAufG.';
+    'EEX; used to price the supplier’s Gas CO₂ component.';
 
 CREATE INDEX nehs_date ON nehs_prices (price_date DESC);
 

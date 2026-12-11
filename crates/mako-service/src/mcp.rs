@@ -20,6 +20,8 @@
 //! argument on both revisions, and a replica behind a load balancer answers
 //! any request it receives.
 
+pub mod read_tools;
+
 use std::borrow::Cow;
 use std::sync::Arc;
 

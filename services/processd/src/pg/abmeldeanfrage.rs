@@ -185,6 +185,27 @@ impl PgAbmeldeanfrageRepository {
         Ok(())
     }
 
+    /// Bind the accepted 55010 command to the original Anmeldung and both parties.
+    pub async fn record_inquiry(
+        &self,
+        parent: Uuid,
+        child: Uuid,
+        tenant: &str,
+        supplier: &str,
+        grid: &str,
+    ) -> Result<(), sqlx::Error> {
+        let written = sqlx::query("INSERT INTO switch_inquiries (tenant,process_id,application_id,supplier,grid_operator) VALUES ($1,$2,$3,$4,$5)
+            ON CONFLICT (tenant,process_id) DO UPDATE SET process_id = excluded.process_id
+            WHERE switch_inquiries.application_id = excluded.application_id AND switch_inquiries.supplier = excluded.supplier AND switch_inquiries.grid_operator = excluded.grid_operator")
+            .bind(tenant).bind(child).bind(parent).bind(supplier).bind(grid).execute(&self.pool).await?;
+        if written.rows_affected() != 1 {
+            return Err(sqlx::Error::Protocol(
+                "conflicting NB inquiry identity".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Take the waiting decision for `anmeldung_process_id`, marking it resolved.
     ///
     /// One statement, not a read followed by an update: the LFA's answer and the

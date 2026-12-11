@@ -36,7 +36,7 @@ mod preistyp_tests {
             "KWKG_ZUSCHLAG",
             "MARKTWERT",
             "VERMARKTUNGSGEBUEHR",
-            "GRUNDVERSORGUNG_ARBEITSPREIS",
+            "ZUSATZSTROM_ARBEITSPREIS",
             "GEMEINSCHAFT_RABATT",
             "STEUERUNGSRABATT_MODUL1",
             "STEUERUNGSENTSCHAEDIGUNG",
@@ -78,7 +78,7 @@ mod preistyp_tests {
             "KWKG_ZUSCHLAG",
             "MARKTWERT",
             "VERMARKTUNGSGEBUEHR",
-            "GRUNDVERSORGUNG_ARBEITSPREIS",
+            "ZUSATZSTROM_ARBEITSPREIS",
             "GEMEINSCHAFT_RABATT",
             "STEUERUNGSRABATT_MODUL1",
             "STEUERUNGSENTSCHAEDIGUNG",
@@ -613,16 +613,11 @@ mod eeg_kwkg_product_tests {
         }
     }
 
-    /// A Mieterstrom product prices the supply and states the tariff it is
-    /// capped against (§ 42a Abs. 4 EnWG: 90 % of the Grundversorgung).
-    ///
-    /// There is deliberately no `MIETERSTROM_AUFSCHLAG` Preistyp: the
-    /// Mieterstromzuschlag (§ 21 Abs. 3 EEG 2023) is the plant operator's claim
-    /// against the *Netzbetreiber*, settled by `einsd`. Offering it as a retail
-    /// price position invited billing it to the tenant, which `billingd` did.
+    /// The catalog prices additional electricity separately from the plant operator’s subsidy.
     #[test]
-    fn mieterstrom_prices_the_supply_and_names_its_ceiling() {
-        assert!(productd::handlers::VALID_PREISTYPEN.contains(&"GRUNDVERSORGUNG_ARBEITSPREIS"));
+    fn mieterstrom_prices_additional_electricity() {
+        assert!(productd::handlers::VALID_PREISTYPEN.contains(&"ZUSATZSTROM_ARBEITSPREIS"));
+        assert!(!productd::handlers::VALID_PREISTYPEN.contains(&"GRUNDVERSORGUNG_ARBEITSPREIS"));
         assert!(!productd::handlers::VALID_PREISTYPEN.contains(&"MIETERSTROM_AUFSCHLAG"));
     }
 
@@ -1284,7 +1279,7 @@ mod mcp_validate_tariff_tests {
             "KWKG_ZUSCHLAG",
             "MARKTWERT",
             "VERMARKTUNGSGEBUEHR",
-            "GRUNDVERSORGUNG_ARBEITSPREIS",
+            "ZUSATZSTROM_ARBEITSPREIS",
             "GEMEINSCHAFT_RABATT",
             "STEUERUNGSRABATT_MODUL1",
             "STEUERUNGSENTSCHAEDIGUNG",
@@ -1328,7 +1323,7 @@ mod mcp_validate_tariff_tests {
             "KWKG_ZUSCHLAG",
             "MARKTWERT",
             "VERMARKTUNGSGEBUEHR",
-            "GRUNDVERSORGUNG_ARBEITSPREIS",
+            "ZUSATZSTROM_ARBEITSPREIS",
             "GEMEINSCHAFT_RABATT",
             "STEUERUNGSRABATT_MODUL1",
             "STEUERUNGSENTSCHAEDIGUNG",
@@ -1775,7 +1770,7 @@ mod preistyp_count_tests {
             "KWKG_ZUSCHLAG",
             "MARKTWERT",
             "VERMARKTUNGSGEBUEHR",
-            "GRUNDVERSORGUNG_ARBEITSPREIS",
+            "ZUSATZSTROM_ARBEITSPREIS",
             "GEMEINSCHAFT_RABATT",
             "STEUERUNGSRABATT_MODUL1",
             "STEUERUNGSENTSCHAEDIGUNG",

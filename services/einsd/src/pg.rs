@@ -27,6 +27,8 @@ use uuid::Uuid;
 pub struct AnlageUpsertRequest {
     pub tr_id: String,
     pub malo_id: String,
+    /// Qualified feed-in contract reference, when the plant is settled under a contract.
+    pub feed_in_contract: Option<String>,
     pub melo_id: Option<String>,
     /// EEG law year of commissioning (2000/2004/2009/2012/2017/2021/2023) or `0` for KWKG.
     pub eeg_gesetz: i16,
@@ -182,13 +184,9 @@ pub struct AnlageUpsertRequest {
     /// interval at or below 2 ct/kWh has zero anzulegender Wert.
     #[serde(default)]
     pub is_biogas_sect51b: bool,
-    /// §3 Nr. 37 EEG 2023 — Pilotwindenergieanlage an Land.
-    ///
-    /// Every Fassung of §51 exempts these from the Negativpreisregel regardless
-    /// of size. It is a BNetzA/FGW certification fact about the turbine, so it
-    /// is declared at registration rather than derived from the plant record.
+    /// Registered pilot designation for negative-price settlement.
     #[serde(default)]
-    pub ist_pilotwindanlage: bool,
+    pub pilot_wind_basis: Option<String>,
     /// §100 EEG — the date the operator declared, in Textform, that §§51 and 51a
     /// shall apply to this Bestandsanlage (ISO 8601).
     ///
@@ -240,6 +238,20 @@ pub struct AnlageUpsertRequest {
     pub biomasse_getreide_mais_anteil: Option<rust_decimal::Decimal>,
 }
 
+pub(crate) fn parse_pilot_wind_basis(
+    value: Option<&str>,
+) -> anyhow::Result<Option<eeg_billing::negativpreis::PilotWindBasis>> {
+    use serde::de::value::{Error, StrDeserializer};
+    value
+        .map(|code| {
+            eeg_billing::negativpreis::PilotWindBasis::deserialize(StrDeserializer::<Error>::new(
+                code,
+            ))
+        })
+        .transpose()
+        .context("unknown pilot_wind_basis")
+}
+
 fn default_ueberschuss() -> String {
     "UEBERSCHUSS".to_owned()
 }
@@ -250,6 +262,8 @@ pub struct AnlageRow {
     pub tr_id: String,
     pub tenant: String,
     pub malo_id: String,
+    /// Qualified feed-in contract reference, when the plant is settled under a contract.
+    pub feed_in_contract: Option<String>,
     pub melo_id: Option<String>,
     pub eeg_gesetz: i16,
     #[schemars(with = "String", extend("format" = "date"))]
@@ -417,8 +431,7 @@ pub struct AnlageRow {
     #[schemars(with = "Option<String>", extend("format" = "date"))]
     #[schema(value_type = Option<String>, format = Date)]
     pub imesys_rollout_datum: Option<Date>,
-    // §3 Nr. 37: Pilotwindenergieanlage — §51 carve-out under every Fassung
-    pub ist_pilotwindanlage: bool,
+    pub pilot_wind_basis: Option<String>,
     // §100: date the Solarspitzengesetz opt-in was declared (Textform to the NB)
     #[schemars(with = "Option<String>", extend("format" = "date"))]
     #[schema(value_type = Option<String>, format = Date)]
@@ -686,10 +699,10 @@ pub async fn upsert_anlage(
                notes, is_biogas_sect51b, zuschlag_erloeschen_datum,
                biomasse_hauptbrennstoff, biomasse_guelle_anteil, biomasse_getreide_mais_anteil,
                zuschlagswert_ct, zuschlag_datum,
-               ist_innovationsausschreibung, ist_buergerenergie, ist_pilotwindanlage,
+               ist_innovationsausschreibung, ist_buergerenergie, pilot_wind_basis,
                sect51_optin_erklaert_am, sect9_fernsteuerbarkeit, fernsteuerbarkeit_datum,
                sect9_begrenzung_60, wechselrichterleistung_va,
-               gebotstermin,
+               gebotstermin, feed_in_contract,
                updated_at
            ) VALUES (
                $1, $2, $3, $4, $5, $6,
@@ -708,7 +721,7 @@ pub async fn upsert_anlage(
                $37, $38, $39,
                $41, $42, $43,
                $47, $48,
-               $49,
+               $49, $52,
                now()
            )
            ON CONFLICT (tr_id, tenant) DO UPDATE SET
@@ -732,7 +745,7 @@ pub async fn upsert_anlage(
                gebotstermin              = EXCLUDED.gebotstermin,
                ist_innovationsausschreibung = EXCLUDED.ist_innovationsausschreibung,
                ist_buergerenergie        = EXCLUDED.ist_buergerenergie,
-               ist_pilotwindanlage       = EXCLUDED.ist_pilotwindanlage,
+               pilot_wind_basis       = EXCLUDED.pilot_wind_basis,
                sect51_optin_erklaert_am  = EXCLUDED.sect51_optin_erklaert_am,
                sect9_fernsteuerbarkeit   = EXCLUDED.sect9_fernsteuerbarkeit,
                sect9_begrenzung_60       = EXCLUDED.sect9_begrenzung_60,
@@ -762,6 +775,7 @@ pub async fn upsert_anlage(
                                                ELSE COALESCE(eeg_anlagen.mastr_violation_start, heute())
                                            END,
                einspeiser_id             = EXCLUDED.einspeiser_id,
+               feed_in_contract          = EXCLUDED.feed_in_contract,
                notes                     = EXCLUDED.notes,
                is_biogas_sect51b         = EXCLUDED.is_biogas_sect51b,
                zuschlag_erloeschen_datum = EXCLUDED.zuschlag_erloeschen_datum,
@@ -808,7 +822,7 @@ pub async fn upsert_anlage(
     .bind(zuschlag_datum)
     .bind(req.ist_innovationsausschreibung.unwrap_or(false))
     .bind(req.ist_buergerenergie.unwrap_or(false))
-    .bind(req.ist_pilotwindanlage) // $39
+    .bind(req.pilot_wind_basis) // $39
     .bind(&req.verguetungsform) // $40
     .bind(sect51_optin_erklaert_am) // $41
     .bind(req.sect9_fernsteuerbarkeit) // $42
@@ -821,6 +835,7 @@ pub async fn upsert_anlage(
     .bind(gebotstermin) // $49
     .bind(kwk_bimschg_genehmigung) // $50
     .bind(kwk_verbindliche_bestellung) // $51
+    .bind(&req.feed_in_contract) // $52
     .execute(pool)
     .await
     .map_err(|e| {
@@ -1137,8 +1152,8 @@ pub struct SettleInput {
     pub biogas_quota_ytd_year: Option<i16>,
     /// §51 Abs. 2 Nr. 1 EEG 2023: date iMSys was installed (None = not yet rolled out).
     pub imesys_rollout_datum: Option<Date>,
-    /// §3 Nr. 37 EEG 2023: Pilotwindenergieanlage — exempt from §51 at any size.
-    pub ist_pilotwindanlage: bool,
+    /// Registered wind pilot designation.
+    pub pilot_wind_basis: Option<eeg_billing::negativpreis::PilotWindBasis>,
     /// §51 Abs. 3 EEG: calendar days of an unreported negative-price period on
     /// the Ausfallvergütung. Zero when the figure was established.
     pub sect51_abs3_unreported_days: u32,
@@ -2198,7 +2213,7 @@ pub fn build_settle_input(
         biogas_quota_kwh_ytd: anlage.biogas_quota_kwh_ytd,
         biogas_quota_ytd_year: anlage.biogas_quota_ytd_year,
         imesys_rollout_datum: anlage.imesys_rollout_datum,
-        ist_pilotwindanlage: anlage.ist_pilotwindanlage,
+        pilot_wind_basis: parse_pilot_wind_basis(anlage.pilot_wind_basis.as_deref())?,
         sect51_abs3_unreported_days: overrides.sect51_abs3_unreported_days,
         // §100 EEG: the declaration alone does nothing — it starts running at the
         // turn of the year after the plant's iMSys went in.
@@ -3200,8 +3215,7 @@ pub async fn run_settlement(
         // §51 Abs. 2 Nr. 1 EEG 2023: the <100 kW exemption lapses at the end of
         // the calendar year the iMSys was fitted in.
         has_imesys,
-        // §3 Nr. 37 EEG 2023: Pilotwindenergieanlagen are carved out of §51.
-        ist_pilotwindanlage: input.ist_pilotwindanlage,
+        pilot_wind_basis: input.pilot_wind_basis,
         // §51 Abs. 3 EEG: the Ausfallvergütung reporting duty.
         sect51_abs3_unreported_days: input.sect51_abs3_unreported_days,
         // §100 EEG: a Bestandsanlage that opted into the Solarspitzengesetz regime.

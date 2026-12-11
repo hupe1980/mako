@@ -89,6 +89,7 @@ struct Item {
     action: Action,
     product: Product,
     site: Option<Site>,
+    lifts: Option<LiftTarget>,
     suspension: Option<Suspension>,
     #[serde(default, rename = "extensions")]
     _extensions: Option<serde_json::Map<String, Value>>,
@@ -106,6 +107,12 @@ enum Action {
 #[schemars(deny_unknown_fields)]
 struct Product {
     id: String,
+}
+
+#[derive(Deserialize)]
+struct LiftTarget {
+    client_reference: String,
+    item: String,
 }
 
 #[derive(Deserialize)]
@@ -422,7 +429,7 @@ async fn verify_suspend(
     request: &Request,
     item: &Item,
 ) -> anyhow::Result<Decision> {
-    if !item.suspension.as_ref().is_some_and(Suspension::valid) {
+    if item.lifts.is_some() || !item.suspension.as_ref().is_some_and(Suspension::valid) {
         return Ok(Decision::reject("order.invalid"));
     }
     let Ok(product) = Uuid::parse_str(&item.product.id) else {
@@ -513,17 +520,23 @@ async fn lift(
     if item.suspension.is_some() {
         return Ok(Decision::reject("order.invalid"));
     }
-    // A public lift need not carry the original order id. A second suspension at this site
-    // makes the target ambiguous even if only one of them is still open.
-    let known: Vec<PriorSuspension> = sqlx::query_as(
+    let Some(target) = &item.lifts else {
+        return Ok(Decision::hold("original_suspension_unverified", None));
+    };
+    if !id(&target.client_reference, 128) || !id(&target.item, 64) {
+        return Ok(Decision::reject("order.invalid"));
+    }
+    let original: Option<PriorSuspension> = sqlx::query_as(
         "SELECT i.reference,i.item_id,i.binding_id,i.component,i.contract,i.malo_id AS malo
         FROM konto_order_items i JOIN konto_orders o USING(tenant,reference)
-        WHERE i.tenant=$1 AND o.account=$2 AND i.action='suspend' AND i.product=$3 AND i.component IS NOT NULL AND i.contract IS NOT NULL AND i.malo_id IS NOT NULL
-          AND ($4::text IS NULL OR i.component=$4) FOR UPDATE OF i")
+        WHERE i.tenant=$1 AND o.account=$2 AND i.action='suspend' AND i.product=$3
+          AND i.reference=$4 AND i.item_id=$5 AND i.component IS NOT NULL AND i.contract IS NOT NULL AND i.malo_id IS NOT NULL
+          AND ($6::text IS NULL OR i.component=$6) FOR UPDATE OF i")
         .bind(&request.creditor).bind(&request.account).bind(&item.product.id)
+        .bind(&target.client_reference).bind(&target.item)
         .bind(item.site.as_ref().map(|s|&s.component))
-        .fetch_all(&mut *conn).await?;
-    let Ok([original]) = <[PriorSuspension; 1]>::try_from(known) else {
+        .fetch_optional(&mut *conn).await?;
+    let Some(original) = original else {
         return Ok(Decision::hold("original_suspension_unverified", None));
     };
     if let Some(requested) = item.site.as_ref().and_then(|site| site.contract.as_deref())

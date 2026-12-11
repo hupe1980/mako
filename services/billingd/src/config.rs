@@ -21,12 +21,10 @@ pub struct RatesConfig {
     /// Reduced MwSt rate as decimal fraction (§ 12 Abs. 2 UStG, default 0.07).
     /// Applies to the Anlage-2 supplies this platform bills — Trinkwasser.
     pub mwst_rate_reduced: Option<Decimal>,
-    /// Removed: the regime is `[policy] behg_regime`. Named so a config still
-    /// carrying it is refused at startup instead of running under the default.
+    /// Annual UBA publications under § 4 Abs. 2 CO2KostAufG.
     #[serde(default)]
-    pub behg_regime: Option<String>,
-    /// Supplied nEHS prices (EUR/t) for periods with no § 10 BEHG price,
-    /// each checked against `[policy] behg_regime`.
+    pub published_carbon_price: Vec<energy_billing::rates::PublishedCarbonPrice>,
+    /// Sourced supplier acquisition prices in EUR/t.
     #[serde(default)]
     pub behg_eur_per_t: Vec<DatierterSatz>,
     /// § 3 StromStG rates (ct/kWh) for years the statutory series does not cover.
@@ -59,23 +57,23 @@ impl RatesConfig {
     /// calendar year, carry a positive value, overlap no other row of its
     /// kind, and fill a gap: a row for a year the statutory series already
     /// covers would contradict the statute, and is refused rather than
-    /// silently ignored or preferred. A BEHG row is checked against `regime`,
-    /// the configured `[policy] behg_regime`.
+    /// silently ignored or preferred.
     ///
     /// Every finding names the key, the row and what is wrong with it.
-    pub fn validate(&self, regime: energy_billing::BehgRegime) -> Vec<Befund> {
+    pub fn validate(&self) -> Vec<Befund> {
         let mut out = Vec::new();
-        if let Some(old) = &self.behg_regime {
-            out.push(
-                Befund::blockiert(
-                    "rates.behg_regime",
-                    format!(
-                        "`[rates] behg_regime = {old:?}` is not read; the regime is \
-                         `[policy] behg_regime` (rvo_bezugspreis | korridor). Move the value there."
-                    ),
-                )
-                .referenz_auf::<BehgRegimeWahl>(),
-            );
+        let mut years = std::collections::BTreeSet::new();
+        for (index, row) in self.published_carbon_price.iter().enumerate() {
+            let path = format!("rates.published_carbon_price[{index}]");
+            if !years.insert(row.year) {
+                out.push(Befund::blockiert(
+                    &path,
+                    format!("duplicate UBA publication for {}", row.year),
+                ));
+            }
+            if let Err(error) = row.validate() {
+                out.push(Befund::blockiert(&path, error.to_string()));
+            }
         }
         let statutory_strom = |y| energy_billing::stromsteuer_for_year(y).is_some();
         let statutory_gas = |y| energy_billing::energiesteuer_gas_for_year(y).is_some();
@@ -130,12 +128,9 @@ impl RatesConfig {
                     }
                 }
                 if key == "behg_eur_per_t"
-                    && let Err(e) = regime.pruefe(z.wert, z.von.year())
+                    && let Err(e) = energy_billing::certificate_price_basis(z.von.year(), z.wert)
                 {
-                    out.push(
-                        Befund::blockiert(pfad.clone(), format!("{at}: {e}"))
-                            .referenz_auf::<BehgRegimeWahl>(),
-                    );
+                    refuse(format!("{at}: {e}"));
                 }
             }
         }
@@ -314,46 +309,10 @@ impl ERechnungConfig {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BillingdPolicy {
-    /// Which law prices nEHS certificates in a year with no § 10 BEHG price.
-    #[serde(default)]
-    pub behg_regime: mako_service::policy::Policy<BehgRegimeWahl>,
     /// The default § 14 Abs. 5 Satz 2 UStG settlement form for an invoice that
     /// deducts advances. A request may override it per invoice.
     #[serde(default)]
     pub settlement_form: mako_service::policy::Policy<Abrechnungsform>,
-}
-
-mako_service::policy_choice! {
-    /// Which law prices nEHS certificates in a year with no § 10 BEHG price.
-    ///
-    /// The two candidates are incompatible and only one can bind. Neither
-    /// carries a 2027 price: no statute fixes one in advance, so a 2027 Gas
-    /// period refuses until a dated `[rates] behg_eur_per_t` row supplies it,
-    /// under either.
-    pub enum BehgRegimeWahl {
-        key: "behg_regime",
-        doc: "@/docs/services/billingd.md#policy-behg-regime",
-        default: tightening(RvoBezugspreis, "the law in force; the corridor is a Gesetzentwurf"),
-        review_by: (2027, 1, 1, "the 3. BEHG-ÄndG (BT-Drs. 21/7869) is enacted or lapses; once one regime binds, the setting is removed"),
-        options: {
-            /// § 10 Abs. 3 Satz 2 Nr. 4/Nr. 5 BEHG — the enacted
-            /// Verordnungsermächtigung; any positive supplied price.
-            RvoBezugspreis = "rvo_bezugspreis" => "§ 10 Abs. 3 Satz 2 Nr. 4/Nr. 5 BEHG (Bezugspreis der TEHG-Versteigerungen)",
-            /// The 55–65 EUR/t corridor of the 3. BEHG-ÄndG.
-            Korridor = "korridor" => "§ 10 Abs. 2 Satz 4 BEHG i. d. F. des 3. BEHG-ÄndG (BT-Drs. 21/7869)",
-        }
-    }
-}
-
-impl BehgRegimeWahl {
-    /// The engine's regime.
-    #[must_use]
-    pub const fn regime(self) -> energy_billing::BehgRegime {
-        match self {
-            Self::RvoBezugspreis => energy_billing::BehgRegime::RvoBezugspreis,
-            Self::Korridor => energy_billing::BehgRegime::Korridor,
-        }
-    }
 }
 
 mako_service::policy_choice! {
@@ -753,7 +712,7 @@ impl BillingdConfig {
             ));
         }
         if let Some(rates) = &self.rates {
-            out.extend(rates.validate(self.behg_regime()));
+            out.extend(rates.validate());
         }
         out.extend(self.e_rechnung.validate());
         out
@@ -1034,12 +993,6 @@ impl BillingdConfig {
         self.policy.settlement_form.get().form()
     }
 
-    /// The configured `[policy] behg_regime`.
-    #[must_use]
-    pub fn behg_regime(&self) -> energy_billing::BehgRegime {
-        self.policy.behg_regime.get().regime()
-    }
-
     /// Refuse a posture that serves billing unauthenticated or emits unsigned
     /// events, unless `allow_insecure_no_auth` asks for it by name.
     ///
@@ -1090,7 +1043,6 @@ impl BillingdConfig {
     #[must_use]
     pub fn policy_report(&self) -> mako_service::policy::PolicyReport {
         mako_service::policy::PolicyReport::new()
-            .with(&self.policy.behg_regime)
             .with(&self.policy.settlement_form)
             .posture_flag("allow_insecure_no_auth", self.allow_insecure_no_auth)
             .posture_presence("oidc", self.oidc.is_some(), true)
@@ -1229,19 +1181,17 @@ impl BillingdConfig {
             energiesteuer_gas_ct_per_kwh,
             behg_gas_ct_per_kwh,
             behg_rechtsgrundlage,
+            published_carbon_price: cfg
+                .published_carbon_price
+                .iter()
+                .find(|r| r.year == year)
+                .cloned(),
             mwst_rate,
             mwst_rate_reduced: cfg.mwst_rate_reduced.unwrap_or(rust_decimal::dec!(0.07)),
         }
     }
 
-    /// The BEHG CO₂ component of a period and the provision that priced it.
-    ///
-    /// Precedence: productd's nEHS series, when the point was set in the
-    /// period's own year (a 2025 Festpreis never prices 2026, a 2026 auction
-    /// never prices 2027); then the § 10 BEHG table; then a supplied dated
-    /// row. A year with no tabled price takes a price only through the
-    /// configured [`energy_billing::BehgRegime`], which checks it; with none,
-    /// the period carries the regime's refusal.
+    /// Resolve a current-year acquisition or a fixed statutory price.
     fn behg_for_period(
         &self,
         category: &str,
@@ -1251,48 +1201,32 @@ impl BillingdConfig {
     ) -> (energy_billing::ResolvedRate, String) {
         let year = period_from.year();
         let cfg = self.rates_config();
-        let regime = self.behg_regime();
         let statutory = energy_billing::RegulatoryRates::for_year(year);
-        let tabled = statutory.behg_gas_ct_per_kwh.as_ref().ok().copied();
-        let to_ct = |eur_per_t: Decimal| {
-            energy_billing::behg_ct_per_kwh_from_price(eur_per_t, year).ok_or_else(|| {
-                energy_billing::RateRefusal::new(
-                    "BEHG",
-                    year,
-                    "kein EBeV-Emissionsfaktor für Erdgas in diesem Jahr",
+        let point = nehs.filter(|p| matches!(category, "GAS" | "WAERME") && p.datum.year() == year);
+        let supplied = point
+            .map(|p| {
+                (
+                    p.eur_per_t,
+                    format!("nEHS-Zertifikatspreis vom {}", p.datum),
                 )
             })
+            .or_else(|| {
+                deckende_zeile(&cfg.behg_eur_per_t, period_from, period_to)
+                    .map(|row| (row.wert, row.quelle.clone()))
+            });
+        let Some((price, source)) = supplied else {
+            return (
+                statutory.behg_gas_ct_per_kwh,
+                statutory.behg_rechtsgrundlage,
+            );
         };
-        let series =
-            nehs.filter(|p| matches!(category, "GAS" | "WAERME") && p.datum.year() == year);
-
-        if let Some(p) = series {
-            // The point is the supplier's own auction price. In 2026 that is a
-            // § 10 Abs. 1 BEHG auction, not the § 4 Abs. 1 Nr. 2 CO2KostAufG
-            // midpoint the invoice discloses beside it, so the 2026 basis is
-            // the auction's; a tabled Festpreis year keeps its own provision.
-            let basis = match year {
-                2026 => "Versteigerung nach § 10 Abs. 1 BEHG",
-                _ => energy_billing::behg_rechtsgrundlage_for_year(year)
-                    .unwrap_or(regime.rechtsgrundlage()),
-            };
-            let grundlage = format!("nEHS-Zertifikatspreis vom {} ({basis})", p.datum);
-            let checked = if tabled.is_some() {
-                Ok(())
-            } else {
-                regime.pruefe(p.eur_per_t, year)
-            };
-            return (checked.and_then(|()| to_ct(p.eur_per_t)), grundlage);
+        match energy_billing::certificate_price_basis(year, price) {
+            Ok((_, basis)) => (
+                energy_billing::behg_ct_per_kwh_from_price(price, year),
+                format!("{source} ({basis})"),
+            ),
+            Err(error) => (Err(error), source),
         }
-        if let Some(ct) = tabled {
-            return (Ok(ct), statutory.behg_rechtsgrundlage);
-        }
-        let grundlage = regime.rechtsgrundlage().to_owned();
-        let resolved = match deckende_zeile(&cfg.behg_eur_per_t, period_from, period_to) {
-            Some(z) => regime.pruefe(z.wert, year).and_then(|()| to_ct(z.wert)),
-            None => Err(regime.fehlender_preis(year)),
-        };
-        (resolved, grundlage)
     }
 }
 
@@ -1451,13 +1385,6 @@ mod dated_rate_tests {
     use rust_decimal::dec;
     use time::macros::date;
 
-    /// `cfg` under `[policy] behg_regime = "korridor"`.
-    fn cfg_korridor(rates: serde_json::Value) -> BillingdConfig {
-        let mut c = cfg(rates);
-        c.policy.behg_regime = mako_service::policy::Policy::explicit(BehgRegimeWahl::Korridor);
-        c
-    }
-
     fn cfg(rates: serde_json::Value) -> BillingdConfig {
         serde_json::from_value(serde_json::json!({
             "database": { "url": "postgres://localhost/x" },
@@ -1499,26 +1426,11 @@ mod dated_rate_tests {
         )
     }
 
-    /// A Gas invoice for January 2027 with no supplied price is refused by
-    /// the engine, naming the year — never billed at the 2026 figure of
-    /// 1.08836784 ct/kWh.
-    #[test]
-    fn a_january_2027_gas_period_with_no_price_is_refused() {
-        let c = cfg(serde_json::Value::Null);
-        let (from, to) = gas_jan(2027);
-        let rates = c
-            .try_regulatory_rates_for_period("GAS", from, to, None)
-            .expect("a uniform period");
-        let err = rates
-            .behg_gas_ct_per_kwh
-            .clone()
-            .expect_err("2027 has no lawful price");
-        assert_eq!(err.jahr, 2027);
-        assert!(
-            err.grund.contains("vorletzten vorangegangenen Quartals"),
-            "{err}"
-        );
-
+    fn bill_gas(
+        from: time::Date,
+        to: time::Date,
+        rates: energy_billing::RegulatoryRates,
+    ) -> Result<energy_billing::Invoice, energy_billing::EngineError> {
         let product: energy_billing::Product = serde_json::from_value(serde_json::json!({
             "category": "GAS",
             "gas_arbeitspreis_ct_per_kwh_hs": "8.00"
@@ -1536,9 +1448,27 @@ mod dated_rate_tests {
             }),
             ..Default::default()
         };
-        let billed = product
+        product
             .build_engine(&energy_billing::GridInput::default(), &rates)
-            .bill(ctx, &quantities);
+            .bill(ctx, &quantities)
+    }
+
+    /// A Gas bill names the delivery year when its acquisition price is missing.
+    #[test]
+    fn a_january_2027_gas_period_with_no_price_is_refused() {
+        let c = cfg(serde_json::Value::Null);
+        let (from, to) = gas_jan(2027);
+        let rates = c
+            .try_regulatory_rates_for_period("GAS", from, to, None)
+            .expect("a uniform period");
+        let err = rates
+            .behg_gas_ct_per_kwh
+            .clone()
+            .expect_err("the acquisition price is missing");
+        assert_eq!(err.jahr, 2027);
+        assert!(err.grund.contains("nEHS-Erwerbspreis"), "{err}");
+
+        let billed = bill_gas(from, to, rates);
         let err = billed.expect_err("the engine refuses the period");
         assert_eq!(err.code(), "RATE_REFUSED", "{err}");
         assert!(err.to_string().contains("2027"), "{err}");
@@ -1561,138 +1491,71 @@ mod dated_rate_tests {
     }
 
     fn row(von: &str, bis: &str, wert: &str) -> serde_json::Value {
-        serde_json::json!({ "von": von, "bis": bis, "wert": wert, "quelle": "UBA, Veröffentlichung nach § 4 Abs. 2 CO2KostAufG" })
+        serde_json::json!({ "von": von, "bis": bis, "wert": wert, "quelle": "Certificate purchase receipt" })
     }
 
-    /// Switching the regime is one configuration line, and changes what a
-    /// supplied 2027 price must satisfy and what the trace names.
     #[test]
-    fn the_regime_is_one_setting_and_the_trace_names_it() {
+    fn january_2027_uses_the_acquisition_law_and_price() {
         let (from, to) = gas_jan(2027);
-        let rvo = cfg(serde_json::json!({
-            "behg_eur_per_t": [row("2027-01-01", "2027-03-31", "70")]
-        }));
-        als_ergebnis(rvo.validate()).expect("the RVO regime has no corridor");
-        let r = rvo
-            .try_regulatory_rates_for_period("GAS", from, to, None)
-            .expect("uniform period");
-        assert_eq!(
-            r.behg_gas_ct_per_kwh.unwrap(),
-            dec!(70) * dec!(0.18139464) / dec!(10)
-        );
-        assert!(
-            r.behg_rechtsgrundlage
-                .contains("§ 10 Abs. 3 Satz 2 Nr. 4/Nr. 5 BEHG")
-        );
-
-        let korridor = cfg_korridor(serde_json::json!({
-            "behg_eur_per_t": [row("2027-01-01", "2027-03-31", "70")]
-        }));
-        assert!(
-            als_ergebnis(korridor.validate()).is_err(),
-            "70 EUR/t is outside 55–65"
-        );
-        assert!(
-            korridor
+        for (price, law) in [
+            (55, "§ 10 Abs. 2 Satz 4 BEHG"),
+            (65, "§ 10 Abs. 2 Satz 4 BEHG"),
+            (71, "§ 14 BEHV"),
+            (73, "§ 15 BEHV"),
+        ] {
+            let config = cfg(
+                serde_json::json!({"behg_eur_per_t": [row("2027-01-01", "2027-01-31", &price.to_string())], "published_carbon_price": [{"year": 2027, "eur_per_t": "61", "publication": "https://www.umweltbundesamt.de/test-fixtures/2027"}]}),
+            );
+            als_ergebnis(config.validate()).unwrap();
+            let rates = config
                 .try_regulatory_rates_for_period("GAS", from, to, None)
-                .expect("uniform period")
-                .behg_gas_ct_per_kwh
-                .is_err()
-        );
-
-        let ok = cfg_korridor(serde_json::json!({
-            "behg_eur_per_t": [row("2027-01-01", "2027-12-31", "60")]
-        }));
-        als_ergebnis(ok.validate()).expect("60 lies inside the corridor");
-        let r = ok
+                .unwrap();
+            assert!(rates.behg_rechtsgrundlage.contains(law));
+            assert_eq!(
+                rates.behg_gas_ct_per_kwh.clone().unwrap(),
+                Decimal::from(price) * dec!(0.018139464)
+            );
+            let invoice = bill_gas(from, to, rates).unwrap();
+            let levy = invoice
+                .positions
+                .iter()
+                .find(|line| line.has_tag("behg"))
+                .unwrap();
+            assert!(levy.legal_basis.as_deref().unwrap().contains(law));
+            assert_eq!(
+                levy.unit_price_eur,
+                Decimal::from(price) * dec!(0.00018139464)
+            );
+            assert!(invoice.positions.iter().any(|line| {
+                line.description.contains("61 EUR/t")
+                    && line
+                        .legal_basis
+                        .as_deref()
+                        .unwrap_or_default()
+                        .contains("test-fixtures/2027")
+            }));
+        }
+        let config =
+            cfg(serde_json::json!({"behg_eur_per_t": [row("2027-01-01", "2027-01-31", "54")]}));
+        assert!(als_ergebnis(config.validate()).is_err());
+        let rates = config
             .try_regulatory_rates_for_period("GAS", from, to, None)
-            .expect("uniform period");
-        assert!(r.behg_gas_ct_per_kwh.is_ok());
-        assert!(r.behg_rechtsgrundlage.contains("BT-Drs. 21/7869"));
-
-        // A 2027 invoice priced under either regime still states the § 4 Abs. 1
-        // CO2KostAufG price, which is the UBA's publication and is not
-        // recorded: the invoice is refused for it, not issued without it.
-        let product: energy_billing::Product = serde_json::from_value(serde_json::json!({
-            "category": "GAS",
-            "gas_arbeitspreis_ct_per_kwh_hs": "8.00"
-        }))
-        .unwrap();
-        let ctx = energy_billing::BillingContext {
-            period: energy_billing::BillingPeriod::new(from, to).unwrap(),
-            regulatory_rates: r.clone(),
-            ..Default::default()
-        };
-        let quantities = energy_billing::Quantities {
-            gas: Some(energy_billing::GasMeterInput {
-                kwh_hs: Some(dec!(1000)),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        let err = product
-            .build_engine(&energy_billing::GridInput::default(), &r)
-            .bill(ctx, &quantities)
-            .expect_err("no § 4 Abs. 1 CO2KostAufG price is recorded for 2027");
+            .unwrap();
+        let err = bill_gas(from, to, rates)
+            .expect_err("an out-of-corridor purchase cannot support the bill");
         assert!(
-            matches!(&err, energy_billing::EngineError::RateRefused(x) if x.satz == "CO2KostAufG"),
-            "{err}"
+            matches!(err,energy_billing::EngineError::RateRefused(ref r) if r.satz=="BEHG" && r.jahr==2027)
         );
-    }
 
-    /// A 2027 Gas invoice is refused under both regimes, for different
-    /// reasons: under `rvo_bezugspreis` the 70 EUR/t series point prices the
-    /// CO₂ line, and the invoice is refused only because the § 4 Abs. 1
-    /// CO2KostAufG price its statement discloses is not recorded; under
-    /// `korridor` the point itself is refused. The regime decides the levy,
-    /// and no statement is issued at a price it rejects.
-    #[test]
-    fn a_2027_co2kostaufg_statement_follows_the_regime() {
-        let (from, to) = gas_jan(2027);
-        let punkt = NehsPreis {
-            datum: date!(2027 - 01 - 06),
-            eur_per_t: dec!(70),
-        };
-        let product: energy_billing::Product = serde_json::from_value(serde_json::json!({
-            "category": "GAS",
-            "gas_arbeitspreis_ct_per_kwh_hs": "8.00"
-        }))
-        .unwrap();
-        let quantities = energy_billing::Quantities {
-            gas: Some(energy_billing::GasMeterInput {
-                kwh_hs: Some(dec!(1000)),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        let refused = |c: &BillingdConfig| {
-            let r = c
-                .try_regulatory_rates_for_period("GAS", from, to, Some(punkt))
-                .expect("uniform period");
-            let ctx = energy_billing::BillingContext {
-                period: energy_billing::BillingPeriod::new(from, to).unwrap(),
-                regulatory_rates: r.clone(),
-                ..Default::default()
-            };
-            match product
-                .build_engine(&energy_billing::GridInput::default(), &r)
-                .bill(ctx, &quantities)
-                .expect_err("2027 is refused")
-            {
-                energy_billing::EngineError::RateRefused(x) => x.satz,
-                other => panic!("expected a rate refusal, got {other}"),
-            }
-        };
-
-        assert_eq!(
-            refused(&cfg(serde_json::Value::Null)),
-            "CO2KostAufG",
-            "the RVO regime admits 70 EUR/t; the § 4 price is what is missing"
-        );
-        assert_eq!(
-            refused(&cfg_korridor(serde_json::Value::Null)),
-            "BEHG",
-            "70 EUR/t lies outside the corridor"
+        let config =
+            cfg(serde_json::json!({"behg_eur_per_t": [row("2027-01-01","2027-01-31","65")]}));
+        let rates = config
+            .try_regulatory_rates_for_period("GAS", from, to, None)
+            .unwrap();
+        let err = bill_gas(from, to, rates)
+            .expect_err("a supplier price cannot replace the UBA publication");
+        assert!(
+            matches!(err,energy_billing::EngineError::RateRefused(ref r) if r.satz=="CO2KostAufG" && r.jahr==2027)
         );
     }
 
@@ -1720,7 +1583,7 @@ mod dated_rate_tests {
             r.behg_rechtsgrundlage
         );
         assert!(
-            r.behg_rechtsgrundlage.contains("§ 10 Abs. 1 BEHG"),
+            r.behg_rechtsgrundlage.contains("§ 10 Abs. 2 Satz 4 BEHG"),
             "{}",
             r.behg_rechtsgrundlage
         );
@@ -1751,9 +1614,9 @@ mod dated_rate_tests {
             c.try_regulatory_rates_for_period("GAS", from, to, Some(dec_2025))
                 .expect("uniform period")
                 .behg_gas_ct_per_kwh
-                .unwrap(),
-            dec!(1.08836784),
-            "the 2026 table price, not the 2025 point"
+                .ok(),
+            None,
+            "no 2026 acquisition price"
         );
         let jan_2026 = NehsPreis {
             datum: date!(2026 - 01 - 07),

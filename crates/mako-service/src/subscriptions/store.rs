@@ -165,6 +165,22 @@ pub(crate) struct EndpointRow {
 pub(crate) const ENDPOINT_COLS: &str = "id, name, url, event_types, extensions, owner, partner, \
      active, deactivated_reason, previous_secret_expires_at, version, created_at";
 
+/// Parse the stored envelope before marking any delivery obligation as fanned out.
+pub(crate) fn delivery_event(
+    envelope: &serde_json::Value,
+) -> Result<mako_events::envelope::Event, sqlx::Error> {
+    // Subscription filters inspect context attributes. A large business payload
+    // must not exhaust the codec's event limit or be copied once per endpoint.
+    let attributes: BTreeMap<_, _> = envelope
+        .as_object()
+        .ok_or_else(|| sqlx::Error::Protocol("stored CloudEvent is not an object".into()))?
+        .iter()
+        .filter(|(key, _)| !matches!(key.as_str(), "data" | "data_base64"))
+        .collect();
+    let bytes = serde_json::to_vec(&attributes).map_err(|e| sqlx::Error::Decode(Box::new(e)))?;
+    mako_events::envelope::json::from_slice(&bytes).map_err(|e| sqlx::Error::Decode(Box::new(e)))
+}
+
 impl EndpointRow {
     pub fn extensions(&self) -> BTreeMap<String, String> {
         self.extensions
@@ -181,25 +197,39 @@ impl EndpointRow {
         Owner::parse(&self.owner)
     }
 
-    /// Whether `envelope` is an event this endpoint receives: a type pattern
-    /// matches (or none is set), every named extension is carried with its
-    /// value, and a partner endpoint's partner is the event's.
-    pub fn matches(&self, envelope: &serde_json::Value) -> bool {
-        let ce_type = envelope["type"].as_str().unwrap_or_default();
-        let typed = self.event_types.is_empty()
-            || self
+    /// Compile the endpoint selection once per batch.
+    pub fn filters(&self) -> Result<mako_events::envelope::filter::Filters, sqlx::Error> {
+        use mako_events::envelope::filter::{Filter, Filters};
+
+        let invalid = |e| sqlx::Error::Decode(Box::new(e));
+        let mut filters = Vec::new();
+        if !self.event_types.is_empty() && !self.event_types.iter().any(|p| p == "*") {
+            let types = self
                 .event_types
                 .iter()
-                .any(|p| mako_events::matches(p, ce_type));
-        let extended = self
-            .extensions()
-            .iter()
-            .all(|(k, v)| envelope[k.as_str()].as_str() == Some(v.as_str()));
-        let partnered = self
-            .partner
-            .as_deref()
-            .is_none_or(|p| envelope[super::PARTNER_EXTENSION].as_str() == Some(p));
-        typed && extended && partnered
+                .map(|pattern| match pattern.strip_suffix('*') {
+                    Some(prefix) => Filter::prefix("type", prefix),
+                    None => Filter::exact("type", pattern),
+                })
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(invalid)?;
+            filters.push(Filter::any(types).map_err(invalid)?);
+        }
+        let extensions: BTreeMap<String, String> = serde_json::from_value(self.extensions.clone())
+            .map_err(|e| sqlx::Error::Decode(Box::new(e)))?;
+        for (key, value) in extensions {
+            filters.push(Filter::exact(&key, &value).map_err(invalid)?);
+        }
+        Ok(Filters::new(filters))
+    }
+
+    pub fn partner_accepts(&self, event: &mako_events::envelope::Event) -> bool {
+        self.partner.as_deref().is_none_or(|partner| {
+            event
+                .extension(super::PARTNER_EXTENSION)
+                .and_then(|v| v.as_str())
+                == Some(partner)
+        })
     }
 
     pub fn into_endpoint(self) -> Endpoint {

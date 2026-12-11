@@ -1236,11 +1236,13 @@ pub async fn get_smgw_session(
     }
 
     let row = match sqlx::query(
-        "SELECT malo_id, device_id, gateway_status, session, last_contact_at, updated_at \
-         FROM smgw_sessions WHERE malo_id = $1 AND tenant = $2",
+        "SELECT s.malo_id, s.device_id, s.gateway_status, s.session, s.last_contact_at, s.updated_at, g.facts AS imsys
+         FROM smgw_sessions s LEFT JOIN imsys_gateway_state g ON g.tenant=s.tenant AND g.identification=s.device_id AND g.source=$3
+         WHERE s.malo_id=$1 AND s.tenant=$2",
     )
     .bind(&malo_id)
     .bind(tenant)
+    .bind(state.smgw.imsys.as_ref().map(|p| &p.source))
     .fetch_optional(pool.as_ref())
     .await
     {
@@ -1304,6 +1306,7 @@ pub async fn get_smgw_session(
         "session":         session,
         "last_contact_at": last_contact_at.map(|t| t.to_string()),
         "updated_at":      updated_at.to_string(),
+        "imsys":           row.get::<Option<serde_json::Value>, _>("imsys"),
         "open_issues":     issues,
     }))
     .into_response()

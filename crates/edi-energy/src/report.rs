@@ -49,32 +49,32 @@ impl fmt::Display for RuleOrigin {
     }
 }
 
-impl RuleOrigin {
-    /// Classify a rule ID into the layer that emitted it.
-    ///
-    /// Returns `None` for a rule ID that matches no known prefix — including a
-    /// caller's own, for which no layer is the honest answer.
-    #[must_use]
-    pub fn classify(rule_id: &str) -> Option<Self> {
-        classify_rule_origin(rule_id)
-    }
-}
+pub(crate) const MIG_PACK: &str = "edi-energy.mig";
+pub(crate) const AHB_PACK: &str = "edi-energy.ahb";
+pub(crate) const SEMANTIC_PACK: &str = "edi-energy.semantic";
+pub(crate) const UNVALIDATED_PACK: &str = "edi-energy.unvalidated";
 
-/// Classify a rule ID into the layer that emitted it.
-///
-/// Returns `None` for a rule ID that matches no known prefix.
-fn classify_rule_origin(rule_id: &str) -> Option<RuleOrigin> {
-    // `AHB-SKIP-…` is covered by the `AHB-` arm.
-    let origin = match () {
-        () if rule_id.starts_with("MIG-") => RuleOrigin::Mig,
-        () if rule_id == "UNKNOWN-MSG-TYPE" => RuleOrigin::Unvalidated,
-        () if rule_id.starts_with("AHB-") => RuleOrigin::Ahb,
-        () if rule_id.starts_with("SEM-") => RuleOrigin::Semantic,
-        () if rule_id.starts_with("PARSE-") => RuleOrigin::Parse,
-        () if rule_id.starts_with("DIR-") => RuleOrigin::Directory,
-        () => return None,
-    };
-    Some(origin)
+impl RuleOrigin {
+    /// Resolve the emitting stage from the finding's layer and profile pack.
+    #[must_use]
+    pub fn from_issue(issue: &ValidationIssue) -> Option<Self> {
+        use edifact::ValidationLayer;
+        match issue.layer() {
+            Some(
+                ValidationLayer::Envelope | ValidationLayer::Syntax | ValidationLayer::Charset,
+            ) => Some(Self::Parse),
+            Some(ValidationLayer::Structure | ValidationLayer::CodeList) => Some(Self::Directory),
+            Some(ValidationLayer::Profile) => match issue.pack()? {
+                MIG_PACK => Some(Self::Mig),
+                AHB_PACK => Some(Self::Ahb),
+                SEMANTIC_PACK | "REMADV-SEM" | "ORDERS-SEM" | "CONTRL-SEM" | "INSRPT-SEM"
+                | "INVOIC-SEM" | "UTILMD-SEM" | "MSCONS-SEM" => Some(Self::Semantic),
+                _ => None,
+            },
+            None if issue.pack() == Some(UNVALIDATED_PACK) => Some(Self::Unvalidated),
+            _ => None,
+        }
+    }
 }
 
 /// The mako-facing projection of a single [`edifact::ValidationIssue`].
@@ -163,13 +163,7 @@ pub struct ValidationIssueSummary {
     pub condition_causes: std::collections::BTreeMap<String, Vec<String>>,
     /// Validation layer that generated this issue.
     ///
-    /// Classifies the issue by its origin in the layered validation stack:
-    ///
-    /// See [`RuleOrigin`] for the layers. Derived from the `rule_id` prefix;
-    /// `None` when the rule ID is absent or matches no known prefix.
-    ///
-    /// Used by monitoring and audit systems to tell sender-side malformed EDI
-    /// (L1–L2) from conformance violations (L3–L5).
+    /// Absent when the emitting stage is unknown.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub rule_origin: Option<RuleOrigin>,
 }
@@ -193,8 +187,7 @@ impl ValidationIssueSummary {
             .and_then(|s| s.parse::<u32>().ok())
             .or(pruefidentifikator);
 
-        // Derive rule_origin from rule_id prefix.
-        let rule_origin = issue.rule_id.as_deref().and_then(classify_rule_origin);
+        let rule_origin = RuleOrigin::from_issue(issue);
 
         Self {
             // Use the as_str() helper instead of a
@@ -443,9 +436,9 @@ impl EdiEnergyReport {
     /// let ahb_errors: Vec<_> = report.issues_by_origin(RuleOrigin::Ahb).collect();
     /// ```
     pub fn issues_by_origin(&self, origin: RuleOrigin) -> impl Iterator<Item = &ValidationIssue> {
-        self.inner.iter_issues().filter(move |issue| {
-            issue.rule_id.as_deref().and_then(classify_rule_origin) == Some(origin)
-        })
+        self.inner
+            .iter_issues()
+            .filter(move |issue| RuleOrigin::from_issue(issue) == Some(origin))
     }
 
     /// Return a new report containing only issues whose rule identifier starts with `prefix`.

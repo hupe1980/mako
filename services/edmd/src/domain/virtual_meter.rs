@@ -8,7 +8,7 @@
 //! | Kind | Arithmetic | Source |
 //! |---|---|---|
 //! | [`Formula`](VirtualMeterRule::Formula) | [`metering::allocation::formula::Formula::eval`] | UTILTS AHB 1.1 Berechnungsformel (Prüfidentifikator 25001) |
-//! | [`CommunityShare`](VirtualMeterRule::CommunityShare) | [`metering::allocation::community::allocate`], the tenant's `net_grid_draw` | § 42b Abs. 5 EnWG; § 42c EnWG (BNetzA Mitteilung Nr. 73, BK6-06-009) |
+//! | [`CommunityShare`](VirtualMeterRule::CommunityShare) | [`metering::allocation::sharing::allocate`], the member's supplementary supply | § 42b Abs. 5 EnWG; § 42c EnWG (BNetzA Mitteilung Nr. 73, BK6-06-009) |
 //!
 //! The rule is stored as externally tagged JSON (`rule_json`,
 //! `{"FORMULA": {…}}`), and its tag is the `rule_type` column, so the column
@@ -23,6 +23,15 @@ use metering::allocation::community::AllocationKey;
 use metering::allocation::formula::Formula;
 use metering::{MaloId, MeloId};
 use serde::{Deserialize, Serialize};
+
+/// A further plant in contractual settlement order with its entitled members.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SharingPlant {
+    pub plant: MeloId,
+    pub members: Vec<MeloId>,
+    pub key: AllocationKey,
+}
 
 /// A virtual Marktlokation's definition.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -47,6 +56,12 @@ pub enum VirtualMeterRule {
         /// How the generation is divided. Every participant of one plant
         /// carries the same key.
         key: AllocationKey,
+        /// Contracted members of the first plant. An omitted roster covers all community members.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        members: Option<Vec<MeloId>>,
+        /// Later plants serve the remaining demand of their contracted members.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        additional_plants: Vec<SharingPlant>,
         /// The Marktlokation each Messlokation's readings are filed under —
         /// at least the plant and this tenant.
         sources: BTreeMap<MeloId, MaloId>,
@@ -92,7 +107,15 @@ impl VirtualMeterRule {
     pub fn unsourced(&self) -> Option<MeloId> {
         let read: Vec<MeloId> = match self {
             Self::Formula { formula, .. } => formula.inputs().into_iter().map(|(m, _)| m).collect(),
-            Self::CommunityShare { plant, tenant, .. } => vec![*plant, *tenant],
+            Self::CommunityShare {
+                plant,
+                tenant,
+                additional_plants,
+                ..
+            } => std::iter::once(*plant)
+                .chain(std::iter::once(*tenant))
+                .chain(additional_plants.iter().map(|p| p.plant))
+                .collect(),
         };
         read.into_iter().find(|m| !self.sources().contains_key(m))
     }
@@ -137,6 +160,8 @@ mod tests {
     #[test]
     fn an_unsourced_messlokation_is_named() {
         let rule = VirtualMeterRule::CommunityShare {
+            members: None,
+            additional_plants: vec![],
             plant: melo(1),
             tenant: melo(2),
             key: AllocationKey::Proportional,

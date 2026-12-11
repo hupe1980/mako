@@ -16,6 +16,11 @@
       "type": "string",
       "const": "created"
     },
+    "contract": {
+      "type": "string",
+      "pattern": "^mako:vertrag/\\S+$",
+      "maxLength": 160
+    },
     "product": {
       "$ref": "#/$defs/SupplyProduct"
     },
@@ -32,6 +37,7 @@
   "required": [
     "profile",
     "state",
+    "contract",
     "product",
     "effective",
     "sector",

@@ -95,3 +95,7 @@ Licence: MIT OR Apache-2.0, matching mako.
 The full reference — every builder, assertion, strategy and simulator, with the
 Fundstelle behind each rule — is
 [makotest in the mako documentation](https://hupe1980.github.io/mako/docs/reference/makotest/).
+
+Inspect a local folder with `makotest first-look ./archive`. The JSON report lists
+invalid files and pairs supported UTILMD requests with replies found in that folder.
+Delivery and deadline compliance require receipt evidence.

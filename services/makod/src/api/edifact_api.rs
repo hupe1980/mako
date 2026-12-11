@@ -1074,7 +1074,10 @@ async fn ingest_report(
 ) -> Result<Answer, mako_service::ApiError> {
     // The ÜZ of every message in the body: arrival-anchored Fristen run from
     // the request, not from when each message reaches its dispatch arm.
-    let received_at = time::OffsetDateTime::now_utc();
+    let received_at = state
+        .dispatcher
+        .as_ref()
+        .map_or_else(time::OffsetDateTime::now_utc, |dispatcher| dispatcher.now());
     // Reject non-EDIFACT content types before reading the body.
     let content_type = headers
         .get(header::CONTENT_TYPE)

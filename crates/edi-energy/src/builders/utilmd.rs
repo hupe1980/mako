@@ -2,7 +2,7 @@
 
 use std::marker::PhantomData;
 
-use edifact::Writer;
+use edifact::{MessageBuilder, OwnedSegment};
 
 use crate::AgencyCode;
 use crate::utilmd_codes::{
@@ -11,7 +11,7 @@ use crate::utilmd_codes::{
 };
 use crate::{Error, Lokationstyp, Pruefidentifikator, Release};
 
-use super::{Set, Unset, bytes_to_segments};
+use super::{Set, Unset};
 
 // ── Inner fields structs ──────────────────────────────────────────────────────
 
@@ -377,8 +377,8 @@ impl<S, R> UtilmdBuilder<S, R> {
 /// every Antwortnachricht. It is what ties an answer to its request, because
 /// `IDE+24` DE 7402 must be a fresh number: the MIG's „Hinweis zu DE7402" makes
 /// a Vorgangsnummer unusable once it has been sent.
-fn emit_sg6<W: std::io::Write>(
-    w: &mut Writer<W>,
+fn emit_sg6(
+    w: &mut MessageBuilder,
     pid_str: &str,
     tx: &UtilmdTransactionSpec,
     carries_pid: bool,
@@ -411,7 +411,7 @@ fn emit_sg6<W: std::io::Write>(
 }
 
 /// Emit one `SG8` block.
-fn emit_sg8_block<W: std::io::Write>(w: &mut Writer<W>, block: &Sg8Block) -> Result<(), Error> {
+fn emit_sg8_block(w: &mut MessageBuilder, block: &Sg8Block) -> Result<(), Error> {
     if let Some(z) = &block.zeitraum {
         emit_seg!(w, "SEQ", &block.seq, z);
     } else {
@@ -484,8 +484,8 @@ fn emit_sg8_block<W: std::io::Write>(w: &mut Writer<W>, block: &Sg8Block) -> Res
 }
 
 /// Write `tag` with its data elements, each a list of components.
-fn write_elements<W: std::io::Write>(
-    w: &mut Writer<W>,
+fn write_elements(
+    w: &mut MessageBuilder,
     tag: &str,
     elemente: &[Vec<String>],
 ) -> Result<(), Error> {
@@ -541,10 +541,7 @@ fn sg8_ranks(release: &Release) -> std::collections::HashMap<String, usize> {
 /// `CAV+ZH9` is conditional (Bedingung `[36]`): it appears only where the
 /// Codeliste gives the product a Code der Produkteigenschaft. The Bilanzkreis
 /// has none, so its package is `CCI+Z66` followed by `CAV+ZV4` alone.
-fn emit_sg8_produktpakete<W: std::io::Write>(
-    w: &mut Writer<W>,
-    tx: &UtilmdTransactionSpec,
-) -> Result<(), Error> {
+fn emit_sg8_produktpakete(w: &mut MessageBuilder, tx: &UtilmdTransactionSpec) -> Result<(), Error> {
     use crate::utilmd_codes::produkt;
 
     // `SG8 SEQ+Z22` „Daten der Summenzeitreihe" with `SG8 RFF+AUU` — the
@@ -620,8 +617,8 @@ fn emit_sg8_produktpakete<W: std::io::Write>(
 /// MIG Zähler order inside SG4: IDE (0190), DTM (0230), STS (0250), FTX (0280),
 /// AGR (0290), then SG5 LOC (0330), SG6 RFF (0360), SG8/SG10 (Produktpakete)
 /// and SG12 NAD. Layer 3.5 checks it, on both sides of the wire.
-fn emit_sg4<W: std::io::Write>(
-    w: &mut Writer<W>,
+fn emit_sg4(
+    w: &mut MessageBuilder,
     pid_str: &str,
     tx: &UtilmdTransactionSpec,
     carries_pid: bool,
@@ -741,10 +738,7 @@ fn emit_sg4<W: std::io::Write>(
 
 /// The `SG12 NAD`s of the Vorgang: named parties, addressed parties, and the
 /// parties identified by MP-ID.
-fn emit_sg12<W: std::io::Write>(
-    w: &mut Writer<W>,
-    tx: &UtilmdTransactionSpec,
-) -> Result<(), Error> {
+fn emit_sg12(w: &mut MessageBuilder, tx: &UtilmdTransactionSpec) -> Result<(), Error> {
     for (nad_q, parts, format) in &tx.named_nads {
         // `NAD+<3035>++++<3036>:<3036>:…::<3045>` — C080 sits at element 4 and
         // repeats DE 3036 five times before DE 3045. C082 and C058 stay empty:
@@ -799,8 +793,8 @@ fn emit_sg12<W: std::io::Write>(
 
 /// Every `SG8` of the Vorgang — Produktpakete, Summenzeitreihe, Merkmale and
 /// the generic blocks — in the MIG's order of `SEQ` places.
-fn emit_sg8<W: std::io::Write>(
-    w: &mut Writer<W>,
+fn emit_sg8(
+    w: &mut MessageBuilder,
     tx: &UtilmdTransactionSpec,
     ranks: &std::collections::HashMap<String, usize>,
 ) -> Result<(), Error> {
@@ -847,7 +841,7 @@ fn emit_sg8<W: std::io::Write>(
 }
 
 impl<S, R> UtilmdBuilder<S, R> {
-    fn to_bytes(&self) -> Result<Vec<u8>, Error> {
+    fn segments(&self) -> Result<Vec<OwnedSegment>, Error> {
         let pid_str = self
             .inner
             .pruefidentifikator
@@ -859,15 +853,12 @@ impl<S, R> UtilmdBuilder<S, R> {
             .as_deref()
             .map_or_else(super::now_ccyymmddhhmm, str::to_owned);
 
-        let mut buf = Vec::new();
-        let mut w = Writer::new(&mut buf);
-
-        emit_comp!(
-            w,
-            "UNH",
-            [&self.inner.message_ref],
-            ["UTILMD", "D", "11A", "UN", self.inner.release.as_str()]
-        );
+        let mut w = super::message_builder(
+            &self.inner.message_ref,
+            "UTILMD",
+            "11A",
+            &self.inner.release,
+        )?;
         // `BGM` DE 1004 is the Dokumentennummer (UTILMD MIG S2.2 example
         // `BGM+E01+MKIDI5422'`), and the MIG defines no DE 1225 for UTILMD.
         let document_number = self
@@ -922,9 +913,7 @@ impl<S, R> UtilmdBuilder<S, R> {
             let carries_pid = !ist_liste || tx.ide_qualifier == crate::utilmd_codes::IDE_LISTE;
             emit_sg4(&mut w, &pid_str, tx, carries_pid, &ranks)?;
         }
-        w.finish_unt(&self.inner.message_ref)
-            .map_err(Error::write)?;
-        Ok(buf)
+        w.finish().map_err(Error::write)
     }
     /// Build and serialize the message to EDIFACT bytes.
     ///
@@ -932,28 +921,26 @@ impl<S, R> UtilmdBuilder<S, R> {
     ///
     /// Returns an [`Error`] if serialization fails.
     pub fn serialize(self) -> Result<Vec<u8>, Error> {
-        self.to_bytes()
+        edifact::segments_to_bytes(&self.segments()?).map_err(Error::write)
     }
 }
 
 impl UtilmdBuilder<Set, Set> {
-    /// Build and return a fully-parsed [`crate::messages::utilmd::UtilmdMessage`].
+    /// Build a typed [`crate::messages::utilmd::UtilmdMessage`].
     ///
     /// # Errors
     ///
-    /// Returns an [`Error`] if EDIFACT serialization or parsing fails.
+    /// Returns an [`Error`] if message construction fails.
     pub fn build(self) -> Result<crate::messages::utilmd::UtilmdMessage, Error> {
         let pid = self
             .inner
             .pruefidentifikator
             .map(super::super::pruefidentifikator::Pruefidentifikator::as_u32);
-        let message_ref = self.inner.message_ref.clone();
-        let assoc_code = self.inner.release.as_str().to_owned();
-        let segments = bytes_to_segments(&self.to_bytes()?)?;
+        let segments = self.segments()?;
         Ok(crate::messages::utilmd::UtilmdMessage::from_parts(
             segments,
-            message_ref.as_str(),
-            assoc_code.as_str(),
+            self.inner.message_ref,
+            self.inner.release.as_str(),
             pid,
         ))
     }

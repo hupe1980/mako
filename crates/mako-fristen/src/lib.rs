@@ -974,7 +974,10 @@ pub enum HolidayCalendar {
     /// Includes the 9 nationwide (*bundesweite*) public holidays **plus** all
     /// *Landesfeiertage* that are observed in at least one German state:
     ///
-    /// | Date | Holiday | States |
+    /// MaKo also treats 24 and 31 December as non-working days (GPKE Teil 1,
+    /// BK6-24-174, Werktag definition, p. 27).
+    ///
+    /// | Date | Non-working day | Scope |
     /// |------|---------|--------|
     /// | 1 Jan | Neujahr | all |
     /// | 6 Jan | Heilige Drei Könige | BY, BW, ST |
@@ -985,8 +988,10 @@ pub enum HolidayCalendar {
     /// | 31 Oct | Reformationstag | BB, HB, HH, MV, NI, SN, ST, SH, TH |
     /// | 1 Nov | Allerheiligen | BW, BY, NW, RP, SL |
     /// | Wed before 23 Nov | Buß- und Bettag | SN |
+    /// | 24 Dec | Heiligabend (MaKo non-working day) | all |
     /// | 25 Dec | 1. Weihnachtstag | all |
     /// | 26 Dec | 2. Weihnachtstag | all |
+    /// | 31 Dec | Silvester (MaKo non-working day) | all |
     /// | Easter−2 | Karfreitag | all |
     /// | Easter+1 | Ostermontag | all |
     /// | Easter+39 | Christi Himmelfahrt | all |

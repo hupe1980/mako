@@ -715,6 +715,7 @@ async fn the_linked_beendigung_requires_its_confirmed_application_and_end_date()
     )
     .run(
         mako_gpke::BeendigungZuordnungCommand::ReceiveAntwort {
+            received_at: time::macros::datetime!(2026-09-22 07:00 UTC),
             response_pid: Pruefidentifikator::new(55_011).unwrap(),
             antwortcode: "A34".into(),
             zustimmung: true,

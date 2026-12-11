@@ -78,7 +78,7 @@ function Seitenleiste({
   onShortcuts: () => void;
   onChoose?: () => void;
 }) {
-  const { shadowReview } = useLaufzeit();
+  const { shadowReview, hydrogenBalances } = useLaufzeit();
   const { rolle } = useRolle();
   const t = useT();
   return (
@@ -88,7 +88,7 @@ function Seitenleiste({
         <span className="text-body text-text-2">Desk</span>
       </div>
       <nav aria-label={t.shell.ansichten} className="flex flex-col">
-        {navigation(t, rolle, shadowReview).map((group) => (
+        {navigation(t, rolle, shadowReview, hydrogenBalances).map((group) => (
           <Group key={group.title} titel={group.title}>
             {group.items.map((item) => (
               <NavItem

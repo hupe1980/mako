@@ -1,0 +1,79 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "message": {
+      "type": "string"
+    },
+    "check_id": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint32",
+      "minimum": 0
+    },
+    "direction": {
+      "$ref": "#/$defs/Received"
+    },
+    "from": {
+      "type": "string"
+    },
+    "to": {
+      "type": "string"
+    },
+    "reference": {
+      "type": "string"
+    },
+    "archive_id": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "market_location": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "delivery_start": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "delivery_end": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "process": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uuid"
+    }
+  },
+  "required": [
+    "message",
+    "direction",
+    "from",
+    "to",
+    "reference",
+    "archive_id"
+  ],
+  "title": "WireMessage",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "Received": {
+      "type": "string",
+      "enum": [
+        "received"
+      ]
+    }
+  },
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.message.received.json"
+}

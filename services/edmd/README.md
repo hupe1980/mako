@@ -45,7 +45,7 @@ EDMD_CONFIG=deploy/demo/edmd.toml cargo run -p edmd -- --check-config
 | `DELETE /api/v1/gdpr/erasure/{malo_id}` | Art. 17 DSGVO erasure |
 | `/api/v1/webhooks/*`, `GET /api/v1/events` | webhook endpoints, deliveries and replay on the emitted events; the outbox as a feed |
 
-Sharing allocation reports signed plant generation and the nonnegative pool available to participants. Each quarter requires a directional electricity reading at the assigned MeLo.
+Sharing allocation settles plants in contractual order against the remaining demand. The participant response includes its credited kWh for each quarter. Each quarter requires a directional electricity reading at the assigned MeLo.
 
 ## Configuration
 
@@ -60,3 +60,5 @@ endpoints registered under `/api/v1/webhooks/endpoints`. `[privacy] erasure_secr
 The [operator guide](https://hupe1980.github.io/mako/docs/services/edmd/)
 covers ingest, validation, substitutes and corrections, read windows, the cold
 tier, reading orders, GDPR erasure and the full configuration reference.
+
+The imsys gateway-state webhook verifies the publisher and makes its TR edition and TLS expiry available by installed gateway. See the [operator guide](../../site/content/docs/services/edmd.md).

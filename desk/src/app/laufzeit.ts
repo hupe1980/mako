@@ -27,12 +27,14 @@ export interface Laufzeit {
   demo: Demo | null;
   /** The Desk gateway serves an isolated processd review installation. */
   shadowReview: boolean;
+  hydrogenBalances: boolean;
 }
 
 export const STANDARD: Laufzeit = {
   handbuch: "https://hupe1980.github.io/mako",
   demo: null,
   shadowReview: false,
+  hydrogenBalances: false,
 };
 
 const PERSONA_ID = /^[a-z0-9-]{1,32}$/;
@@ -63,12 +65,18 @@ function demoAus(json: unknown): Demo | null {
 
 /** The configuration as read: an `https:` (or same-origin) manual URL, else the default. */
 export function laufzeitAus(json: unknown): Laufzeit {
-  const j = json as { handbuch?: unknown; demo?: unknown; shadowReview?: unknown } | null;
+  const j = json as {
+    handbuch?: unknown;
+    demo?: unknown;
+    shadowReview?: unknown;
+    hydrogenBalances?: unknown;
+  } | null;
   const h = j?.handbuch;
   const gueltig = typeof h === "string" && (h.startsWith("https://") || h.startsWith("/"));
   return {
     handbuch: gueltig ? h.replace(/\/+$/, "") : STANDARD.handbuch,
     demo: demoAus(j?.demo),
+    hydrogenBalances: j?.hydrogenBalances === true,
     shadowReview: j?.shadowReview === true,
   };
 }

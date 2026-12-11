@@ -4,6 +4,7 @@ import type { Rolle } from "./rollen";
 
 interface Destination {
   to:
+    | "/wasserstoff"
     | "/heute"
     | "/freigaben"
     | "/ueberblick"
@@ -22,7 +23,12 @@ interface Destination {
 }
 
 /** Shared by the sidebar, its mobile sheet and command search. */
-export function navigation(t: Katalog, role: Rolle, shadowReview: boolean) {
+export function navigation(
+  t: Katalog,
+  role: Rolle,
+  shadowReview: boolean,
+  hydrogenBalances = false,
+) {
   const work: Destination[] = [
     { to: "/heute", label: t.shell.heute, icon: "tray" },
     { to: "/freigaben", label: t.shell.freigaben, icon: "check" },
@@ -44,6 +50,7 @@ export function navigation(t: Katalog, role: Rolle, shadowReview: boolean) {
     { to: "/assistent", label: t.shell.assistent, icon: "sparkle" },
     { to: "/zustellungen", label: t.zustellungen.titel, icon: "download" },
   ];
+  if (hydrogenBalances) lookup.push({ to: "/wasserstoff", label: t.hydrogen.title, icon: "bars" });
   if (shadowReview && role === "netz")
     system.push({ to: "/schattenbetrieb", label: t.shadow.title, icon: "flow" });
   system.push({ to: "/einrichtung", label: t.einrichtung.nav, icon: "tune" });

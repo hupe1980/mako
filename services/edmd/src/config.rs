@@ -371,6 +371,25 @@ impl Config {
                 .referenz_auf::<PhysischeLoeschung>(),
             );
         }
+        if let Some(publisher) = &self.smgw.imsys {
+            use secrecy::ExposeSecret as _;
+            if publisher.source.trim().is_empty() {
+                out.push(Befund::blockiert(
+                    "smgw.imsys.source",
+                    "Set the trusted imsys CloudEvents source.",
+                ));
+            }
+            if resolve_env_secret(publisher.signing_secret.expose_secret())
+                .ok()
+                .and_then(|key| mako_service::webhook::signing_key(key.expose_secret()).ok())
+                .is_none()
+            {
+                out.push(Befund::blockiert(
+                    "smgw.imsys.signing_secret",
+                    "Configure a dedicated Standard Webhooks signing key.",
+                ));
+            }
+        }
         out
     }
 
@@ -576,6 +595,8 @@ impl Default for ConfirmationConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SmgwConfig {
+    /// Trusted imsys publisher for gateway inventory updates.
+    pub imsys: Option<ImsysPublisher>,
     /// Whether the daily compliance and certificate-expiry sweeps run.
     #[serde(default = "default_true")]
     pub enabled: bool,
@@ -606,10 +627,20 @@ fn default_daily_secs() -> u64 {
     86_400
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImsysPublisher {
+    /// Exact CloudEvents source assigned to this deployment tenant.
+    pub source: String,
+    /// Dedicated Standard Webhooks signing key.
+    pub signing_secret: secrecy::SecretString,
+}
+
 impl Default for SmgwConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            imsys: None,
             cert_warning_days: smgw_default_cert_warning_days(),
             comm_fault_threshold_hours: smgw_default_comm_fault_hours(),
             sweep_interval_secs: default_daily_secs(),

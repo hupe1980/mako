@@ -44,3 +44,10 @@ mod skeletons;
 mod typed_fields;
 mod types;
 mod validation_snapshot;
+
+#[cfg(any(feature = "mscons", feature = "utilmd"))]
+fn count_segments(wire: &str) -> usize {
+    edifact::from_bytes(wire.as_bytes())
+        .try_fold(0, |count, segment| segment.map(|_| count + 1))
+        .expect("fixture contains valid EDIFACT segments")
+}

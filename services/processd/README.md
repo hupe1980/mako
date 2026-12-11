@@ -19,7 +19,7 @@ For IFTSTA 21029, the open-process list and process detail carry the addressed m
 |---|---|
 | **Port** | 8580 (`deploy/ports.toml`) |
 | **Database** | PostgreSQL — approval queue, decisions, read model, Sperrauftrag queue |
-| **MCP** | 29 tools, 8 prompts at `/mcp` |
+| **MCP** | 30 tools, 8 prompts at `/mcp` |
 | **Emits** | `de.mako.obs.deadline.approaching`, `de.mako.obs.stp.parity.alert`, `de.mako.sperr.*` |
 | **Consumes** | `de.mako.engine.*` and `de.mako.markt.versorgung.*` at `POST /webhook` (HMAC) |
 | **Depends on** | makod, marktd; einsd and vertragd optional |
@@ -90,3 +90,7 @@ Policy: [`[policy] msb_vorlauf_lesart`](https://hupe1980.github.io/mako/docs/ser
 The [operator guide](https://hupe1980.github.io/mako/docs/services/processd/)
 covers every decision pipeline and its Entscheidungsbaum, the Fristen, the read
 model, the Sperrauftrag queue and the full configuration reference.
+
+For a Strom Lieferbeginn, grid operators can read the original Anmeldung’s
+[case briefing](https://hupe1980.github.io/mako/docs/services/processd/#switch-briefing)
+at an instant. Each former supplier has its own receipt and expiry evidence.

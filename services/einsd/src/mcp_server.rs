@@ -1744,7 +1744,7 @@ pub fn router(state: Arc<EinsdMcpState>, _shutdown: CancellationToken) -> Router
     );
     Router::new()
         .route_service("/mcp", service)
-        .layer(middleware::from_fn_with_state(state, mcp_auth_middleware))
+        .route_layer(middleware::from_fn_with_state(state, mcp_auth_middleware))
 }
 
 #[cfg(test)]
@@ -1791,6 +1791,7 @@ mod contract_tests {
         let x = gesetzt.then_some(dec!(1.5));
         let t = gesetzt.then_some(datetime!(2026-01-15 10:00 UTC));
         AnlageRow {
+            feed_in_contract: None,
             tr_id: tr_id.to_owned(),
             tenant: "9900357000004".to_owned(),
             malo_id: "51238696012".to_owned(),
@@ -1857,7 +1858,7 @@ mod contract_tests {
             biogas_quota_kwh_ytd: dec!(0),
             biogas_quota_ytd_year: None,
             imesys_rollout_datum: d,
-            ist_pilotwindanlage: false,
+            pilot_wind_basis: None,
             sect51_optin_erklaert_am: d,
             veraeusserungsform_notification_sent_at: t,
             foerderung_alert_sent_at: t,

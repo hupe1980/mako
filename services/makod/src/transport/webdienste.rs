@@ -344,32 +344,6 @@ impl control_measures::ControlMeasuresHandler for MakodApiHandler {
         async move {
             // Whoever sent the order is who the Endantwort goes back to.
             let sender = caller.ok_or_else(missing_caller_error)?;
-            // Idempotency — accept only the first delivery of this tx_id.
-            let inbox_key = format!("steuerungsauftrag:{tenant_id}:{tx_id}");
-            let claim = match claim_inbox(&store, &inbox_key).await? {
-                InboxClaim::Duplicate => {
-                    info!(
-                        tx_id,
-                        "duplicate Steuerungsauftrag konfiguration — returning early (idempotent)"
-                    );
-                    return Ok(());
-                }
-                InboxClaim::InFlight => {
-                    // A concurrent request holds an unsettled claim. Not a
-                    // duplicate — nothing is recorded yet — so answering `Ok`
-                    // would report work that may still fail.
-                    info!(
-                        tx_id,
-                        "Steuerungsauftrag konfiguration already in flight — refusing the concurrent request"
-                    );
-                    return Err(energy_api::Error::Http {
-                        status: 409,
-                        body: "a request with this transactionId is already in flight".to_owned(),
-                    });
-                }
-                InboxClaim::Claimed(claim) => claim,
-            };
-
             let domain_cmd = SteuerungsauftragCommand::ReceiveKonfiguration {
                 tx_id: tx_id.clone(),
                 sender_mp_id: party_id_to_marktpartner(sender),
@@ -385,24 +359,7 @@ impl control_measures::ControlMeasuresHandler for MakodApiHandler {
                 produkt_code: None,
             };
 
-            if let Err(e) =
-                spawn_steuerungsauftrag(store.clone(), tenant_id, &tx_id, domain_cmd).await
-            {
-                settle_abandoned(&store, &inbox_key, claim).await;
-                return Err(energy_api::Error::Http {
-                    status: 500,
-                    body: e.to_string(),
-                });
-            }
-            settle_accepted(&store, &inbox_key, claim).await;
-
-            info!(
-                tx_id,
-                location_id = %location_id,
-                max_power_kw = %command.maximum_power_value.0,
-                "Control Measures konfiguration accepted — WimSteuerungsauftrag process spawned"
-            );
-            Ok(())
+            accept_control(&store, tenant_id, &tx_id, domain_cmd).await
         }
     }
 
@@ -419,31 +376,6 @@ impl control_measures::ControlMeasuresHandler for MakodApiHandler {
         let caller = caller_mp_id();
         async move {
             let sender = caller.ok_or_else(missing_caller_error)?;
-            let inbox_key = format!("steuerungsauftrag:{tenant_id}:{tx_id}");
-            let claim = match claim_inbox(&store, &inbox_key).await? {
-                InboxClaim::Duplicate => {
-                    info!(
-                        tx_id,
-                        "duplicate Steuerungsauftrag initialZustand — returning early (idempotent)"
-                    );
-                    return Ok(());
-                }
-                InboxClaim::InFlight => {
-                    // A concurrent request holds an unsettled claim. Not a
-                    // duplicate — nothing is recorded yet — so answering `Ok`
-                    // would report work that may still fail.
-                    info!(
-                        tx_id,
-                        "Steuerungsauftrag initialZustand already in flight — refusing the concurrent request"
-                    );
-                    return Err(energy_api::Error::Http {
-                        status: 409,
-                        body: "a request with this transactionId is already in flight".to_owned(),
-                    });
-                }
-                InboxClaim::Claimed(claim) => claim,
-            };
-
             let domain_cmd = SteuerungsauftragCommand::ReceiveInitialZustand {
                 tx_id: tx_id.clone(),
                 sender_mp_id: party_id_to_marktpartner(sender),
@@ -451,25 +383,77 @@ impl control_measures::ControlMeasuresHandler for MakodApiHandler {
                 execution_time_from: command.execution_time_from.clone(),
             };
 
-            if let Err(e) =
-                spawn_steuerungsauftrag(store.clone(), tenant_id, &tx_id, domain_cmd).await
-            {
-                settle_abandoned(&store, &inbox_key, claim).await;
-                return Err(energy_api::Error::Http {
-                    status: 500,
-                    body: e.to_string(),
-                });
-            }
-            settle_accepted(&store, &inbox_key, claim).await;
-
-            info!(
-                tx_id,
-                location_id = %location_id,
-                "Control Measures initialZustand accepted — WimSteuerungsauftrag process spawned"
-            );
-            Ok(())
+            accept_control(&store, tenant_id, &tx_id, domain_cmd).await
         }
     }
+}
+
+/// A retry must identify the same authenticated sender, target, operation and terms.
+async fn accept_control(
+    store: &SlateDbStore,
+    tenant: TenantId,
+    tx_id: &str,
+    command: SteuerungsauftragCommand,
+) -> Result<(), energy_api::Error> {
+    use mako_engine::{
+        event_store::EventStore as _, registry::ProcessRegistry as _, workflow::Workflow as _,
+    };
+    use mako_wim::steuerungsauftrag::SteuerungsauftragState;
+    let key = format!("steuerungsauftrag:{tenant}:{tx_id}");
+    let conflict = || energy_api::Error::Http {
+        status: 409,
+        body: "Control transaction is in flight or differs from its original order".to_owned(),
+    };
+    let unavailable = |e: mako_engine::error::EngineError| {
+        tracing::error!(%e, "Control admission store unavailable");
+        energy_api::Error::Http {
+            status: 503,
+            body: "Control admission store unavailable".to_owned(),
+        }
+    };
+    let claim = match claim_inbox(store, &key).await? {
+        InboxClaim::InFlight => return Err(conflict()),
+        InboxClaim::Duplicate => None,
+        InboxClaim::Claimed(claim) => Some(claim),
+    };
+    let result = async {
+        let processes = store
+            .as_process_registry()
+            .lookup_correlated(tenant, tx_id)
+            .await
+            .map_err(unavailable)?;
+        if let Some(process) = processes
+            .iter()
+            .find(|p| p.workflow_id.name.as_ref() == STEUERUNGSAUFTRAG_WORKFLOW_NAME)
+        {
+            let existing = store.load(process.stream_id()).await.map_err(unavailable)?;
+            let expected =
+                WimSteuerungsauftragWorkflow::handle(&SteuerungsauftragState::New, command)
+                    .map_err(|_| conflict())?;
+            if let (Some(first), [admission]) = (existing.first(), expected.events.as_slice())
+                && serde_json::to_value(admission).ok().as_ref() == Some(&first.payload)
+            {
+                return Ok(());
+            }
+            return Err(conflict());
+        }
+        if claim.is_none() {
+            return Err(conflict());
+        }
+        spawn_steuerungsauftrag(store.clone(), tenant, tx_id, command)
+            .await
+            .map_err(unavailable)?;
+        Ok(())
+    }
+    .await;
+    if let Some(claim) = claim {
+        if result.is_ok() {
+            settle_accepted(store, &key, claim).await;
+        } else {
+            settle_abandoned(store, &key, claim).await;
+        }
+    }
+    result
 }
 
 // ── WimOrderHandler ───────────────────────────────────────────────────────────
@@ -696,16 +680,19 @@ async fn spawn_steuerungsauftrag(
     // An inbound order from the counterparty: the system acts.
     crate::commands_api::als(
         mako_engine::envelope::Akteur::System,
-        crate::commands_api::spawn_process::<WimSteuerungsauftragWorkflow>(
-            &std::sync::Arc::new(store),
-            tenant_id,
-            workflow_id,
-            command,
-            &[(
-                mako_wim::steuerungsauftrag::STEUERUNGSAUFTRAG_DEADLINE_LABEL,
-                due_at,
-            )],
-            &[tx_id],
+        crate::commands_api::in_rolle(
+            "MSB",
+            crate::commands_api::spawn_process::<WimSteuerungsauftragWorkflow>(
+                &std::sync::Arc::new(store),
+                tenant_id,
+                workflow_id,
+                command,
+                &[(
+                    mako_wim::steuerungsauftrag::STEUERUNGSAUFTRAG_DEADLINE_LABEL,
+                    due_at,
+                )],
+                &[tx_id],
+            ),
         ),
     )
     .await
@@ -1305,6 +1292,49 @@ mod retry_tests {
         .await
         .expect("a completed request answers its retry as a duplicate");
         assert_eq!(processes_under(&store, TX).await, 1, "no second process");
+    }
+
+    #[tokio::test]
+    async fn conflicting_control_retries_preserve_only_the_admitted_operation() {
+        let store = store().await;
+        let h = handler(store.clone());
+        as_caller(async {
+            h.on_konfiguration(TX.into(), String::new(), location(), control())
+                .await
+        })
+        .await
+        .unwrap();
+        let other_sender = CLIENT_MP_ID
+            .scope(Some("9900000000003".into()), async {
+                h.on_konfiguration(TX.into(), String::new(), location(), control())
+                    .await
+            })
+            .await;
+        let release = as_caller(async {
+            h.on_initial_zustand(TX.into(), String::new(), location(), regular())
+                .await
+        })
+        .await;
+        let mut changed = control();
+        changed.maximum_power_value.0 = "8.400".into();
+        let limit = as_caller(async {
+            h.on_konfiguration(TX.into(), String::new(), location(), changed)
+                .await
+        })
+        .await;
+        for result in [other_sender, release, limit] {
+            assert!(matches!(
+                result,
+                Err(energy_api::Error::Http { status: 409, .. })
+            ));
+        }
+        let processes = store
+            .as_process_registry()
+            .lookup_correlated(TenantId::from_tenant(TENANT), TX)
+            .await
+            .unwrap();
+        assert_eq!(processes.len(), 1);
+        assert_eq!(processes[0].rolle.as_deref(), Some("MSB"));
     }
 
     #[tokio::test]

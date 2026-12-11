@@ -21,6 +21,7 @@ class Finding:
     """`"parse"`, `"directory"`, `"mig"`, `"ahb"`, `"semantic"` or `"custom"`."""
     error_code: str | None
     segment: str | None
+    segment_name: str | None
     segment_group: str | None
     segment_position: int | None
     parent_repetition: int | None
@@ -58,6 +59,7 @@ class MessageReport:
 
     index: int
     message_ref: str
+    document_code: str | None
     pruefidentifikator: int | None
     message_type: str | None
     release: str | None
@@ -109,7 +111,7 @@ class ValidationReport:
     def errors(self) -> list[Finding]: ...
     def by_rule(self, prefix: str) -> list[Finding]: ...
 
-def validate_edifact(raw: bytes, on: str) -> ValidationReport:
+def validate_edifact(raw: bytes, on: str | None = None) -> ValidationReport:
     """Parse and validate an interchange (MIG + AHB + semantic) as of `on`."""
 
 # ── Builders ──────────────────────────────────────────────────────────────────
@@ -227,6 +229,7 @@ def build_aperak_for(
     pruefidentifikator: int | None = None,
     message_ref: str = "1",
     message_index: int = 0,
+    findings: list[tuple[str, str, str]] | None = None,
 ) -> bytes:
     """The APERAK acknowledging one message of `received`, mirror fields derived."""
 
@@ -545,7 +548,7 @@ def event_type_exists(event_type: str) -> bool:
     """`True` when `event_type` is declared — a typo or a rename is not."""
 
 def event_matches(pattern: str, event_type: str) -> bool:
-    """The platform's own subscription glob: `*` any sequence, `?` one char."""
+    """Match an exact type or a prefix followed by `*`."""
 
 def event_types_matching(pattern: str) -> list[str]:
     """Every declared type `pattern` would deliver. Empty = a dead subscription."""

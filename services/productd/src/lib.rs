@@ -11,7 +11,6 @@
 //!
 //! | Module | Purpose |
 //! |---|---|
-//! | `billingd` | the 2027 BEHG regime, read from billingd's `[policy]` |
 //! | `daemon` | the [`Productd`] daemon `mako_service::run` starts |
 //! | `endkunden_angebot` | the frozen, all-in priced B2C offer an online order cites |
 //! | `config` | see module docs |
@@ -21,7 +20,6 @@
 mod events;
 
 pub mod behg;
-pub mod billingd;
 pub mod bo4e_angebot;
 pub mod config;
 pub mod daemon;

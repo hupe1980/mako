@@ -331,7 +331,10 @@ impl ContrlBuilder<Set, Set> {
         let mut subject = self.subject()?;
         let mut locations = Vec::with_capacity(reports.len());
         for (index, (identity, location)) in reports.into_iter().enumerate() {
-            if location.message() != Some(index) || location.group().is_some() {
+            if !location.is_exact()
+                || location.message() != Some(index)
+                || location.group().is_some()
+            {
                 return Err(Error::Serialize(
                     "fault does not identify its reported message".into(),
                 ));
@@ -362,7 +365,7 @@ impl ContrlBuilder<Set, Set> {
         self.interchange_report()?.to_bytes().map_err(Error::write)
     }
 
-    /// Build and return a fully-parsed [`crate::messages::contrl::ContrlMessage`].
+    /// Build a typed [`crate::messages::contrl::ContrlMessage`].
     ///
     /// # Errors
     ///

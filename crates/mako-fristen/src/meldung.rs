@@ -157,7 +157,8 @@ pub struct Meldepflicht {
 }
 
 impl Meldepflicht {
-    /// The instant by which this message must have been sent.
+    /// The notification deadline. For a latest GPKE ÜZ, the recipient must receive the file
+    /// by this instant (GPKE Teil 1, ch. 7, p. 27).
     ///
     /// `anchor_at` must be the instant [`Meldepflicht::anchor`] names — the
     /// arrival of the Anmeldung for [`MeldungAnchor::Eingang`], the dispatch of

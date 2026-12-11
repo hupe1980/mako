@@ -49,6 +49,7 @@ pub fn api(subs: &Subscriptions) -> OpenApiRouter<ProcessdState> {
         .routes(routes!(rest::reject_queue_entry))
         .routes(routes!(rest::list_klaerfaelle))
         .routes(routes!(rest::get_klaerfall))
+        .routes(routes!(rest::get_switch_briefing))
         .routes(routes!(rest::assign_klaerfall))
         .routes(routes!(rest::resolve_klaerfall))
         .routes(routes!(rest::dispatch_klaerfall))

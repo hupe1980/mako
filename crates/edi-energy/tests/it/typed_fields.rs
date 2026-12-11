@@ -720,6 +720,14 @@ fn qty_value_f64_reads_the_interchanges_decimal_mark() {
     assert_eq!(q_comma.value_f64('.'), None);
     assert_eq!(q_dot.value_f64(','), None);
     assert_eq!(q_none.value_f64('.'), None);
+    let overflow = "9".repeat(400);
+    for value in ["NaN", "inf", "1e2", "+2", "2.", ".5", &overflow] {
+        let q = Qty {
+            value: Some(value.to_owned()),
+            ..q_dot.clone()
+        };
+        assert_eq!(q.value_f64('.'), None, "{value}");
+    }
 }
 
 #[cfg(any(

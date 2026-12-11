@@ -37,6 +37,14 @@ export type DienstBericht1 =
        */
       roh: string;
     };
+export type AdmittedControl =
+  | {
+      kind: "limit";
+      watts: number;
+    }
+  | {
+      kind: "release";
+    };
 /**
  * Where a refusal came from.
  */
@@ -751,6 +759,10 @@ export interface HistoryEntry {
    */
   market_reference?: MarketReference | null;
   /**
+   * Committed MSB admission of a limit or release addressed to an SR.
+   */
+  control_admission?: ControlAdmission | null;
+  /**
    * Displaced assignment on an outgoing Strom 55038 or Gas 44038.
    */
   displaced_assignment?: DisplacedSupplier | null;
@@ -862,6 +874,16 @@ export interface MarketParty1 {
    * Market role on the original message.
    */
   role: string;
+}
+/**
+ * Receiver-side admission of an FMS Control Measures order, in ingress transcript v1.
+ */
+export interface ControlAdmission {
+  version: number;
+  order_reference: string;
+  resource: string;
+  operation: AdmittedControl;
+  received_at: Instant;
 }
 export interface DisplacedSupplier {
   original_application?: string | null;
@@ -1071,4 +1093,4 @@ export interface ProbeBefund {
 export const makodUntyped = ["get_format_impact","get_format_version_coverage","get_health","get_malo","get_outbox_status","get_partner","get_policy","list_active_processes","list_commands","list_overdue_deadlines","list_partners","submit_command"] as const;
 
 /** Each typed tool's fingerprint (src/data/oberflaeche.ts): what the drift banner compares. */
-export const makodOberflaeche: Record<string, string> = {"einrichtung_checkliste":"b587961a","einrichtung_vorschlag":"63bcbeed","get_process":"b5de52f7","get_process_history":"42f20fa3","list_dead_letters":"1ca956fb","rehearse_command":"5f4a513c"};
+export const makodOberflaeche: Record<string, string> = {"einrichtung_checkliste":"b587961a","einrichtung_vorschlag":"63bcbeed","get_process":"b5de52f7","get_process_history":"ff3877e6","list_dead_letters":"1ca956fb","rehearse_command":"5f4a513c"};

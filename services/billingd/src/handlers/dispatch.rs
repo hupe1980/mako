@@ -43,7 +43,8 @@ pub(crate) async fn build_quantities(
     malo_id: &str,
     period_from: time::Date,
     period_to: time::Date,
-) -> BillingResult<Quantities> {
+) -> BillingResult<(Quantities, Option<serde_json::Value>)> {
+    let mut sharing_trace = None;
     let (edmd, marktd, productd) = (&deps.edmd, &deps.marktd, &deps.productd);
     let mut q = Quantities {
         ..Default::default()
@@ -162,7 +163,7 @@ pub(crate) async fn build_quantities(
             })?;
             q.electricity =
                 Some(resolve_strom_meter(req, malo_id, period_from, period_to, edmd).await?);
-            let allocation = edmd
+            let (allocation, trace) = edmd
                 .get_sharing_allocation(malo_id, plant, period_from, period_to)
                 .await?
                 .ok_or_else(|| {
@@ -178,6 +179,7 @@ pub(crate) async fn build_quantities(
                     )
                 })?;
             q.energy_share = Some(allocation);
+            sharing_trace = Some(trace);
         }
         other => {
             // Every `Product` variant is named above. A category that is not is
@@ -190,7 +192,7 @@ pub(crate) async fn build_quantities(
         }
     }
     require_coverage(deps.cfg.as_ref(), &q, malo_id, period_from, period_to)?;
-    Ok(q)
+    Ok((q, sharing_trace))
 }
 
 /// The § 14a EnWG reductions a controllable load is billed, selected by the
@@ -420,7 +422,7 @@ async fn dispatch_invoice(
         .as_ref()
         .and_then(|v| v.komponente.as_ref())
         .and_then(|c| c.sharing_community_id.as_deref());
-    let quantities =
+    let (quantities, sharing_trace) =
         build_quantities(deps, plant, tariff, req, malo_id, period_from, period_to).await?;
 
     // §40 Abs. 2 Nr. 6 EnWG — meter identity. The device registry (marktd)
@@ -571,7 +573,16 @@ async fn dispatch_invoice(
     let rated = tariff
         .rate(&deps.cfg.tenant, ctx, &grid, &quantities)?
         .with_booked_tax_rates(&req.booked_tax_rates)?;
-    let rated_charges = crate::rating::documents(&rated)?;
+    let mut rated_charges = crate::rating::documents(&rated)?;
+    if let Some(trace) = sharing_trace {
+        for line in &mut rated_charges {
+            if line["extensions"]["energy"]["category"] == "ENERGY_SHARE"
+                && line.get("quantity").is_some()
+            {
+                crate::rating::attach_sharing_trace(line, &trace)?;
+            }
+        }
+    }
     let mut invoice = rated.into_invoice()?;
 
     // § 40c Abs. 2 EnWG — an Abrechnung must reach the customer within six weeks
@@ -989,6 +1000,13 @@ fn refuse_unapportionable_quantities(
         return Ok(());
     }
     let mut carried: Vec<&str> = Vec::new();
+    if req
+        .solar_meter
+        .as_ref()
+        .is_some_and(|meter| meter.additional_supply_kwh.is_some())
+    {
+        carried.push("solar_meter");
+    }
     if req.meter.is_some() && legs.iter().any(|l| l.meter.is_none()) {
         carried.push("meter");
     }
@@ -1977,6 +1995,11 @@ mod sharing_allocation_tests {
                             .unwrap()
                             .entry("malo_id")
                             .or_insert(serde_json::json!(malo));
+                        if let Some(count) = body["interval_count"].as_u64() && count > 0 && body.get("trace").is_none() {
+                            let mut values = vec![serde_json::json!("0"); count as usize];
+                            values[0] = body["allocated_kwh"].clone();
+                            body["trace"] = serde_json::json!({"from":query["from"], "step_minutes":15,"unit":"KWH","values":values});
+                        }
                         for key in ["from", "to", "community_id"] {
                             body.as_object_mut()
                                 .unwrap()
@@ -2059,7 +2082,7 @@ mod sharing_allocation_tests {
     #[tokio::test]
     async fn a_sharing_period_credits_edmds_allocation() {
         let url = edmd().await;
-        let q = build_quantities(
+        let (q, _) = build_quantities(
             &deps(&url),
             Some(PLANT),
             &sharing(),
@@ -2076,6 +2099,27 @@ mod sharing_allocation_tests {
             share.gemeinschaft_id.as_deref(),
             Some("DE0001234567890000000000000000001")
         );
+    }
+
+    #[tokio::test]
+    async fn a_sharing_total_must_equal_its_quarters() {
+        let url = allocation_server(axum::http::StatusCode::OK, serde_json::json!({
+            "interval_count":96, "allocated_kwh":"1",
+            "trace":{"from":"2026-07-01T22:00:00Z","step_minutes":15,"unit":"KWH","values":vec!["0";96]}
+        })).await;
+        let day = date!(2026 - 07 - 02);
+        let error = build_quantities(
+            &deps(&url),
+            Some(PLANT),
+            &sharing(),
+            &req(),
+            "51238696012",
+            day,
+            day,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code(), "SHARING_TRACE_INVALID");
     }
 
     /// **Invariant: a SHARING period without an allocation is refused.**
@@ -2163,7 +2207,7 @@ mod sharing_allocation_tests {
             json!({"interval_count":100,"allocated_kwh":"0"}),
         )
         .await;
-        let q = build_quantities(
+        let (q, _) = build_quantities(
             &deps(&url),
             Some(PLANT),
             &sharing(),

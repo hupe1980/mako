@@ -116,9 +116,17 @@ impl Daemon for Edmd {
         // erasures that record nothing.
         let erasure_keys = config::erasure_key_ring(&cfg.privacy)?;
 
+        let mut smgw = cfg.smgw.clone();
+        if let Some(publisher) = &mut smgw.imsys {
+            use secrecy::ExposeSecret as _;
+            publisher.signing_secret =
+                config::resolve_env_secret(publisher.signing_secret.expose_secret())?;
+            mako_service::webhook::signing_key(publisher.signing_secret.expose_secret())
+                .context("smgw.imsys.signing_secret")?;
+        }
         crate::server::build(crate::server::RunConfig {
             pool: ctx.pool().clone(),
-            smgw: cfg.smgw.clone(),
+            smgw,
             surveillance: cfg.surveillance.clone(),
             database_url,
             marktd_url: cfg.marktd.url.clone(),

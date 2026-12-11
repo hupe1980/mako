@@ -12,12 +12,13 @@
 //!
 //! Run with Docker via `just test-marktd-db`.
 
+use mako_test_support::postgres::{Database, postgres};
 use sqlx::PgPool;
 
 const SCHEMA: &str = include_str!("../../migrations/0001_initial.sql");
 
-async fn test_pool() -> crate::postgres_fixture::Database {
-    let (pool, container) = crate::postgres_fixture::postgres(4).await;
+async fn test_pool() -> Database {
+    let (pool, container) = postgres(4).await;
     sqlx::raw_sql(SCHEMA)
         .execute(&pool)
         .await

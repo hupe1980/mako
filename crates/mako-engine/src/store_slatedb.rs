@@ -194,7 +194,7 @@ fn dl_key(id: &DeadlineId) -> String {
 /// Lexicographic order equals chronological order. Pre-epoch timestamps are
 /// clamped to zero, consistent with the outbox `ot_key` convention.
 fn dt_key(due_at: OffsetDateTime, id: &DeadlineId) -> String {
-    let nanos = u64::try_from(due_at.unix_timestamp_nanos().max(0)).unwrap_or(0);
+    let nanos = u64::try_from(due_at.unix_timestamp_nanos().max(0)).unwrap_or(u64::MAX);
     format!("dt/{nanos:016x}/{id}")
 }
 
@@ -389,6 +389,7 @@ fn to_inbox_err(e: slatedb::Error) -> EngineError {
 /// when multiple store facades (event, outbox, deadline) share the same `Db`.
 #[derive(Clone)]
 pub struct SlateDbStore {
+    clock: crate::clock::BusinessClock,
     db: Db,
     closed: Arc<AtomicBool>,
     /// Maximum number of events allowed per stream.
@@ -428,6 +429,19 @@ impl std::fmt::Display for StoreShutdown {
 }
 
 impl SlateDbStore {
+    /// Use the host's business clock for event and outbox timestamps.
+    #[must_use]
+    pub fn with_business_clock(mut self, clock: crate::clock::BusinessClock) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    /// The shared clock used when committing an event and its messages.
+    #[must_use]
+    pub fn business_clock(&self) -> &crate::clock::BusinessClock {
+        &self.clock
+    }
+
     /// Open the store with an explicit `ObjectStore` backend.
     ///
     /// Use this constructor for cloud-native deployments (S3, GCS, Azure Blob,
@@ -442,6 +456,7 @@ impl SlateDbStore {
     ) -> Result<Self, EngineError> {
         let db = Db::open(path, object_store).await.map_err(to_store_err)?;
         Ok(Self {
+            clock: crate::clock::BusinessClock::Real,
             db,
             closed: Arc::new(AtomicBool::new(false)),
             max_stream_events: None,
@@ -663,6 +678,7 @@ impl SlateDbStore {
     #[must_use]
     pub fn as_deadline_store(&self) -> SlateDbDeadlineStore {
         SlateDbDeadlineStore {
+            clock: self.clock.clone(),
             db: self.db.clone(),
         }
     }
@@ -725,6 +741,43 @@ impl SlateDbStore {
         write_deadlines_txn(&txn, deadlines).await?;
 
         txn.commit().await.map_err(to_store_err)?;
+        Ok(())
+    }
+
+    /// Atomically enqueue a notice once per immutable, caller-scoped evidence key.
+    ///
+    /// # Errors
+    /// A transaction conflict can be retried with the same key.
+    #[must_use = "retry until the notification has a durable owner"]
+    pub async fn enqueue_evidence_once(
+        &self,
+        namespace: KvNamespace,
+        key: &str,
+        notice: &OutboxMessage,
+    ) -> Result<(), EngineError> {
+        let transaction = self
+            .db
+            .begin(IsolationLevel::SerializableSnapshot)
+            .await
+            .map_err(to_store_err)?;
+        let key = namespace.key(key);
+        if transaction
+            .get(key.as_bytes())
+            .await
+            .map_err(to_store_err)?
+            .is_some()
+        {
+            return Ok(());
+        }
+        let count = read_om_count_txn(&transaction).await?;
+        transaction
+            .put(OM_COUNT_KEY, (count + 1).to_le_bytes().as_slice())
+            .map_err(to_outbox_err)?;
+        write_outbox_entries_txn(&transaction, std::slice::from_ref(notice))?;
+        transaction
+            .put(key.as_bytes(), notice.message_id.to_string().as_bytes())
+            .map_err(to_store_err)?;
+        transaction.commit().await.map_err(to_store_err)?;
         Ok(())
     }
 
@@ -1419,7 +1472,7 @@ impl AtomicAppend for SlateDbStore {
         check_version(expected_version, current)?;
         self.check_quota(stream_id, current, events.len())?;
 
-        let now = OffsetDateTime::now_utc();
+        let now = self.clock.now();
         let envelopes = stamp_events_txn(&txn, stream_id, current, events, now)?;
 
         // ── Outbox ────────────────────────────────────────────────────────────
@@ -1828,6 +1881,7 @@ async fn read_pr_count_txn(txn: &slatedb::DbTransaction) -> Result<u64, EngineEr
 /// Obtain via [`SlateDbStore::as_deadline_store`].
 #[derive(Clone)]
 pub struct SlateDbDeadlineStore {
+    clock: crate::clock::BusinessClock,
     db: Db,
 }
 
@@ -1906,8 +1960,11 @@ impl DeadlineStore for SlateDbDeadlineStore {
     }
 
     async fn due_now(&self, limit: usize) -> Result<DueNowResult, EngineError> {
-        let now_nanos =
-            u64::try_from(OffsetDateTime::now_utc().unix_timestamp_nanos().max(0)).unwrap_or(0);
+        self.due_at(limit, self.clock.now()).await
+    }
+
+    async fn due_at(&self, limit: usize, now: OffsetDateTime) -> Result<DueNowResult, EngineError> {
+        let now_nanos = u64::try_from(now.unix_timestamp_nanos().max(0)).unwrap_or(u64::MAX);
         // Use a bounded range scan up to and including `now_nanos` so the
         // underlying LSM iterator stops at the present time boundary rather than
         // scanning all future-dated entries before our application-level break
@@ -1919,7 +1976,6 @@ impl DeadlineStore for SlateDbDeadlineStore {
             .await
             .map_err(to_deadline_err)?;
         let mut deadlines = Vec::new();
-        let mut future_entry_seen = false;
 
         while let Some(kv) = iter.next().await.map_err(to_deadline_err)? {
             let key =
@@ -1933,18 +1989,8 @@ impl DeadlineStore for SlateDbDeadlineStore {
             if entry_nanos > now_nanos {
                 // Keys are sorted chronologically — no more due entries
                 // (belt-and-braces; the range bound should have stopped iteration).
-                future_entry_seen = true;
+
                 break;
-            }
-            if deadlines.len() >= limit {
-                // We already have `limit` results and this entry is still due —
-                // there are more overdue deadlines waiting.  Set has_more and stop.
-                // Note: checking BEFORE loading so we don't over-fetch.
-                let has_more = true;
-                return Ok(DueNowResult {
-                    deadlines,
-                    has_more,
-                });
             }
             let id_str = &rest[17..]; // after "dt/{16hex}/"
             let dl_k = format!("dl/{id_str}");
@@ -1956,18 +2002,22 @@ impl DeadlineStore for SlateDbDeadlineStore {
             {
                 let deadline: Deadline = serde_json::from_slice(&bytes)
                     .map_err(|e| EngineError::deadline(e.to_string()))?;
+                if deadline.due_at() > now {
+                    continue;
+                }
+                if deadlines.len() == limit {
+                    return Ok(DueNowResult {
+                        deadlines,
+                        has_more: true,
+                    });
+                }
                 deadlines.push(deadline);
             }
         }
 
-        // If we collected exactly `limit` entries and the loop ended naturally
-        // (not via the limit-guard above), we cannot know whether more overdue
-        // entries exist — conservatively set has_more = true so the scheduler
-        // re-polls immediately .
-        let has_more = !future_entry_seen && deadlines.len() == limit;
         Ok(DueNowResult {
             deadlines,
-            has_more,
+            has_more: false,
         })
     }
 

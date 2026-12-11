@@ -254,7 +254,7 @@ impl Cancellation {
             "original_id": original.id,
             "original_rechnungsnummer": original_nr,
             "correction_id": correction_id,
-            "rated_charges": rated_charges,
+            "rated_charges": crate::rating::delivery_lines(rated_charges),
             "malo_id": original.malo_id,
             "period_from": original.period_from.to_string(),
             "period_to": original.period_to.to_string(),

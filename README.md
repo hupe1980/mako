@@ -9,7 +9,7 @@
 > **Experimental.** These are pre-1.0 releases. APIs can change. Test with your counterparties before production use.
 
 **mako runs market communication and settlement for the German electricity and gas markets.**
-Validate EDIFACT against BDEW profiles, trace supplier switches and reconcile Redispatch Ausfallarbeit by quarter hour. In the Desk, an operator can inspect an assistant’s proposal and decide whether to send it.
+Validate EDIFACT against BDEW profiles, trace supplier switches from request to reply, and reconcile Redispatch Ausfallarbeit by quarter hour. Build your own daemon with the [mako-service SDK](https://hupe1980.github.io/mako/docs/guide/custom-service/). In the Desk, an operator can inspect an assistant’s proposal and decide whether to send it.
 
 <p align="center">
   <picture>
@@ -22,11 +22,11 @@ Validate EDIFACT against BDEW profiles, trace supplier switches and reconcile Re
 
 | Layer | What it is |
 |---|---|
-| **Protocol** | `edi-energy`, `dvgw-edi`, `redispatch-xml`, `entsoe-edi` formats · `mako-engine` runtime · `makod` — 84 workflows over 494 Prüfidentifikatoren, AS4 with mutual TLS and receipt-based deadlines |
+| **Protocol** | `edi-energy`, `dvgw-edi`, `redispatch-xml`, `hydrogen-market-messages` formats · `mako-engine` runtime · `makod` — 84 workflows over 494 Prüfidentifikatoren, AS4 with mutual TLS and receipt-based deadlines |
 | **Market data** | `mako-markt` · `marktd` hub: master data, registries, Referenzreihen, durable CloudEvents fan-out |
 | **Settlement & billing** | Grid charges and Redispatch (`netzbilanzd`), [EEG and KWKG feed-in settlement](https://hupe1980.github.io/mako/docs/services/einsd/) (`einsd`), and retail billing (`billingd`) |
 | **Customer** | `vertragd` contracts and online Vertragsschluss · `productd` catalogue · `accountingd` ledger · `outputd` documents · `portald` portal |
-| **Agents** | 11 of the 14 services expose an MCP server — **212 tools**; `agentd` is the governed consumer: 30 specialists on [agentplane](https://github.com/hupe1980/agentplane), advisory and human-gated |
+| **Agents** | 11 of the 14 services expose an MCP server — **213 tools**; `agentd` is the governed consumer: 30 specialists on [agentplane](https://github.com/hupe1980/agentplane), advisory and human-gated |
 | **Validator** | [Validate EDIFACT locally](https://hupe1980.github.io/mako/validator/) from text or a gzip file. Look up [Antwortcodes](https://hupe1980.github.io/mako/validator/codes/), calculate [Fristen](https://hupe1980.github.io/mako/validator/fristen/), verify [identifiers](https://hupe1980.github.io/mako/validator/ids/) or use the [energy calculators](https://hupe1980.github.io/mako/tools/). |
 | **Desk** | [`desk/`](desk/) — one inbox per Rolle, resumable Anmeldungen worklists, shareable Klärfälle and Freigaben linked to their exact processes ([guide](https://hupe1980.github.io/mako/docs/guide/desk/)) |
 | **Testing** | [`makotest`](makotest/) — Python toolkit on the same Rust core, with answering counterparties, a `pytest` plugin and offline capture reconciliation and a Strom NB rehearsal through makod’s local capture store · [`mako-conformance`](tools/mako-conformance/) — checks a replacement for vertragd and exports a scoped acceptance verdict with missing evidence ([guide](https://hupe1980.github.io/mako/docs/guide/replace-a-service/)) |
@@ -129,7 +129,7 @@ Each crate's README carries its scope, PIDs and regulatory sources.
 |---|---|
 | [`edi-energy`](crates/edi-energy/) | Parse, validate and build all 17 EDI@Energy EDIFACT message types; dated profiles with source PDF digests and checked PID, code and data-element assignments |
 | [`dvgw-edi`](crates/dvgw-edi/) | DVGW gas transport — ALOCAT, NOMINT, NOMRES, SSQNOT |
-| [`entsoe-edi`](crates/entsoe-edi/) | ESS 2.3 ScheduleMessage writer for electricity trades within one German control area |
+| [`hydrogen-market-messages`](crates/hydrogen-market-messages/) | German hydrogen market JSON · v0.9 readers for continuous and post-monthly balances and balancing group lists |
 | [`redispatch-xml`](crates/redispatch-xml/) | Redispatch 2.0 XML — the nine CIM document types |
 | [`energy-api`](crates/energy-api/) | BDEW API-Webdienste Strom — REST/WebSocket client and Axum server |
 | [`mako-as4`](crates/mako-as4/) | BDEW AS4-Profil over `asx` — mutual TLS, sign, encrypt, signed receipts, part properties |
@@ -168,7 +168,7 @@ The API and event catalogs list the HTTP operations and the schemas used by webh
 | [`edmd`](services/edmd/) | `:8380` | All | Energy data management — MSCONS, Zählerstandsgang, quality scoring, Ablesesteuerung, tiered store · 19 MCP tools |
 | [`vertragd`](services/vertragd/) | `:9780` | LF · MSB | Contracts and customers — online Vertragsschluss with its Bestellnachweis, Widerruf, every contract with a Kunde on one side · 22 MCP tools |
 | [`productd`](services/productd/) | `:9080` | LF | Product catalogue — 14 categories (13 billable kinds and Bundle), Endkunden-Angebote, EPEX and BEHG price series · 16 MCP tools |
-| [`netzbilanzd`](services/netzbilanzd/) | `:8680` | NB · ÜNB | Grid settlement — NNE, KA, MMM, MSB, AWH and the MaBiS Summenzeitreihen; issues the INVOIC · 15 MCP tools |
+| [`netzbilanzd`](services/netzbilanzd/) | `:8680` | NB · ÜNB · BKV | Grid settlement — NNE, KA, MMM, MSB, AWH and the MaBiS Summenzeitreihen; reviews imported H₂ BKV balances and issues the INVOIC · 15 MCP tools |
 | [`einsd`](services/einsd/) | `:9180` | NB · LF | Einspeiser registry and EEG/KWKG settlement · 20 MCP tools + 6 prompts |
 | [`invoicd`](services/invoicd/) | `:8280` | LF | INVOIC plausibility from the original receipt and the REMADV/COMDIS lifecycle · 11 MCP tools |
 | [`billingd`](services/billingd/) | `:9280` | LF | Energy rating and retail invoicing, issuer-scoped billing watch and recovery, EN 16931, Abschlagspläne · 18 MCP tools |
@@ -264,7 +264,7 @@ serves it locally with live reload.
 
 A tag `vX.Y.Z` publishes the crates to crates.io and the `makotest` wheels to
 PyPI (Trusted Publishing), pushes one image per service to
-`ghcr.io/hupe1980/mako-<service>`, and attaches the evidence pack, a CycloneDX
+`ghcr.io/hupe1980/mako-<service>`, and attaches the evidence pack, a CycloneDX 1.6
 SBOM per service binary and the VEX document to the GitHub Release. Every image
 and binary carries build-provenance and SBOM attestations:
 

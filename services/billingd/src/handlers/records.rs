@@ -87,6 +87,39 @@ pub async fn get_record(
     Ok(Json(row))
 }
 
+/// The sealed interval evidence of an issued charge in the caller's tenant.
+#[utoipa::path(
+    get, path = "/api/v1/billing/charges/{reference}/evidence", tag = "records",
+    params(("reference" = String, Path, description = "Issued charge client_reference")),
+    responses(
+        (status = 200, description = "Rating evidence with the credited interval quantities", body = serde_json::Value),
+        (status = 403, description = "Cedar read-billing refused", body = crate::openapi::Problem),
+        (status = 404, description = "No issued interval evidence for this charge", body = crate::openapi::Problem)
+    )
+)]
+pub async fn get_charge_evidence(
+    claims: Claims,
+    Extension(cedar): Extension<Arc<CedarEnforcer>>,
+    Extension(pool): Extension<PgPool>,
+    Extension(deps): Extension<Arc<BillingDeps>>,
+    Path(reference): Path<String>,
+) -> BillingResult<impl IntoResponse> {
+    authorize(&cedar, &claims, "read-billing", &deps.cfg.tenant)?;
+    let line: Option<serde_json::Value> = sqlx::query_scalar(
+        "SELECT line FROM billing_charge_references c JOIN billing_records r
+         ON r.id=c.record_id AND r.tenant=c.tenant CROSS JOIN LATERAL jsonb_array_elements(r.rated_charges) line
+         WHERE c.tenant=$1 AND c.client_reference=$2 AND line->>'client_reference'=$2
+         AND line #> '{extensions,energy,quantity_trace}' IS NOT NULL AND r.dispatched_at IS NOT NULL",
+    ).bind(&deps.cfg.tenant).bind(&reference).fetch_optional(&pool).await?;
+    let line = line.ok_or_else(|| {
+        BillingError::not_found(
+            "CHARGE_EVIDENCE_MISSING",
+            "No issued interval evidence for this charge.",
+        )
+    })?;
+    Ok(Json(crate::rating::evidence_document(&line)))
+}
+
 /// Fetch a record and its stored EN 16931 model, or say precisely which is
 /// missing.
 ///

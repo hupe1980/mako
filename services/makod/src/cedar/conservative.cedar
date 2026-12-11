@@ -207,3 +207,15 @@ permit(
   action    == MaKo::Action::"UseWebdienste",
   resource  is MaKo::WebdiensteEndpoint
 );
+
+permit(
+  principal == MaKo::Principal::"erp-operator",
+  action == MaKo::Action::"ManageDevClock",
+  resource is MaKo::DevClock
+);
+
+permit(
+  principal == MaKo::Principal::"erp-operator",
+  action == MaKo::Action::"ReadMarketMessage",
+  resource is MaKo::MarketMessage
+);

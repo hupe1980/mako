@@ -359,13 +359,13 @@ impl Qty {
     /// Parse `value` as an `f64`, read under the interchange's `decimal_mark`
     /// ([`crate::EdiEnergyMessage::decimal_mark`]).
     ///
-    /// Returns `None` when the field is absent, carries the other decimal mark
-    /// ([`crate::wire_decimal`]), or is not a valid decimal number.
+    /// Returns `None` for a missing or malformed wire decimal, or if conversion overflows.
     #[must_use]
     pub fn value_f64(&self, decimal_mark: char) -> Option<f64> {
         crate::wire_decimal(self.value.as_deref()?, decimal_mark)?
             .parse::<f64>()
             .ok()
+            .filter(|value| value.is_finite())
     }
 
     /// Returns `true` when this is a metered quantity (`qualifier == "220"`).

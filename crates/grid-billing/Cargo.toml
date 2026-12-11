@@ -12,6 +12,7 @@ homepage.workspace     = true
 rust-version.workspace = true
 
 [dependencies]
+abgaben.workspace = true
 bilarem        = { workspace = true }
 billing        = { workspace = true }
 rust_decimal   = { workspace = true }

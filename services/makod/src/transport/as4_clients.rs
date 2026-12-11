@@ -349,10 +349,6 @@ impl As4Clients {
     /// # Errors
     ///
     /// As [`Self::build`].
-    #[allow(
-        dead_code,
-        reason = "the integration tests reach a socket-bound MSH through the library target"
-    )]
     pub fn build_with_resolve(
         setup: As4Setup,
         pins: Vec<(String, std::net::SocketAddr)>,

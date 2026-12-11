@@ -1,33 +1,4 @@
-//! MCP (Model Context Protocol) server for `invoicd`.
-//!
-//! Exposes INVOIC receipt reads, dispute management, Gas/Strom billing
-//! reconciliation, and § 147 AO / GoBD compliance monitoring to LLM tooling via
-//! the MCP Streamable HTTP transport.  Mounted at `/mcp` on the existing
-//! HTTP port.
-//!
-//! ## Tools
-//!
-//! | Tool | Description |
-//! |------|-------------|
-//! | `get_receipt`              | Read a single INVOIC receipt by UUID |
-//! | `list_disputes`            | Disputed INVOIC receipts, typed, with the Zahlungsziel as `frist` |
-//! | `get_check_result`         | Get the plausibility findings for a receipt |
-//! | `list_overdue_remadv`      | Receipts approaching Zahlungsziel without dispatched REMADV |
-//! | `get_zahlungsstatus`       | Payment status per MaLo-ID (settled / pending / overdue) |
-//! | `summarize_billing_month`  | Monthly billing volume and dispute rate per NB |
-//! | `list_exceptions`          | The two operator queues: undispatched answers and dead-lettered INVOICs |
-//! | `list_held_receipts`       | Invoices held `Offen`, each with the Prüfschritte a person has to state |
-//! | `list_webhook_endpoints`   | The webhook endpoints (REST twin, `manage-subscription`) |
-//! | `list_webhook_deliveries`  | One endpoint's deliveries (REST twin, `manage-subscription`) |
-//!
-//! ## Prompts
-//!
-//! | Prompt | Description |
-//! |--------|-------------|
-//! | `resolve-dispute`          | Investigate and resolve an INVOIC dispute |
-//! | `check-overdue-remadv`     | Monitor and action overdue REMADV dispatches |
-//! | `monthly-billing-review`   | Guided monthly billing reconciliation |
-//! | `detect-systematic-errors` | Find systematic billing errors across NB counterparties |
+//! Invoice receipts, disputes, payment status and webhook deliveries. Served at `/mcp` over Streamable HTTP.
 
 use std::sync::Arc;
 
@@ -48,7 +19,6 @@ use rmcp::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
-use tokio_util::sync::CancellationToken;
 
 // ── Typed results ─────────────────────────────────────────────────────────────
 
@@ -241,33 +211,9 @@ pub struct InvoicdMcpState {
     pub auth: mako_service::mcp_auth::McpAuth,
     /// The operator policy and posture the runner built at boot.
     pub policy: mako_service::policy::PolicyReport,
-    /// The webhook module the two webhook tools read.
-    pub subs: mako_service::subscriptions::Subscriptions,
 }
 
 // ── Tool parameters ───────────────────────────────────────────────────────────
-
-/// A page of `list_webhook_endpoints`.
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct ListWebhookEndpointsParams {
-    /// Rows per page, 1–200; 50 when absent.
-    pub limit: Option<u32>,
-    /// The `next_cursor` of the previous page.
-    pub cursor: Option<String>,
-}
-
-/// A page of one endpoint's deliveries.
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct ListWebhookDeliveriesParams {
-    /// The endpoint's id.
-    pub endpoint_id: String,
-    /// `all` (the default), `pending`, `delivered` or `failed`.
-    pub status: Option<String>,
-    /// Rows per page, 1–200; 50 when absent.
-    pub limit: Option<u32>,
-    /// The `next_cursor` of the previous page.
-    pub cursor: Option<String>,
-}
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct GetReceiptParams {
@@ -300,10 +246,6 @@ pub struct SummarizeBillingMonthParams {
 #[derive(Clone)]
 pub struct InvoicdMcpHandler {
     state: Arc<InvoicdMcpState>,
-    #[expect(
-        dead_code,
-        reason = "rmcp's `#[tool_handler]` / `#[prompt_handler]` call `Self::tool_router()` / `Self::prompt_router()` per request; the stored router is never read"
-    )]
     tool_router: ToolRouter<InvoicdMcpHandler>,
     #[expect(
         dead_code,
@@ -314,12 +256,18 @@ pub struct InvoicdMcpHandler {
 
 #[tool_router]
 impl InvoicdMcpHandler {
-    fn new(state: Arc<InvoicdMcpState>) -> Self {
-        Self {
+    fn new(
+        state: Arc<InvoicdMcpState>,
+        api: &Router,
+        doc: &utoipa::openapi::OpenApi,
+    ) -> anyhow::Result<Self> {
+        let mut tool_router = Self::tool_router();
+        mako_service::mcp::read_tools::register(&mut tool_router, api, doc)?;
+        Ok(Self {
             state,
-            tool_router: Self::tool_router(),
+            tool_router,
             prompt_router: Self::prompt_router(),
-        }
+        })
     }
 
     #[tool(
@@ -337,54 +285,6 @@ impl InvoicdMcpHandler {
     /// Returns the receipt metadata including PID, sender GLN, outcome
     /// (`Ok`/`Warn`/`Dispute`), and timestamps.  The full `rechnung` BO4E
     /// payload is not returned — use `get_check_result` to inspect findings.
-    #[tool(
-        description = "The webhook endpoints invoicd delivers its CloudEvents to, a page ordered by name: each with its URL, event-type patterns, extension filter, owner (`config` for the endpoint `default` the configuration names, `api` for one registered through REST), whether it is active, and the last delivery status. Secrets are never shown. The twin of GET /api/v1/webhooks/endpoints.",
-        annotations(read_only_hint = true, open_world_hint = false),
-        output_schema = rmcp::handler::server::tool::schema_for_output::<mako_service::page::Page<mako_service::subscriptions::Endpoint>>()
-    )]
-    async fn list_webhook_endpoints(
-        &self,
-        Parameters(params): Parameters<ListWebhookEndpointsParams>,
-    ) -> Result<CallToolResult, McpError> {
-        let page = mako_service::page::PageQuery {
-            limit: params.limit,
-            cursor: params.cursor,
-        };
-        mako_service::mcp::answer(self.state.subs.list_endpoints(None, &page).await)
-    }
-
-    #[tool(
-        description = "The deliveries of one webhook endpoint, newest first: the event, its type, the attempts, the last HTTP status and latency, and whether it was delivered, is still owed or was dead-lettered. `status` narrows to `pending`, `delivered` or `failed`. The twin of GET /api/v1/webhooks/endpoints/{id}/deliveries.",
-        annotations(read_only_hint = true, open_world_hint = false),
-        output_schema = rmcp::handler::server::tool::schema_for_output::<mako_service::page::Page<mako_service::subscriptions::Delivery>>()
-    )]
-    async fn list_webhook_deliveries(
-        &self,
-        Parameters(params): Parameters<ListWebhookDeliveriesParams>,
-    ) -> Result<CallToolResult, McpError> {
-        let status = match params.status {
-            None => mako_service::subscriptions::DeliveryFilter::All,
-            Some(s) => match serde_json::from_value(serde_json::Value::String(s)) {
-                Ok(f) => f,
-                Err(_) => {
-                    return Ok(CallToolResult::error(vec![ContentBlock::text(
-                        "status_invalid: status is one of all, pending, delivered, failed",
-                    )]));
-                }
-            },
-        };
-        let page = mako_service::page::PageQuery {
-            limit: params.limit,
-            cursor: params.cursor,
-        };
-        mako_service::mcp::answer(
-            self.state
-                .subs
-                .list_deliveries(None, &params.endpoint_id, status, &page)
-                .await,
-        )
-    }
-
     #[tool(
         description = "Read a single INVOIC receipt by UUID",
         annotations(read_only_hint = true, open_world_hint = false)
@@ -1034,7 +934,7 @@ impl InvoicdMcpHandler {
     }
 }
 
-#[tool_handler]
+#[tool_handler(router = self.tool_router)]
 #[prompt_handler]
 impl ServerHandler for InvoicdMcpHandler {
     /// The revisions every mako MCP server speaks, not the SDK's set.
@@ -1091,78 +991,46 @@ impl ServerHandler for InvoicdMcpHandler {
 
 // ── Auth middleware ───────────────────────────────────────────────────────────
 
-/// The Cedar action a `tools/call` needs beyond `use-mcp`: the webhook tools
-/// read what their REST twins guard with `manage-subscription`.
-fn tool_action(body: &[u8]) -> Option<&'static str> {
-    let v: serde_json::Value = serde_json::from_slice(body).ok()?;
-    if v.get("method")?.as_str()? != "tools/call" {
-        return None;
-    }
-    match v.get("params")?.get("name")?.as_str()? {
-        "list_webhook_endpoints" | "list_webhook_deliveries" => {
-            Some(mako_service::subscriptions::MANAGE)
-        }
-        _ => None,
-    }
-}
-
 async fn mcp_auth_middleware(
     axum::extract::State(state): axum::extract::State<Arc<InvoicdMcpState>>,
     request: axum::extract::Request,
     next: Next,
 ) -> axum::response::Response {
-    // Buffer the body to read the tool name, authorize, then hand the
-    // reconstructed request to `authenticate`.
-    use axum::response::IntoResponse as _;
-    const MAX_MCP_BODY: usize = 1024 * 1024;
-    let (parts, body) = request.into_parts();
-    let Ok(bytes) = axum::body::to_bytes(body, MAX_MCP_BODY).await else {
-        return mako_service::ApiError::payload_too_large(format!(
-            "MCP request body exceeds {MAX_MCP_BODY} bytes"
-        ))
-        .into_response();
-    };
-    if let Some(action) = tool_action(&bytes)
-        && let Err(resp) = state.auth.authorize(&parts.headers, action)
-    {
-        return resp;
-    }
-    let request = axum::extract::Request::from_parts(parts, axum::body::Body::from(bytes));
     state.auth.authenticate(request, next).await
 }
 
 // ── Router ────────────────────────────────────────────────────────────────────
 
-pub fn router(state: Arc<InvoicdMcpState>, _shutdown: CancellationToken) -> Router {
+pub fn router(
+    state: Arc<InvoicdMcpState>,
+    api: &Router,
+    doc: &utoipa::openapi::OpenApi,
+) -> anyhow::Result<Router> {
     let config = StreamableHttpServerConfig::default()
         .with_sse_keep_alive(Some(std::time::Duration::from_secs(30)));
-
-    let mcp_service = mako_service::mcp::service(
-        {
-            let state = state.clone();
-            move || Ok(InvoicdMcpHandler::new(state.clone()))
-        },
-        config,
-    );
-
-    Router::new()
-        .route_service("/mcp", mcp_service)
-        .layer(middleware::from_fn_with_state(
-            state.clone(),
-            mcp_auth_middleware,
-        ))
+    let handler = InvoicdMcpHandler::new(Arc::clone(&state), api, doc)?;
+    let service = mako_service::mcp::service(move || Ok(handler.clone()), config);
+    Ok(Router::new()
+        .route_service("/mcp", service)
+        .route_layer(middleware::from_fn_with_state(state, mcp_auth_middleware)))
 }
 
 #[cfg(test)]
 mod contract_tests {
     use super::*;
 
+    fn served_tools() -> Vec<rmcp::model::Tool> {
+        let doc = crate::server::openapi_document();
+        let mut router = InvoicdMcpHandler::tool_router();
+        mako_service::mcp::read_tools::register(&mut router, &Router::new(), &doc).unwrap();
+        router.list_all()
+    }
+
     /// The served tool contract is the committed `mcp.snapshot.json`
     /// (`BLESS_MCP_SNAPSHOT=1` rewrites it); the Desk generates its types from it.
-    #[test]
-    fn the_tool_contract_matches_the_snapshot() {
-        let tools: Vec<serde_json::Value> = InvoicdMcpHandler::tool_router()
-            .list_all()
+    #[tokio::test]
+    async fn the_tool_contract_matches_the_snapshot() {
+        let tools: Vec<serde_json::Value> = served_tools()
             .iter()
             .map(serde_json::to_value)
             .collect::<Result<_, _>>()
@@ -1177,7 +1045,7 @@ mod contract_tests {
     /// and need the action those twins check.
     #[tokio::test]
     async fn the_webhook_tools_are_twins_of_the_rest_reads() {
-        let tools = InvoicdMcpHandler::tool_router().list_all();
+        let tools = served_tools();
         let doc = serde_json::to_value(crate::server::openapi_document()).expect("serializes");
         mako_service::mcp::conformance::assert_rest_twin(
             &tools,
@@ -1191,21 +1059,6 @@ mod contract_tests {
             &doc,
             "/api/v1/webhooks/endpoints/{id}/deliveries",
         );
-        let call = |name: &str| {
-            serde_json::to_vec(&serde_json::json!({
-                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                "params": { "name": name, "arguments": {} }
-            }))
-            .expect("json")
-        };
-        for name in ["list_webhook_endpoints", "list_webhook_deliveries"] {
-            assert_eq!(
-                tool_action(&call(name)),
-                Some("manage-subscription"),
-                "{name}"
-            );
-        }
-        assert_eq!(tool_action(&call("list_disputes")), None);
     }
 
     /// A dispute's Frist is the end of the Berlin day its Zahlungsziel falls

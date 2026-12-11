@@ -613,3 +613,16 @@ CREATE INDEX pm_tenant    ON pruefmitteilung (tenant, received_at DESC);
 CREATE INDEX pm_open_negative ON pruefmitteilung
     (tenant, bilanzierungsgebiet_id, period_from)
     WHERE NOT positiv AND corrected_by_run_id IS NULL;
+
+CREATE TABLE hydrogen_balances (
+    tenant TEXT NOT NULL,
+    id UUID NOT NULL,
+    sender TEXT NOT NULL,
+    recipient TEXT NOT NULL,
+    cluster TEXT NOT NULL,
+    account TEXT NOT NULL,
+    as_of TEXT NOT NULL,
+    payload JSONB NOT NULL,
+    PRIMARY KEY (tenant, id),
+    UNIQUE (tenant, sender, recipient, cluster, account, as_of)
+);

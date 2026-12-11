@@ -19,6 +19,9 @@ profiles ([vocabulary](@/docs/reference/_index.md#vocabulary)):
 
 ## The Validation Layers
 
+Numeric MIG fields and numeric Formatbedingungen use the decimal mark from `UNA` (default `.`). Send `0.5` under a point declaration or `0,5` under a comma declaration. Positive values have no sign. Only digits count toward a numeric field’s width. [BDEW Allgemeine Festlegungen 6.1d, ch. 2.18, pp. 22–23](https://www.bdew-mako.de/api/downloadFile/12145) · UN/EDIFACT syntax rules, ch. 10
+
+
 A message runs through three layers, each appending its issues to one
 `ValidationReport`; a later layer runs even when an earlier one found
 something, so a single pass reports every problem at once rather than
@@ -69,7 +72,11 @@ MIG `M` always binds; MIG `R` (BDEW-erforderlich) is the union over all
 Anwendungsfälle and yields to the selected column
 (`crates/edi-energy/src/profile/validate.rs`).
 
+The report’s `ruleOrigin` identifies the stage that emitted the finding. AHB Formatbedingungen appear under `ahb`; the browser labels them **Format**. Findings without a recognized origin omit the field.
+
 ### Before the layers — the envelope
+
+When editing a fixture, count parsed segments for `UNT`. With the default separators, `?'` is an apostrophe inside a value.
 
 Three checks run at **parse** time and return `Err` rather than a report entry,
 because a message that fails them has no coherent identity to validate:

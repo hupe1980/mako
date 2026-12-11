@@ -162,7 +162,7 @@ impl SignedDelivery {
 /// Durable AS4 evidence, in the deployment's SlateDB.
 #[derive(Clone)]
 pub struct As4Evidence {
-    store: SlateDbStore,
+    pub(crate) store: SlateDbStore,
     tenant: mako_engine::ids::TenantId,
 }
 

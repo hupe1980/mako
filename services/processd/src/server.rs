@@ -649,7 +649,6 @@ pub async fn build_router(cfg: RunConfig, ctx: ServiceContext) -> anyhow::Result
         makod_url: cfg.makod_url.clone(),
         makod_api_key: cfg.makod_api_key.clone(),
         policy: ctx.einrichtung.policy.clone(),
-        subscriptions: subs.clone(),
     });
 
     // ── Router ─────────────────────────────────────────────────────────────
@@ -662,7 +661,7 @@ pub async fn build_router(cfg: RunConfig, ctx: ServiceContext) -> anyhow::Result
         .route("/webhook", post(handle_webhook))
         .with_state(state)
         .merge(crate::obs::router(obs_state))
-        .merge(mako_service::openapi::serve(doc))
+        .merge(mako_service::openapi::serve(doc.clone()))
         // Read-only: GET /admin/einrichtung (Cedar `read-config`) and
         // GET /api/v1/policy (Cedar `read-policy`), from the boot report.
         .merge(mako_service::setup::router(ctx.einrichtung.clone()));
@@ -676,10 +675,9 @@ pub async fn build_router(cfg: RunConfig, ctx: ServiceContext) -> anyhow::Result
         .layer(axum::Extension(cfg.oidc.clone()))
         .layer(axum::Extension(cfg.cedar.clone()))
         .layer(axum::Extension(pool.clone()))
-        .layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024))
-        .merge(crate::mcp_server::router(mcp_state, ctx.shutdown.clone()));
-
-    Ok(app)
+        .layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024));
+    let mcp = crate::mcp_server::router(mcp_state, &app, &doc)?;
+    Ok(app.merge(mcp))
 }
 
 // ── REST handlers ──────────────────────────────────────────────────────────────
@@ -1097,6 +1095,39 @@ pub(crate) mod rest {
             )
             .await
             .map_err(ApiError::internal)?,
+        ))
+    }
+
+    /// Reconstruct the NB's reply evidence as it was observable at the requested instant.
+    #[utoipa::path(get,path="/api/v1/switches/{id}/briefing",tag="nb",
+        params(("id"=String,Path,description="Original Anmeldung process UUID"),("as_of"=String,Query,description="RFC 3339 observation cutoff")),
+        responses((status=200,description="NB inquiry evidence visible at the cutoff",body=crate::briefing::CaseBriefing),(status=404,description="No visible inquiry at that instant",body=ApiError)))]
+    pub async fn get_switch_briefing(
+        State(state): State<ProcessdState>,
+        Extension(enforcer): Extension<Arc<CedarEnforcer>>,
+        claims: Claims,
+        Path(id): Path<String>,
+        query: Result<
+            axum::extract::Query<crate::briefing::AsOf>,
+            axum::extract::rejection::QueryRejection,
+        >,
+    ) -> ApiResult<Json<crate::briefing::CaseBriefing>> {
+        authorize(&enforcer, &claims, "read-case", &state.tenant)?;
+        let as_of = query
+            .map_err(|_| {
+                ApiError::bad_request("as_of must be an RFC 3339 instant")
+                    .with_code("invalid_as_of")
+            })?
+            .as_of;
+        Ok(Json(
+            crate::briefing::read(
+                &state.pool,
+                &state.tenant,
+                &claims.principal().roles,
+                case_id(&id)?,
+                as_of,
+            )
+            .await?,
         ))
     }
 

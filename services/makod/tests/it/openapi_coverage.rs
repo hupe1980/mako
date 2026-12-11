@@ -21,6 +21,13 @@ async fn api() -> (axum::Router, utoipa::openapi::OpenApi) {
     );
     let cedar =
         Arc::new(makod::cedar_authz::CedarAuthorizer::unauthenticated().expect("infallible"));
+    build_api(store, cedar)
+}
+
+fn build_api(
+    store: Arc<SlateDbStore>,
+    cedar: Arc<makod::cedar_authz::CedarAuthorizer>,
+) -> (axum::Router, utoipa::openapi::OpenApi) {
     let tenant_id = TenantId::from_tenant(TENANT);
     let malo_cache = Arc::new(makod::malo_cache::SlateDbMaloCache::new(
         (*store).clone(),
@@ -63,10 +70,21 @@ async fn api() -> (axum::Router, utoipa::openapi::OpenApi) {
     });
     let format_impact = Arc::new(makod::api::format_impact_api::FormatImpactApiState {
         impact: None,
-        cedar,
+        cedar: cedar.clone(),
         tenant: TENANT.to_owned(),
     });
-    makod::openapi::api_router(commands, invoic, einrichtung, format_impact).split_for_parts()
+    makod::openapi::api_router(
+        commands,
+        invoic,
+        einrichtung,
+        format_impact,
+        Arc::new(makod::api::dev_clock::ClockState {
+            simulated: None,
+            cedar,
+            tenant: TENANT.to_owned(),
+        }),
+    )
+    .split_for_parts()
 }
 
 /// `services/makod/openapi.json` is the document makod serves
@@ -182,4 +200,66 @@ async fn an_unconfigured_format_impact_is_refused_by_name() {
         .expect("body");
     let body: serde_json::Value = serde_json::from_slice(&bytes).expect("a problem body");
     assert_eq!(body["code"], "format_impact_not_configured", "{body}");
+}
+
+#[tokio::test]
+async fn the_raw_interchange_is_tenant_scoped_and_requires_a_raw_message_grant() {
+    use mako_engine::store_slatedb::KvNamespace;
+    use makod::cedar_authz::{CedarAuthorizer, DefaultPolicy, NamedKey};
+    let store = Arc::new(SlateDbStore::open_in_memory().await.unwrap());
+    let keys = ["erp-operator", "admin-readonly"].map(|name| NamedKey {
+        name: name.into(),
+        token: secrecy::SecretString::new(format!("demo-{name}").into()),
+    });
+    let cedar = Arc::new(
+        CedarAuthorizer::new(
+            keys.into(),
+            Some(include_str!("../../src/cedar/conservative.cedar").into()),
+            None,
+            None,
+            DefaultPolicy::Deny,
+        )
+        .unwrap(),
+    );
+    let digest = "a".repeat(64);
+    let tenant = TenantId::from_tenant(TENANT);
+    let raw = b"UNA:+.? '";
+    let keyspace = KvNamespace::new("marketwire/");
+    store
+        .kv_put(keyspace, &format!("{tenant}/{digest}"), raw)
+        .await
+        .unwrap();
+    let foreign = "b".repeat(64);
+    store
+        .kv_put(keyspace, &format!("{}/{foreign}", TenantId::new()), raw)
+        .await
+        .unwrap();
+    let (api, _) = build_api(store, cedar);
+    for (id, token, status) in [
+        (&digest, None, StatusCode::UNAUTHORIZED),
+        (&digest, Some("admin-readonly"), StatusCode::FORBIDDEN),
+        (&foreign, Some("erp-operator"), StatusCode::NOT_FOUND),
+        (&digest, Some("erp-operator"), StatusCode::OK),
+    ] {
+        let mut req = Request::get(format!("/api/v1/market-messages/{id}"));
+        if let Some(token) = token {
+            req = req.header("Authorization", format!("Bearer demo-{token}"));
+        }
+        let response = api
+            .clone()
+            .oneshot(req.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+        if status == StatusCode::OK {
+            assert_eq!(response.headers()["cache-control"], "no-store");
+            assert_eq!(
+                axum::body::to_bytes(response.into_body(), 1024)
+                    .await
+                    .unwrap()
+                    .as_ref(),
+                raw
+            );
+        }
+    }
 }

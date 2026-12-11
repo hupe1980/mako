@@ -369,6 +369,8 @@ pins `X-Mako-Template-Hash` beside its record (billingd:
 
 ### The template store
 
+Run `just test-outputd-db` with Docker to verify template history, tenant isolation and delivery records against disposable PostgreSQL databases.
+
 Templates live in `document_templates`, **content-addressed and append-only**,
 identified by `(tenant, SHA-256 of the source)` — scoped to the tenant, so two
 tenants publishing the reference layout unchanged get two rows and never see

@@ -543,6 +543,30 @@ mod tests {
         assert_eq!(sorted.len(), all.len());
     }
 
+    #[test]
+    fn erikas_market_location_and_anmeldung_use_her_seeded_address() {
+        let customer = &body("vertragd-kunde.json")["geschaeftspartner"]["adresse"];
+        let location = &body("malo.json")["data"]["lokationsadresse"];
+        for field in ["strasse", "hausnummer", "ort", "postleitzahl", "landescode"] {
+            assert_eq!(location[field], customer[field], "{field}");
+        }
+        let address = |field: &str| customer[field].as_str().unwrap();
+        let edi_address = format!(
+            "+{} {}+{}++{}+{}'",
+            address("strasse"),
+            address("hausnummer"),
+            address("ort"),
+            address("postleitzahl"),
+            address("landescode")
+        );
+        let fixture = include_str!("../world/utilmd-55001.edi");
+        assert!(
+            fixture
+                .lines()
+                .any(|line| line.starts_with("NAD+Z04+") && line.ends_with(&edi_address))
+        );
+    }
+
     /// The 55001 names the MaLo, sender and Lieferbeginn it is asked to.
     #[test]
     fn the_anmeldung_is_rewritten_for_its_malo_sender_and_day() {

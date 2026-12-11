@@ -1391,14 +1391,14 @@ pub(crate) static COMMAND_REGISTRY: &[CommandDescriptor] = &[
     CommandDescriptor {
         name: "wim.steuerungsauftrag.bestaetigen",
         permitted_roles: &[Marktrolle::Msb],
-        primary_pid: pid(55039),
+        primary_pid: None,
         workflow: Some("wim-steuerungsauftrag"),
         dispatch: cmd_wim_steuerungsauftrag_bestaetigen,
     },
     CommandDescriptor {
         name: "wim.steuerungsauftrag.ablehnen",
         permitted_roles: &[Marktrolle::Msb],
-        primary_pid: pid(55039),
+        primary_pid: None,
         workflow: Some("wim-steuerungsauftrag"),
         dispatch: cmd_wim_steuerungsauftrag_ablehnen,
     },

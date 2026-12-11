@@ -35,30 +35,24 @@
 //!   not a promise — an external consumer may match on it, but this platform
 //!   will not make it fire.
 //!
-//! Glob subscription patterns (e.g. `de.mako.engine.*` in `agentd` trigger
-//! configs) are not part of this catalog — only concrete types are. The
-//! canonical pattern matcher every subscription mechanism uses is
-//! [`matches()`](matches()).
-//!
-//! # Scope (why `mako-events`, not `mako-common`)
-//!
-//! This crate deliberately stays a single-purpose leaf: constants and logic
-//! *about CloudEvents types* (the catalog, the naming convention, the
-//! pattern matcher) and nothing else. A general `mako-common`/`mako-core`
-//! grab-bag would become a dependency magnet — every crate depends on it,
-//! every change rebuilds the workspace, and unrelated helpers accrete
-//! without an owner. Shared logic already has purpose-named homes:
-//! domain runtime in `mako-engine`, service framework in `mako-service`,
-//! master-data types in `mako-markt`. New shared code goes to the crate
-//! whose purpose it serves; a new purpose gets a new purpose-named crate.
+//! Enable `envelope` to parse a CloudEvent or evaluate subscription filters.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), no_std)]
+
+/// CloudEvents envelope, codecs and Subscriptions API filters.
+#[cfg(feature = "envelope")]
+pub use cloudevents_kit as envelope;
 
 /// Core MaKo process lifecycle + EDIFACT transport events (`de.mako.engine.*`).
 ///
 /// Emitted by `makod` toward the ERP adapter / event bus; consumed by
 /// `processd`, `edmd`, `invoicd`, `marktd`, `vertragd` and `agentd`.
 pub mod mako {
+    /// An interchange member transmitted to the market partner.
+    pub const MESSAGE_SENT: &str = "de.mako.message.sent";
+    /// An interchange member received at the signed AS4 receipt instant.
+    pub const MESSAGE_RECEIVED: &str = "de.mako.message.received";
     /// A market workflow opened for the indicated PID.
     pub const PROCESS_INITIATED: &str = "de.mako.engine.process.initiated";
     /// The partner receipt or the hosted recipient’s commit establishes delivery.
@@ -720,6 +714,8 @@ macro_rules! catalog {
 catalog! {
     mako::PROCESS_INITIATED => Personal,
     mako::PROCESS_ANSWERED => Personal,
+    mako::MESSAGE_SENT => Personal,
+    mako::MESSAGE_RECEIVED => Personal,
     mako::PROCESS_DELIVERED => Personal,
     mako::PROCESS_COMPLETED => Personal,
     mako::PROCESS_FAILED => Personal,
@@ -868,51 +864,13 @@ catalog! {
     mabis::KORREKTURBEDARF_OPENED => Commercial,
 }
 
-/// The canonical event-type pattern matcher, shared by every subscription
-/// mechanism in the workspace (marktd webhook subscriptions, agentd trigger
-/// patterns).
-///
-/// Semantics: `*` matches any (possibly empty) sequence, `?` matches exactly
-/// one character, everything else is literal. A bare `*` matches everything.
-/// Trailing-`*` prefix patterns (`de.mako.engine.*`) therefore behave exactly like
-/// the historical marktd prefix matcher, and mid-pattern globs
-/// (`de.*.rechnung.*`) work too.
-///
-/// There is deliberately ONE implementation: before 2026-07 marktd and agentd
-/// each carried their own with silently different semantics (exact+prefix vs
-/// full glob).
+/// A catalogue selector is a type name or a prefix followed by one asterisk.
 #[must_use]
 pub fn matches(pattern: &str, event_type: &str) -> bool {
-    if pattern == "*" {
-        return true;
+    match pattern.strip_suffix('*') {
+        Some(prefix) => event_type.starts_with(prefix),
+        None => pattern == event_type,
     }
-    let p: Vec<char> = pattern.chars().collect();
-    let v: Vec<char> = event_type.chars().collect();
-    let mut pi = 0usize;
-    let mut vi = 0usize;
-    let mut star_pi: Option<usize> = None;
-    let mut star_vi = 0usize;
-
-    while vi < v.len() {
-        if pi < p.len() && (p[pi] == '?' || p[pi] == v[vi]) {
-            pi += 1;
-            vi += 1;
-        } else if pi < p.len() && p[pi] == '*' {
-            star_pi = Some(pi);
-            star_vi = vi;
-            pi += 1;
-        } else if let Some(sp) = star_pi {
-            pi = sp + 1;
-            star_vi += 1;
-            vi = star_vi;
-        } else {
-            return false;
-        }
-    }
-    while pi < p.len() && p[pi] == '*' {
-        pi += 1;
-    }
-    pi == p.len()
 }
 
 #[cfg(test)]
@@ -950,19 +908,12 @@ mod matcher_tests {
     }
 
     #[test]
-    fn mid_glob_and_question_mark() {
-        assert!(matches(
-            "de.mako.*.rechnung.erstellt",
-            "de.mako.billing.rechnung.erstellt"
-        ));
-        assert!(matches(
-            "de.mako.e?g.verguetung.berechnet",
-            "de.mako.eeg.verguetung.berechnet"
-        ));
+    fn interior_wildcards_do_not_select_types() {
         assert!(!matches(
-            "de.mako.e?g.verguetung.berechnet",
-            "de.mako.eeeg.verguetung.berechnet"
+            "de.*.rechnung.erstellt",
+            "de.mako.rechnung.erstellt"
         ));
+        assert!(!matches("de.mako.e?g.test", "de.mako.eeg.test"));
     }
 
     #[test]

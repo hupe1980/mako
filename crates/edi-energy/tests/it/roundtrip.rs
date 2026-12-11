@@ -737,6 +737,54 @@ mod partin_roundtrip {
         }
     }
 
+    #[test]
+    fn built_partin_and_wire_share_the_escaped_values_and_trailer() {
+        let builder = PartinBuilder::new(Release::new("1.1"))
+            .document_date("202612110900")
+            .message_ref("R'1")
+            .document_id("A:B+C?D")
+            .sender("4012345000023")
+            .receiver("9900357000004");
+        let bytes = builder.clone().serialize().unwrap();
+        assert_eq!(bytes, b"UNH+R?'1+PARTIN:D:20B:UN:1.1'BGM+35+A?:B?+C??D'DTM+137:202612110900?+00:303'NAD+MS+4012345000023::9'NAD+MR+9900357000004::293'UNT+6+R?'1'");
+        let built = builder.build().unwrap();
+        assert_eq!(built.serialize().unwrap(), bytes);
+        assert!(
+            built
+                .segments()
+                .iter()
+                .all(|s| s.span == edifact::Span::default())
+        );
+        let AnyMessage::Partin(parsed) = Platform::with_all_profiles().parse(&bytes).unwrap()
+        else {
+            panic!("expected PARTIN")
+        };
+        assert_eq!(built.bgm(), parsed.bgm());
+        assert_eq!(built.message_ref(), parsed.message_ref());
+        assert!(parsed.segments()[0].span.end > 0);
+    }
+
+    #[test]
+    fn partin_without_parties_can_serialize_and_both_paths_check_the_date() {
+        let partial = PartinBuilder::new(Release::new("1.1")).document_date("202612110900");
+        assert_eq!(
+            partial.serialize().unwrap(),
+            b"UNH+1+PARTIN:D:20B:UN:1.1'BGM+35'DTM+137:202612110900?+00:303'UNT+4+1'"
+        );
+        let invalid = PartinBuilder::new(Release::new("1.1"))
+            .document_date("20261211")
+            .sender("4012345000023")
+            .receiver("9900357000004");
+        assert!(matches!(
+            invalid.clone().serialize(),
+            Err(edi_energy::Error::DtmNotAnInstant { .. })
+        ));
+        assert!(matches!(
+            invalid.build(),
+            Err(edi_energy::Error::DtmNotAnInstant { .. })
+        ));
+    }
+
     /// PARTIN fv20260401 uses wire code "1.1" (CTA+COM removed from NAD+MS header).
     #[test]
     fn partin_fv20260401_uses_wire_1_1() {

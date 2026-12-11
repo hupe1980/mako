@@ -21,6 +21,10 @@ path = "src/lib.rs"
 
 [dependencies]
 hex.workspace = true
+billing.workspace = true
+gwa-events = { version = "0.10", features = ["envelope", "schema"] }
+jsonschema.workspace = true
+smgw-wan = "0.10"
 mako-fristen = { workspace = true }
 mako-events = { workspace = true }
 mako-markt = { workspace = true, features = ["marktd-client"] }
@@ -30,7 +34,7 @@ mako-wim   = { workspace = true }
 metering  = { workspace = true, features = ["serde"] }
 # edmd opens the SQL catalog and serves it through a read-only REST facade.
 # Cloud warehouses use meterstore’s object-store backends.
-meterstore = { version = "0.21.0", default-features = false, features = ["catalog-facade", "object-store-all", "sql-catalog"] }
+meterstore = { version = "0.22", default-features = false, features = ["catalog-facade", "object-store-all", "sql-catalog"] }
 rubo4e     = { workspace = true }
 
 anyhow             = { workspace = true }
@@ -60,6 +64,7 @@ datafusion = { version = "54", default-features = false }
 arrow      = { workspace = true, features = ["ipc", "prettyprint"] }
 
 [dev-dependencies]
+mako-test-support.workspace = true
 mako-service = { workspace = true, features = ["testing"] }
 toml       = "0.8"
 ## `test-broker` gives the kafka_ingest e2e test an in-process broker.

@@ -16,14 +16,7 @@
 //! period whose levy is neither tabled nor overridden, and prices a period
 //! crossing 1 January at each year's own rate.
 //!
-//! ## Why the rates are tabled by year rather than configured once
-//!
-//! A correction reopens an earlier delivery period and has to bill it at the
-//! rate that applied *then*. A single configured scalar cannot express two
-//! years at once, so the statutory series is held here and a configured value
-//! overrides it only where an operator genuinely needs to depart from it. This
-//! matches how Stromsteuer, Energiesteuer and the BEHG price are handled on the
-//! supply side.
+//! The delivery year selects the published rate from `abgaben`; an operator may supply an override.
 //!
 //! ## Privileged consumption (EnFG)
 //!
@@ -117,136 +110,37 @@ pub fn aufteilung(
     }
 }
 
-/// The publication the 2026 rows are read from.
-///
-/// The Übertragungsnetzbetreiber publish the following year's Umlagen on their
-/// joint platform „bis zum 25. Oktober eines Kalenderjahres" (§ 11 EnFG).
-const UENB_2026: &str = "Übertragungsnetzbetreiber, Netzentgeltumlagen 2026 \
-                         (netztransparenz.de, Veröffentlichung nach § 11 EnFG im Oktober 2025)";
-
-/// The publication the 2027 rows are read from: one page per levy on
-/// netztransparenz.de, each dated 26.10.2026.
-const UENB_2027: &str = "Übertragungsnetzbetreiber, KWKG-Umlage 2027, Offshore-Netzumlage 2027 \
-                         und Aufschlag für besondere Netznutzung 2027 (netztransparenz.de, \
-                         veröffentlicht am 26.10.2026 nach § 11 EnFG)";
-
-/// The ÜNB's reservation on the 2027 Aufschlag für besondere Netznutzung: the
-/// provisional Übertragungsnetzentgelte behind it assume the federal Zuschuss
-/// of § 24d EnWG, not yet enacted when it was published.
-const VORBEHALT_2027: &str = "veröffentlicht unter dem Vorbehalt, dass der Zuschuss zu den \
-                              Übertragungsnetzkosten (§ 24d EnWG) gesetzlich geregelt wird; \
-                              „Sollte bis zum 07.12.2026 keine Rechtssicherheit bestehen\", \
-                              erhöht sich der Aufschlag";
-
-/// One year of the §19 StromNEV-Umlage, A′/B′/C′ in ct/kWh, with its source.
-#[derive(Debug, Clone, Copy)]
-struct Sect19Zeile {
-    jahr: i32,
-    a: Decimal,
-    b: Decimal,
-    c: Decimal,
-    quelle: &'static str,
-    /// The publisher's reservation, when the row was published under one.
-    vorbehalt: Option<&'static str>,
-}
-
-/// One year of a levy published only at the non-privileged rate, in ct/kWh,
-/// with its source.
-#[derive(Debug, Clone, Copy)]
-struct UmlageZeile {
-    jahr: i32,
-    satz: Decimal,
-    quelle: &'static str,
-}
-
-/// §19 StromNEV-Umlage by year and Letztverbrauchergruppe, in ct/kWh.
-///
-/// Published as an explicit A′/B′/C′ schedule, which is why this levy is tabled
-/// per group while the other two are not.
-const SECT19_STROMNEV: &[Sect19Zeile] = &[
-    Sect19Zeile {
-        jahr: 2026,
-        a: dec!(1.559),
-        b: dec!(0.050),
-        c: dec!(0.025),
-        quelle: UENB_2026,
-        vorbehalt: None,
-    },
-    Sect19Zeile {
-        jahr: 2027,
-        a: dec!(2.027),
-        b: dec!(0.050),
-        c: dec!(0.025),
-        quelle: UENB_2027,
-        vorbehalt: Some(VORBEHALT_2027),
-    },
-];
-
-/// Offshore-Netzumlage (§17f EnWG) by year, non-privileged, in ct/kWh.
-const OFFSHORE_NETZUMLAGE: &[UmlageZeile] = &[
-    UmlageZeile {
-        jahr: 2026,
-        satz: dec!(0.941),
-        quelle: UENB_2026,
-    },
-    UmlageZeile {
-        jahr: 2027,
-        satz: dec!(1.143),
-        quelle: UENB_2027,
-    },
-];
-
-/// KWKG-Umlage (§26 KWKG) by year, non-privileged, in ct/kWh.
-const KWKG_UMLAGE: &[UmlageZeile] = &[
-    UmlageZeile {
-        jahr: 2026,
-        satz: dec!(0.446),
-        quelle: UENB_2026,
-    },
-    UmlageZeile {
-        jahr: 2027,
-        satz: dec!(0.451),
-        quelle: UENB_2027,
-    },
-];
-
 /// The publication a tabled year of the §19 StromNEV-Umlage is read from.
 ///
 /// `None` for a year the series does not cover.
 #[must_use]
 pub fn sect19_stromnev_quelle(year: i32) -> Option<&'static str> {
-    SECT19_STROMNEV
-        .iter()
-        .find(|z| z.jahr == year)
-        .map(|z| z.quelle)
+    abgaben::grid_use_surcharge(year, abgaben::ConsumerGroup::A)
+        .ok()
+        .map(|rate| rate.source.url)
 }
 
 /// The reservation a tabled year of the §19 StromNEV-Umlage was published
 /// under, if any — the rate may still be replaced by the ÜNB.
 #[must_use]
 pub fn sect19_stromnev_vorbehalt(year: i32) -> Option<&'static str> {
-    SECT19_STROMNEV
-        .iter()
-        .find(|z| z.jahr == year)
-        .and_then(|z| z.vorbehalt)
+    abgaben::grid_use_surcharge(year, abgaben::ConsumerGroup::A)
+        .ok()
+        .and_then(|rate| rate.reservation)
 }
 
 /// The publication a tabled year of the Offshore-Netzumlage is read from.
 #[must_use]
 pub fn offshore_netzumlage_quelle(year: i32) -> Option<&'static str> {
-    OFFSHORE_NETZUMLAGE
-        .iter()
-        .find(|z| z.jahr == year)
-        .map(|z| z.quelle)
+    abgaben::offshore_levy(year)
+        .ok()
+        .map(|rate| rate.source.url)
 }
 
 /// The publication a tabled year of the KWKG-Umlage is read from.
 #[must_use]
 pub fn kwkg_umlage_quelle(year: i32) -> Option<&'static str> {
-    KWKG_UMLAGE
-        .iter()
-        .find(|z| z.jahr == year)
-        .map(|z| z.quelle)
+    abgaben::chp_levy(year).ok().map(|rate| rate.source.url)
 }
 
 /// The §19 StromNEV-Umlage for a year and group, in ct/kWh.
@@ -255,18 +149,15 @@ pub fn kwkg_umlage_quelle(year: i32) -> Option<&'static str> {
 /// supply the rate explicitly rather than be billed at a neighbouring year's.
 #[must_use]
 pub fn sect19_stromnev_ct_per_kwh(year: i32, gruppe: Letztverbrauchergruppe) -> Option<Decimal> {
-    if gruppe == Letztverbrauchergruppe::Befreit {
-        return Some(Decimal::ZERO);
-    }
-    SECT19_STROMNEV
-        .iter()
-        .find(|z| z.jahr == year)
-        .map(|z| match gruppe {
-            Letztverbrauchergruppe::A => z.a,
-            Letztverbrauchergruppe::B => z.b,
-            Letztverbrauchergruppe::C => z.c,
-            Letztverbrauchergruppe::Befreit => Decimal::ZERO,
-        })
+    let group = match gruppe {
+        Letztverbrauchergruppe::A => abgaben::ConsumerGroup::A,
+        Letztverbrauchergruppe::B => abgaben::ConsumerGroup::B,
+        Letztverbrauchergruppe::C => abgaben::ConsumerGroup::C,
+        Letztverbrauchergruppe::Befreit => return Some(Decimal::ZERO),
+    };
+    abgaben::grid_use_surcharge(year, group)
+        .ok()
+        .map(|rate| rate.value)
 }
 
 /// The Offshore-Netzumlage for a year, in ct/kWh.
@@ -281,10 +172,7 @@ pub fn offshore_netzumlage_ct_per_kwh(
     if gruppe == Letztverbrauchergruppe::Befreit {
         return Some(Decimal::ZERO);
     }
-    OFFSHORE_NETZUMLAGE
-        .iter()
-        .find(|z| z.jahr == year)
-        .map(|z| z.satz)
+    abgaben::offshore_levy(year).ok().map(|rate| rate.value)
 }
 
 /// The KWKG-Umlage for a year, in ct/kWh.
@@ -296,7 +184,7 @@ pub fn kwkg_umlage_ct_per_kwh(year: i32, gruppe: Letztverbrauchergruppe) -> Opti
     if gruppe == Letztverbrauchergruppe::Befreit {
         return Some(Decimal::ZERO);
     }
-    KWKG_UMLAGE.iter().find(|z| z.jahr == year).map(|z| z.satz)
+    abgaben::chp_levy(year).ok().map(|rate| rate.value)
 }
 
 #[cfg(test)]
@@ -322,20 +210,15 @@ mod tests {
     /// bill every Strom period of its year wrong.
     #[test]
     fn every_tabled_row_names_its_publication() {
-        let jahre = SECT19_STROMNEV
-            .iter()
-            .map(|z| (z.jahr, z.quelle))
-            .chain(OFFSHORE_NETZUMLAGE.iter().map(|z| (z.jahr, z.quelle)))
-            .chain(KWKG_UMLAGE.iter().map(|z| (z.jahr, z.quelle)));
-        for (jahr, quelle) in jahre {
-            assert!(
-                !quelle.trim().is_empty(),
-                "the {jahr} Umlage row names no publication"
-            );
+        for year in 2023..=2027 {
+            for source in [
+                sect19_stromnev_quelle(year),
+                offshore_netzumlage_quelle(year),
+                kwkg_umlage_quelle(year),
+            ] {
+                assert!(source.unwrap().contains("netztransparenz.de"));
+            }
         }
-        assert!(sect19_stromnev_quelle(2026).is_some());
-        assert!(offshore_netzumlage_quelle(2026).is_some());
-        assert!(kwkg_umlage_quelle(2026).is_some());
         assert_eq!(kwkg_umlage_quelle(2028), None);
     }
 
@@ -355,27 +238,25 @@ mod tests {
             Some(dec!(1.143))
         );
         assert_eq!(kwkg_umlage_ct_per_kwh(2027, G::A), Some(dec!(0.451)));
-        assert!(kwkg_umlage_quelle(2027).is_some_and(|q| q.contains("26.10.2026")));
+        assert!(kwkg_umlage_quelle(2027).is_some_and(|q| q.contains("KWKG-Umlage")));
     }
 
-    /// Only the 2027 §19 row was published under a reservation, and it says
-    /// until when.
     #[test]
-    fn the_2027_sect19_row_carries_its_reservation() {
-        assert_eq!(sect19_stromnev_vorbehalt(2026), None);
-        let v = sect19_stromnev_vorbehalt(2027).expect("the 2027 row is reserved");
-        assert!(v.contains("§ 24d EnWG") && v.contains("07.12.2026"), "{v}");
+    fn published_grid_surcharges_are_final() {
+        for year in 2023..=2027 {
+            assert_eq!(sect19_stromnev_vorbehalt(year), None);
+        }
     }
 
-    /// Each levy is tabled for the same years, so a period never finds one
-    /// levy's year and misses another's.
     #[test]
-    fn the_three_tables_cover_the_same_years() {
-        let s19: Vec<i32> = SECT19_STROMNEV.iter().map(|z| z.jahr).collect();
-        let off: Vec<i32> = OFFSHORE_NETZUMLAGE.iter().map(|z| z.jahr).collect();
-        let kwk: Vec<i32> = KWKG_UMLAGE.iter().map(|z| z.jahr).collect();
-        assert_eq!(s19, off);
-        assert_eq!(s19, kwk);
+    fn corrections_use_the_delivery_year_rates() {
+        let group = Letztverbrauchergruppe::A;
+        assert_eq!(sect19_stromnev_ct_per_kwh(2024, group), Some(dec!(0.643)));
+        assert_eq!(
+            offshore_netzumlage_ct_per_kwh(2023, group),
+            Some(dec!(0.591))
+        );
+        assert_eq!(kwkg_umlage_ct_per_kwh(2025, group), Some(dec!(0.277)));
     }
 
     /// §21 EnFG exempts rather than reduces, for every levy and every year.
@@ -402,7 +283,7 @@ mod tests {
     #[test]
     fn an_uncovered_year_has_no_rate() {
         use Letztverbrauchergruppe as G;
-        assert_eq!(sect19_stromnev_ct_per_kwh(2025, G::A), None);
+        assert_eq!(sect19_stromnev_ct_per_kwh(2022, G::A), None);
         assert_eq!(offshore_netzumlage_ct_per_kwh(2028, G::A), None);
         assert_eq!(kwkg_umlage_ct_per_kwh(1999, G::A), None);
     }

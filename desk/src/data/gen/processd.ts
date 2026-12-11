@@ -43,6 +43,13 @@ export type PendingDelivery = "confirmation" | "supplier_notice";
  * Operator-visible reason for a failed approval handoff.
  */
 export type DeliveryFailure = "command_refused" | "service_unavailable" | "handoff_unconfirmed";
+export type Finding = "unknown" | "received_in_time" | "confirmed_by_silence" | "conflicting_evidence";
+export type NextAction =
+  | "obtain_grid_receipt_or_expiry"
+  | "inspect_supplier_reply"
+  | "continue_with_confirmation"
+  | "review_receipt_and_expiry";
+export type EvidenceKind = "request" | "receipt" | "expiry";
 /**
  * What the decision route says about a rehearsed decision.
  */
@@ -475,6 +482,18 @@ export interface ProcessdTools {
       compliant: boolean;
     };
   };
+  get_switch_briefing: {
+    input: {
+      id: string;
+      as_of?: Instant | null;
+    };
+    output: {
+      application_id: string;
+      as_of: Instant;
+      inquiries: InquiryBriefing[];
+      cases: CaseCounts;
+    };
+  };
   list_counterparties: {
     input: {
       /**
@@ -612,35 +631,86 @@ export interface ProcessdTools {
   list_webhook_deliveries: {
     input: {
       /**
-       * The endpoint's id.
+       * The endpoint's id
        */
-      endpoint_id: string;
+      id: string;
       /**
-       * `all` (default), `pending`, `delivered` or `failed`.
+       * Which deliveries; every one when absent.
        */
-      status?: string | null;
+      status?: "all" | "pending" | "delivered" | "failed";
       /**
        * Rows per page, 1–200; 50 when absent.
        */
-      limit?: number | null;
+      limit?: number;
       /**
        * The `next_cursor` of the previous page.
        */
-      cursor?: string | null;
+      cursor?: string;
     };
+    /**
+     * One page of a list.
+     */
     output: {
       /**
        * The rows of this page, in the list's order.
+       *
+       * Items: One event to one endpoint.
        */
-      items: Delivery[];
+      items: {
+        /**
+         * Attempts made.
+         */
+        attempts: number;
+        /**
+         * When the delivery was created.
+         */
+        created_at: Instant;
+        /**
+         * The endpoint delivered to.
+         */
+        endpoint_id: string;
+        /**
+         * The CloudEvent `id`, sent as `webhook-id`.
+         */
+        event_id: string;
+        /**
+         * The CloudEvent `type`.
+         */
+        event_type: string;
+        /**
+         * The delivery's id — what a single replay names.
+         */
+        id: string;
+        /**
+         * The last attempt's failure.
+         */
+        last_error?: string | null;
+        /**
+         * The HTTP status of the last attempt; absent when it got no answer.
+         */
+        last_status?: number | null;
+        /**
+         * How long the last answered attempt took, in milliseconds.
+         */
+        latency_ms?: number | null;
+        /**
+         * When the next attempt is due, while pending.
+         */
+        next_attempt_at?: Instant | null;
+        /**
+         * The aggregate the event is about; deliveries of one key arrive in order.
+         */
+        ordering_key?: string | null;
+        /**
+         * `pending`, `delivered` or `dead_lettered`.
+         */
+        status: "pending" | "delivered" | "dead_lettered";
+      }[];
       /**
        * The cursor of the next page; absent on the last.
        */
-      next_cursor: string | null;
-      /**
-       * How many rows the whole list holds, where the list counts them.
-       */
-      total_estimate?: TotalEstimate | null;
+      next_cursor?: string | null;
+      total_estimate?: null | TotalEstimate;
     };
   };
   list_webhook_endpoints: {
@@ -648,25 +718,85 @@ export interface ProcessdTools {
       /**
        * Rows per page, 1–200; 50 when absent.
        */
-      limit?: number | null;
+      limit?: number;
       /**
-       * The `next_cursor` of the previous page.
+       * The `next_cursor` of the previous page; absent for the first.
        */
-      cursor?: string | null;
+      cursor?: string;
     };
+    /**
+     * One page of a list.
+     */
     output: {
       /**
        * The rows of this page, in the list's order.
+       *
+       * Items: A webhook endpoint, as listed. Its secrets are never part of it.
        */
-      items: Endpoint[];
+      items: {
+        /**
+         * Whether deliveries are made. A `410 Gone` deactivates an endpoint.
+         */
+        active: boolean;
+        /**
+         * When the endpoint was registered.
+         */
+        created_at: Instant;
+        /**
+         * Why the endpoint was deactivated (`gone`).
+         */
+        deactivated_reason?: string | null;
+        /**
+         * `mako_events::matches` patterns; empty matches every type.
+         */
+        event_types: string[];
+        /**
+         * CloudEvent extensions an event must carry with these values
+         * (`marktsparte`, `marktrole`).
+         */
+        extensions: {
+          [k: string]: string | undefined;
+        };
+        /**
+         * The endpoint's id.
+         */
+        id: string;
+        /**
+         * Unique per service; `default` is the config URL.
+         */
+        name: string;
+        /**
+         * `config` or `api`.
+         */
+        owner: "config" | "api";
+        /**
+         * The Vertriebspartner the endpoint is bound to; it receives only events
+         * stamped with that partner.
+         */
+        partner?: string | null;
+        /**
+         * The patterns of `event_types` that match no event type mako emits.
+         * They deliver nothing; replace them.
+         */
+        patterns_matching_nothing: string[];
+        /**
+         * Until when the previous secret still signs, after a rotation.
+         */
+        previous_secret_expires_at?: Instant | null;
+        /**
+         * Where deliveries are POSTed.
+         */
+        url: string;
+        /**
+         * The version `If-Match` names.
+         */
+        version: number;
+      }[];
       /**
        * The cursor of the next page; absent on the last.
        */
-      next_cursor: string | null;
-      /**
-       * How many rows the whole list holds, where the list counts them.
-       */
-      total_estimate?: TotalEstimate | null;
+      next_cursor?: string | null;
+      total_estimate?: null | TotalEstimate1;
     };
   };
   rehearse_decision: {
@@ -1207,6 +1337,36 @@ export interface FaktWert {
   wert: string;
   bedeutung: string;
 }
+export interface InquiryBriefing {
+  process_id: string;
+  supplier: string;
+  grid_operator: string;
+  request_pid: number;
+  expected_reply_pids: number[];
+  due_at: Instant;
+  finding: Finding;
+  next_action: NextAction;
+  source: string;
+  evidence: Evidence[];
+}
+export interface Evidence {
+  event_id: string;
+  reference: string;
+  kind: EvidenceKind;
+  archive_id: string | null;
+  occurred_at: Instant;
+  observed_at: Instant;
+}
+/**
+ * Operator cases on this application and its visible inquiries.
+ */
+export interface CaseCounts {
+  opened: number;
+  explained: number;
+  unknown: number;
+  closed: number;
+  reopened: number;
+}
 /**
  * One line of `list_counterparties`.
  */
@@ -1379,133 +1539,30 @@ export interface Freigabe {
   gesendet_sha256: string | null;
 }
 /**
- * One event to one endpoint.
- */
-export interface Delivery {
-  /**
-   * The delivery's id — what a single replay names.
-   */
-  id: string;
-  /**
-   * The endpoint delivered to.
-   */
-  endpoint_id: string;
-  /**
-   * The CloudEvent `id`, sent as `webhook-id`.
-   */
-  event_id: string;
-  /**
-   * The CloudEvent `type`.
-   */
-  event_type: string;
-  /**
-   * The aggregate the event is about; deliveries of one key arrive in order.
-   */
-  ordering_key: string | null;
-  /**
-   * `pending`, `delivered` or `dead_lettered`.
-   */
-  status: "pending" | "delivered" | "dead_lettered";
-  /**
-   * Attempts made.
-   */
-  attempts: number;
-  /**
-   * The HTTP status of the last attempt; absent when it got no answer.
-   */
-  last_status: number | null;
-  /**
-   * The last attempt's failure.
-   */
-  last_error: string | null;
-  /**
-   * How long the last answered attempt took, in milliseconds.
-   */
-  latency_ms: number | null;
-  /**
-   * When the next attempt is due, while pending.
-   */
-  next_attempt_at: Instant | null;
-  /**
-   * When the delivery was created.
-   */
-  created_at: Instant;
-}
-/**
- * A count bounded at [`COUNT_CAP`]: a list over a million rows reports
- * `{count: 10000, capped: true}` rather than counting them.
+ * How many rows the whole list holds, where the list counts them.
  */
 export interface TotalEstimate {
-  /**
-   * The rows counted, at most 10 000.
-   */
-  count: number;
   /**
    * `true` when there are more rows than `count`.
    */
   capped: boolean;
+  /**
+   * The rows counted, at most 10 000.
+   */
+  count: number;
 }
 /**
- * A webhook endpoint, as listed. Its secrets are never part of it.
+ * How many rows the whole list holds, where the list counts them.
  */
-export interface Endpoint {
+export interface TotalEstimate1 {
   /**
-   * The endpoint's id.
+   * `true` when there are more rows than `count`.
    */
-  id: string;
+  capped: boolean;
   /**
-   * Unique per service; `default` is the config URL.
+   * The rows counted, at most 10 000.
    */
-  name: string;
-  /**
-   * Where deliveries are POSTed.
-   */
-  url: string;
-  /**
-   * `mako_events::matches` patterns; empty matches every type.
-   */
-  event_types: string[];
-  /**
-   * The patterns of `event_types` that match no event type mako emits.
-   * They deliver nothing; replace them.
-   */
-  patterns_matching_nothing: string[];
-  /**
-   * CloudEvent extensions an event must carry with these values
-   * (`marktsparte`, `marktrole`).
-   */
-  extensions: {
-    [k: string]: string | undefined;
-  };
-  /**
-   * `config` or `api`.
-   */
-  owner: "config" | "api";
-  /**
-   * The Vertriebspartner the endpoint is bound to; it receives only events
-   * stamped with that partner.
-   */
-  partner: string | null;
-  /**
-   * Whether deliveries are made. A `410 Gone` deactivates an endpoint.
-   */
-  active: boolean;
-  /**
-   * Why the endpoint was deactivated (`gone`).
-   */
-  deactivated_reason: string | null;
-  /**
-   * Until when the previous secret still signs, after a rotation.
-   */
-  previous_secret_expires_at: Instant | null;
-  /**
-   * The version `If-Match` names.
-   */
-  version: number;
-  /**
-   * When the endpoint was registered.
-   */
-  created_at: Instant;
+  count: number;
 }
 /**
  * Why a decision is refused: a stable code, the refusal's sentence, and the
@@ -1530,4 +1587,4 @@ export interface EntscheidungsGrund {
 export const processdUntyped = ["approve_queue_entry","assign_klaerfall","dispatch_klaerfall","get_decision","get_parity_report","get_policy","get_stp_breakdown_by_erc","list_affiliate_decisions","list_decisions","list_processes_by_family","reject_queue_entry","resolve_klaerfall"] as const;
 
 /** Each typed tool's fingerprint (src/data/oberflaeche.ts): what the drift banner compares. */
-export const processdOberflaeche: Record<string, string> = {"count_open_processes":"92d1a719","get_counterparty_record":"22283eac","get_klaerfall":"baf7f624","get_kpi_report":"cd7ae04a","get_process":"aebae554","get_process_stp_rate":"470b1163","get_queue_entry":"61c193f2","get_stp_rate":"86563b7b","list_counterparties":"091d6f0a","list_klaerfaelle":"d8bb3295","list_open_processes":"aa53da16","list_overdue_processes":"42c3f54d","list_pending_approvals":"e2172bf5","list_webhook_deliveries":"9a6b36b9","list_webhook_endpoints":"5d503a8a","rehearse_decision":"e1718475"};
+export const processdOberflaeche: Record<string, string> = {"count_open_processes":"92d1a719","get_counterparty_record":"22283eac","get_klaerfall":"baf7f624","get_kpi_report":"cd7ae04a","get_process":"aebae554","get_process_stp_rate":"470b1163","get_queue_entry":"61c193f2","get_stp_rate":"86563b7b","get_switch_briefing":"1c082423","list_counterparties":"091d6f0a","list_klaerfaelle":"d8bb3295","list_open_processes":"aa53da16","list_overdue_processes":"42c3f54d","list_pending_approvals":"e2172bf5","list_webhook_deliveries":"e800e762","list_webhook_endpoints":"834d761c","rehearse_decision":"e1718475"};

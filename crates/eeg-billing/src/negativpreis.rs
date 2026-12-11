@@ -18,10 +18,9 @@
 //! | 2023-01-01 – 2025-02-24 | staged 4-3-2-1 h | < 400 kW | ausschreibungspflichtige only |
 //! | ≥ 2025-02-25 | first negative quarter-hour | < 100 kW bis zum Ablauf des iMSys-Jahres · < 2 kW until §85 Abs. 2 Nr. 12 | all plants |
 //!
-//! Pilotwindenergieanlagen (§3 Nr. 37 EEG 2023) are exempt **up to and including
-//! the EEG 2023 Fassung**. The Solarspitzengesetz replaced §51 Abs. 2 wholesale:
-//! the Fassung in force since 25.02.2025 exempts only „weniger als 100 Kilowatt"
-//! (Nr. 1) and „weniger als 2 Kilowatt" (Nr. 2), and names no plant category.
+//! Onshore research and offshore pilot designations are separate grounds under
+//! EEG 2021 § 51(2) (working text of 1 January 2021, p. 110). The Solarspitzengesetz cohort has
+//! capacity exemptions only (§ 51(2), working text of 21 February 2025, p. 85).
 //!
 //! ### Sources
 //! - §51 EEG i.d.F. des Solarspitzengesetzes (BGBl. 2025 I Nr. 55), in force 25.02.2025
@@ -33,10 +32,8 @@
 //! - Clearingstelle EEG|KWKG, Häufige Rechtsfrage 264
 
 use crate::technology::ErzeugungsArt;
-pub use eeg::{Price, QuarterHour};
+pub use eeg::{Date as DeliveryDate, Price, QuarterHour};
 
-/// Inclusive spot-price limit for a zero biogas award (EEG § 51b Satz 1).
-pub const BIOGAS_ZERO_AW_LIMIT: Price = Price::ct_per_kwh(Decimal::TWO);
 use rust_decimal::{Decimal, dec};
 use time::{Date, macros::date};
 
@@ -127,6 +124,31 @@ pub fn imesys_befreiung_entfallen(
     ) {
         (Some(ab), Some(periode)) => periode >= ab,
         _ => false,
+    }
+}
+
+/// Registered pilot designation. Onshore categories are EEG § 3 Nr. 37 a and b,
+/// offshore designation is WindSeeG § 3 Nr. 6 (EEG 2021 § 51(2), working text of 1 January 2021, p. 110).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "SCREAMING_SNAKE_CASE"))]
+pub enum PilotWindBasis {
+    /// Registered onshore prototype under § 3 Nr. 37(a) EEG.
+    OnshorePrototype,
+    /// Registered onshore research turbine under § 3 Nr. 37(b) EEG.
+    OnshoreResearch,
+    /// Recognised offshore pilot under § 3 Nr. 6 WindSeeG.
+    OffshorePilot,
+}
+
+impl PilotWindBasis {
+    /// Registered generator technology for this designation.
+    #[must_use]
+    pub const fn technology(self) -> ErzeugungsArt {
+        match self {
+            Self::OnshorePrototype | Self::OnshoreResearch => ErzeugungsArt::WindOnshore,
+            Self::OffshorePilot => ErzeugungsArt::WindOffshore,
+        }
     }
 }
 
@@ -224,23 +246,24 @@ impl NegativpreisRegime {
         Self::fuer_periode(inbetriebnahme, None, None, None)
     }
 
-    /// Minimum qualifying quarter-hours for a run starting in this Berlin delivery year.
-    ///
-    /// `None` when §51 does not apply to the plant's vintage at all.
-    #[must_use]
-    pub fn minimum_run_quarters(self, delivery_year: i32) -> Option<usize> {
+    fn price_rule(self) -> eeg::Rule {
         match self {
-            Self::Keine => None,
-            Self::Eeg2017 => Some(24),
-            Self::Eeg2021 => Some(16),
-            // EEG § 51 Abs. 1 Nr. 1–4, edition of 21 February 2025, p. 83.
-            Self::Eeg2023Gestaffelt => Some(match delivery_year {
-                ..=2023 => 16,
-                2024 | 2025 => 12,
-                2026 => 8,
-                _ => 4,
-            }),
-            Self::Solarspitzen => Some(1),
+            Self::Keine => eeg::Regime::NotApplicable,
+            Self::Eeg2017 => eeg::Regime::SixHours,
+            Self::Eeg2021 => eeg::Regime::FourHours,
+            Self::Eeg2023Gestaffelt => eeg::Regime::YearlyHours,
+            Self::Solarspitzen => eeg::Regime::EveryQuarterHour,
+        }
+        .rule_without_exemptions()
+    }
+
+    /// Minimum qualifying quarter-hours for a run starting on this Berlin day.
+    #[must_use]
+    pub fn minimum_run_quarters(self, day: DeliveryDate) -> Option<usize> {
+        match self.price_rule().granularity_on(day) {
+            eeg::Granularity::HourRuns { hours } => Some(usize::from(hours) * 4),
+            eeg::Granularity::PerQuarterHour => Some(1),
+            _ => None,
         }
     }
 
@@ -268,7 +291,7 @@ impl NegativpreisRegime {
         }
     }
 
-    /// Whether a plant is exempt from §51 on size / technology grounds.
+    /// Whether size or technology exempts the plant under this §51 regime (EEG 2017 onward).
     ///
     /// `leistung_kwp` must be the **aggregated** capacity: §51 Abs. 2 Satz 2
     /// applies §24 to the size test, so §24-linked blocks count as one plant.
@@ -280,18 +303,17 @@ impl NegativpreisRegime {
         leistung_kwp: Option<Decimal>,
         art: Option<ErzeugungsArt>,
         has_imesys: bool,
-        ist_pilotwindanlage: bool,
+        pilot: Option<PilotWindBasis>,
     ) -> bool {
         let Some(grenze) = self.kw_grenze(art) else {
             return true; // §51 does not exist for this vintage
         };
-        // Pilotwindenergieanlagen were carved out by the EEG 2021 §51 Abs. 2.
-        // The Solarspitzengesetz replaced that Absatz wholesale: the Fassung in
-        // force since 25.02.2025 exempts only „weniger als 100 Kilowatt" (Nr. 1)
-        // and „weniger als 2 Kilowatt" (Nr. 2), and names no plant category at
-        // all. Exempting a pilot turbine under it pays the full anzulegender
-        // Wert for quarter-hours the statute values at null.
-        if ist_pilotwindanlage && self != Self::Solarspitzen {
+        // BT-Drs. 18/12988, p. 33: the onshore exemption requires category b.
+        if let Some(basis) = pilot
+            && art == Some(basis.technology())
+            && self != Self::Solarspitzen
+            && basis != PilotWindBasis::OnshorePrototype
+        {
             return true;
         }
         let Some(kw) = leistung_kwp else {
@@ -351,6 +373,33 @@ pub struct NegativpreisInterval {
     pub spot_price: Price,
 }
 
+/// Feed-in in sorted delivery quarters at or below the § 51b price threshold.
+///
+/// # Errors
+/// Refuses missing quarters, negative quantities and totals outside the decimal range.
+#[must_use = "Use the classified biogas quantity or handle incomplete evidence"]
+pub fn biogas_low_price_kwh(intervals: &[NegativpreisInterval]) -> Result<Decimal, OverlayError> {
+    let last = intervals.last().ok_or(OverlayError::Empty)?.start;
+    if let Some(invalid) = intervals.iter().find(|iv| iv.feed_in_kwh < Decimal::ZERO) {
+        return Err(OverlayError::NegativeFeedIn(invalid.start));
+    }
+    if let Some(pair) = intervals
+        .windows(2)
+        .find(|pair| pair[0].start.next() != pair[1].start)
+    {
+        return Err(OverlayError::Nonconsecutive(pair[1].start));
+    }
+    let prices: Vec<_> = intervals
+        .iter()
+        .map(|iv| (iv.start, iv.spot_price))
+        .collect();
+    eeg::Regime::TwoCents
+        .rule_without_exemptions()
+        .apply(&prices)?
+        .sum_over(intervals.iter().map(|iv| (iv.start, iv.feed_in_kwh)))
+        .map_err(|_| OverlayError::OutOfRange(last))
+}
+
 /// Result of the §51 overlay.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct NegativpreisResult {
@@ -365,9 +414,18 @@ pub struct NegativpreisResult {
 /// Evidence or arithmetic that prevents determination of the automatic § 51 figures.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum OverlayError {
-    /// The hourly cohort has no observations.
-    #[error("Missing hourly price evidence")]
+    /// The supplied price series violates the market rule's input contract.
+    #[error(transparent)]
+    PriceSeries(#[from] eeg::Error),
+    /// An applicable price rule has no observations.
+    #[error("Missing price evidence")]
     Empty,
+    /// Metered biogas feed-in is negative.
+    #[error("Negative biogas feed-in at {0}")]
+    NegativeFeedIn(QuarterHour),
+    /// The next metered interval does not follow its predecessor.
+    #[error("Nonconsecutive delivery quarter at {0}")]
+    Nonconsecutive(QuarterHour),
     /// The supplied quarters cannot form consecutive complete calendar hours.
     #[error("Incomplete calendar hour or nonconsecutive quarters at {0}")]
     IncompleteHour(QuarterHour),
@@ -379,35 +437,33 @@ pub enum OverlayError {
     OutOfRange(QuarterHour),
 }
 
-impl NegativpreisResult {
-    fn include(&mut self, interval: &NegativpreisInterval) -> Result<(), OverlayError> {
-        self.kwh_during_negative = self
-            .kwh_during_negative
-            .checked_add(interval.feed_in_kwh.max(Decimal::ZERO))
-            .ok_or(OverlayError::OutOfRange(interval.start))?;
-        self.negative_quarter_hours += 1;
-        Ok(())
-    }
-}
-
-/// EEG § 100 Abs. 45 Satz 2 (working text of 21 February 2025, p. 133):
-/// comparing the exact sum with zero preserves the sign of the four-price mean.
-fn negative_hour(start: QuarterHour, prices: [Price; 4]) -> Result<bool, OverlayError> {
-    let prices = prices.map(|price| price.as_ct_per_kwh());
-    let scale = prices.iter().map(Decimal::scale).max().unwrap_or(0);
-    let sum = prices
+fn summarize(
+    classified: eeg::Classification<'_>,
+    intervals: &[NegativpreisInterval],
+) -> Result<NegativpreisResult, OverlayError> {
+    if let Some((at, _)) = classified
         .iter()
-        .try_fold(0i128, |sum, price| {
-            let factor = 10i128.pow(scale - price.scale());
-            sum.checked_add(price.mantissa().checked_mul(factor)?)
-        })
-        .ok_or(OverlayError::OutOfRange(start))?;
-    Ok(sum < 0)
+        .find(|(_, status)| *status == eeg::Status::Undetermined)
+    {
+        return Err(OverlayError::OpenRun(at));
+    }
+    let energy = classified
+        .sum_over(
+            intervals
+                .iter()
+                .map(|iv| (iv.start, iv.feed_in_kwh.max(Decimal::ZERO))),
+        )
+        .map_err(|_| OverlayError::OutOfRange(intervals[intervals.len() - 1].start))?;
+    Ok(NegativpreisResult {
+        kwh_during_negative: energy,
+        negative_quarter_hours: u64::from(classified.zeroed_quarter_hours()),
+    })
 }
 
 /// Derive raw § 51 figures from sorted, priced feed-in quarters before plant exemptions.
 ///
 /// # Errors
+/// Applicable rules require nonempty, strictly increasing quarters.
 /// Hourly cohorts require whole consecutive clock hours and enough prices to
 /// decide a run at either edge. Arithmetic outside the supported range is refused.
 #[must_use = "Use the calculated figures or handle the missing evidence"]
@@ -432,18 +488,47 @@ pub fn derive_negativpreis_with_context(
     adjacent_price: impl Fn(QuarterHour) -> Option<Price>,
 ) -> Result<NegativpreisResult, OverlayError> {
     let mut result = NegativpreisResult::default();
-    match regime {
-        NegativpreisRegime::Keine => return Ok(result),
-        NegativpreisRegime::Solarspitzen => {
-            for interval in intervals.iter().filter(|iv| iv.spot_price < Price::ZERO) {
-                result.include(interval)?;
-            }
-            return Ok(result);
+    if regime == NegativpreisRegime::Keine {
+        return Ok(result);
+    }
+    let first = intervals.first().ok_or(OverlayError::Empty)?.start;
+    if regime == NegativpreisRegime::Solarspitzen {
+        let rule = regime.price_rule();
+        if intervals
+            .windows(2)
+            .all(|pair| pair[0].start.next() == pair[1].start)
+        {
+            let prices: Vec<_> = intervals
+                .iter()
+                .map(|iv| (iv.start, iv.spot_price))
+                .collect();
+            return summarize(rule.apply(&prices)?, intervals);
         }
-        _ => {}
+        // Sparse metered quarters can be decided individually for this regime.
+        for (index, pair) in intervals.windows(2).enumerate() {
+            let at = pair[1].start;
+            match at.cmp(&pair[0].start) {
+                std::cmp::Ordering::Equal => return Err(eeg::Error::Duplicate { at }.into()),
+                std::cmp::Ordering::Less => {
+                    return Err(eeg::Error::Unsorted { index: index + 1 }.into());
+                }
+                std::cmp::Ordering::Greater => {}
+            }
+        }
+        for interval in intervals
+            .iter()
+            .filter(|iv| rule.zeroes(iv.start, iv.spot_price) == Some(true))
+        {
+            result.kwh_during_negative = billing::exact::add(
+                result.kwh_during_negative,
+                interval.feed_in_kwh.max(Decimal::ZERO),
+            )
+            .map_err(|_| OverlayError::OutOfRange(interval.start))?;
+            result.negative_quarter_hours += 1;
+        }
+        return Ok(result);
     }
 
-    let first = intervals.first().ok_or(OverlayError::Empty)?.start;
     if first.unix_seconds().rem_euclid(3600) != 0 {
         return Err(OverlayError::IncompleteHour(first));
     }
@@ -453,94 +538,36 @@ pub fn derive_negativpreis_with_context(
     {
         return Err(OverlayError::IncompleteHour(pair[0].start.next()));
     }
-    let (hours, trailing) = intervals.as_chunks::<4>();
-    if let Some(partial) = trailing.first() {
+    if let Some(partial) = intervals.as_chunks::<4>().1.first() {
         return Err(OverlayError::IncompleteHour(partial.start));
     }
 
-    let mut run_start = 0;
-    for (index, hour) in hours.iter().enumerate() {
-        if negative_hour(hour[0].start, hour.map(|iv| iv.spot_price))? {
-            continue;
-        }
-        count_hourly_run(
-            intervals,
-            regime,
-            run_start,
-            index * 4,
-            &adjacent_price,
-            &mut result,
-        )?;
-        run_start = (index + 1) * 4;
-    }
-    count_hourly_run(
-        intervals,
-        regime,
-        run_start,
-        intervals.len(),
-        &adjacent_price,
-        &mut result,
-    )?;
-    Ok(result)
-}
+    let last = intervals[intervals.len() - 1].start;
+    // At New Year the preceding December can have a longer run threshold.
+    let previous_hour =
+        QuarterHour::from_unix_seconds(first.unix_seconds() - 3600).unwrap_or(first);
+    let context = regime
+        .minimum_run_quarters(previous_hour.berlin_date())
+        .unwrap_or(0)
+        .saturating_sub(4);
+    let adjacent_price_ref = &adjacent_price;
+    let adjacent = |edge: QuarterHour, step: i64| {
+        (1..=context).map_while(move |offset| {
+            let at =
+                QuarterHour::from_unix_seconds(edge.unix_seconds() + step * offset as i64).ok()?;
+            Some((at, adjacent_price_ref(at)?))
+        })
+    };
+    let mut prices: Vec<_> = adjacent(first, -900).collect();
+    prices.reverse();
+    prices.extend(intervals.iter().map(|iv| (iv.start, iv.spot_price)));
+    prices.extend(adjacent(last, 900));
 
-fn count_hourly_run(
-    intervals: &[NegativpreisInterval],
-    regime: NegativpreisRegime,
-    start: usize,
-    end: usize,
-    adjacent_price: &impl Fn(QuarterHour) -> Option<Price>,
-    result: &mut NegativpreisResult,
-) -> Result<(), OverlayError> {
-    let run = &intervals[start..end];
-    let Some(first) = run.first() else {
-        return Ok(());
-    };
-    let mut first_hour = first.start;
-    let mut quarters = run.len();
-    let qualifies = |first: QuarterHour, count| {
-        regime
-            .minimum_run_quarters(first.berlin_date().year())
-            .is_some_and(|minimum| count >= minimum)
-    };
-    let mut missing = false;
-    // Once the observed run qualifies, an earlier December hour can raise
-    // the staged minimum by at most that same hour.
-    for (open, mut seconds, step) in [
-        (start == 0, first.start.unix_seconds() - 3600, -3600),
-        (
-            end == intervals.len(),
-            intervals[end - 1].start.unix_seconds() + 900,
-            3600,
-        ),
-    ] {
-        while open && !qualifies(first_hour, quarters) {
-            let Ok(hour) = QuarterHour::from_unix_seconds(seconds) else {
-                missing = true;
-                break;
-            };
-            let [Some(a), Some(b), Some(c), Some(d)] =
-                [0, 1, 2, 3].map(|i| adjacent_price(hour + i))
-            else {
-                missing = true;
-                break;
-            };
-            if !negative_hour(hour, [a, b, c, d])? {
-                break;
-            }
-            first_hour = first_hour.min(hour);
-            quarters += 4;
-            seconds += step;
-        }
-    }
-    if qualifies(first_hour, quarters) {
-        for interval in run {
-            result.include(interval)?;
-        }
-    } else if missing {
-        return Err(OverlayError::OpenRun(first.start));
-    }
-    Ok(())
+    let classified = regime
+        .price_rule()
+        .apply(&prices)?
+        .within(first..last.next());
+    summarize(classified, intervals)
 }
 
 #[cfg(test)]
@@ -617,6 +644,72 @@ mod tests {
         let r = derive_negativpreis(&ivs, NegativpreisRegime::Solarspitzen).unwrap();
         assert_eq!(r.kwh_during_negative, dec!(12));
         assert_eq!(r.negative_quarter_hours, 1);
+    }
+
+    #[test]
+    fn biogas_includes_two_cents_and_requires_each_metered_quarter() {
+        let mut slots = [qh(0, "4", false), qh(1, "7", false)];
+        slots[0].spot_price = Price::ct_per_kwh(dec!(2.001));
+        slots[1].spot_price = Price::ct_per_kwh(dec!(2));
+        assert_eq!(biogas_low_price_kwh(&slots), Ok(dec!(7)));
+        slots[1].feed_in_kwh = dec!(-1);
+        assert_eq!(
+            biogas_low_price_kwh(&slots),
+            Err(OverlayError::NegativeFeedIn(slots[1].start))
+        );
+        slots[1] = qh(2, "3", true);
+        assert_eq!(
+            biogas_low_price_kwh(&slots),
+            Err(OverlayError::Nonconsecutive(slots[1].start))
+        );
+    }
+
+    #[test]
+    fn contiguous_quarters_sum_once_at_decimal_precision() {
+        let intervals = [
+            qh(0, "10000000000000000000000000000", true),
+            qh(1, "0.4", true),
+            qh(2, "0.4", true),
+        ];
+        let result = derive_negativpreis(&intervals, NegativpreisRegime::Solarspitzen).unwrap();
+        assert_eq!(
+            result.kwh_during_negative,
+            dec!(10000000000000000000000000001)
+        );
+        assert_eq!(result.negative_quarter_hours, 3);
+    }
+
+    #[test]
+    fn per_quarter_evidence_must_be_nonempty_and_strictly_ordered() {
+        let regime = NegativpreisRegime::Solarspitzen;
+        let paid = qh(0, "4", false);
+        let reduced = qh(4, "7", true);
+        for slot in [paid, reduced] {
+            assert_eq!(
+                derive_negativpreis(&[slot, slot], regime),
+                Err(OverlayError::PriceSeries(eeg::Error::Duplicate {
+                    at: slot.start
+                }))
+            );
+        }
+        assert_eq!(
+            derive_negativpreis(&[reduced, paid], regime),
+            Err(OverlayError::PriceSeries(eeg::Error::Unsorted { index: 1 }))
+        );
+        assert_eq!(derive_negativpreis(&[], regime), Err(OverlayError::Empty));
+        assert_eq!(
+            derive_negativpreis(&[paid], regime),
+            Ok(NegativpreisResult::default())
+        );
+        assert_eq!(
+            derive_negativpreis(&[], NegativpreisRegime::Keine),
+            Ok(NegativpreisResult::default())
+        );
+        let sparse = derive_negativpreis(&[paid, reduced], regime).unwrap();
+        assert_eq!(
+            (sparse.negative_quarter_hours, sparse.kwh_during_negative),
+            (1, dec!(7))
+        );
     }
 
     #[test]
@@ -805,7 +898,30 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_precision_or_kwh_total_is_an_error() {
+    fn mixed_scale_cancellation_preserves_the_negative_price() {
+        let start = QuarterHour::try_from(datetime!(2027-01-02 00:00 UTC)).unwrap();
+        let tiny = Decimal::new(-1, 28);
+        for prices in [
+            [Decimal::MAX, tiny, -Decimal::MAX, Decimal::ZERO],
+            [Decimal::MAX, -Decimal::MAX, tiny, Decimal::ZERO],
+        ] {
+            let hour: Vec<_> = prices
+                .into_iter()
+                .enumerate()
+                .map(|(i, price)| NegativpreisInterval {
+                    start: start + i as i64,
+                    spot_price: Price::ct_per_kwh(price),
+                    feed_in_kwh: dec!(2),
+                })
+                .collect();
+            let result = derive_negativpreis(&hour, NegativpreisRegime::Eeg2023Gestaffelt).unwrap();
+            assert_eq!(result.negative_quarter_hours, 4);
+            assert_eq!(result.kwh_during_negative, dec!(8));
+        }
+    }
+
+    #[test]
+    fn extreme_price_scales_are_supported_and_kwh_overflow_is_refused() {
         let mut hour = [
             qh(0, "1", true),
             qh(1, "1", true),
@@ -816,7 +932,7 @@ mod tests {
         hour[1].spot_price = Price::ct_per_kwh(Decimal::new(1, 28));
         assert_eq!(
             derive_negativpreis(&hour, NegativpreisRegime::Eeg2021),
-            Err(OverlayError::OutOfRange(hour[0].start))
+            Ok(NegativpreisResult::default())
         );
         hour[2].feed_in_kwh = Decimal::MAX;
         assert_eq!(
@@ -841,21 +957,21 @@ mod tests {
     #[test]
     fn the_original_eeg2023_exemption_is_400_kw() {
         let regime = NegativpreisRegime::fuer_inbetriebnahme(date!(2024 - 03 - 01));
-        assert!(regime.ist_befreit(Some(dec!(399)), None, true, false));
-        assert!(!regime.ist_befreit(Some(dec!(400)), None, false, false));
+        assert!(regime.ist_befreit(Some(dec!(399)), None, true, None));
+        assert!(!regime.ist_befreit(Some(dec!(400)), None, false, None));
     }
 
     #[test]
     fn solarspitzen_exemptions_are_layered() {
         let r = NegativpreisRegime::Solarspitzen;
         // < 2 kW: exempt until the §85 Abs. 2 Nr. 12 Festlegung, iMSys or not.
-        assert!(r.ist_befreit(Some(dec!(1.5)), None, true, false));
+        assert!(r.ist_befreit(Some(dec!(1.5)), None, true, None));
         // < 100 kW without iMSys: exempt.
-        assert!(r.ist_befreit(Some(dec!(30)), None, false, false));
+        assert!(r.ist_befreit(Some(dec!(30)), None, false, None));
         // < 100 kW with iMSys: the exemption lapses.
-        assert!(!r.ist_befreit(Some(dec!(30)), None, true, false));
+        assert!(!r.ist_befreit(Some(dec!(30)), None, true, None));
         // ≥ 100 kW: never exempt.
-        assert!(!r.ist_befreit(Some(dec!(100)), None, false, false));
+        assert!(!r.ist_befreit(Some(dec!(100)), None, false, None));
     }
 
     #[test]
@@ -865,13 +981,13 @@ mod tests {
             Some(dec!(2999)),
             Some(ErzeugungsArt::WindOnshore),
             false,
-            false
+            None
         ));
         assert!(!r.ist_befreit(
             Some(dec!(600)),
             Some(ErzeugungsArt::SolarAufdach),
             false,
-            false
+            None
         ));
     }
 
@@ -894,7 +1010,7 @@ mod tests {
                     Some(dec!(5000)),
                     Some(ErzeugungsArt::WindOnshore),
                     true,
-                    true
+                    Some(PilotWindBasis::OnshoreResearch)
                 ),
                 "{r:?} carried the §3 Nr. 37 carve-out"
             );
@@ -904,17 +1020,78 @@ mod tests {
                 Some(dec!(5000)),
                 Some(ErzeugungsArt::WindOnshore),
                 true,
-                true
+                Some(PilotWindBasis::OnshoreResearch)
             ),
             "§51 Abs. 2 i.d.F. des Solarspitzengesetzes names only the 100 kW \
              and 2 kW thresholds — a 5 MW pilot turbine is in scope"
         );
     }
 
+    #[test]
+    fn onshore_pilot_status_requires_the_registered_technology() {
+        let regime = NegativpreisRegime::Eeg2021;
+        for art in [
+            Some(ErzeugungsArt::SolarAufdach),
+            Some(ErzeugungsArt::WindOffshore),
+            None,
+        ] {
+            assert!(!regime.ist_befreit(
+                Some(dec!(6000)),
+                art,
+                false,
+                Some(PilotWindBasis::OnshoreResearch)
+            ));
+            assert!(regime.ist_befreit(Some(dec!(499)), art, false, None));
+            let out = crate::calculate_settlement(&crate::SettleInput {
+                scheme: crate::SettlementScheme::FeedInTariff {
+                    verguetungssatz_ct: dec!(8),
+                },
+                einspeisemenge_kwh: Some(dec!(100)),
+                erzeugungsart: art,
+                pilot_wind_basis: Some(PilotWindBasis::OnshoreResearch),
+                ..Default::default()
+            });
+            assert_eq!(out.settlement_eur, None);
+            assert!(
+                out.positions
+                    .iter()
+                    .any(|p| p.description.contains("WIND_ONSHORE"))
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_qualifying_designation_exempts_a_large_wind_plant() {
+        for regime in [
+            NegativpreisRegime::Eeg2017,
+            NegativpreisRegime::Eeg2021,
+            NegativpreisRegime::Eeg2023Gestaffelt,
+            NegativpreisRegime::Solarspitzen,
+        ] {
+            for basis in [
+                PilotWindBasis::OnshorePrototype,
+                PilotWindBasis::OnshoreResearch,
+                PilotWindBasis::OffshorePilot,
+            ] {
+                assert_eq!(
+                    regime.ist_befreit(
+                        Some(dec!(6000)),
+                        Some(basis.technology()),
+                        true,
+                        Some(basis)
+                    ),
+                    regime != NegativpreisRegime::Solarspitzen
+                        && basis != PilotWindBasis::OnshorePrototype,
+                    "{regime:?} {basis:?}"
+                );
+            }
+        }
+    }
+
     /// An unknown capacity must not buy an exemption.
     #[test]
     fn unknown_capacity_is_not_exempt() {
-        assert!(!NegativpreisRegime::Solarspitzen.ist_befreit(None, None, false, false));
+        assert!(!NegativpreisRegime::Solarspitzen.ist_befreit(None, None, false, None));
     }
 
     /// §100 opt-in — a Bestandsanlage moves to the Solarspitzengesetz regime, but

@@ -37,8 +37,8 @@ pub(crate) async fn record(
     receipt: &SettleResult,
     entitlement: Decimal,
 ) -> Result<()> {
-    let previous: Option<Json<Basis>> = sqlx::query_scalar(
-        "SELECT basis FROM feed_in_ratings
+    let previous: Option<(Json<Basis>, String)> = sqlx::query_as(
+        "SELECT basis, documents->0->>'source_reference' FROM feed_in_ratings
          WHERE tenant = $1 AND tr_id = $2 AND billing_year = $3 AND billing_month = $4
          ORDER BY receipt_sequence DESC LIMIT 1",
     )
@@ -48,6 +48,14 @@ pub(crate) async fn record(
     .bind(receipt.billing_month)
     .fetch_optional(&mut *conn)
     .await?;
+    // A correction addresses the issued line, even after a registration change.
+    let (previous, source_reference) = match &previous {
+        Some((basis, source)) => (Some(&basis.0), source.as_str()),
+        None => (
+            None,
+            plant.feed_in_contract.as_deref().unwrap_or(&plant.tr_id),
+        ),
+    };
     let treatment = Treatment {
         operator: operator.einspeiser_id.clone(),
         supply_point: plant.malo_id.clone(),
@@ -60,7 +68,6 @@ pub(crate) async fn record(
         },
     };
     let net = -entitlement.normalize();
-    let previous = previous.as_deref();
     if previous.is_some_and(|p| {
         p.treatment.operator != treatment.operator
             || p.treatment.supply_point != treatment.supply_point
@@ -79,13 +86,14 @@ pub(crate) async fn record(
     let digest: String = sqlx::query_scalar(
         "SELECT 'sha256:' || encode(sha256(convert_to(jsonb_build_array(
                 'einsd.rating.v1', tenant, tr_id, billing_year, billing_month, settlement_model,
-                einspeisemenge_kwh, settlement_eur, status, positions_json, $3::jsonb)::text,
+                einspeisemenge_kwh, settlement_eur, status, positions_json, $3::jsonb, $4::text)::text,
                 'UTF8')), 'hex')
          FROM settlement_receipts WHERE tenant = $1 AND id = $2",
     )
     .bind(tenant)
     .bind(receipt.id)
     .bind(Json(&treatment))
+    .bind(source_reference)
     .fetch_one(&mut *conn)
     .await?;
     let (from, until) =
@@ -103,6 +111,7 @@ pub(crate) async fn record(
             let delta = billing::exact::sub(net, old.net)?;
             lines.push(line(
                 &old.treatment,
+                source_reference,
                 delta,
                 &anchor,
                 Some(&old.reference),
@@ -113,6 +122,7 @@ pub(crate) async fn record(
         } else {
             lines.push(line(
                 &old.treatment,
+                source_reference,
                 -old.net,
                 &anchor,
                 Some(&old.reference),
@@ -124,7 +134,15 @@ pub(crate) async fn record(
     }
     if !net.is_zero() && previous.is_none_or(|old| old.net.is_zero() || old.treatment != treatment)
     {
-        lines.push(line(&treatment, net, &anchor, None, &period, &digest));
+        lines.push(line(
+            &treatment,
+            source_reference,
+            net,
+            &anchor,
+            None,
+            &period,
+            &digest,
+        ));
     }
     let basis = Basis {
         treatment,
@@ -142,6 +160,7 @@ pub(crate) async fn record(
 
 fn line(
     treatment: &Treatment,
+    source_reference: &str,
     amount: Decimal,
     reference: &str,
     corrects: Option<&str>,
@@ -151,7 +170,7 @@ fn line(
     let amount = amount.normalize();
     let mut doc = json!({
         "profile":"rated-charge@1", "client_reference":reference,
-        "source_reference":treatment.supply_point, "product":treatment.product, "section":"feed-in",
+        "source_reference":source_reference, "product":treatment.product, "section":"feed-in",
         "service_period":period, "net_amount":{"currency":"EUR","value":amount.to_string(),"scale":amount.scale()},
         "description":"Einspeiseabrechnung", "rating_evidence_digest":digest
     });

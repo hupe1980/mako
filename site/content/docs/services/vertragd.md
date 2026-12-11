@@ -373,7 +373,7 @@ makod adds the Strom Lokationsart from the MaLo.
 
 On acceptance, `de.mako.vertrag.bestellung.angenommen` emits two events. Subscribers use `dataschema` to select the order outcome or the new product. Both carry the original order reference.
 
-An operator-created contract emits `de.mako.vertrag.erstellt` with `product-lifecycle@1`, the contract ID as its subject and its creation date in Europe/Berlin.
+Every `product-lifecycle@1` identifies the contract as `mako:vertrag/<contract number>`, matching billingd’s contract-rated charges. The product ID is the contract UUID. Vertragd omits `product.account` because site bindings do not establish an account for the whole contract.
 
 For a multi-point contract, `product.id` identifies the contract. A component event can name its MaLo. Checkout has no authority to assign a konto account to that MaLo. A suspension requires a verified account binding for the specific supply point.
 
@@ -385,7 +385,11 @@ For a multi-point product, send `items[].site.component` as the contract compone
 
 Vertragd ignores additional fields in an `order@1` request. A replay must carry the same document, including those fields.
 
-A verified site stays `held` with `case_ownership_unverified` when its local dunning case cannot be established. A component with no kontod binding stays `held` with `binding_missing`. A `resume` for the same creditor, account, product and site withdraws a single uncommissioned suspension, including one whose binding has been revoked. Multiple candidate suspensions stay held. The outcome carries the original suspension decision and lists item findings in `extensions["de.mako"].findings`. Accountingd requires its own addressed market evidence for a physical restoration.
+A verified site stays `held` with `case_ownership_unverified` when its local dunning case cannot be established. A component with no kontod binding stays `held` with `binding_missing`.
+
+Set `items[].lifts` on a resume to `{"client_reference":"konto:suspend/1","item":"first"}`, using the actual suspension order reference and item ID. Vertragd verifies the creditor, account, product and site against that item, including after binding revocation. A missing or unmatched target stays held with `original_suspension_unverified`. Submit a corrected request with a fresh order reference.
+
+The outcome carries the original suspension decision and lists item findings in `extensions["de.mako"].findings`. Accountingd requires its own addressed market evidence for a physical restoration.
 
 
 Supply continues through the inclusive Lieferende. After the last supplied component ends and no component is pending, the daily worker emits `de.mako.vertrag.belieferung.beendet`. Its `dataschema` is `urn:open-utility-stack:product-lifecycle:1`. A contract spanning different supply sectors carries `sector: "other"`.
@@ -915,7 +919,7 @@ delivery log, replays a window and pages `GET /api/v1/events` on vertragd's own
 port — the routes, signatures, ordering and retention are described once in
 [Webhook subscriptions](@/docs/architecture/erp-integration.md#webhook-subscriptions).
 Events of one contract share their `subject`, so they reach an endpoint in
-commit order. `[subscriptions] retention_days` (default 30) bounds replay;
+commit order. `[subscriptions] retention_days` (default 7) bounds replay;
 `allow_loopback` admits `http` and loopback receivers for `just dev` and is
 reported as a warning.
 
@@ -1039,7 +1043,7 @@ audience = "vertragd"
 # api_key_roles = ["LF"]
 
 # [subscriptions]                # see Webhooks
-# retention_days = 30
+# retention_days = 7
 
 # [policy]                       # see [policy] vertragsschluss
 # vertragsschluss = "mit_bestellung"

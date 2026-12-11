@@ -16,6 +16,8 @@ Summenzeitreihen (MSCONS 13003) with the BIKO through `makod`.
 | **Consumes** | REMADV CloudEvents at `POST /api/v1/webhooks/remadv` |
 | **Depends on** | `marktd` (MaLo, MaBiS-Zählpunkte, KAV Grenzpreis Strom), `makod` (dispatch), `edmd` (energy, MaBiS Lastgänge) |
 
+An optional `[hydrogen]` section enables BKV review of operator-imported UTF-8 ContinuousBalancing v0.9 files. The `hydrogen-market-messages` crate validates the file. The Desk links each accepted revision to its own receipt. [Operator guide](https://hupe1980.github.io/mako/docs/services/netzbilanzd/#hydrogen-balances)
+
 ## Run
 
 ```bash
@@ -35,7 +37,7 @@ NETZBILANZD_CONFIG=deploy/demo/netzbilanzd.toml cargo run -p netzbilanzd -- --ch
 | `/api/v1/redispatch/kostenblatt`, `/ausfallarbeit/*` | BilAReM settlement for one TR or a shared Netzlokation, counterparty reconciliation and Kostenblätter |
 | `POST /api/v1/mabis/sync`, `GET /api/v1/mabis/runs` | MaBiS Summenzeitreihen (with `[mabis]`) |
 | `POST /api/v1/webhooks/remadv` | inbound REMADV, HMAC-verified |
-| `/api/v1/webhooks/endpoints` (+ `/deliveries`, `/replay`, `/test`), `GET /api/v1/events` | Webhook subscriptions and the event feed (`ADMIN`) |
+| `/api/v1/webhooks/endpoints` (+ `/deliveries`, `/replay`, `/test`), `GET /api/v1/events` | Webhook subscriptions and the event feed (`ADMIN`). The MCP reads use the same permissions and endpoint `id` |
 | `GET /api/v1/openapi.json` | The OpenAPI document, committed as `openapi.json` |
 
 The request body and its response are in the operator guide's
@@ -44,7 +46,7 @@ The KAV Grenzpreis for a Strom Sondervertragskunde is read from `marktd`'s
 Referenzreihe `kav_grenzpreis_strom`; a Gas position states
 `grenzpreis_ct_per_kwh`.
 
-Redispatch location refusals name the affected `tr_id` alongside any quarter-hour issues. Wind-bin refusals identify the bin with invalid or duplicate twelve-month evidence.
+Redispatch location refusals name the affected `tr_id` alongside any quarter-hour issues. Wind-bin refusals identify the bin with invalid or duplicate twelve-month evidence. Repeated entries for the same effective method give the same settlement.
 
 ## Configuration
 

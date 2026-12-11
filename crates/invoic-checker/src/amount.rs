@@ -52,6 +52,12 @@ pub fn reduce_product(amount: EuroAmount, factor: Decimal) -> Option<EuroAmount>
     WORKING.reduce(exact).ok()
 }
 
+/// A line net is stated in cents (INVOIC AHB 1.0b p. 20, MOA+203 [930]).
+pub(crate) fn line_amount_matches(stated: EuroAmount, computed: EuroAmount, ppm: u32) -> bool {
+    (i128::from(stated.to_raw()) - i128::from(computed.to_raw())).abs() <= 500
+        || stated.within_tolerance_ppm(computed, ppm)
+}
+
 /// Relative-tolerance comparison in parts per million.
 pub trait WithinTolerance {
     /// `true` when `|self − expected| ≤ |expected| × ppm / 1 000 000`; against

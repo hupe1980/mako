@@ -1,60 +1,27 @@
-//! SQL-level tests for the template store, against a real PostgreSQL.
-//!
-//! The properties these guard live in the SQL, not in Rust: a primary key on
-//! the content hash, a foreign key from the current-pointer, and the
-//! proof-matches-kind constraint. Only a real database proves them.
-//!
-//! PostgreSQL is self-managed via testcontainers (a Docker daemon is the only
-//! requirement); the tests skip gracefully when Docker is unavailable:
-//!
-//! ```bash
-//! just test-outputd-db
-//! ```
-//!
-//! Every test provisions its own schema, so they leave nothing behind.
-#![expect(
-    clippy::disallowed_methods,
-    reason = "a test connects straight to its throwaway container; pool sizing and lifetimes are a deployment concern"
-)]
+//! PostgreSQL tests for content-addressed templates, issued documents and delivery.
 
+use mako_service::Daemon as _;
+use mako_test_support::postgres::{Database, postgres};
+use outputd::config::OutputdConfig;
 use outputd::document::gate::Proof;
 use outputd::template_store::{self, TemplateKind};
-use sqlx::PgPool;
+use sqlx::{ConnectOptions as _, PgPool};
 
-const SCHEMA: &str = include_str!("../../migrations/0001_schema.sql");
-
-/// The Postgres container guard a test holds until it ends — dropping it removes
-/// the container (testcontainers cleans up on `Drop`; no leak, no external reaper).
-type PgContainer = testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>;
-
-/// Start a fresh throwaway `postgres:17-alpine` and return its URL plus the
-/// container guard. `None` when Docker is unavailable (tests skip gracefully).
-async fn pg_container() -> Option<(String, PgContainer)> {
-    use testcontainers::ImageExt;
-    use testcontainers::runners::AsyncRunner;
-    use testcontainers_modules::postgres::Postgres;
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .ok()?;
-    let port = container.get_host_port_ipv4(5432).await.ok()?;
-    let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-    Some((url, container))
+fn service_config(pool: &PgPool) -> OutputdConfig {
+    let mut config: OutputdConfig =
+        toml::from_str(include_str!("../../../../deploy/demo/outputd.toml"))
+            .expect("parse the outputd demo configuration");
+    config.database.url = pool.connect_options().to_url_lossy().to_string();
+    config.delivery.enabled = false;
+    config
 }
 
-/// Connect and provision a fresh schema, or skip when Docker is unavailable.
-async fn test_pool() -> Option<(PgPool, PgContainer)> {
-    let (url, container) = pg_container().await?;
-    let pool = PgPool::connect(&url).await.ok()?;
-    sqlx::raw_sql(SCHEMA)
-        .execute(&pool)
+async fn test_pool() -> Database {
+    let (pool, container) = postgres(5).await;
+    outputd::Outputd::migrate(&service_config(&pool), &pool)
         .await
-        .expect("apply schema");
-    mako_service::outbox::ensure_schema(&pool)
-        .await
-        .expect("outbox schema");
-    Some((pool, container))
+        .expect("initialize the output store");
+    (pool, container)
 }
 
 /// Publishing is content-addressed and idempotent; the pointer moves, the
@@ -69,9 +36,7 @@ async fn test_pool() -> Option<(PgPool, PgContainer)> {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_published_template_stays_resolvable_after_the_pointer_moves() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let tenant = "9900000000001";
 
     let v1 = template_store::publish(
@@ -195,9 +160,7 @@ async fn a_published_template_stays_resolvable_after_the_pointer_moves() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_database_refuses_an_unproven_invoice_template() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let tenant = "9910000000002";
 
     assert!(
@@ -285,9 +248,7 @@ async fn the_database_refuses_an_unproven_invoice_template() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_same_source_cannot_become_a_second_identity() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let tenant = "9900000000001";
     let source = "#let render(i) = [Gemeinsame Vorlage]";
 
@@ -362,9 +323,7 @@ async fn the_same_source_cannot_become_a_second_identity() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_rollback_can_discover_the_hash_to_roll_back_to() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let tenant = "9910000000002";
 
     let v1 = template_store::publish(
@@ -470,9 +429,7 @@ async fn a_rollback_can_discover_the_hash_to_roll_back_to() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_foreign_tenants_template_does_not_resolve() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let ours = "9900357000004";
     let theirs = "9910000000002";
     let source = "#let render(invoice) = [Briefkopf der Stadtwerke]";
@@ -528,9 +485,7 @@ async fn a_foreign_tenants_template_does_not_resolve() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn two_tenants_may_publish_the_same_source() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let source = outputd::document::REFERENCE_INVOICE_TEMPLATE;
 
     let mut hashes = Vec::new();
@@ -620,9 +575,7 @@ fn cfg() -> outputd::config::DeliveryConfig {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn issuing_the_same_subject_twice_sends_one_document() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let pdf = b"%PDF-1.7 first".as_slice();
     let (first, created) = docs::issue(
         &pool,
@@ -669,9 +622,7 @@ async fn issuing_the_same_subject_twice_sends_one_document() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_channel_with_no_target_is_suppressed_with_its_reason() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let mut doc = a_document("case-2", b"%PDF-1.7".as_slice());
     doc.recipient.email = None;
     let (issued, _) = docs::issue(&pool, &doc, &[Channel::Portal, Channel::Email], &cfg())
@@ -708,9 +659,7 @@ async fn a_channel_with_no_target_is_suppressed_with_its_reason() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_portal_delivery_is_published_at_issue() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let (issued, _) = docs::issue(
         &pool,
         &a_document("case-3", b"%PDF-1.7".as_slice()),
@@ -767,9 +716,7 @@ async fn a_portal_delivery_is_published_at_issue() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_delivery_the_outbox_gave_up_on_is_failed() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let (issued, _) = docs::issue(
         &pool,
         &a_document("case-4", b"%PDF-1.7".as_slice()),
@@ -815,9 +762,7 @@ async fn a_delivery_the_outbox_gave_up_on_is_failed() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_vertragsbestaetigung_is_found_by_its_contract() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let mut doc = a_document("vertrag-4711", b"%PDF-1.7".as_slice());
     doc.kind = "VERTRAGSBESTAETIGUNG";
     let (issued, created) = docs::issue(&pool, &doc, &[Channel::Email], &cfg())
@@ -862,12 +807,8 @@ async fn a_vertragsbestaetigung_is_found_by_its_contract() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_invoice_watch_reads_an_opaque_reference_under_the_callers_tenant() {
-    let (url, _db) = pg_container().await.expect("PostgreSQL starts");
-    let pool = PgPool::connect(&url).await.unwrap();
-    let mut service: outputd::config::OutputdConfig =
-        toml::from_str(include_str!("../../../../deploy/demo/outputd.toml")).unwrap();
-    service.database.url = url;
-    service.delivery.enabled = false;
+    let (pool, _db) = postgres(5).await;
+    let service = service_config(&pool);
     let tenant = service.tenant.clone();
     let router = mako_service::build_for_test_on::<outputd::Outputd>(service, pool.clone())
         .await
@@ -941,9 +882,7 @@ async fn the_invoice_watch_reads_an_opaque_reference_under_the_callers_tenant() 
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_failed_vertragsbestaetigung_is_visible_with_its_contract() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let mut doc = a_document("vertrag-0815", b"%PDF-1.7".as_slice());
     doc.kind = "VERTRAGSBESTAETIGUNG";
     let (issued, _) = docs::issue(&pool, &doc, &[Channel::Email], &cfg())
@@ -1008,9 +947,7 @@ async fn a_failed_vertragsbestaetigung_is_visible_with_its_contract() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_bounce_on_a_delivered_notice_records_the_failure() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let (issued, _) = docs::issue(
         &pool,
         &a_document("case-bounce", b"%PDF-1.7".as_slice()),
@@ -1059,9 +996,7 @@ async fn a_bounce_on_a_delivered_notice_records_the_failure() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_postal_delivery_without_a_relay_stays_in_the_spool() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let (issued, _) = docs::issue(
         &pool,
         &a_document("case-post", b"%PDF-1.7".as_slice()),
@@ -1121,9 +1056,7 @@ async fn a_postal_delivery_without_a_relay_stays_in_the_spool() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_unscoped_document_query_returns_nothing() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     docs::issue(
         &pool,
         &a_document("case-5", b"%PDF-1.7".as_slice()),
@@ -1169,9 +1102,7 @@ async fn an_unscoped_document_query_returns_nothing() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_postal_spool_lists_what_is_waiting() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     docs::issue(
         &pool,
         &a_document("case-6", b"%PDF-1.7".as_slice()),
@@ -1228,9 +1159,7 @@ async fn relay(status: u16) -> (String, Pushes) {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_relay_outage_delays_the_mahnung_and_never_loses_it() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     const SECRET: &str = "relay-shared-secret";
     let mut doc = a_document("case-owed", b"%PDF-1.7".as_slice());
     doc.kind = "MAHNUNG";
@@ -1304,9 +1233,7 @@ async fn a_relay_outage_delays_the_mahnung_and_never_loses_it() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_du_document_records_its_anrede_and_its_subject_follows() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let mut doc = a_document("vertrag-du", b"%PDF-1.7".as_slice());
     doc.kind = "VERTRAGSBESTAETIGUNG";
     doc.anrede = outputd::config::Anrede::Du;

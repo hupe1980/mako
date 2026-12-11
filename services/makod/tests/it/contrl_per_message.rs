@@ -20,7 +20,7 @@ use std::sync::Arc;
 use mako_engine::ids::TenantId;
 use mako_engine::outbox::OutboxStore as _;
 use mako_engine::store_slatedb::SlateDbStore;
-use makod::contrl_ack::{ContrlAckService, Fehlerort, Syntaxpruefung, syntaxpruefung};
+use makod::contrl_ack::{ContrlAckService, Syntaxpruefung, syntaxpruefung};
 use makod::party_registry::MpIdRegistry;
 
 const OWN_STROM: &str = "9900357000004";
@@ -97,23 +97,22 @@ fn the_report_names_the_broken_message_its_segment_and_its_element() {
     };
     assert_eq!(fehler.len(), 1, "only the broken message is named");
     let f = &fehler[0];
-    assert_eq!(f.message_ref, "2");
-    assert_eq!(f.message_type, "UTILMD");
+    assert_eq!(f.identity.message_ref(), "2");
+    assert_eq!(f.identity.message_type(), "UTILMD");
     // BGM is the second segment, counting UNH as 1 (CONTRL MIG 2.0b, DE 0096);
     // the broken part is its tag, which DE 0098 counts as position 1.
-    let Fehlerort::Segment {
-        position,
-        code,
-        datenelement,
-    } = &f.fehler
-    else {
-        panic!("the fault is inside the message, not in UNH/UNT: {f:?}");
-    };
-    assert_eq!(*position, 2);
-    assert_eq!(*code, None, "UCS DE 0085 only when no UCD can be given");
-    let de = datenelement.as_ref().expect("the element is known");
-    assert_eq!(de.code, "12");
-    assert_eq!(de.position, 1);
+    assert_eq!(
+        f.location.message(),
+        Some(0),
+        "the clean message is omitted from the report"
+    );
+    assert_eq!(f.location.segment_position(), Some(2));
+    assert_eq!(
+        f.location.level(),
+        edifact::contrl::ReportingLevel::DataElement
+    );
+    assert_eq!(f.location.error().code(), "12");
+    assert_eq!(f.location.element_position(), Some(1));
 }
 
 #[test]
@@ -360,5 +359,8 @@ async fn the_rest_door_rejects_the_whole_file_and_owes_the_contrl() {
     let contrl = queued
         .first()
         .unwrap_or_else(|| panic!("the CONTRL is owed: {}", String::from_utf8_lossy(&body)));
-    assert_eq!(contrl.payload["messages"][0]["message_ref"], "2");
+    assert_eq!(
+        contrl.payload["messages"][0]["identity"]["message_ref"],
+        "2"
+    );
 }

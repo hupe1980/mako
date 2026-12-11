@@ -381,7 +381,7 @@ COPY --from=service-binaries --chown=root:root /usr/local/bin/makod /usr/local/b
 # SlateDB can write here even when no volume is mounted (e.g. --check mode).
 # VOLUME is declared AFTER this COPY so Docker does not discard the ownership.
 # Mount a named volume or PVC here; ensure it is writable by uid 65532.
-COPY --from=service-binaries /var/lib/makod /var/lib/makod
+COPY --from=service-binaries --chown=65532:65532 --chmod=0700 /var/lib/makod /var/lib/makod
 VOLUME ["/var/lib/makod"]
 
 # makod reads its own MAKOD_* variables, not the mako-service fallbacks.
@@ -395,10 +395,9 @@ ENV MAKOD_LOG_FORMAT=json \
 #   8090  API-Webdienste Strom   (--api-webdienste-addr)
 EXPOSE 8080 4080 8090
 
-# --check validates config, profiles, and adapters then exits 0. In Kubernetes
-# use httpGet probes against /health/live and /health/ready instead.
+# Read readiness from the running writer without opening its data directory.
 HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 \
-    CMD ["/usr/local/bin/makod", "--check"]
+    CMD ["/usr/local/bin/makod", "--probe-ready"]
 
 ENTRYPOINT ["/usr/local/bin/makod"]
 LABEL org.opencontainers.image.title="makod" \

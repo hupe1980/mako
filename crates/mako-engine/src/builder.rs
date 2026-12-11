@@ -361,6 +361,7 @@ pub struct EngineContext<
     PR = NoopProcessRegistry,
 > {
     event_store: Arc<ES>,
+    clock: crate::clock::BusinessClock,
     snapshot_store: SS,
     outbox_store: OS,
     deadline_store: DS,
@@ -406,6 +407,13 @@ impl<ES, SS, OS, DS, PR> EngineContext<ES, SS, OS, DS, PR>
 where
     ES: EventStore,
 {
+    /// Use this clock for every deadline and outbox worker produced by the context.
+    #[must_use]
+    pub fn with_business_clock(mut self, clock: crate::clock::BusinessClock) -> Self {
+        self.clock = clock;
+        self
+    }
+
     /// Spawn a new process and return a typed `Process<W, Arc<ES>>` handle.
     ///
     /// No `ES: Clone` bound is required — the engine stores the event store
@@ -686,6 +694,7 @@ pub trait As4Sender: Send + Sync + 'static {
 ///
 /// [`DeadLetterReason::OutboxExhausted`]: crate::dead_letter::DeadLetterReason::OutboxExhausted
 pub struct OutboxWorker<OS: OutboxStore, S: As4Sender, DS: DeadlineStore> {
+    clock: crate::clock::BusinessClock,
     store: OS,
     sender: S,
     /// Used to discharge a delivery-window deadline once the message it was
@@ -817,7 +826,7 @@ impl<OS: OutboxStore, S: As4Sender, DS: DeadlineStore> OutboxWorker<OS, S, DS> {
                 );
             }
 
-            let batch = match self.store.pending_now(self.batch_size).await {
+            let batch = match self.store.pending(self.batch_size, self.clock.now()).await {
                 Ok(b) => b,
                 Err(e) => {
                     tracing::warn!(error = %e, "outbox worker: store error polling pending messages (will retry)");
@@ -875,7 +884,7 @@ impl<OS: OutboxStore, S: As4Sender, DS: DeadlineStore> OutboxWorker<OS, S, DS> {
                 // audit trail is preserved. The window is only consulted after
                 // a first attempt, so a message that aged while the worker was
                 // down still gets tried once.
-                let age = time::OffsetDateTime::now_utc() - msg.created_at;
+                let age = self.clock.now() - msg.created_at;
                 let window_elapsed = msg.attempt_count > 0
                     && age
                         >= time::Duration::try_from(self.max_retry_window)
@@ -1037,7 +1046,7 @@ impl<OS: OutboxStore, S: As4Sender, DS: DeadlineStore> OutboxWorker<OS, S, DS> {
                             u64::from_le_bytes(bytes[8..16].try_into().unwrap())
                         };
                         let delay = backoff_delay(msg.attempt_count, entropy);
-                        let retry_at = time::OffsetDateTime::now_utc()
+                        let retry_at = self.clock.now()
                             + time::Duration::try_from(delay).unwrap_or(time::Duration::minutes(5));
                         tracing::warn!(
                             message_id   = %msg.message_id,
@@ -1106,6 +1115,7 @@ where
         DS: DeadlineStore + Clone,
     {
         OutboxWorker {
+            clock: self.clock.clone(),
             store: self.outbox_store.clone(),
             sender,
             deadline_store: self.deadline_store.clone(),
@@ -1204,7 +1214,7 @@ impl<OS: OutboxStore, S: As4Sender, DS: DeadlineStore> OutboxWorker<OS, S, DS> {
             }
         };
 
-        let now = time::OffsetDateTime::now_utc();
+        let now = self.clock.now();
         for deadline in open
             .iter()
             .filter(|d| mako_fristen::discharges_delivery_window(&msg.message_type, d.label()))
@@ -1358,6 +1368,7 @@ impl As4Sender for LogAs4Sender {
 /// tokio::spawn(async move { scheduler.run().await });
 /// ```
 pub struct DeadlineScheduler<DS: DeadlineStore> {
+    clock: crate::clock::BusinessClock,
     store: DS,
     dispatch: Box<
         dyn Fn(
@@ -1404,7 +1415,7 @@ impl<DS: DeadlineStore> DeadlineScheduler<DS> {
                 );
             }
 
-            let result = match self.store.due_now(self.batch_size).await {
+            let result = match self.store.due_at(self.batch_size, self.clock.now()).await {
                 Ok(r) => r,
                 Err(e) => {
                     tracing::warn!(
@@ -1454,7 +1465,7 @@ impl<DS: DeadlineStore> DeadlineScheduler<DS> {
                 // once tracked "Strom processes started" rather than "APERAKs
                 // missed". The discharge is what carries the meaning.
                 if is_missed_delivery_window(&label) {
-                    let now = time::OffsetDateTime::now_utc();
+                    let now = self.clock.now();
                     crate::metrics::EngineMetrics::global().delivery_window_missed(&label);
                     tracing::error!(
                         deadline_id = %id,
@@ -1571,6 +1582,7 @@ where
         Fut: std::future::Future<Output = Result<(), EngineError>> + Send + 'static,
     {
         DeadlineScheduler {
+            clock: self.clock.clone(),
             store: self.deadline_store.clone(),
             dispatch: Box::new(move |d| Box::pin(dispatch(d))),
             batch_size,
@@ -2245,6 +2257,7 @@ where
             .map(crate::driver::WorkflowDriver::name)
             .collect();
         EngineContext {
+            clock: crate::clock::BusinessClock::Real,
             event_store: Arc::new(self.event_store),
             snapshot_store: self.snapshot_store,
             outbox_store: self.outbox_store,
@@ -2647,6 +2660,7 @@ mod tests {
     #[tokio::test]
     async fn a_cancelled_outbox_worker_returns() {
         let worker = OutboxWorker {
+            clock: crate::clock::BusinessClock::Real,
             store: InMemoryOutboxStore::new(),
             sender: AlwaysDelivers,
             deadline_store: InMemoryDeadlineStore::new(),
@@ -2677,6 +2691,7 @@ mod tests {
     #[tokio::test]
     async fn a_cancelled_deadline_scheduler_returns() {
         let scheduler = DeadlineScheduler {
+            clock: crate::clock::BusinessClock::Real,
             store: InMemoryDeadlineStore::new(),
             dispatch: Box::new(|_| Box::pin(async { Ok(()) })),
             batch_size: 100,
@@ -2710,6 +2725,7 @@ mod tests {
         token.cancel();
 
         let worker = OutboxWorker {
+            clock: crate::clock::BusinessClock::Real,
             store: outbox.clone(),
             sender: AlwaysDelivers,
             deadline_store: InMemoryDeadlineStore::new(),
@@ -2799,6 +2815,7 @@ mod tests {
         outbox.enqueue(std::slice::from_ref(msg)).await.unwrap();
 
         let worker = OutboxWorker {
+            clock: crate::clock::BusinessClock::Real,
             store: outbox.clone(),
             sender: AlwaysDelivers,
             deadline_store: deadlines.clone(),
@@ -2975,6 +2992,7 @@ mod tests {
         outbox.enqueue(std::slice::from_ref(&msg)).await.unwrap();
         let sink = std::sync::Arc::new(RecordingSink::default());
         let worker = OutboxWorker {
+            clock: crate::clock::BusinessClock::Real,
             store: outbox.clone(),
             sender,
             deadline_store: InMemoryDeadlineStore::new(),
@@ -3086,6 +3104,7 @@ mod tests {
         let sender = FailsOnce::default();
         let run = |outbox: InMemoryOutboxStore, sender: FailsOnce| async move {
             let worker = OutboxWorker {
+                clock: crate::clock::BusinessClock::Real,
                 store: outbox,
                 sender,
                 deadline_store: InMemoryDeadlineStore::new(),

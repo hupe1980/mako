@@ -1616,3 +1616,78 @@ async fn formula_revisions_survive_retries_and_match_the_public_formula() {
         axum::http::StatusCode::NO_CONTENT
     );
 }
+
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn signed_gateway_state_matches_the_installation_and_discards_household_meters() {
+    use axum::{
+        body::Body,
+        http::{Request, StatusCode},
+    };
+    use serde_json::json;
+    let (mut cfg, pool, _pg) = database().await.unwrap();
+    let source = "https://gwa.example/tenants/lab/imsys";
+    let key = "dedicated-imsys-test-secret";
+    cfg.as_table_mut().unwrap().insert(
+        "smgw".into(),
+        toml::Value::try_from(json!({"imsys":{"source":source,"signing_secret":key}})).unwrap(),
+    );
+    let app = mako_service::build_for_test_on::<edmd::Edmd>(edmd_config(cfg), pool.clone())
+        .await
+        .unwrap();
+    let id = uuid::Uuid::now_v7().to_string();
+    let mut event = json!({"specversion":"1.0","id":id,"source":source,"time":"2026-11-30T06:50:02Z",
+        "type":gwa_events::STATE_CHANGED.as_str(),"dataschema":gwa_events::STATE_CHANGED.dataschema(),
+        "datacontenttype":"application/json","dataclassification":"confidential","dataregulation":"GDPR","datacategory":"standard",
+        "authid":"operator","authtype":"user","partitionkey":"gateway:0e5453540000000001",
+        "data":{"gateway":"0e5453540000000001","identification":"ETST0000000001","revision":3,"active":true,
+        "tr_edition":"2.0","certificate_expires":"2028-10-02T08:14:00Z","state":{"read_at":"2026-11-30T06:50:02Z",
+        "manufacturer":"TST","firmware":"1.4.2","clock":{"synchronized":true,"current_time":"2026-11-30T06:50:02Z"},
+        "security_module":{"root_certificates":[],"administrator_keys":[]},"firmware_update":"idle",
+        "meters":[{"identification":"EMH12345678","last_seen":"2026-11-30T06:49:40Z"}]}}});
+    let send = |event: &serde_json::Value, secret: &str| {
+        let bytes = serde_json::to_vec(event).unwrap();
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let id = event["id"].as_str().unwrap();
+        let signature = mako_service::webhook::sign(secret.as_bytes(), id, now, &bytes).unwrap();
+        call(
+            app.clone(),
+            Request::post("/webhook/imsys")
+                .header("webhook-id", id)
+                .header("webhook-timestamp", now.to_string())
+                .header("webhook-signature", signature)
+                .body(Body::from(bytes))
+                .unwrap(),
+        )
+    };
+    assert_eq!(
+        send(&event, "other-publisher").await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let response = send(&event, key).await;
+    assert_eq!(response.0, StatusCode::NO_CONTENT, "{}", response.1);
+    assert_eq!(send(&event, key).await.0, StatusCode::NO_CONTENT);
+    event["data"]["active"] = json!(false);
+    assert_eq!(send(&event, key).await.0, StatusCode::CONFLICT);
+    event["id"] = json!(uuid::Uuid::now_v7());
+    event["data"]["revision"] = json!(2);
+    assert_eq!(send(&event, key).await.0, StatusCode::NO_CONTENT);
+    let inventory:serde_json::Value=sqlx::query_scalar("SELECT facts FROM imsys_gateway_state WHERE tenant='stadtwerke-musterstadt' AND identification='ETST0000000001'").fetch_one(&pool).await.unwrap();
+    assert_eq!(inventory["revision"], 3);
+    assert_eq!(inventory["active"], true);
+    assert!(inventory["state"].get("meters").is_none());
+    sqlx::query("INSERT INTO smgw_sessions(malo_id,tenant,device_id,msb_mp_id,session) VALUES ('51238696012','stadtwerke-musterstadt','ETST0000000001','9900987654329','{}')")
+        .execute(&pool).await.unwrap();
+    let response = call(
+        app,
+        Request::get("/api/v1/smgw/51238696012")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(response.0, StatusCode::OK, "{}", response.1);
+    assert_eq!(
+        response.1["imsys"]["certificate_expires"],
+        "2028-10-02T08:14:00Z"
+    );
+}

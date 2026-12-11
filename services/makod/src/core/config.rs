@@ -106,6 +106,7 @@ use serde::Deserialize;
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConfigFile {
+    pub development: Option<DevelopmentConfig>,
     pub logging: Option<LoggingConfig>,
     pub otel: Option<OtelConfig>,
     pub storage: Option<StorageConfig>,
@@ -156,6 +157,15 @@ pub struct ConfigFile {
     /// `[redispatch_eiv]` — the settings an Einsatzverantwortlicher
     /// (`eiv-strom`) runs under.
     pub redispatch_eiv: Option<RedispatchEivConfig>,
+}
+
+/// Explicit opt-in to a persistent simulated business clock.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DevelopmentConfig {
+    pub clock: String,
+    #[serde(default)]
+    pub as4_routes: std::collections::BTreeMap<String, std::net::SocketAddr>,
 }
 
 /// `[redispatch_eiv]` — the Einsatzverantwortliche's own windows.

@@ -57,6 +57,7 @@ pub mod config;
 pub mod confirmation;
 pub mod domain;
 pub mod handler;
+mod imsys;
 pub mod kafka_ingest;
 pub mod mcp_server;
 mod mscons_ingest;

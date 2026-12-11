@@ -60,6 +60,8 @@ pub struct Finding {
     pub error_code: Option<String>,
     /// Segment tag, e.g. `"LOC"`.
     pub segment: Option<String>,
+    /// Business name of the affected segment from the MIG.
+    pub segment_name: Option<String>,
     /// Segment group the issue sits in, e.g. `"SG4"`.
     pub segment_group: Option<String>,
     /// One-based segment position from UNH.
@@ -348,6 +350,8 @@ pub struct MessageReport {
     pub index: usize,
     /// UNH message reference.
     pub message_ref: String,
+    /// UTILMD Nachrichtenfunktion from BGM DE 1001.
+    pub document_code: Option<String>,
     /// The Prüfidentifikator (`RFF+Z13`), when the message carries one.
     pub pruefidentifikator: Option<u32>,
     /// UNH message type, e.g. `"UTILMD"`, when the UNH could be read.
@@ -541,13 +545,14 @@ impl ValidationReport {
     }
 }
 
-fn finding_of(s: edi_energy::ValidationIssueSummary) -> Finding {
+fn finding_of(s: edi_energy::ValidationIssueSummary, segment_name: Option<&str>) -> Finding {
     Finding {
         severity: s.severity.to_owned(),
         rule_id: s.rule_id,
         rule_origin: s.rule_origin.map(|o| o.as_str().to_owned()),
         error_code: s.error_code,
         segment: s.segment_tag,
+        segment_name: segment_name.map(str::to_owned),
         segment_group: s.segment_group,
         parent_repetition: s.parent_repetition,
         segment_position: s.segment_position,
@@ -572,6 +577,10 @@ fn report_for(
     Ok(MessageReport {
         index,
         message_ref: msg.message_ref().to_owned(),
+        document_code: match msg {
+            edi_energy::AnyMessage::Utilmd(m) => m.bgm().map(|b| b.document_code.clone()),
+            _ => None,
+        },
         pruefidentifikator: pid,
         message_type: mt.map(|t| t.as_str().to_owned()),
         release: msg.detect_release().ok().map(|r| r.as_str().to_owned()),
@@ -582,9 +591,10 @@ fn report_for(
         findings: report
             .iter_issues()
             .map(|i| {
-                finding_of(edi_energy::ValidationIssueSummary::from_issue_with_pid(
-                    i, pid,
-                ))
+                finding_of(
+                    edi_energy::ValidationIssueSummary::from_issue_with_pid(i, pid),
+                    i.context_get("segment_name"),
+                )
             })
             .collect(),
     })
@@ -607,11 +617,8 @@ fn count_messages(raw: &[u8]) -> usize {
 
 /// Parse and fully validate an EDIFACT interchange (MIG + AHB + semantic rules).
 ///
-/// `on` (ISO 8601) selects the BDEW format version in force, exactly as the
-/// production ingest path does. It is required: validating a 2026-10-01 message
-/// against the 2025 profile is a different question with a different answer, and
-/// a default of "today" would make the same test mean different things in
-/// different months.
+/// `on` overrides the UNB preparation date for profile selection. A bare message
+/// needs an explicit date. Missing date evidence raises `LookupError`.
 ///
 /// Accepts either a full interchange (`UNB`…`UNZ`, `UNA` optional) or a bare message
 /// (`UNH`…`UNT`) — the builders return the latter, and being able to validate
@@ -619,9 +626,9 @@ fn count_messages(raw: &[u8]) -> usize {
 ///
 /// Raises `ValueError` when the bytes are not parseable as EDIFACT at all; rule
 /// violations come back as findings, not exceptions.
-#[pyfunction]
-pub fn validate_edifact(raw: &[u8], on: &str) -> PyResult<ValidationReport> {
-    let date = parse_date(on)?;
+#[pyfunction(signature = (raw, on=None))]
+pub fn validate_edifact(raw: &[u8], on: Option<&str>) -> PyResult<ValidationReport> {
+    let date = on.map(parse_date).transpose()?;
     let p = platform();
 
     // UNA may introduce either a bare message or an interchange.
@@ -633,6 +640,9 @@ pub fn validate_edifact(raw: &[u8], on: &str) -> PyResult<ValidationReport> {
             .parse_interchange_full(raw)
             .map_err(|e| PyValueError::new_err(format!("EDIFACT parse failed: {e}")))?;
         let header = &parsed.header;
+        let date = date.or_else(|| header.transmission_date()).ok_or_else(|| {
+            pyo3::exceptions::PyLookupError::new_err("profile date unavailable; supply on")
+        })?;
         let envelope = Envelope {
             sender_id: header.sender_id.to_string(),
             sender_qualifier: header.sender_qualifier.to_string(),
@@ -681,6 +691,9 @@ pub fn validate_edifact(raw: &[u8], on: &str) -> PyResult<ValidationReport> {
     let msg = p
         .parse(raw)
         .map_err(|e| PyValueError::new_err(format!("EDIFACT parse failed: {e}")))?;
+    let date = date.ok_or_else(|| {
+        pyo3::exceptions::PyLookupError::new_err("bare message has no UNB date; supply on")
+    })?;
     let message = report_for(0, &msg, date)?;
     Ok(ValidationReport {
         is_valid: message.is_valid,
@@ -1374,7 +1387,7 @@ pub fn build_contrl(
 #[pyfunction]
 #[pyo3(signature = (
     received, *, on=None, release=None, error_code=None, error_text=None,
-    pruefidentifikator=None, message_ref="1", message_index=0
+    pruefidentifikator=None, message_ref="1", message_index=0, findings=None
 ))]
 #[expect(
     clippy::too_many_arguments,
@@ -1389,6 +1402,7 @@ pub fn build_aperak_for(
     pruefidentifikator: Option<u32>,
     message_ref: &str,
     message_index: usize,
+    findings: Option<Vec<(String, String, String)>>,
 ) -> PyResult<Vec<u8>> {
     let rel = resolve_release(MessageType::Aperak, release, on, None)?;
     let parsed = platform()
@@ -1415,6 +1429,26 @@ pub fn build_aperak_for(
     if let Some(t) = error_text {
         ensure_latin1("error_text", t)?;
         b = b.error_text(t);
+    }
+    if let Some(findings) = findings {
+        if error_code.is_some() || error_text.is_some() || findings.is_empty() {
+            return Err(PyValueError::new_err(
+                "supply either a nonempty findings list or a single error",
+            ));
+        }
+        for (index, (code, reason, location)) in findings.into_iter().enumerate() {
+            ensure_latin1("reason", &reason)?;
+            ensure_latin1("location", &location)?;
+            if index == 0 {
+                b = b
+                    .document_code("313")
+                    .error_code(code)
+                    .error_text(reason)
+                    .ortsangabe(location);
+            } else {
+                b = b.further_error(code, Some(reason), Some(location));
+            }
+        }
     }
     let bytes = b
         .serialize()
@@ -2278,7 +2312,10 @@ mod tests {
     /// its output cannot disagree about which profile applies.
     #[test]
     fn a_dated_build_validates_on_that_date() {
-        let report = ok(validate_edifact(&utilmd_55001(), "2025-10-01"), "validate");
+        let report = ok(
+            validate_edifact(&utilmd_55001(), Some("2025-10-01")),
+            "validate",
+        );
         assert_eq!(report.messages.len(), 1);
         let m = &report.messages[0];
         assert_eq!(m.pruefidentifikator, Some(55001));
@@ -2328,7 +2365,7 @@ mod tests {
             ),
             "build_interchange",
         );
-        let report = ok(validate_edifact(&wire, "2025-10-01"), "validate");
+        let report = ok(validate_edifact(&wire, Some("2025-10-01")), "validate");
         let env = report.envelope.as_ref().expect("an interchange has one");
         assert_eq!(env.sender_qualifier, "14");
         assert_eq!(env.receiver_qualifier, "500");
@@ -2352,7 +2389,7 @@ mod tests {
             ),
             "build_interchange",
         );
-        let report = ok(validate_edifact(&wire, "2025-10-01"), "validate");
+        let report = ok(validate_edifact(&wire, Some("2025-10-01")), "validate");
         assert_eq!(report.messages.len(), 2);
         assert!(report.pruefidentifikator().is_err());
         assert_eq!(
@@ -2392,7 +2429,7 @@ mod tests {
             "an error APERAK is BGM+313: {text}"
         );
         assert!(text.contains("ERC+Z10"), "{text}");
-        assert!(validate_edifact(&aperak, "2025-10-01").is_ok());
+        assert!(validate_edifact(&aperak, Some("2025-10-01")).is_ok());
 
         let contrl = ok(
             build_contrl(
@@ -2440,6 +2477,7 @@ mod tests {
                 None,
                 "1",
                 0,
+                None,
             ),
             "build_aperak_for",
         );
@@ -2517,7 +2555,7 @@ mod tests {
         // Every Antwortnachricht carries its EBD Antwortcode — AHB Muss.
         assert!(text.contains("STS+E01++A10:E_0609"), "{text}");
 
-        let report = ok(validate_edifact(&answer, "2025-10-01"), "validate");
+        let report = ok(validate_edifact(&answer, Some("2025-10-01")), "validate");
         assert_eq!(report.messages[0].pruefidentifikator, Some(55002));
     }
 
@@ -2525,6 +2563,6 @@ mod tests {
     /// there is nothing to report findings *about*.
     #[test]
     fn unparseable_input_raises() {
-        assert!(validate_edifact(b"this is not EDIFACT", "2025-10-01").is_err());
+        assert!(validate_edifact(b"this is not EDIFACT", Some("2025-10-01")).is_err());
     }
 }

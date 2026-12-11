@@ -169,9 +169,11 @@ class TestInput:
         with pytest.raises(ValueError, match="parse failed"):
             validate_edifact(b"this is not EDIFACT at all", ON)
 
-    def test_the_reference_date_is_required(self):
-        with pytest.raises(TypeError):
-            validate_edifact(b"UNB")  # type: ignore[call-arg]
+    def test_the_unb_dates_the_profile_unless_the_caller_supplies_a_date(self):
+        wire = utilmd_interchange(on="2026-04-01")
+        inferred = validate_edifact(wire)
+        assert inferred.is_valid
+        assert inferred.release == validate_edifact(wire, "2026-04-01").release
 
     def test_a_message_valid_on_one_format_version_can_fail_on_another(self):
         """Which is the entire reason the date is an argument.

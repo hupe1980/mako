@@ -25,7 +25,7 @@ the issuer sends one (`nachrechnen_url`).
 ```bash
 just dev    # the whole estate, outputd on deploy/demo/outputd.toml, seeded
 OUTPUTD_CONFIG=deploy/demo/outputd.toml cargo run -p outputd -- --check-config
-just test-outputd-db
+just test-outputd-db # template and delivery store tests; requires Docker
 just zugferd-verify # veraPDF + Mustang, containerized; not part of just ci
 ```
 

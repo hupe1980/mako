@@ -51,6 +51,7 @@ thiserror    = { workspace = true }
 secrecy      = { version = "0.10", features = ["serde"] }
 
 [dev-dependencies]
+mako-test-support.workspace = true
 mako-service = { workspace = true, features = ["testing"] }
 toml       = "0.8"
 testcontainers = { workspace = true }

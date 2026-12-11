@@ -862,7 +862,7 @@ fn monthly_mscons() -> Vec<u8> {
             to.format(&fmt).unwrap()
         ));
     }
-    let segments = body.matches('\'').count() + 1;
+    let segments = super::count_segments(&body) + 1;
     body.push_str(&format!("UNT+{segments}+00001'"));
     format!("UNB+UNOC:3+9800357000004:502+4012345000023:14+260824:0900+00042'{body}UNZ+1+00042'")
         .into_bytes()
@@ -997,6 +997,41 @@ fn a_numeric_formatbedingung_reads_the_unas_decimal_mark() {
                 .any(|m| m.contains("[914]") && m.contains("not a number")),
             "UNA declares `.`, so `1,5` is no number: {dot:?}"
         );
+    }
+}
+
+#[cfg(feature = "utilmd")]
+#[test]
+fn wire_decimal_is_checked_in_the_mig_and_the_numeric_ahb_rules() {
+    use edi_energy::EdiEnergyMessage as _;
+    let original =
+        include_str!("../fixtures/utilmd/valid/beispiel_55168_verpflichtungsanfrage.edi");
+    let platform = Platform::with_all_profiles();
+    for (mark, value, valid) in [
+        ('.', "1.5", true),
+        (',', "1,5", true),
+        (',', "1.5", false),
+        ('.', "--1", false),
+        ('.', "1E2", false),
+        ('.', ".5", false),
+        ('.', "1.", false),
+        ('.', "?+1", false),
+        (',', "1,2,3", false),
+    ] {
+        let wire = format!(
+            "UNA:+{mark}? '{}",
+            original.replace("QTY+11:50:P1'", &format!("QTY+11:{value}:P1'"))
+        );
+        let report = platform.parse(wire.as_bytes()).unwrap().validate().unwrap();
+        let mig = report.iter_issues().any(|issue| {
+            issue
+                .rule_id()
+                .is_some_and(|id| id.ends_with("-QTY-6060-FORMAT"))
+        });
+        let ahb = report
+            .iter_issues()
+            .any(|issue| issue.message.contains("[914]") && issue.message.contains("not a number"));
+        assert_eq!((mig, ahb), (!valid, !valid), "mark {mark}, value {value}");
     }
 }
 

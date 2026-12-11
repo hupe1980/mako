@@ -74,6 +74,10 @@ impl ErpAdapterError {
 pub enum ErpEventType {
     /// A new MaKo process was spawned (e.g. inbound UTILMD received).
     ProcessInitiated,
+    /// A market interchange member transmitted by this instance.
+    MessageSent,
+    /// A market interchange member received by this instance.
+    MessageReceived,
     /// The counterparty sent an APERAK accepting our UTILMD.
     AperakAccepted,
     /// The counterparty sent an APERAK rejecting our UTILMD.
@@ -165,6 +169,8 @@ impl ErpEventType {
     #[must_use]
     pub fn label(&self) -> &'static str {
         match self {
+            Self::MessageSent => "message_sent",
+            Self::MessageReceived => "message_received",
             Self::ProcessInitiated => "process_initiated",
             Self::AperakAccepted => "aperak_accepted",
             Self::AperakRejected { .. } => "aperak_rejected",

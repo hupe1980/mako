@@ -17,6 +17,33 @@ counterparties, carries the Redispatch 2.0 cost sheets, and files the MaBiS Summ
 
 ---
 
+## How do I review a hydrogen balance? {#hydrogen-balances}
+
+Configure the WMGV sender and the BKV recipient for this tenant under `[hydrogen]`.
+For example, the published fixtures use these participant codes.
+
+```toml
+[hydrogen]
+sender = "9700600000000"
+recipient = "9700100000000"
+```
+
+Both are 13-digit hydrogen market partner codes. Use production OIDC and grant the reviewer the `BKV` role.
+Set `"hydrogenBalances": true` in the Desk runtime `config.json` to show **Wasserstoffbilanz**.
+
+Open **Wasserstoffbilanz**, choose the operator-supplied ContinuousBalancing v0.9 JSON file (UTF-8, up to 1 MiB)
+and bookmark the resulting receipt. Each series shows the quantities, periods and quality
+reported by the sender. The service checks the declared parties against its configuration. For offline Rust integrations, `hydrogen_market_messages::MarketMessage::parse` also reads preliminary and final post-monthly differences. The Desk import accepts ContinuousBalancing. Its provenance is a local
+file supplied by the operator.
+
+Reimporting a valid file opens the same receipt. A later data timestamp creates a new revision. If two files
+disagree for the same cluster, account and data timestamp, the first receipt remains available.
+Check the conflicting file with the sender. If the sender marks a zero cumulative balance as **Causer**, request a corrected file. An existing receipt still shows the recorded designation. [BALANCING v0.9, section 3](https://github.com/H2-Market-Specifications/h2-market-message-specifications/blob/5d26d1d139a0de54950c53400e05c53a14e7c390/schemas/messages/balancing/v0.9/README.md)
+
+Account identifiers may use up to 512 UTF-8 bytes. Numeric literals accept up to 128 characters and exponents from −128 to 128.
+[THE guide, § 9.3, p. 62](https://tradinghub.eu/Portals/0/Leitfaden_Wasserstoff_v0.9.pdf) ·
+[Versioned message specification and examples](https://github.com/H2-Market-Specifications/h2-market-message-specifications/tree/5d26d1d139a0de54950c53400e05c53a14e7c390/schemas/messages/balancing/v0.9)
+
 ## Architecture
 
 ### The billing lifecycle
@@ -165,10 +192,7 @@ settlement and to no Gas settlement:
 | Offshore-Netzumlage | 0.941 ct/kWh | 1.143 ct/kWh | §17f EnWG |
 | KWKG-Umlage | 0.446 ct/kWh | 0.451 ct/kWh | §26 KWKG |
 
-The 2027 rates are the ÜNB's publication of 26.10.2026 on netztransparenz.de. They published the
-2027 §19 Aufschlag under a reservation: it assumes the federal Zuschuss of § 24d EnWG, and rises
-„sollte bis zum 07.12.2026 keine Rechtssicherheit bestehen". A 2027 settlement priced from that
-row carries `UMLAGE_UNTER_VORBEHALT`.
+Corrections use the delivery year's published rates back to 2023. The final 2027 Aufschlag für besondere Netznutzung is 2.027 ct/kWh for group A′. [ÜNB rate for 2027](https://www.netztransparenz.de/de-de/Erneuerbare-Energien-und-Umlagen/Sonstige-Umlagen/Aufschlag-f%C3%BCr-besondere-Netznutzung-19-StromNEV-Umlage/%C3%9Cbersicht-Aufschlag-f%C3%BCr-besondere-Netznutzung/Aufschlag-f%C3%BCr-besondere-Netznutzung-2027)
 
 The §19 StromNEV levy has an A′/B′/C′ schedule (B′ capped at 0.050, C′ at 0.025 ct/kWh); set
 `letztverbrauchergruppe` to bill a privileged band. Offshore- and KWKG-Umlage are published at
@@ -743,7 +767,7 @@ Send decimal quantities as strings and quarter-hour timestamps with an explicit 
 | `kf-bin` | Certified curve points, cut-in/out speeds, measured SCADA samples, sample duration and farm energy | Selected bin, source, loss factor and composite correction |
 | `malo-split` | `value`, `key` (`reference_yield`, `site_yield` or `installed_capacity`) and `weights` | Shares in input order |
 
-For `kf-bin`, supply at most one `twelve_month_mean` pair per bin, for example `[[10,"0.8"]]` for 5 m/s. Bin indices and factors must be nonnegative. HTTP 422 with code `redispatch_invalid_wind_bin_mean` names the offending `bin`, including when monthly samples supply the correction.
+For `kf-bin`, supply at most one `twelve_month_mean` pair per bin, for example `[[10,"0.8"]]` for 5 m/s. Use bin indices from 0 to 4,294,967,295 and nonnegative factors. Sample duration must be positive. HTTP 422 with code `redispatch_invalid_wind_bin_mean` names the offending `bin`, including when monthly samples supply the correction.
 
 For example, this planned-value TR loses 200 kWh in one quarter hour:
 
@@ -762,6 +786,8 @@ For example, this planned-value TR loses 200 kWh in one quarter hour:
   }
 }
 ```
+
+Repeated elections of the same effective method are accepted. Conflicting methods for the effective date return HTTP 422.
 
 For fluctuating TRs using an exact, simplified or Wind-Bin method, supply one weather record per Berlin month of the measure, including ramps. Use the first day of the month, for example `{"month":"2026-07-01","evidence":{"origin":"operator","delivered_on":"2026-08-03"}}`. Grid-operator substitute values use `{"origin":"substitute"}` after the delivery deadline. A 422 response explains a method or evidence refusal. Row errors list the affected quarter hours under `issues`. On `location` and location-based `compare`, a member-specific refusal names the affected `tr_id`. A shared feed-in error applies to the whole location. [Settlement rules](@/docs/reference/redispatch.md)
 

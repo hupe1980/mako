@@ -1,0 +1,17 @@
+allow_insecure_no_auth = true
+
+[database]
+url = "postgres://mako:mako@postgres:5432/marktd"
+
+[http]
+addr = "0.0.0.0:8180"
+
+[markt]
+tenant = "musterstadt-nb"
+
+[makod]
+base_url = "http://nb:8080"
+api_key = "dev-nb-operator"
+
+[webhook]
+inbound_secret = "dev-nb-master-data"

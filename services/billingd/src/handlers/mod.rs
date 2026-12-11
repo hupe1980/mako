@@ -406,7 +406,7 @@ pub(crate) async fn issue_record(
             mako_service::source("billingd", &cfg.tenant),
             mako_events::billing::CHARGE_RATED,
             reference.to_owned(),
-            charge.clone(),
+            crate::rating::delivery_line(charge),
         )
         .with_dataschema("urn:open-utility-stack:rated-charge:1")
         .extension("tenantid", cfg.tenant.clone())

@@ -59,17 +59,6 @@ pub struct ProductdConfig {
     #[serde(default)]
     pub allow_insecure_no_auth: bool,
 
-    /// `billingd` base URL. A Gas quotation for a year § 10 BEHG fixes no
-    /// price for is priced under billingd's `[policy] behg_regime`, read from
-    /// its `GET /api/v1/policy`; without one such a position is refused
-    /// `BEHG_PREIS_FEHLT`.
-    pub billingd_url: Option<String>,
-
-    /// `billingd` bearer token — register it there as an
-    /// `[[oidc.service_keys]]` entry of this tenant, which Cedar's
-    /// `read-policy` admits.
-    pub billingd_api_key: Option<String>,
-
     /// `marktd` base URL — the Netzbetreiber's Preisblätter (Netznutzung,
     /// Messung, Konzessionsabgabe) and a MaLo's Netzbetreiber, read for an
     /// Endkunden-Angebot. Without it that route answers `503
@@ -79,11 +68,6 @@ pub struct ProductdConfig {
     /// `marktd` bearer token — a service credential of this tenant there,
     /// which its Cedar `read-preisblatt` and `read-malo-grid` admit.
     pub marktd_api_key: Option<String>,
-
-    /// Removed: the regime is billingd's `[policy] behg_regime`. Named so a
-    /// config still carrying it is refused at startup instead of ignored.
-    #[serde(default)]
-    pub behg_regime: Option<String>,
 }
 
 impl ProductdConfig {
@@ -93,21 +77,11 @@ impl ProductdConfig {
         &self.lf_mp_id
     }
 
-    /// Every finding that keeps productd from running as documented: a
-    /// removed key, and the authentication posture ([`Self::check_auth_posture`]).
+    /// Every finding that keeps productd from running as documented: including the
+    /// authentication posture ([`Self::check_auth_posture`]).
     pub fn validate(&self) -> Vec<mako_service::Befund> {
         use mako_service::findings::{Befund, Bereich};
         let mut out = Vec::new();
-        if let Some(old) = &self.behg_regime {
-            out.push(Befund::blockiert(
-                "behg_regime",
-                format!(
-                    "productd: `behg_regime = {old:?}` is not read; the regime is billingd's \
-                     `[policy] behg_regime`, which productd reads from billingd. Set it there \
-                     and configure `billingd_url` (and `billingd_api_key`) here."
-                ),
-            ));
-        }
         if let Err(e) = self.check_auth_posture() {
             out.push(Befund::aus_fehler("oidc", e).bereich(Bereich::Zugriff));
         }
@@ -132,7 +106,6 @@ impl ProductdConfig {
         mako_service::policy::PolicyReport::new()
             .posture_flag("allow_insecure_no_auth", self.allow_insecure_no_auth)
             .posture_presence("oidc", self.oidc.is_some(), true)
-            .posture_presence("billingd_url", self.billingd_url.is_some(), false)
             .posture_presence("marktd_url", self.marktd_url.is_some(), false)
     }
 

@@ -40,11 +40,7 @@ pub fn event_type_exists(event_type: &str) -> bool {
 
 /// `True` when a subscription `pattern` selects `event_type`.
 ///
-/// `*` matches any sequence, `?` exactly one character, everything else is
-/// literal — so `de.mako.engine.*` behaves like a prefix and `de.*.rechnung.*` works
-/// too. Bound rather than reimplemented because there is deliberately **one**
-/// matcher in the workspace: a harness with its own would disagree with the
-/// routing it is testing.
+/// A trailing asterisk selects a prefix, as in `de.mako.engine.*`.
 #[pyfunction]
 pub fn event_matches(pattern: &str, event_type: &str) -> bool {
     mako_events::matches(pattern, event_type)

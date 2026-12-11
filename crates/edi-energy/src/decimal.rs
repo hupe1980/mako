@@ -34,10 +34,20 @@ pub fn una_decimal_mark(input: &[u8]) -> char {
     }
 }
 
-/// `value` with `.` as its decimal mark, read under the interchange's `mark`.
+/// BDEW Allgemeine Festlegungen 6.1d, ch. 2.18, pp. 22–23, and UN/EDIFACT syntax rule 10.1.
+pub(crate) fn is_wire_decimal(value: &str, mark: char) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let unsigned = value.strip_prefix('-').unwrap_or(value);
+    matches!(mark, '.' | ',')
+        && match unsigned.split_once(mark) {
+            Some((integer, fraction)) => digits(integer) && digits(fraction),
+            None => digits(unsigned),
+        }
+}
+
+/// Normalize a signed or unsigned EDIFACT decimal to point notation.
 ///
-/// `None` when the value carries the other mark: under `.` a `,` is refused,
-/// under `,` a `.` is. The caller parses the result.
+/// Returns `None` for invalid syntax or a mark other than point or comma.
 ///
 /// ```
 /// use edi_energy::wire_decimal;
@@ -49,9 +59,12 @@ pub fn una_decimal_mark(input: &[u8]) -> char {
 /// ```
 #[must_use]
 pub fn wire_decimal(value: &str, mark: char) -> Option<Cow<'_, str>> {
-    if mark == ',' {
-        (!value.contains('.')).then(|| Cow::Owned(value.replace(',', ".")))
-    } else {
-        (!value.contains(',')).then_some(Cow::Borrowed(value))
+    if !is_wire_decimal(value, mark) {
+        return None;
     }
+    Some(if mark == ',' && value.contains(',') {
+        Cow::Owned(value.replace(',', "."))
+    } else {
+        Cow::Borrowed(value)
+    })
 }

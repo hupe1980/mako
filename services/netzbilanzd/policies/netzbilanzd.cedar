@@ -210,3 +210,7 @@ permit(
 // cannot be reached is worse than one reachable by too many. A denial is logged
 // with the caller's `sub` and the action, so who tried what is visible even
 // where two roles are not separated.
+
+permit(principal, action == Action::"review-hydrogen-balance", resource) when {
+    context.principal_tenant == context.resource_tenant && context.principal_roles.contains("BKV")
+};

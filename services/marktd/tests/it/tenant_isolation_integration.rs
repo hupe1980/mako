@@ -21,6 +21,7 @@ use mako_markt::repository::{
     NbContractRecord, NetzzugangAktion, NetzzugangAntrag, NetzzugangAntragTyp, NetzzugangStatus,
     Saison, Tarifzone, ZaehlzeitRegisterUpsert, ZaehlzeitSaisonUpsert,
 };
+use mako_test_support::postgres::postgres;
 use marktd::pg::{PgNbContractRepository, PgNetzzugangRepository, PgZaehlzeitRepository};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -294,7 +295,7 @@ async fn every_mcp_partner_read_uses_the_deployment_tenant() {
     use mako_service::{mcp::conformance::Endpoint, oidc::demo};
     use serde_json::json;
 
-    let (pool, _pg) = crate::postgres_fixture::postgres(4).await;
+    let (pool, _pg) = postgres(4).await;
     let cfg = super::router_builds::load("../../deploy/demo/marktd.toml");
     let tenant = cfg.markt.tenant.clone();
     let app = mako_service::build_for_test_on::<marktd::daemon::Marktd>(cfg, pool.clone())

@@ -6,6 +6,7 @@ use testcontainers::runners::AsyncRunner as _;
 use testcontainers::{ContainerAsync, ImageExt as _};
 use testcontainers_modules::postgres::Postgres;
 
+/// A connection pool and the container that owns its database.
 pub type Database = (PgPool, ContainerAsync<Postgres>);
 
 /// The test owns the container for as long as it uses the pool.

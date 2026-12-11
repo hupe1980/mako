@@ -3,11 +3,11 @@
 //!
 //! Run with `just test-marktd-db` and a working Docker daemon.
 
-use crate::postgres_fixture::{Database, postgres};
 use mako_markt::domain::MaloId;
 use mako_markt::repository::{
     LfZuordnung, LieferStatus, VersorgungsStatusRecord, ZuordnungsStatus,
 };
+use mako_test_support::postgres::{Database, postgres};
 use marktd::pg::PgVersorgungsStatusRepository;
 use rust_decimal::Decimal;
 use sqlx::PgPool;

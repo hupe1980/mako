@@ -33,7 +33,12 @@ fn base_ctx() -> BillingContext {
         rechnungsnummer: "R-PROP-001".to_owned(),
         period: BillingPeriod::new(date!(2026 - 01 - 01), date!(2026 - 01 - 31)).unwrap(),
         invoice_type: InvoiceType::Initial,
-        regulatory_rates: RegulatoryRates::default(),
+        regulatory_rates: RegulatoryRates {
+            behg_gas_ct_per_kwh: Ok(
+                energy_billing::behg_ct_per_kwh_from_price(dec!(60), 2026).unwrap()
+            ),
+            ..RegulatoryRates::default()
+        },
         ..Default::default()
     }
 }
@@ -291,7 +296,8 @@ proptest! {
         })).unwrap();
 
         let rates = RegulatoryRates {
-            behg_gas_ct_per_kwh: Ok(behg_ct),
+            behg_gas_ct_per_kwh: Ok(dec!(1.08836784)),
+            behg_rechtsgrundlage: "Testkauf".into(),
             ..RegulatoryRates::default()
         };
 
@@ -309,6 +315,12 @@ proptest! {
         };
 
         let invoice = tariff.build_engine(&GridInput::default(), &rates).bill(ctx, &quantities).unwrap();
+        if let Some(levy) = invoice.positions.iter().find(|line| line.has_tag("behg"))
+            && behg_ct != dec!(1.08836784) {
+            let basis = levy.legal_basis.as_deref().unwrap_or_default();
+            prop_assert!(basis.contains("Vertraglicher CO₂-Preisbestandteil"));
+            prop_assert!(basis.contains("Testkauf"));
+        }
 
         // brutto == netto + mwst (within 0.01 EUR rounding)
         let diff = (invoice.brutto_eur - (invoice.netto_eur + invoice.mwst_eur)).abs();

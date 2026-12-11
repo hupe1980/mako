@@ -8,22 +8,23 @@
 //! ```
 
 use mako_service::policy::{self, PolicyClass, PolicyEntry, PolicyReport};
+use mako_test_support::postgres::{Database, postgres};
 
-async fn boot() -> super::support::Database {
-    let (pool, container) = super::support::postgres(3).await;
+async fn boot() -> Database {
+    let (pool, container) = postgres(3).await;
     policy::ensure_schema(&pool).await.expect("schema");
     (pool, container)
 }
 
-fn report(regime: &str) -> PolicyReport {
+fn report(form: &str) -> PolicyReport {
     let mut r = PolicyReport::new().posture_flag("allow_insecure_no_auth", false);
     r.entries.push(PolicyEntry {
-        key: "behg_regime".into(),
-        value: regime.into(),
+        key: "settlement_form".into(),
+        value: form.into(),
         origin: policy::Origin::Explicit,
         class: PolicyClass::Policy,
-        quelle: Some("§ 10 Abs. 3 Satz 2 Nr. 4 BEHG".into()),
-        doc: Some("@/docs/services/billingd.md#policy-behg-regime".into()),
+        quelle: Some("§ 14 Abs. 5 Satz 2 UStG".into()),
+        doc: Some("@/docs/services/billingd.md#policy-settlement-form".into()),
         insecure: false,
         review_by: None,
         review_grund: None,
@@ -48,23 +49,23 @@ async fn rows(pool: &sqlx::PgPool, key: &str) -> i64 {
 async fn a_changed_value_appends_a_row_and_an_unchanged_one_does_not() {
     let (pool, _postgres) = boot().await;
 
-    let first = policy::record(&pool, "billingd", &report("rvo_bezugspreis"))
+    let first = policy::record(&pool, "billingd", &report("endrechnung"))
         .await
         .unwrap();
     assert!(first.iter().all(|c| c.old.is_none()), "{first:?}");
-    let same = policy::record(&pool, "billingd", &report("rvo_bezugspreis"))
+    let same = policy::record(&pool, "billingd", &report("endrechnung"))
         .await
         .unwrap();
     assert!(same.is_empty(), "{same:?}");
-    assert_eq!(rows(&pool, "behg_regime").await, 1);
+    assert_eq!(rows(&pool, "settlement_form").await, 1);
 
-    let changed = policy::record(&pool, "billingd", &report("korridor"))
+    let changed = policy::record(&pool, "billingd", &report("restrechnung"))
         .await
         .unwrap();
     assert_eq!(changed.len(), 1, "{changed:?}");
-    assert_eq!(changed[0].key, "behg_regime");
-    assert_eq!(changed[0].old.as_deref(), Some("rvo_bezugspreis"));
-    assert_eq!(changed[0].new, "korridor");
-    assert_eq!(rows(&pool, "behg_regime").await, 2);
+    assert_eq!(changed[0].key, "settlement_form");
+    assert_eq!(changed[0].old.as_deref(), Some("endrechnung"));
+    assert_eq!(changed[0].new, "restrechnung");
+    assert_eq!(rows(&pool, "settlement_form").await, 2);
     assert_eq!(rows(&pool, "allow_insecure_no_auth").await, 1);
 }

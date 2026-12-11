@@ -2220,7 +2220,7 @@ mod settlement_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "bo4e"))]
 mod correction_tests {
     use super::*;
     use crate::context::{AbschlagDeduction, InvoiceType};
@@ -2231,7 +2231,6 @@ mod correction_tests {
     /// A correction negates every monetary figure, and the VAT breakdown has to
     /// travel with `gesamtsteuer` — BO4E requires the Steuerbeträge to sum to it,
     /// so a breakdown left positive contradicts the negated total it belongs to.
-    #[cfg(feature = "bo4e")]
     #[test]
     fn correction_negates_the_vat_breakdown_with_the_total() {
         let ctx = BillingContext {
@@ -2281,18 +2280,13 @@ mod correction_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "bo4e"))]
 mod trace_emission_tests {
     use super::*;
     use crate::position::PositionCategory;
     use rust_decimal::dec;
 
     /// The calculation trace must survive into the stored Rechnung.
-    ///
-    /// `PositionTrace` was serializable from the start and never emitted:
-    /// `to_rechnung_json` dropped it, so billingd's explain tool read a field
-    /// that was always null — while its own note promised seven trace fields.
-    #[cfg(feature = "bo4e")]
     #[test]
     fn the_position_trace_reaches_the_stored_rechnung() {
         let mut pos = BillingPosition::debit(

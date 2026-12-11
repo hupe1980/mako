@@ -312,7 +312,7 @@ impl EdifactIngestDispatcher {
                 match pid {
                     // The reply reverses the peers and references the 55010's SG4 IDE+24.
                     55011 | 55012 => {
-                        let cmd = adapters::gpke_beendigung_zuordnung_antwort_registry()
+                        let cmd = adapters::gpke_beendigung_zuordnung_antwort_registry(received_at)
                             .dispatch(raw, &fv)?;
                         let key = addressed_reply_key(
                             msg,
@@ -2075,6 +2075,32 @@ fn referenz_vorgangsnummer(msg: &AnyMessage) -> &str {
         return "";
     };
     adapters::original_utilmd_transaction(message).unwrap_or_default()
+}
+
+impl EdifactIngestDispatcher {
+    /// Resolve a physically received answer even when its original inquiry has already expired.
+    pub(crate) async fn inquiry_owner(
+        &self,
+        msg: &AnyMessage,
+        from: &str,
+        to: &str,
+    ) -> Result<Option<ProcessId>, EngineError> {
+        if adapters::message_parties(msg) != Some((from, to)) {
+            return Ok(None);
+        }
+        let key = addressed_reply_key(msg, "E02", mako_gpke::beendigung_zuordnung::antwort_key);
+        if key.is_empty() {
+            return Ok(None);
+        }
+        let matches = self
+            .store
+            .as_process_registry()
+            .lookup_correlated(self.tenant_id, &key)
+            .await?;
+        Ok(response_identity(matches, "gpke-beendigung-zuordnung")
+            .ok()
+            .map(|identity| identity.process_id))
+    }
 }
 
 /// A reply echoes the original SG4 IDE in its sole SG6 RFF+TN and reverses the parties.

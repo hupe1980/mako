@@ -516,7 +516,7 @@ impl Dec {
     fn parse(s: &str) -> Option<Self> {
         let (negative, body) = match s.strip_prefix('-') {
             Some(b) => (true, b),
-            None => (false, s.strip_prefix('+').unwrap_or(s)),
+            None => (false, s),
         };
         if body.is_empty() {
             return None;

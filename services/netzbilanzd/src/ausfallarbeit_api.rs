@@ -101,14 +101,6 @@ impl SettlementRequest {
                 "plant and method facts identify different plant kinds",
             ));
         }
-        let mut elections = BTreeSet::new();
-        for election in &self.elections {
-            if !elections.insert(election.effective_from().map_err(refused)?) {
-                return Err(ApiError::unprocessable(
-                    "two method elections have the same effective date",
-                ));
-            }
-        }
         let needs_weather = case.plant.kind().is_fluctuating() && case.method != Method::FlatRate;
         let mut months = BTreeSet::new();
         let mut last_day = None;
@@ -301,6 +293,7 @@ pub struct WindBinRequest {
     cut_out_ms: Decimal,
     #[schema(value_type = String)]
     rated_kw: Decimal,
+    #[schema(value_type = i64, minimum = 1, maximum = 4294967295_i64)]
     minutes_per_sample: u32,
     /// SCADA samples with speed_ms, kw and valid.
     #[schema(value_type = Vec<Object>)]
@@ -314,9 +307,9 @@ pub struct WindBinRequest {
     #[schema(value_type = Vec<Object>)]
     following: Vec<bin::Sample>,
     #[serde(default)]
-    /// One nonnegative twelve-month mean factor per distinct nonnegative bin index.
+    /// One nonnegative twelve-month mean factor per distinct bin index (0 through 4294967295).
     #[schema(value_type = Vec<(i64, String)>)]
-    twelve_month_mean: Vec<(bin::Bin, Decimal)>,
+    twelve_month_mean: Vec<(i64, Decimal)>,
     #[schema(value_type = String)]
     fed_in_kwh: Decimal,
     #[schema(value_type = String)]
@@ -343,37 +336,37 @@ impl WindBinRequest {
                 + self.curve_points.len()
                 + self.twelve_month_mean.len(),
         )?;
-        let mut bins = BTreeSet::new();
-        for &(bin, mean) in &self.twelve_month_mean {
-            let reason = if bin.index() < 0 || mean < Decimal::ZERO {
-                "wind-bin indices and twelve-month means must be nonnegative"
-            } else if !bins.insert(bin) {
-                "multiple twelve-month means for one wind bin"
-            } else {
-                continue;
-            };
-            return Err(ApiError::unprocessable(reason)
-                .with_code("redispatch_invalid_wind_bin_mean")
-                .with_fields(serde_json::json!({ "bin": bin.index() })));
+        let mut means = Vec::with_capacity(self.twelve_month_mean.len());
+        for &(index, mean) in &self.twelve_month_mean {
+            let index = u32::try_from(index).map_err(|_| {
+                ApiError::unprocessable("wind-bin index must fit an unsigned 32-bit integer")
+                    .with_code("redispatch_invalid_wind_bin_mean")
+                    .with_fields(serde_json::json!({ "bin": index }))
+            })?;
+            means.push((bin::Bin::from_index(index), mean));
         }
+        let twelve_month_mean = bin::Factors::new(means).map_err(|error| match &error {
+            bilarem::Error::DuplicateBin { bin }
+            | bilarem::Error::NegativeBinFactor { bin, .. } => {
+                ApiError::unprocessable(error.to_string())
+                    .with_code("redispatch_invalid_wind_bin_mean")
+                    .with_fields(serde_json::json!({ "bin": bin.index() }))
+            }
+            _ => refused(error),
+        })?;
         let curve = CertifiedCurve::new(&self.curve_points, self.cut_in_ms, self.cut_out_ms)
             .map_err(refused)?;
-        if self.minutes_per_sample == 0 {
-            return Err(ApiError::unprocessable(
-                "minutes_per_sample must be positive",
-            ));
-        }
-        let stats = |samples: &[bin::Sample]| {
-            bin::stats(samples, self.minutes_per_sample, &curve, self.rated_kw)
+        let factors = |samples: &[bin::Sample]| {
+            let stats = bin::stats(samples, self.minutes_per_sample, &curve, self.rated_kw)?;
+            bin::Factors::from_stats(&stats)
         };
-        let power = bin::resolve(
-            self.speed_ms,
-            &curve,
-            &stats(&self.month).map_err(refused)?,
-            &stats(&self.previous).map_err(refused)?,
-            &stats(&self.following).map_err(refused)?,
-            &self.twelve_month_mean,
-        )
+        let power = bin::Sources {
+            month: factors(&self.month).map_err(refused)?,
+            previous_month: factors(&self.previous).map_err(refused)?,
+            following_month: factors(&self.following).map_err(refused)?,
+            twelve_month_mean,
+        }
+        .resolve(self.speed_ms, &curve)
         .map_err(refused)?;
         let loss_factor = bin::loss_factor(self.fed_in_kwh, self.turbines_kwh).map_err(refused)?;
         Ok(WindBinResponse {

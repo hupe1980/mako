@@ -8,6 +8,7 @@ counterparty would accept, and what is a counterparty entitled to answer with.
 The domain commands use the same bindings as the Python assertions. The shadow
 command compares independent local evidence for the selected traffic window.
 
+    makotest first-look ./archive
     makotest validate inbound.edi --on 2026-04-01
     makotest frist 55001 --received 2026-03-02T09:00:00Z
     makotest id 9900357000004
@@ -82,6 +83,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
             return run(args)
         return _shadow_reconcile(args)
+    if args.command == "first-look":
+        from .first_look import run
+
+        return run(args.folder, args.on)
     handler = {
         "validate": _validate,
         "frist": _frist,
@@ -124,6 +129,16 @@ def _parser(
         help="emit machine-readable JSON",
     )
     sub = parser.add_subparsers(dest="command", required=True)
+
+    look = sub.add_parser(
+        "first-look", parents=[common], help="check a folder of EDIFACT files offline"
+    )
+    look.add_argument("folder", type=Path)
+    look.add_argument(
+        "--on",
+        metavar="ISO_DATE",
+        help="override each interchange's UNB preparation date",
+    )
 
     validate = sub.add_parser(
         "validate",

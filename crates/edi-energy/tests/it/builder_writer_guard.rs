@@ -1,14 +1,76 @@
 //! Guards for the builder writer output.
 //!
-//! Both writer macros escape a value: `emit_seg!` writes through
-//! `Writer::write_simple`, where a `:` inside an element is data, and
-//! `emit_comp!` through `Writer::write_composites`, where the component
-//! boundaries are the structure itself. The tests prove the property that
-//! matters on the wire — separator-hostile runtime values survive a
-//! round-trip, and `UNT` counts the message — and pin the DE 2379 discipline.
+//! Simple elements retain separators as data. Composite elements retain their
+//! component boundaries. The wire checks cover escaping, trailers and DE 2379.
 
 use std::fmt::Write as _;
 use std::path::Path;
+
+/// A constructed message has no source offsets. Parsing the rendered wire supplies them.
+#[cfg(all(
+    feature = "utilmd",
+    feature = "mscons",
+    feature = "aperak",
+    feature = "iftsta",
+    feature = "insrpt",
+    feature = "orders",
+    feature = "reqote",
+    feature = "remadv",
+    feature = "ordchg",
+    feature = "ordrsp",
+    feature = "quotes",
+    feature = "comdis",
+    feature = "pricat",
+    feature = "utilts",
+))]
+#[test]
+fn every_direct_builder_preserves_its_reference_and_wire() {
+    use edi_energy::{EdiEnergyMessage, Release, builders::*};
+
+    macro_rules! check {
+        ($builder:ident, $release:literal) => {{
+            let builder = $builder::new(Release::new($release))
+                .sender("4012345000023")
+                .receiver("9900357000004")
+                .message_ref("R'1")
+                .document_date("202612110900");
+            let wire = builder.clone().serialize().unwrap();
+            let built = builder.build().unwrap();
+            assert_eq!(built.serialize().unwrap(), wire, stringify!($builder));
+            assert!(
+                built
+                    .segments()
+                    .iter()
+                    .all(|s| s.span == edifact::Span::default())
+            );
+            let parsed = edi_energy::parse(&wire).unwrap();
+            assert_eq!(parsed.message_ref(), "R'1");
+            let segments = parsed.segments();
+            let trailer = segments.last().unwrap();
+            assert_eq!(trailer.tag, "UNT");
+            assert_eq!(trailer.element_str(1), Some("R'1"));
+            assert_eq!(
+                trailer.element_str(0).unwrap().parse::<usize>().unwrap(),
+                segments.len()
+            );
+            assert!(trailer.span.end > 0);
+        }};
+    }
+    check!(UtilmdBuilder, "S2.2");
+    check!(MsconsBuilder, "2.5");
+    check!(AperakBuilder, "2.2");
+    check!(IftstaBuilder, "2.1");
+    check!(InsrptBuilder, "1.1a");
+    check!(OrdersBuilder, "1.4c");
+    check!(ReqoteBuilder, "1.3c");
+    check!(RemadvBuilder, "2.9e");
+    check!(OrdchgBuilder, "1.2");
+    check!(OrdrespBuilder, "1.4c");
+    check!(QuotesBuilder, "1.3c");
+    check!(ComdisBuilder, "1.0g");
+    check!(PricatBuilder, "2.1");
+    check!(UtiltsBuilder, "1.1e");
+}
 
 /// The property the discipline exists for: an APERAK error text containing
 /// the component separator and the release character arrives intact, escaped

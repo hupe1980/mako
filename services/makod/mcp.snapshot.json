@@ -1748,6 +1748,17 @@
                 }
               ]
             },
+            "control_admission": {
+              "description": "Committed MSB admission of a limit or release addressed to an SR.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ControlAdmission"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "displaced_assignment": {
               "description": "Displaced assignment on an outgoing Strom 55038 or Gas 44038.",
               "anyOf": [
@@ -1962,6 +1973,73 @@
               "description": "Sent by this deployment.",
               "type": "string",
               "const": "outbound"
+            }
+          ]
+        },
+        "ControlAdmission": {
+          "description": "Receiver-side admission of an FMS Control Measures order, in ingress transcript v1.",
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "format": "uint8",
+              "minimum": 0,
+              "maximum": 255
+            },
+            "order_reference": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "resource": {
+              "type": "string"
+            },
+            "operation": {
+              "$ref": "#/$defs/AdmittedControl"
+            },
+            "received_at": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "required": [
+            "version",
+            "order_reference",
+            "resource",
+            "operation",
+            "received_at"
+          ]
+        },
+        "AdmittedControl": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "limit"
+                },
+                "watts": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "kind",
+                "watts"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "release"
+                }
+              },
+              "required": [
+                "kind"
+              ]
             }
           ]
         },

@@ -7,6 +7,7 @@
 //! nothing else: the reason the Netzbetreiber gave is on the wire and in
 //! makod's Verlauf, and on no read of the process.
 
+use mako_test_support::postgres::{Database, postgres};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -16,11 +17,8 @@ use time::format_description::well_known::Rfc3339;
 use time::macros::datetime;
 use uuid::Uuid;
 
-#[path = "../../../../../crates/mako-service/tests/it/support/mod.rs"]
-mod postgres_fixture;
-
-async fn pg_pool() -> postgres_fixture::Database {
-    let (pool, container) = postgres_fixture::postgres(4).await;
+async fn pg_pool() -> Database {
+    let (pool, container) = postgres(4).await;
     processd::pg::MIGRATOR
         .run(&pool)
         .await

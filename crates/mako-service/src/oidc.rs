@@ -716,6 +716,11 @@ impl IntoResponse for AuthError {
     }
 }
 
+/// A named MCP key verified on the same in-process request.
+#[cfg(all(feature = "mcp", feature = "cedar"))]
+#[derive(Clone)]
+pub(crate) struct DelegatedKey(pub JwtClaims);
+
 impl<S> FromRequestParts<S> for Claims
 where
     S: Send + Sync,
@@ -728,6 +733,20 @@ where
                 .await
                 .map_err(|_| AuthError(OidcError::MissingKid))?;
 
+        #[cfg(all(feature = "mcp", feature = "cedar"))]
+        if let Some(DelegatedKey(claims)) = parts.extensions.get::<DelegatedKey>() {
+            let expected = parts
+                .extensions
+                .get::<ExpectedTenant>()
+                .ok_or(AuthError(OidcError::MissingTenant))?;
+            if claims.tenant() != Some(expected.0.as_str()) {
+                return Err(AuthError(OidcError::TenantMismatch {
+                    expected: expected.0.clone(),
+                    actual: claims.tenant().unwrap_or_default().to_owned(),
+                }));
+            }
+            return Ok(Claims(claims.clone()));
+        }
         if verifier.is_disabled() {
             return Ok(Claims(verifier.disabled_claims()));
         }

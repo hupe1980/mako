@@ -170,8 +170,7 @@ HTTP client or serialisation — `mako_service::CloudEvent` is the envelope,
 - A constant's doc comment carries its delivery status: `⚠ phantom:` is
   subscribed with no emitter (ten of the fourteen `de.mako.gabi.*` types), `orphan
   emit:` the reverse.
-- `matches()` is the one glob matcher every subscription uses: `*` matches any
-  (possibly empty) sequence, `?` exactly one character.
+- Subscriptions select exact types or a prefix ending in `*`. Webhook delivery and replay apply the same CloudEvents filters and partner binding.
 
 ### Billing crate hierarchy
 
@@ -670,7 +669,7 @@ Every service is a lib + binary crate: `src/lib.rs` exports the modules and
 | EEG settlement formulas | Unit (no DB) | `cargo test -p einsd --test it settlement_tests` |
 | Ledger, IBAN, period seal | Unit (no DB) | `cargo test -p accountingd --test it unit_tests` |
 | Billing arithmetic | Unit + proptest + golden master | `cargo test -p energy-billing --all-features` |
-| PostgreSQL suites | Schema-per-test, `#[ignore]`d | `just test-db` (needs Docker) |
+| PostgreSQL suites | Package-specific integration suites, including nested modules, with isolated databases or schemas | `just test-db` (Docker), `just test-productd-db` for the catalogue and offers, or `just test-einsd-db` for feed-in settlement |
 
 ---
 

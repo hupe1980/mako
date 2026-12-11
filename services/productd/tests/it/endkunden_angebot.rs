@@ -9,10 +9,6 @@
 //! ```bash
 //! just test-productd-db
 //! ```
-#![expect(
-    clippy::disallowed_methods,
-    reason = "a test connects straight to its throwaway container; pool sizing and lifetimes are a deployment concern"
-)]
 
 use productd::endkunden_angebot::{
     Angezeigt, Eingaben, EndkundenAngebotAnfrage, KaBlatt, Produktstand, Sparte, Vertriebspreis,
@@ -97,7 +93,7 @@ fn ka(gruppe: Option<&str>) -> KaBlatt {
 }
 
 fn ctx(tag: time::Date) -> PricingContext {
-    pricing_context_fuer(tag, None, Err("kein Regime im Test".to_owned()), false)
+    pricing_context_fuer(tag, (tag.year() == 2026).then_some((tag, dec!(60))), false)
 }
 
 /// Every input present; the test overrides the one it is about.
@@ -383,6 +379,14 @@ fn an_offer_prices_every_component_with_its_source() {
             .unwrap_or_else(|| panic!("no line {art}"));
         assert!(!zeile.quelle.is_empty(), "{art} names no source");
     }
+    let surcharge = angebot
+        .preise
+        .iter()
+        .find(|line| line.art == "SECT19_STROMNEV_UMLAGE")
+        .unwrap();
+    let rate = abgaben::grid_use_surcharge(2027, abgaben::ConsumerGroup::A).unwrap();
+    assert_eq!(surcharge.bezeichnung, rate.name);
+    assert_eq!(surcharge.quelle, rate.source.url);
     assert_eq!(angebot.product_version.len(), 64);
 }
 
@@ -490,29 +494,7 @@ fn the_hash_is_reproduced_by_a_second_serialiser() {
 
 // ── PostgreSQL ────────────────────────────────────────────────────────────────
 
-const SCHEMA: &str = include_str!("../../migrations/0001_schema.sql");
 const TENANT: &str = "9900357000004";
-
-type PgContainer = testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>;
-
-async fn test_pool() -> Option<(sqlx::PgPool, PgContainer)> {
-    use testcontainers::ImageExt;
-    use testcontainers::runners::AsyncRunner;
-    use testcontainers_modules::postgres::Postgres;
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .ok()?;
-    let port = container.get_host_port_ipv4(5432).await.ok()?;
-    let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-    let pool = sqlx::PgPool::connect(&url).await.ok()?;
-    sqlx::raw_sql(SCHEMA)
-        .execute(&pool)
-        .await
-        .expect("apply schema");
-    Some((pool, container))
-}
 
 fn retail(a: &EndkundenAngebotAnfrage) -> productd::endkunden_angebot::RetailOfferRequest {
     use productd::endkunden_angebot::{OfferItem, RetailOfferRequest};
@@ -554,9 +536,7 @@ async fn anzahl(pool: &sqlx::PgPool) -> i64 {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_stored_offer_reads_back_with_its_hash() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = super::catalog_database().await;
     let erstellt = gespeichert(&pool).await;
     let id: uuid::Uuid = erstellt["id"].as_str().unwrap().parse().unwrap();
     let gelesen = productd::endkunden_angebot::lade(&pool, TENANT, id)
@@ -587,9 +567,7 @@ async fn a_stored_offer_reads_back_with_its_hash() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_endkunden_angebot_is_append_only() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = super::catalog_database().await;
     gespeichert(&pool).await;
     for sql in [
         "UPDATE endkunden_angebote SET tenant = tenant",
@@ -609,9 +587,7 @@ async fn an_endkunden_angebot_is_append_only() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_schema_holds_the_hash_to_the_bytes() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = super::catalog_database().await;
     let err = sqlx::query(
         "INSERT INTO endkunden_angebote
             (id, tenant, kanonisch, content_sha256) VALUES (gen_random_uuid(), $1, 'test', repeat('0', 64))",
@@ -628,9 +604,7 @@ async fn the_schema_holds_the_hash_to_the_bytes() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_wrong_check_digit_stores_nothing() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = super::catalog_database().await;
     let mut a = anfrage(
         Sparte::Strom,
         dec!(3500),
@@ -642,7 +616,6 @@ async fn a_wrong_check_digit_stores_nothing() {
         TENANT,
         LF,
         &productd::endkunden_angebot::MarktdQuelle::new(None, None, reqwest::Client::new()),
-        &productd::billingd::BehgRegimeQuelle::keine(),
         &retail(&a),
     )
     .await
@@ -809,9 +782,7 @@ async fn basis(pool: &sqlx::PgPool) -> productd::pg::ProductRow {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_contract_price_is_one_version_readable_by_code_and_never_listed() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = super::catalog_database().await;
     let b = basis(&pool).await;
     let data = vertragspreis_daten(&b.data, &vertriebspreis(dec!(27.5), dec!(146))).unwrap();
     for _ in 0..2 {
@@ -870,9 +841,7 @@ async fn a_contract_price_is_one_version_readable_by_code_and_never_listed() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_put_cannot_rewrite_a_contract_price() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = super::catalog_database().await;
     let b = basis(&pool).await;
     let code = "STROM-OEKO-24~0123456789ab";
     let data = vertragspreis_daten(&b.data, &vertriebspreis(dec!(27.5), dec!(146))).unwrap();
@@ -977,16 +946,13 @@ async fn als_json(e: mako_service::ApiError) -> serde_json::Value {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_handed_over_price_is_checked_then_stored_with_its_offer() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = super::catalog_database().await;
     basis(&pool).await;
     let marktd = productd::endkunden_angebot::MarktdQuelle::new(
         Some(&marktd_attrappe().await),
         None,
         reqwest::Client::new(),
     );
-    let regime = productd::billingd::BehgRegimeQuelle::keine();
     let mut a = anfrage(
         Sparte::Strom,
         dec!(3500),
@@ -1002,7 +968,7 @@ async fn a_handed_over_price_is_checked_then_stored_with_its_offer() {
         jahreskosten_brutto_eur: None,
     });
 
-    let err = productd::endkunden_angebot::erstelle(&pool, TENANT, LF, &marktd, &regime, &request)
+    let err = productd::endkunden_angebot::erstelle(&pool, TENANT, LF, &marktd, &request)
         .await
         .expect_err("the displayed price is not mako's");
     let body = als_json(err).await;
@@ -1028,10 +994,9 @@ async fn a_handed_over_price_is_checked_then_stored_with_its_offer() {
         grundpreis_brutto_eur_jahr: None,
         jahreskosten_brutto_eur: None,
     });
-    let angebot =
-        productd::endkunden_angebot::erstelle(&pool, TENANT, LF, &marktd, &regime, &request)
-            .await
-            .expect("the reproduced price is offered");
+    let angebot = productd::endkunden_angebot::erstelle(&pool, TENANT, LF, &marktd, &request)
+        .await
+        .expect("the reproduced price is offered");
     let code_vertrag = angebot["product_code"].as_str().unwrap();
     assert!(code_vertrag.starts_with("STROM-OEKO-24~"), "{angebot}");
     assert_eq!(angebot["vertriebsreferenz"], "sha256:abc");
@@ -1047,7 +1012,7 @@ async fn a_handed_over_price_is_checked_then_stored_with_its_offer() {
     other.id = "supply-2".into();
     other.verbrauch_kwh = dec!(1550);
     multi.items.push(other);
-    let group = productd::endkunden_angebot::erstelle(&pool, TENANT, LF, &marktd, &regime, &multi)
+    let group = productd::endkunden_angebot::erstelle(&pool, TENANT, LF, &marktd, &multi)
         .await
         .unwrap();
     for key in ["jahreskosten_brutto_eur", "abschlag_monat_brutto_eur"] {
@@ -1064,10 +1029,9 @@ async fn a_handed_over_price_is_checked_then_stored_with_its_offer() {
         );
     }
     multi.displayed_annual_total_eur = Some(dec!(0.01));
-    let refusal =
-        productd::endkunden_angebot::erstelle(&pool, TENANT, LF, &marktd, &regime, &multi)
-            .await
-            .unwrap_err();
+    let refusal = productd::endkunden_angebot::erstelle(&pool, TENANT, LF, &marktd, &multi)
+        .await
+        .unwrap_err();
     assert_eq!(als_json(refusal).await["code"], code::ANGEZEIGT_ABWEICHEND);
     multi.displayed_annual_total_eur = None;
     multi.items[1]
@@ -1075,10 +1039,9 @@ async fn a_handed_over_price_is_checked_then_stored_with_its_offer() {
         .as_mut()
         .unwrap()
         .jahreskosten_brutto_eur = Some(dec!(0.01));
-    let refusal =
-        productd::endkunden_angebot::erstelle(&pool, TENANT, LF, &marktd, &regime, &multi)
-            .await
-            .unwrap_err();
+    let refusal = productd::endkunden_angebot::erstelle(&pool, TENANT, LF, &marktd, &multi)
+        .await
+        .unwrap_err();
     assert_eq!(als_json(refusal).await["item_id"], "supply-2");
     let id = group["id"].as_str().unwrap().parse().unwrap();
     assert_eq!(

@@ -127,6 +127,19 @@ pub async fn handle_webhook(
 
     let ce_type = event["type"].as_str().unwrap_or("").to_owned();
 
+    if let Err(error) = crate::briefing::observe(
+        &state.pool,
+        &state.tenant,
+        &state.identitaet,
+        inbound_secret.is_some(),
+        &event,
+        occurred_at,
+    )
+    .await
+    {
+        return error.into_response();
+    }
+
     #[cfg(feature = "role-msb")]
     if ce_type == mako_events::mako::PROCESS_INITIATED {
         let pid = |v: &serde_json::Value| v.as_u64().and_then(|n| u32::try_from(n).ok());

@@ -5,6 +5,8 @@
 Calculate German EEG and KWKG feed-in payments for renewable and CHP plants.
 `calculate_settlement` returns the amount in EUR and its calculation lines.
 For EEG tenders, supply the commissioning date and awarded bid round.
+Supply `PilotWindBasis` for a registered wind pilot. A designation that conflicts with the technology holds settlement.
+For hourly negative-price rules, pass complete billed hours to `derive_negativpreis_with_context`. Adjacent prices can establish a run across a billing boundary. For complete series, `eeg` counts the affected quarters and sums their feed-in with one final rounding.
 The calling service manages award validity, receipts and payment dispatch.
 
 ## Example
@@ -39,8 +41,10 @@ assert_eq!(out.settlement_eur, Some(dec!(40.55)));
 | `SonstigeDirektvermarktung` | § 21a EEG 2023 | EUR 0, no NB payment; period recorded |
 
 A `NegativpreisInterval` pairs metered kWh and an exact `eeg::Price` with an
-`eeg::QuarterHour`. Hourly § 51 rules classify all four quarters by their
-mean spot price. The staged threshold follows the Berlin year at the start of
+`eeg::QuarterHour`. Supply each delivery instant once in increasing order.
+Per-quarter rules accept gaps between observations and require at least one reading.
+Hourly § 51 rules classify all four quarters by their
+mean spot price. The `eeg` crate supplies the threshold for the Berlin date at the start of
 the run. Use `derive_negativpreis_with_context` to resolve a boundary run
 from adjacent prices. Only the supplied metered quarters contribute kWh and
 quarter-hours. Insufficient evidence returns an overlay error.

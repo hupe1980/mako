@@ -47,7 +47,6 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use sqlx::PgPool;
 use std::sync::Arc;
-use tokio_util::sync::CancellationToken;
 
 #[derive(Clone)]
 pub struct ProductdMcpState {
@@ -58,9 +57,6 @@ pub struct ProductdMcpState {
     pub auth: mako_service::mcp_auth::McpAuth,
     /// The posture report the runner built at boot, served by `get_policy`.
     pub policy: Arc<mako_service::policy::PolicyReport>,
-    /// The webhook subscriptions, read by `list_webhook_endpoints` and
-    /// `list_webhook_deliveries`.
-    pub subscriptions: mako_service::subscriptions::Subscriptions,
 }
 
 // ── Parameter types ───────────────────────────────────────────────────────────
@@ -75,20 +71,6 @@ pub struct ProductdMcpState {
 /// built in `main`, and no test starts the binary.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct NoParams {}
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct ListProductsParams {
-    /// LF MP-ID (BDEW-Codenummer, 13 digits).
-    pub lf_mp_id: String,
-    /// Filter by category: STROM|GAS|WAERME|WASSER|SOLAR|EEG|EINSPEISUNG|WAERMEPUMPE|WALLBOX|HEMS|EMOBILITY|ENERGIEDIENSTLEISTUNG|BUNDLE|SHARING.
-    pub category: Option<String>,
-    pub limit: Option<i64>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct GetProductParams {
-    pub lf_mp_id: String,
-    pub product_code: String,
-}
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ResolveProductParams {
@@ -102,20 +84,6 @@ pub struct ResolveProductParams {
 pub struct CustomerProductParams {
     pub malo_id: String,
     pub lf_mp_id: String,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct EpexPriceParams {
-    /// Date in ISO-8601 format (YYYY-MM-DD).
-    pub date: String,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct ListAngeboteParams {
-    /// Filter by status: ANGELEGT|VERSANDT|ANGENOMMEN|ABGELEHNT|ABGELAUFEN.  Omit for all open.
-    pub status: Option<String>,
-    /// Max results (default 20, max 100).
-    pub limit: Option<i64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -144,38 +112,11 @@ pub struct ExplainInvoicePositionParams {
     pub preistyp: String,
 }
 
-/// A page of webhook endpoints.
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct ListWebhookEndpointsParams {
-    /// Rows per page, 1–200; 50 when absent.
-    pub limit: Option<u32>,
-    /// The `next_cursor` of the previous page; absent for the first.
-    pub cursor: Option<String>,
-}
-
-/// A page of one endpoint's deliveries.
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct ListWebhookDeliveriesParams {
-    /// The endpoint's id (UUID).
-    pub endpoint_id: String,
-    /// `all`, `pending`, `delivered` or `failed`; every delivery when absent.
-    #[schemars(with = "Option<String>")]
-    pub status: Option<mako_service::subscriptions::DeliveryFilter>,
-    /// Rows per page, 1–200; 50 when absent.
-    pub limit: Option<u32>,
-    /// The `next_cursor` of the previous page; absent for the first.
-    pub cursor: Option<String>,
-}
-
 // ── MCP handler ────────────────────────────────────────────────────────────────
 
 #[derive(Clone)]
 pub struct ProductdMcpHandler {
     state: Arc<ProductdMcpState>,
-    #[expect(
-        dead_code,
-        reason = "rmcp's `#[tool_handler]` / `#[prompt_handler]` call `Self::tool_router()` / `Self::prompt_router()` per request; the stored router is never read"
-    )]
     tool_router: ToolRouter<ProductdMcpHandler>,
     #[expect(
         dead_code,
@@ -186,12 +127,18 @@ pub struct ProductdMcpHandler {
 
 #[tool_router]
 impl ProductdMcpHandler {
-    fn new(state: Arc<ProductdMcpState>) -> Self {
-        Self {
+    fn new(
+        state: Arc<ProductdMcpState>,
+        api: &Router,
+        doc: &utoipa::openapi::OpenApi,
+    ) -> anyhow::Result<Self> {
+        let mut tool_router = Self::tool_router();
+        mako_service::mcp::read_tools::register(&mut tool_router, api, doc)?;
+        Ok(Self {
             state,
-            tool_router: Self::tool_router(),
+            tool_router,
             prompt_router: Self::prompt_router(),
-        }
+        })
     }
 
     #[tool(
@@ -204,114 +151,7 @@ impl ProductdMcpHandler {
             .map_err(|e| McpError::internal_error(e.message, None))
     }
 
-    // ── Webhook subscriptions: the agent twins of the REST reads ──────────────
-
-    /// The read behind `GET /api/v1/webhooks/endpoints`.
-    #[tool(
-        description = "The webhook endpoints productd delivers its CloudEvents to, a page ordered by name: each with its URL, event-type filter, owner (`config` for the endpoint the config names, `api` for one registered through the API), whether it is active and the status of its last delivery. Secrets are never listed.",
-        annotations(read_only_hint = true, open_world_hint = false),
-        output_schema = rmcp::handler::server::tool::schema_for_output::<mako_service::page::Page<mako_service::subscriptions::Endpoint>>()
-    )]
-    async fn list_webhook_endpoints(
-        &self,
-        Parameters(p): Parameters<ListWebhookEndpointsParams>,
-    ) -> Result<CallToolResult, McpError> {
-        let page = mako_service::page::PageQuery {
-            limit: p.limit,
-            cursor: p.cursor,
-        };
-        mako_service::mcp::answer(self.state.subscriptions.list_endpoints(None, &page).await)
-    }
-
-    /// The read behind `GET /api/v1/webhooks/endpoints/{id}/deliveries`.
-    #[tool(
-        description = "The deliveries of one webhook endpoint, newest first: each event's type, attempts, the HTTP status and latency of the last attempt, and whether it was delivered, is pending or is dead-lettered. Filter by status (all, pending, delivered, failed).",
-        annotations(read_only_hint = true, open_world_hint = false),
-        output_schema = rmcp::handler::server::tool::schema_for_output::<mako_service::page::Page<mako_service::subscriptions::Delivery>>()
-    )]
-    async fn list_webhook_deliveries(
-        &self,
-        Parameters(p): Parameters<ListWebhookDeliveriesParams>,
-    ) -> Result<CallToolResult, McpError> {
-        let page = mako_service::page::PageQuery {
-            limit: p.limit,
-            cursor: p.cursor,
-        };
-        mako_service::mcp::answer(
-            self.state
-                .subscriptions
-                .list_deliveries(
-                    None,
-                    &p.endpoint_id,
-                    p.status
-                        .unwrap_or(mako_service::subscriptions::DeliveryFilter::All),
-                    &page,
-                )
-                .await,
-        )
-    }
-
     // ── Product catalog ───────────────────────────────────────────────────────
-
-    #[tool(
-        description = "List products for an LF MP-ID. Filter by category (STROM/GAS/WAERME/WASSER/SOLAR/EEG/EINSPEISUNG/WAERMEPUMPE/WALLBOX/HEMS/EMOBILITY/ENERGIEDIENSTLEISTUNG/BUNDLE/SHARING). Returns product summaries including name, category, and validity.",
-        annotations(read_only_hint = true, open_world_hint = false)
-    )]
-    async fn list_products(
-        &self,
-        Parameters(p): Parameters<ListProductsParams>,
-    ) -> Result<CallToolResult, McpError> {
-        use crate::pg::{ProductListQuery, list_products};
-        let q = ProductListQuery {
-            category: p.category,
-            sparte: None,
-            kundentyp: None,
-            include_drafts: None,
-            include_expired: None,
-            limit: Some(p.limit.unwrap_or(50).min(100)),
-        };
-        match list_products(&self.state.pool, &p.lf_mp_id, &self.state.tenant, &q).await {
-            Ok(products) => ContentBlock::json(serde_json::json!({
-                "lf_mp_id": p.lf_mp_id,
-                "count": products.len(),
-                "products": products,
-            }))
-            .map(|b| CallToolResult::success(vec![b]))
-            .map_err(|e| McpError::internal_error(e.message, None)),
-            Err(e) => Err(McpError::internal_error(e.to_string(), None)),
-        }
-    }
-
-    #[tool(
-        description = "Get a single product by LF MP-ID and product code. Returns the full Tarifpreisblatt or Preisblatt JSONB including all Preisstaffeln, ZusatzAttribute, and Energiemix if set.",
-        annotations(read_only_hint = true, open_world_hint = false)
-    )]
-    async fn get_product(
-        &self,
-        Parameters(p): Parameters<GetProductParams>,
-    ) -> Result<CallToolResult, McpError> {
-        use crate::pg::fetch_product;
-        match fetch_product(
-            &self.state.pool,
-            &p.lf_mp_id,
-            &self.state.tenant,
-            &p.product_code,
-            None,
-        )
-        .await
-        {
-            Ok(Some(product)) => {
-                ContentBlock::json(serde_json::to_value(product).unwrap_or_default())
-                    .map(|b| CallToolResult::success(vec![b]))
-                    .map_err(|e| McpError::internal_error(e.message, None))
-            }
-            Ok(None) => Err(McpError::invalid_params(
-                format!("product {}/{} not found", p.lf_mp_id, p.product_code),
-                None,
-            )),
-            Err(e) => Err(McpError::internal_error(e.to_string(), None)),
-        }
-    }
 
     #[tool(
         description = "Resolve a product version: the definition of `product_code` that is in \
@@ -355,109 +195,7 @@ impl ProductdMcpHandler {
         .map_err(|e| McpError::internal_error(e.message, None))
     }
 
-    #[tool(
-        description = "Get EPEX Spot day-ahead prices for a specific date as 15-minute market time units (ct/kWh, each with its UTC mtu_start). 96 entries expected for a complete day (92/100 on DST days). Used for §41a dynamic tariff billing verification.",
-        annotations(read_only_hint = true, open_world_hint = false)
-    )]
-    async fn get_epex_price(
-        &self,
-        Parameters(p): Parameters<EpexPriceParams>,
-    ) -> Result<CallToolResult, McpError> {
-        use crate::pg::fetch_epex_day;
-        use time::format_description::well_known::Rfc3339;
-        let Ok(date) = time::Date::parse(
-            &p.date,
-            &time::format_description::well_known::Iso8601::DEFAULT,
-        ) else {
-            return Err(McpError::invalid_params("date must be YYYY-MM-DD", None));
-        };
-        match fetch_epex_day(&self.state.pool, date).await {
-            Ok(Some(points)) => {
-                let prices: Vec<serde_json::Value> = points
-                    .iter()
-                    .map(|pt| {
-                        serde_json::json!({
-                            "mtu_start": pt.mtu_start.format(&Rfc3339).unwrap_or_default(),
-                            "price_ct_kwh": pt.avg_ct_kwh,
-                        })
-                    })
-                    .collect();
-                ContentBlock::json(serde_json::json!({
-                    "date": p.date,
-                    "mtu_minutes": 15,
-                    "mtus_available": prices.len(),
-                    "prices_ct_kwh": prices,
-                    "note": "Prices in ct/kWh per 15-min MTU. 96 entries expected for a complete day.",
-                }))
-                .map(|b| CallToolResult::success(vec![b]))
-                .map_err(|e| McpError::internal_error(e.message, None))
-            }
-            Ok(None) => ContentBlock::json(serde_json::json!({
-                "date": p.date,
-                "mtus_available": 0,
-                "prices_ct_kwh": [],
-                "note": "No EPEX prices imported for this date. Use PUT /api/v1/epex-prices/{date} to import.",
-            }))
-            .map(|b| CallToolResult::success(vec![b]))
-            .map_err(|e| McpError::internal_error(e.message, None)),
-            Err(e) => Err(McpError::internal_error(e.to_string(), None)),
-        }
-    }
-
     // ── Angebot (B2B Quotation, B4) ───────────────────────────────────────────
-
-    #[tool(
-        description = "List B2B Angebote (formal quotations for C&I/RLM customers). \
-Filter by status: ANGELEGT (draft), VERSANDT (sent), ANGENOMMEN (accepted), ABGELEHNT (declined), ABGELAUFEN (expired). \
-Omit status to see all open quotations (ANGELEGT + VERSANDT). \
-C&I/RLM customers are 5-50x the revenue of SLP households.",
-        annotations(read_only_hint = true, open_world_hint = false)
-    )]
-    async fn list_angebote(
-        &self,
-        Parameters(p): Parameters<ListAngeboteParams>,
-    ) -> Result<CallToolResult, McpError> {
-        use crate::pg::list_angebote;
-        let limit = p.limit.unwrap_or(20).min(100);
-        match list_angebote(&self.state.pool, &self.state.lf_mp_id, &self.state.tenant, p.status.as_deref(), limit).await {
-            Ok(rows) => ContentBlock::json(serde_json::json!({
-                "count": rows.len(),
-                "status_filter": p.status,
-                "angebote": rows,
-                "note": "Use get_angebot to see full position details. Accept via POST /api/v1/angebote/{id}/annehmen.",
-            }))
-            .map(|b| CallToolResult::success(vec![b]))
-            .map_err(|e| McpError::internal_error(e.message, None)),
-            Err(e) => Err(McpError::internal_error(e.to_string(), None)),
-        }
-    }
-
-    #[tool(
-        description = "Fetch a single Angebot (B2B quotation) by UUID. \
-Returns the full Angebot with enriched Positionen (per-commodity pricing with NNE, levies, Jahreskosten), \
-Varianten (alternative scenarios), and lifecycle state (status, gueltig_bis, accepted_at). \
-Essential for reviewing a quotation before sending to a C&I customer.",
-        annotations(read_only_hint = true, open_world_hint = false)
-    )]
-    async fn get_angebot(
-        &self,
-        Parameters(p): Parameters<GetAngebotParams>,
-    ) -> Result<CallToolResult, McpError> {
-        use crate::pg::fetch_angebot;
-        let id: uuid::Uuid =
-            p.id.parse()
-                .map_err(|_| McpError::invalid_params("id must be a valid UUID", None))?;
-        match fetch_angebot(&self.state.pool, id, &self.state.tenant).await {
-            Ok(Some(a)) => ContentBlock::json(serde_json::to_value(a).unwrap_or_default())
-                .map(|b| CallToolResult::success(vec![b]))
-                .map_err(|e| McpError::internal_error(e.message, None)),
-            Ok(None) => Err(McpError::invalid_params(
-                format!("Angebot {id} not found"),
-                None,
-            )),
-            Err(e) => Err(McpError::internal_error(e.to_string(), None)),
-        }
-    }
 
     #[tool(
         description = "Summarise an Angebot (B2B quotation) for sales staff review. \
@@ -587,42 +325,6 @@ Use before sending an Angebot to a C&I customer to verify correctness.",
     }
 
     #[tool(
-        description = "Get the §42 EnWG Energiemix disclosure data for a product. Returns the \
-                       BO4E Energiemix COM including fuel mix percentages, CO2 emissions (g/kWh), \
-                       radioactive waste (mg/kWh), and Oekolabel certification. Mandatory on \
-                       annual invoices for electricity products.",
-        annotations(read_only_hint = true, open_world_hint = false)
-    )]
-    async fn get_product_energiemix(
-        &self,
-        Parameters(p): Parameters<GetProductParams>,
-    ) -> Result<CallToolResult, McpError> {
-        use crate::pg::fetch_energiemix;
-        match fetch_energiemix(
-            &self.state.pool,
-            &p.lf_mp_id,
-            &self.state.tenant,
-            &p.product_code,
-        )
-        .await
-        {
-            Ok(Some(mix)) => {
-                let val = serde_json::to_value(mix).unwrap_or_default();
-                Ok(CallToolResult::success(vec![ContentBlock::text(
-                    val.to_string(),
-                )]))
-            }
-            Ok(None) => Ok(CallToolResult::success(vec![ContentBlock::text(format!(
-                "No Energiemix set for product {}/{}. \
-                 §42 EnWG requires Energiemix disclosure on annual electricity bills. \
-                 Set via PUT /api/v1/products/{}/{}/energiemix",
-                p.lf_mp_id, p.product_code, p.lf_mp_id, p.product_code,
-            ))])),
-            Err(e) => Err(McpError::internal_error(e.to_string(), None)),
-        }
-    }
-
-    #[tool(
         description = "Validate a Tarifpreisblatt JSONB payload BEFORE submitting it via PUT. \
                        Runs the same BO4E schema validation as the REST endpoint: checks _typ, \
                        sparte, tariftyp, kundentypen, registeranzahl, berechnungsparameter enums, \
@@ -740,99 +442,6 @@ Use before sending an Angebot to a C&I customer to verify correctness.",
         Ok(CallToolResult::success(vec![ContentBlock::text(
             explanation,
         )]))
-    }
-
-    #[tool(
-        description = "Get the full version history of a product including all past Tarifpreisblatt \
-                       and Energiemix changes. Returns entries ordered newest-first with changed_at \
-                       timestamps. Use this to audit price changes, verify Energiemix updates for \
-                       §42 compliance, and reconstruct what tariff applied during any billing period.",
-        annotations(read_only_hint = true, open_world_hint = false)
-    )]
-    async fn get_product_history(
-        &self,
-        Parameters(p): Parameters<GetProductParams>,
-    ) -> Result<CallToolResult, McpError> {
-        use crate::pg::fetch_product_history;
-        match fetch_product_history(&self.state.pool, &p.lf_mp_id, &self.state.tenant, &p.product_code).await {
-            Ok(history) => ContentBlock::json(serde_json::json!({
-                "lf_mp_id":     p.lf_mp_id,
-                "product_code": p.product_code,
-                "count":         history.len(),
-                "history":       history,
-                "note": "Entries are newest-first. energiemix field shows §42 EnWG Herkunftsnachweis \
-                         history. Changed whenever PUT /api/v1/products was called.",
-            }))
-            .map(|b| CallToolResult::success(vec![b]))
-            .map_err(|e| McpError::internal_error(e.message, None)),
-            Err(e) => Err(McpError::internal_error(e.to_string(), None)),
-        }
-    }
-
-    #[tool(
-        description = "Retrieve the § 41c EnWG comparison portal feed for a given LF. \
-                       Returns all currently valid PUBLISHED tariffs with estimated annual supply costs, \
-                       price points (Grundpreis, Arbeitspreis HT/NT, Leistungspreis), Energiemix, \
-                       Oekolabel certifications, and full BO4E Tarifpreisblatt payloads. \
-                       Supports filtering by sparte, kundentyp, oekolabel, and dynamic tariff flag. \
-                       Use this to verify portal feed compliance or to inspect a product catalogue overview.",
-        annotations(read_only_hint = true, open_world_hint = true)
-    )]
-    async fn get_comparison_feed(
-        &self,
-        Parameters(p): Parameters<ListProductsParams>,
-    ) -> Result<CallToolResult, McpError> {
-        use crate::handlers::{compute_jahreskosten_supply_netto, extract_tarif_preise};
-        use crate::pg::{ComparisonFeedQuery, fetch_comparison_feed};
-        use rust_decimal::dec;
-
-        let q = ComparisonFeedQuery {
-            lf_mp_id: Some(p.lf_mp_id.clone()),
-            sparte: p.category.clone(), // reuse category param for sparte filter
-            kundentyp: None,
-            verbrauch_kwh: Some(dec!(3500)),
-            oekolabel: None,
-            include_dynamic: Some(true),
-            only_dynamic: Some(false),
-            limit: Some(p.limit.unwrap_or(50).min(100)),
-            cursor: None,
-        };
-        let rows = fetch_comparison_feed(&self.state.pool, &self.state.tenant, &p.lf_mp_id, &q)
-            .await
-            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-
-        let entries: Vec<serde_json::Value> = rows.iter().map(|row| {
-            let preise = extract_tarif_preise(&row.data, dec!(3500));
-            let jk_netto = compute_jahreskosten_supply_netto(&preise, dec!(3500));
-            serde_json::json!({
-                "product_code":    row.product_code,
-                "name":            row.name,
-                "category":        row.category,
-                "sparte":          row.sparte,
-                "kundentyp":       row.kundentyp,
-                "product_status":  row.product_status,
-                "ist_dynamisch":   row.dyn_source.is_some(),
-                "ist_oekostrom":   row.oekolabel.as_ref().map(|v| !v.is_empty()).unwrap_or(false),
-                "oekolabel":       row.oekolabel,
-                "valid_from":      row.valid_from.map(|d| d.to_string()),
-                "valid_to":        row.valid_to.map(|d| d.to_string()),
-                "grundpreis_ct_per_day":     preise.grundpreis_ct_per_day,
-                "arbeitspreis_ct_per_kwh":   preise.arbeitspreis_ct_per_kwh,
-                "arbeitspreis_ht_ct_per_kwh": preise.arbeitspreis_ht_ct_per_kwh,
-                "arbeitspreis_nt_ct_per_kwh": preise.arbeitspreis_nt_ct_per_kwh,
-                "jahreskosten_supply_netto_eur_3500kwh": jk_netto,
-                "updated_at":      row.updated_at,
-            })
-        }).collect();
-
-        ContentBlock::json(serde_json::json!({
-            "lf_mp_id":    p.lf_mp_id,
-            "count":       entries.len(),
-            "note": "Annual cost estimate for 3500 kWh/year. Excludes NNE, KA, Stromsteuer, MwSt.",
-            "tarife":      entries,
-        }))
-        .map(|b| CallToolResult::success(vec![b]))
-        .map_err(|e| McpError::internal_error(e.message, None))
     }
 }
 
@@ -971,7 +580,7 @@ impl ProductdMcpHandler {
 
 // ── ServerHandler ─────────────────────────────────────────────────────────────
 
-#[tool_handler]
+#[tool_handler(router = self.tool_router)]
 #[prompt_handler]
 impl ServerHandler for ProductdMcpHandler {
     /// The revisions every mako MCP server speaks, not the SDK's set.
@@ -1013,13 +622,17 @@ async fn mcp_auth_middleware(
     state.auth.authenticate(request, next).await
 }
 
-pub fn router(state: Arc<ProductdMcpState>, _shutdown: CancellationToken) -> Router {
-    let handler = ProductdMcpHandler::new(Arc::clone(&state));
+pub fn router(
+    state: Arc<ProductdMcpState>,
+    api: &Router,
+    doc: &utoipa::openapi::OpenApi,
+) -> anyhow::Result<Router> {
+    let handler = ProductdMcpHandler::new(Arc::clone(&state), api, doc)?;
     let service = mako_service::mcp::service(
         move || Ok(handler.clone()),
         StreamableHttpServerConfig::default(),
     );
-    Router::new()
+    Ok(Router::new()
         .route_service("/mcp", service)
-        .layer(middleware::from_fn_with_state(state, mcp_auth_middleware))
+        .route_layer(middleware::from_fn_with_state(state, mcp_auth_middleware)))
 }

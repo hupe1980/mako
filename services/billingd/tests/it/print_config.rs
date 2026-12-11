@@ -108,21 +108,16 @@ fn print_config_prints_the_policy_report() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(
-        stdout
-            .contains("# billingd.behg_regime=rvo_bezugspreis origin=default class=policy quelle="),
-        "{stdout}"
-    );
-    assert!(
         stdout.contains("# billingd.settlement_form=endrechnung origin=default"),
         "{stdout}"
     );
 }
 
-/// The removed `[rates] behg_regime` is refused naming `[policy] behg_regime`.
+/// Unknown rate keys refuse startup.
 #[test]
-fn the_removed_rates_key_is_refused_naming_the_policy_key() {
+fn an_unknown_rates_key_is_refused() {
     let out = print_config(&format!("{BASE}\n[rates]\nbehg_regime = \"korridor\"\n"));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "accepted: {stderr}");
-    assert!(stderr.contains("[policy] behg_regime"), "{stderr}");
+    assert!(stderr.contains("behg_regime"), "{stderr}");
 }

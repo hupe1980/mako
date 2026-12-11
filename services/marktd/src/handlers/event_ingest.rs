@@ -182,6 +182,27 @@ pub async fn ingest_event(
             .with_code("event_handling_invalid")
             .into_response();
     }
+    let switch_evidence = event.ce_type == mako_events::mako::MESSAGE_SENT
+        && event.data["check_id"] == 55_010
+        || event.ce_type == mako_events::mako::MESSAGE_RECEIVED
+            && matches!(event.data["check_id"].as_u64(), Some(55_011 | 55_012))
+        || event.ce_type == mako_events::mako::ABMELDEANFRAGE_BEANTWORTET
+            && event.data["pid"] == 55_010
+            && event.data["fristablauf"] == true;
+    if switch_evidence
+        && (!signature_verified
+            || event.source
+                != mako_service::source(
+                    "makod",
+                    &mako_engine::ids::TenantId::from_tenant(&state.tenant).to_string(),
+                ))
+    {
+        return ApiError::unauthorized(
+            "NB switch evidence requires its authenticated makod source",
+        )
+        .with_code("switch_evidence_unverified")
+        .into_response();
+    }
     if let Err(error) = verify_request_receipt(&event, signature_verified, &state.tenant) {
         return error.into_response();
     }

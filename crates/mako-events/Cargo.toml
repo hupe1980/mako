@@ -11,7 +11,11 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[features]
+envelope = ["dep:cloudevents-kit"]
+
 [dependencies]
+cloudevents-kit = { workspace = true, optional = true }
 
 [lints]
 workspace = true

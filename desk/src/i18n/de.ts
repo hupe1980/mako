@@ -10,6 +10,44 @@
 import type { RolleAntwort } from "../data/gen/makod";
 
 export const de = {
+  hydrogen: {
+    zeroCauser:
+      "Ein kumulierter Nullsaldo muss als Helfer eingestuft sein. Bitte den Absender, die Einstufung zu prüfen.",
+    encoding: "Speichere die Bilanzdatei als UTF-8 und öffne sie erneut.",
+    signIn: "Melde dich an und öffne den Beleg erneut.",
+    size: "Wähle eine JSON-Datei mit höchstens 1 MiB.",
+    title: "Wasserstoffbilanz",
+    source: "Importierte Meldung · ContinuousBalancing 0.9",
+    importFile: "Bilanzdatei öffnen",
+    loading: "Bilanz wird geladen …",
+    denied: "Dir fehlt die BKV-Berechtigung oder die Meldung gehört zu einem anderen Marktpartner.",
+    conflict: "Für diesen Datenstand liegt bereits eine abweichende Meldung vor.",
+    missing: "Prüfe den Beleglink und die Wasserstoff-Konfiguration.",
+    invalid: "Prüfe Format, Zeiträume und Werte der Datei.",
+    unavailable: "Die Bilanz ist gerade nicht erreichbar.",
+    account: "Bilanzkreis",
+    cluster: "Cluster",
+    document: "Belegnummer",
+    asOf: "Datenstand",
+    sender: "Absender",
+    recipient: "Empfänger",
+    from: "Von",
+    to: "Bis",
+    quantity: "Menge (kWh)",
+    quality: "Qualität",
+    designation: "Einstufung",
+    labels: {
+      BGBalance: "Bilanzkreissaldo",
+      BGBalanceCumulative: "Kumulierter Bilanzkreissaldo",
+      BGBalanceCumulativeExternal: "Externer kumulierter Saldo",
+      OverallNetworkStatus: "Gesamtnetzstatus",
+      preliminary: "Vorläufig",
+      prognosis: "Prognose",
+      closed: "Abgeschlossen",
+      Helper: "Helfer",
+      Causer: "Verursacher",
+    },
+  },
   shadow: {
     showQueue: "Zum aktuellen Vergleich",
     missingSelection: "Der verlinkte Vorgang fehlt in diesem Vergleichsstand.",
@@ -166,6 +204,10 @@ export const de = {
     unknownApplication: "Nicht belegt",
     displacedStart: (tranche: boolean, location: string, day: string) =>
       `${tranche ? "Tranche" : "MaLo"} ${location} · Ursprünglicher Beginn ${day}`,
+    controlLimit: (resource: string, watts: string) =>
+      `Leistungsgrenze für ${resource} empfangen · ${watts} W`,
+    controlRelease: (resource: string) => `Rücknahme für ${resource} empfangen`,
+    controlReference: "Auftragsreferenz",
     gasAssignmentEnd: (day: string) => `Zuordnung endet mit Beginn des Gastags ${day}`,
     akteur: {
       system: "automatisch",
@@ -1045,6 +1087,41 @@ export const de = {
     haushaltskunde: "Haushaltskunde",
     quelle: (dienst: string) =>
       `Stammdaten aus der ${dienst} · eine Lieferstelle öffnet ihre Prozesse`,
+  },
+  switchBriefing: {
+    request: "Anfrage versandt",
+    invalid: "Gib einen Zeitpunkt mit UTC-Versatz ein, zum Beispiel 2026-12-11T09:05:00+01:00.",
+    title: "Antwort des Altlieferanten",
+    cutoff: "Stand (Datum, Uhrzeit und UTC-Versatz)",
+    now: "Jetzt",
+    show: "Anzeigen",
+    loading: "Belege werden geladen …",
+    unavailable:
+      "Für diesen Zeitpunkt sind keine Belege abrufbar. Prüfe den Zeitpunkt mit UTC-Versatz.",
+    asOf: "Stand",
+    reply: "Erwartete Antwort",
+    due: "Frist",
+    expiry: "Fristablauf",
+    receipt: "Eingang beim NB",
+    seen: "sichtbar seit",
+    cases: "Klärfälle",
+    opened: "eröffnet",
+    explained: "erklärt",
+    unknown: "ungeklärt",
+    closed: "geschlossen",
+    reopened: "wiedereröffnet",
+    findings: {
+      unknown: "Eingang unbekannt",
+      received_in_time: "Fristgerecht eingegangen",
+      confirmed_by_silence: "Bestätigung durch Fristablauf",
+      conflicting_evidence: "Widersprüchliche Belege",
+    },
+    actions: {
+      obtain_grid_receipt_or_expiry: "Eingangsbeleg oder dokumentierten Fristablauf einholen.",
+      inspect_supplier_reply: "Antwort des Altlieferanten prüfen.",
+      continue_with_confirmation: "Mit der Bestätigung fortfahren.",
+      review_receipt_and_expiry: "Eingangsbeleg und Fristablauf prüfen.",
+    },
   },
   prozessAnsicht: {
     missing: "Der verlinkte Prozess ist unter diesem Geschäftsschlüssel nicht verfügbar.",

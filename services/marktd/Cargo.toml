@@ -55,6 +55,7 @@ prometheus         = "0.14"
 sqlx               = { workspace = true, features = ["rust_decimal"] }
 
 [dev-dependencies]
+mako-test-support.workspace = true
 tower          = { workspace = true }
 http-body-util = "0.1"
 mako-service = { workspace = true, features = ["testing"] }

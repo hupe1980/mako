@@ -19,6 +19,8 @@ Read unrounded `rated-charge@1` documents in `rated_charges` on previews and bil
 
 A supplier feed-in tariff uses the rates in its product. Einsd settles the Netzbetreiber’s EEG obligation and sends its receipt directly to accountingd. Each entitlement has one issuer.
 
+For residential Mieterstrom, the assigned SOLAR tariff supplies the dated Grundversorgung comparison. The invoice shows the ceiling and any reduction. [Billing guide](https://hupe1980.github.io/mako/docs/services/billingd/#solar-mieterstrom-and-ggv)
+
 A requested electricity reverse charge requires dated reseller evidence for both parties. Preview and issuance return `422 RESELLER_EVIDENCE_REQUIRED` with the affected parties and reasons when coverage is missing.
 
 ## Run
@@ -66,10 +68,10 @@ it, and the start is refused without it) with `seller_vat_id` and/or
 BDEW-/DVGW-Codenummer is not one; absent, BT-34 is omitted); `erp_webhook_url` / `erp_hmac_secret` (the webhook endpoint
 `default`); `[subscriptions] retention_days`; `[database]`,
 `[oidc]`. `[gebuehrenbescheid]` is required to bill a public-law Gebühr.
-`[policy]` holds
-[`behg_regime`](https://hupe1980.github.io/mako/docs/services/billingd/#policy-behg-regime)
-and [`settlement_form`](https://hupe1980.github.io/mako/docs/services/billingd/#policy-settlement-form).
+`[policy]` selects [`settlement_form`](https://hupe1980.github.io/mako/docs/services/billingd/#policy-settlement-form).
 
 The [operator guide](https://hupe1980.github.io/mako/docs/services/billingd/)
 covers the billing arithmetic, § 40–§ 40c EnWG compliance, the risk gate,
 scheduled billing runs and the full configuration reference.
+
+The [sharing evidence sender](tools/deliver_sharing_evidence.py) delivers a booked sharing credit’s signed quarter-hour quantities to konto. See the [operator guide](../../site/content/docs/services/billingd.md) for credentials and invocation.

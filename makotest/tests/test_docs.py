@@ -93,7 +93,7 @@ def test_the_site_documents_every_cli_subcommand():
         if getattr(action, "choices", None)
         for choice in action.choices
     }
-    documented = set(re.findall(r"makotest ([a-z]+)\b", text))
+    documented = set(re.findall(r"makotest ([a-z]+(?:-[a-z]+)*)\b", text))
     assert not subcommands - documented
 
 

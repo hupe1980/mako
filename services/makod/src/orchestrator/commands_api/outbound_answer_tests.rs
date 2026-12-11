@@ -8,6 +8,7 @@
 //! complete the workflow is, so each test posts the command and reads the
 //! outbox for the message it must leave there.
 
+use mako_test_support::postgres::postgres;
 use std::sync::Arc;
 
 use mako_engine::ids::TenantId;
@@ -1058,16 +1059,13 @@ async fn check_approved_notice(
     projections
 }
 
-#[path = "../../../../../crates/mako-service/tests/it/support/mod.rs"]
-mod postgres_fixture;
-
 /// fristen-and-deadlines/SR-022: processd reads the lifecycle events published by real addressed recipients.
 #[tokio::test]
 #[ignore = "requires PostgreSQL via Docker"]
 async fn ersteinbau_recipient_outbox_reaches_processd() {
     use processd::obs::{pg::PgProcessProjectionRepository, project::ObsState};
 
-    let (pool, _container) = postgres_fixture::postgres(4).await;
+    let (pool, _container) = postgres(4).await;
     processd::pg::MIGRATOR.run(&pool).await.unwrap();
     let obs = ObsState {
         repo: PgProcessProjectionRepository::new(pool),

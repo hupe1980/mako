@@ -180,6 +180,16 @@ const fristen = createRoute({
   component: FristenView,
 });
 
+const hydrogen = createRoute({
+  getParentRoute: () => root,
+  path: "/wasserstoff",
+  validateSearch: (q: Record<string, unknown>): { id?: string } =>
+    typeof q.id === "string" ? { id: q.id } : {},
+  component: lazy(() =>
+    import("../views/HydrogenBalance").then((m) => ({ default: m.HydrogenBalanceView })),
+  ),
+});
+
 const shadowReview = createRoute({
   getParentRoute: () => root,
   path: "/schattenbetrieb",
@@ -296,6 +306,7 @@ const routeTree = root.addChildren(
         assistent,
         einrichtung,
         shadowReview,
+        hydrogen,
         gallery,
       ]
     : [
@@ -319,6 +330,7 @@ const routeTree = root.addChildren(
         assistent,
         einrichtung,
         shadowReview,
+        hydrogen,
       ],
 );
 

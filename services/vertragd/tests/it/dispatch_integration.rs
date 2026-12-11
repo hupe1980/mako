@@ -170,10 +170,26 @@ async fn reposting_same_erp_contract_id_dispatches_no_second_lieferbeginn() {
         event["dataschema"],
         "urn:open-utility-stack:product-lifecycle:1"
     );
+    assert_eq!(
+        event["data"]["contract"],
+        format!("mako:vertrag/{}", first.vertrags_nr)
+    );
     assert_eq!(event["data"]["product"]["id"], event["subject"]);
     assert_eq!(event["data"]["state"], "created");
     assert!(event["data"].get("client_reference").is_none());
     assert!(event["data"].get("previous_state").is_none());
+    let invalid_number =
+        sqlx::query("UPDATE versorgungsvertraege SET vertrags_nr='VV 01' WHERE id=$1")
+            .bind(first.id)
+            .execute(&pool)
+            .await
+            .expect_err("a contract number must fit its qualified reference");
+    assert_eq!(
+        invalid_number
+            .as_database_error()
+            .and_then(|e| e.constraint()),
+        Some("vv_contract_number")
+    );
     let komp_count: i64 =
         sqlx::query_scalar("SELECT count(*) FROM vertragskomponenten WHERE vertrag_id = $1")
             .bind(first.id)
@@ -1422,6 +1438,7 @@ async fn a_contract_closes_only_with_its_event() {
         event["data"],
         serde_json::json!({
             "profile": "product-lifecycle@1", "state": "terminated","previous_state":"active",
+            "contract": format!("mako:vertrag/{}", created.vertrags_nr),
             "effective": {"date": "2020-06-30", "zone": "Europe/Berlin"},
             "product": {"id": id, "number": created.vertrags_nr},
             "sector": "other",

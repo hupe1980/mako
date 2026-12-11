@@ -314,7 +314,7 @@ impl Default for OutboxConfig {
                 Duration::from_hours(2),
             ],
             lease: Duration::from_mins(2),
-            retention: Duration::from_hours(720),
+            retention: Duration::from_hours(168),
         }
     }
 }
@@ -977,7 +977,7 @@ pub async fn prune_delivered(pool: &PgPool, retention: Duration) -> Result<u64, 
     let secs = i64::try_from(retention.as_secs()).unwrap_or(i64::MAX);
     let r = sqlx::query(
         "DELETE FROM event_outbox
-          WHERE delivered_at IS NOT NULL
+          WHERE delivered_at IS NOT NULL AND fanned_out_at IS NULL
             AND delivered_at < now() - ($1 * INTERVAL '1 second')",
     )
     .bind(secs)

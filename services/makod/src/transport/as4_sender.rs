@@ -1046,19 +1046,20 @@ impl As4Sender for BdewAs4Sender {
             // creation date in UTC, von/an and the Anwendungsreferenz
             // (DE0026) from the interchange's UNB.
             let payload_filename = {
-                let now = time::OffsetDateTime::now_utc();
+                let created = msg_owned.created_at.to_offset(time::UtcOffset::UTC);
                 mako_as4::uebertragungsdatei_name(
                     &message_type,
                     properties.application_reference.as_deref().unwrap_or(""),
                     &rendered.sender_mp_id,
                     &rendered.receiver_mp_id,
-                    (now.year(), now.month() as u8, now.day()),
+                    (created.year(), created.month() as u8, created.day()),
                     &rendered.dar,
                 )
             };
 
             // Kap. 7.2 (S. 8): „Es wird genau eine Übertragungsdatei
             // übermittelt." — one payload part per AS4 message.
+            let archived = rendered.bytes.clone();
             let message = asx::as4::Message::to(&partner)
                 // BDEW AS4-Profil 1.2 Kap. 2.3.1.2.1: an EDIFACT Übertragungsdatei
                 // of the Marktkommunikation is a Marktprozess.
@@ -1112,6 +1113,41 @@ impl As4Sender for BdewAs4Sender {
                          kept: {e}"
                     ),
                 });
+            }
+
+            use crate::transport::message_evidence::MarketExchange;
+            let parsed = platform
+                .parse_interchange_full(&archived)
+                .map_err(|e| EngineError::Serialization(e.to_string()))?;
+            let fact = MarketExchange {
+                from: &rendered.sender_mp_id,
+                to: &rendered.receiver_mp_id,
+                leg: &as4_message_id,
+                archive: MarketExchange::archive(&evidence.store, msg_owned.tenant_id, &archived)
+                    .await?,
+                time: first_attempt_at,
+                sent: true,
+            };
+            use mako_engine::event_store::EventStore as _;
+            let owner = evidence
+                .store
+                .load(&msg_owned.stream_id)
+                .await?
+                .iter()
+                .find(|event| {
+                    event.event_id == msg_owned.causation_event_id
+                        && event.tenant_id == msg_owned.tenant_id
+                })
+                .map(|event| event.process_id);
+            for (index, member) in parsed.messages.iter().enumerate() {
+                fact.record(
+                    &evidence.store,
+                    msg_owned.tenant_id,
+                    index,
+                    &member.message,
+                    owner,
+                )
+                .await?;
             }
 
             tracing::info!(

@@ -340,6 +340,9 @@ pub struct WaermeMeterInput {
 pub struct SolarMeterInput {
     /// Metered self-consumption or locally delivered kWh.
     pub eigenverbrauch_kwh: Decimal,
+    /// Independently metered additional supply, including an explicit zero for residential Mieterstrom.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub additional_supply_kwh: Option<Decimal>,
 }
 
 // ── GGV Nutzungsplan ──────────────────────────────────────────────────────────
@@ -905,6 +908,7 @@ impl SolarMeterInput {
     pub fn apportioned(&self, a: &DayApportionment) -> Self {
         Self {
             eigenverbrauch_kwh: a.quantity(self.eigenverbrauch_kwh),
+            additional_supply_kwh: a.opt_quantity(self.additional_supply_kwh),
         }
     }
 }
@@ -996,7 +1000,7 @@ impl EnergyShareMeterInput {
 /// ```rust,ignore
 /// let quantities = Quantities {
 ///     electricity: Some(MeterInput { arbeitsmenge_kwh: dec!(500), ..Default::default() }),
-///     solar: Some(SolarMeterInput { eigenverbrauch_kwh: dec!(120) }),
+///     solar: Some(SolarMeterInput { eigenverbrauch_kwh: dec!(120), ..Default::default() }),
 ///     hems: Some(HemsMeterInput { months: Some(dec!(1)), ..Default::default() }),
 ///     ..Default::default()
 /// };

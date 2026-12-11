@@ -45,6 +45,21 @@ export function formatCent(ct: number): string {
   );
 }
 
+const exactLocale = perSprache((locale) => ({
+  integer: new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }),
+  separator:
+    new Intl.NumberFormat(locale).formatToParts(1.1).find((p) => p.type === "decimal")?.value ??
+    ".",
+}));
+
+/** Group a plain signed quantity from PostgreSQL while preserving its full fractional part. */
+export function formatExactQuantity(value: string): string {
+  const [whole, fraction] = value.split(".");
+  const { integer, separator } = exactLocale();
+  const grouped = integer.format(whole as Intl.StringNumericLiteral);
+  return fraction === undefined ? grouped : grouped + separator + fraction;
+}
+
 /** A kWh value a service stated as a decimal string, as the number a chart plots — for drawing only, never for a sum. */
 export function alsMesswert(v: string): number {
   return Number.parseFloat(v);

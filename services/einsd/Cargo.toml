@@ -54,6 +54,7 @@ sepa         = { workspace = true }
 
 
 [dev-dependencies]
+mako-test-support.workspace = true
 # `build_for_test`: the startup test builds the router as the runner mounts it.
 mako-service = { workspace = true, features = ["testing"] }
 # Test-only: pins that the Veräußerungsform wire codes einsd emits are the
@@ -61,8 +62,6 @@ mako-service = { workspace = true, features = ["testing"] }
 mako-pruefung = { workspace = true, features = ["role-nb"] }
 toml       = "0.8"
 # The reading side of the `CCI+Z22` lookup — the two must agree on the alphabet.
-testcontainers = { workspace = true }
-testcontainers-modules = { workspace = true }
 time = { workspace = true }
 tokio = { version = "1", features = ["full"] }
 tower = { workspace = true }
