@@ -26,6 +26,7 @@
       - 'button "Quelle: E_0623"': E_0623
     - time: "Frist: in 1 Tag"
     - button "Entscheiden"
+  - group: Antwort des Altlieferanten
   - region "Verlauf":
     - heading "Verlauf" [level=2]
     - text: ← Eingang · Ausgang →
