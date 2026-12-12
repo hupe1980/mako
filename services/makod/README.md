@@ -99,7 +99,7 @@ Use the original Anmeldung ID to retry their Aufhebungen.
 | `POST /api/v1/probe/{command}` | Rehearse a command — an Anmeldung or any Freigabe answer; writes nothing |
 | `POST /edifact` | Raw EDIFACT interchange |
 | `POST /as4/inbox/<MP-ID>` (`:4080`) | AS4 inbox per `[[party]]`, signed and encrypted |
-| `GET /api/v1/format-candidates/{fv}/impact` | Compare a consultation profile with the operator’s local archive. JSON and CSV distinguish assessed messages, affected messages, individual findings and skipped input. |
+| `GET /api/v1/format-candidates/{fv}/impact` | Compare a consultation profile with the operator’s local archive. The Desk’s Formatwechsel view reads the JSON report. JSON and CSV distinguish assessed messages, affected messages, individual findings and skipped input. |
 | `GET /api/v1/invoic/{process_id}/rechnung` | BO4E invoice data, with each unambiguous line price adjusted for its Korrekturfaktor |
 | `/admin/partners`, `/admin/malo`, `/admin/migrations` | Partner registry, MaLo cache, live format-version migration |
 | `GET /admin/einrichtung`, `GET /api/v1/policy` | Configuration findings and policy report |

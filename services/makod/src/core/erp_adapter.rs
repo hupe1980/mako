@@ -804,6 +804,12 @@ pub fn erp_event(
         data.remove("order_reference");
         data.insert("market_reference".into(), serde_json::json!(reference));
     }
+    if event_type == ErpEventType::ProcessCompleted
+        && pid == 55_691
+        && let Some(origin) = payload["paket"]["origin"].as_object_mut()
+    {
+        origin.insert("process_id".into(), serde_json::json!(msg.process_id));
+    }
     let mut payload_schema = match records::bind_native(&event_type, &mut payload) {
         Ok(native) => native.or_else(|| msg.payload_schema.as_deref().map(str::to_owned)),
         Err(error) => return Some(Err(ErpAdapterError::payload(error))),

@@ -46,7 +46,7 @@ and fails when one moves. Alongside it:
 
 A fixture must sit under a message type whose shipped profiles **declare that
 Prüfidentifikator**; `fixture_placement.rs` enforces it, resolving against the
-profiles because PID bands overlap (29xxx belongs to both APERAK and COMDIS).
+profiles to identify the message types that actually declare a PID.
 
 ## Writing one
 

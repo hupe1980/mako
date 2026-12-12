@@ -70,6 +70,44 @@ export interface MarktdTools {
       zaehler: Zaehler[];
     };
   };
+  get_paket_id_at: {
+    input: {
+      /**
+       * Validated 11-digit MaLo ID.
+       */
+      malo_id: string;
+      /**
+       * Required RFC3339 instant.
+       */
+      at: string;
+    };
+    output: {
+      /**
+       * Requested Marktlokation.
+       */
+      malo_id: string;
+      /**
+       * Requested instant, normalised to UTC.
+       */
+      at: string;
+      /**
+       * assigned, withdrawn or unrecorded.
+       */
+      status: "assigned" | "withdrawn" | "unrecorded";
+      /**
+       * Present only for assigned state.
+       */
+      paket_id: string | null;
+      /**
+       * Exact instant of the selected change.
+       */
+      effective_at: string | null;
+      /**
+       * Retained signed completion and immutable originating archive.
+       */
+      source: AcceptedPaketSource | null;
+    };
+  };
   get_versorgung_at: {
     input: {
       /**
@@ -423,6 +461,91 @@ export interface Zaehler {
   zaehlertyp_spezifikation: string | null;
 }
 /**
+ * Retained signed completion and the authenticated originating source.
+ */
+export interface AcceptedPaketSource {
+  /**
+   * Original accepted delivery identity.
+   */
+  delivery_id: string;
+  /**
+   * Originating local workflow process.
+   */
+  process_id: string;
+  origin: PaketOrigin;
+  /**
+   * Original signed JSON bytes of the `CloudEvent`.
+   */
+  signed_bytes: string;
+  /**
+   * Standard Webhooks verification headers.
+   */
+  signature_metadata: {
+    [k: string]: string | undefined;
+  };
+  /**
+   * Verification instant recorded when accepting the delivery.
+   */
+  verified_at: string;
+  /**
+   * Fingerprint identifying the configured verification key.
+   */
+  key_id: string;
+}
+/**
+ * Immutable receipt and archived interchange.
+ */
+export interface PaketOrigin {
+  /**
+   * Process that commits the received operation; attached by completion rendering.
+   * Local workflow bound to the archived source message.
+   */
+  process_id: string | null;
+  /**
+   * Tenant identifier — data-isolation key written to every database row.
+   * Typically the operator's BDEW- or DVGW-Codenummer, but any stable unique string is valid.
+   */
+  tenant: string;
+  /**
+   * Marktlokation named in the source transaction.
+   */
+  malo_id: string;
+  /**
+   * Abgebender Netzbetreiber identified as the sender.
+   */
+  nba: string;
+  /**
+   * Market partner addressed by the transaction.
+   */
+  receiver: string;
+  /**
+   * Prüfidentifikator of the received message.
+   */
+  pid: number;
+  /**
+   * Formatversion of the source interchange.
+   */
+  fv: string;
+  /**
+   * Archive reference of the originating receipt.
+   */
+  receipt_ref: string;
+  /**
+   * Content digest recorded for the originating receipt.
+   */
+  receipt_digest: string;
+  /**
+   * Exact archived interchange bytes, encoded as base64.
+   */
+  wire_base64: string;
+  /**
+   * Existing AS4 audit export, including the signed signal and signer identity.
+   */
+  audit: {
+    [k: string]: unknown | undefined;
+  };
+}
+/**
  * One Lieferant's share of a Marktlokation.
  */
 export interface Zuordnung {
@@ -530,4 +653,4 @@ export interface PartnerName {
 export const marktdUntyped = ["get_correlation","get_malo","get_melo","get_melo_standorteigenschaften","get_nb_contract","get_nb_energiemix","get_partner","get_policy","get_preisblatt","get_referenzwert","get_rollenzuordnung","get_steuerbare_ressource","get_technische_ressource","get_versorgungsstatus","list_malo","list_partners","list_pricat_versions","list_referenzreihen"] as const;
 
 /** Each typed tool's fingerprint (src/data/oberflaeche.ts): what the drift banner compares. */
-export const marktdOberflaeche: Record<string, string> = {"get_lokationsbuendel":"62d812b6","get_versorgung_at":"dd023f2a","get_versorgungsstatus_history":"76c7f659","list_webhook_deliveries":"e800e762","list_webhook_endpoints":"834d761c","partner_namen":"3a65fea4"};
+export const marktdOberflaeche: Record<string, string> = {"get_lokationsbuendel":"62d812b6","get_paket_id_at":"d6c0a85c","get_versorgung_at":"dd023f2a","get_versorgungsstatus_history":"76c7f659","list_webhook_deliveries":"e800e762","list_webhook_endpoints":"834d761c","partner_namen":"3a65fea4"};

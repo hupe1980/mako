@@ -2,7 +2,7 @@
   "ahb_version": "1.0",
   "envelope": [],
   "message_type": "APERAK",
-  "pid_source": "bgm_de1004",
+  "pid_exempt": true,
   "publikationsdatum": "2025-04-01",
   "release": "2.1i",
   "schema_version": 2,

@@ -261,11 +261,7 @@ every base, and the prefix does not decide it — which is why `mp_id_from_base`
 takes the scheme, and `mp_id_check_digit_schemes` returns a **list** (a code can
 satisfy both). An empty list means every conformant counterparty refuses it.
 
-**A Bilanzkreis is not a Bilanzierungsgebiet.** The first is an ENTSO-E *Party*
-(object type `X`), the second an *Area* (`Y`). Both are 16 characters, both carry
-a valid check character, and MSCONS SG6 carries both as free text under different
-`LOC` qualifiers — so a series filed against the wrong one is a misfiling the
-BIKO cannot tell from a correct submission.
+A German Strom Bilanzkreis may use an X- or Y-EIC. A Bilanzierungsgebiet requires a Y-EIC. For a Y-EIC, check its registered function to distinguish a balance group from a metering grid area. [BDEW-AWH EIC-Vergabe V1.0, ch. 3.5.1 and 3.6.1, pp. 12–14](https://bdew-codes.de/Content/Files/EIC/Awh_20171218_EIC-Vergabe_V1-0.pdf)
 
 ---
 
@@ -420,8 +416,7 @@ UtilmdTransaction("VORGANG-1", locations=[("malo", malo)],
 ```
 
 The Produkt-Code and the `ZV4` qualifier are fixed by the AHB, so a test writing
-them out would be transcribing constants it cannot check. The EIC is a **Party**
-code — draw one with `bilanzkreise()`.
+them out would be transcribing constants it cannot check. Draw a balance-group EIC with `bilanzkreise()`.
 
 The group is **Muss** on 55001, 55077, 55600, 55601, 55014 and 55608
 (`crates/edi-energy/src/builders/utilmd.rs`): without a Bilanzkreis the NB
@@ -879,7 +874,7 @@ Rust core, which is the point: a drawn value is one the platform **accepts**.
 | `malo_ids()` | check-digit-valid 11-digit Marktlokations-IDs |
 | `melo_ids(country=…)` | 33-character Messlokations-IDs |
 | `marktpartner_ids(kind=…)` | BDEW (`99…`), DVGW (`98…`) or GLN codes, each with its own check digit |
-| `bilanzkreise()` | EIC **Party** codes (`11X…`) with a real check character |
+| `bilanzkreise()` | X- or Y-EICs with a valid check character |
 | `bilanzierungsgebiete()` | EIC **Area** codes (`11Y…`) |
 | `resource_ids(kind=…)` | the seven Identifikatoren Kap. 8.2 families: `nelo`, `nebe`, `cr`, `sg`, `sr`, `tr`, `paket` |
 | `pruefidentifikatoren(message_type=…, sparte=…, on=…)` | PIDs with real AHB rules |
@@ -896,8 +891,7 @@ the pool spans **every** type the BDEW assigns Prüfidentifikatoren to — asked
 would quietly stop a property from ever drawing an IFTSTA or QUOTES PID while
 still claiming to cover what the build validates.
 
-`message_types_of(pid)` returns a **list**: a Prüfidentifikator does not identify
-one message type — APERAK and COMDIS both declare 29001 and 29002.
+`message_types_of(pid)` lists the message types with that published column. COMDIS owns 29001 and 29002. An APERAK selects its column by BGM DE 1001 (APERAK AHB 1.1, ch. 3, pp. 26–27).
 
 ---
 

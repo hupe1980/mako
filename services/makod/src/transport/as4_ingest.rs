@@ -597,6 +597,15 @@ impl BdewAs4IngestHandler {
                     .await?;
                 continue;
             }
+            crate::transport::message_evidence::bind_paket_origin(
+                store,
+                tenant,
+                &format!("{receipt}:{index}"),
+                &exchange.archive,
+                first,
+                &msg,
+            )
+            .await?;
             self.ingest.bind_partner_facts(&mut msg, received_at).await;
             if status == MessageStatus::Routed && crate::edifact_api::record_ahb_conformance(&msg) {
                 self.ingest

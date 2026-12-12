@@ -9,6 +9,10 @@ lands on a code from its own Codeliste; this crate makes them executable.
 `mako-fristen` says *when* to answer, `mako-pruefung` says *what*. No I/O, no
 clock, no async.
 
+Use `answer_trees()` to enumerate the answer PIDs and decision trees for Modell 2 (`role-emob`), iMS-Ersteinbau and price-request refusals (`role-msb`), ESA order and cancellation replies 19011–19014 (`role-esa`), LF assignment to a generating MaLo or Tranche (`role-lf`), and MaBiS list corrections (`role-mabis`).
+
+Invoice tree lookup takes the recipient’s sector. For shared PIDs 31001–31003, only an established Strom sector selects the Strom decision tree.
+
 ## Example
 
 ```rust

@@ -23,8 +23,7 @@ readings use the stated Zahlungsziel. A dispatch retry sends the recorded decisi
 ESA and Preisblatt B invoices under their original 31009 decision family.
 Other COMDIS families go to `invoic_dlq` for review. Individual MMM invoices
 (31005/31006, Strom and Gas) use `GS_002`. Aggregate Gas invoices (31007/31008)
-use `G_0080`. The held receipt names the evidence
-needed for review. [Operator guide](https://hupe1980.github.io/mako/docs/services/invoicd/)
+use `G_0080`. An unresolved refusal stays on the held receipt for review. [Operator guide](https://hupe1980.github.io/mako/docs/services/invoicd/)
 
 ## Run
 

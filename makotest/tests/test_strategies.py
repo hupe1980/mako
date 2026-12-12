@@ -100,22 +100,17 @@ class TestIdentifiers:
 
     @given(eic=bilanzkreise())
     @_settings
-    def test_a_bilanzkreis_is_a_party_with_a_real_check_character(self, eic):
+    def test_a_balance_group_has_a_valid_eic(self, eic):
         assert len(eic) == 16
-        assert eic_type_char(eic) == "X"
+        assert eic_type_char(eic) in ("X", "Y")
         assert eic_is_valid(eic) and bilanzkreis_is_valid(eic)
 
     @given(eic=bilanzierungsgebiete())
     @_settings
     def test_a_bilanzierungsgebiet_is_an_area_not_a_party(self, eic):
-        """The object-type character is the only thing separating the two.
-
-        A series filed against the wrong one is a misfiling the BIKO cannot tell
-        from a correct submission, so the two never share a strategy.
-        """
         assert eic_type_char(eic) == "Y"
         assert bilanzierungsgebiet_is_valid(eic)
-        assert not bilanzkreis_is_valid(eic)
+        assert bilanzkreis_is_valid(eic)
 
     @pytest.mark.parametrize("kind", ["nelo", "nebe", "tr", "sr", "sg", "cr", "paket"])
     def test_every_resource_id_family_draws_valid_values(self, kind):

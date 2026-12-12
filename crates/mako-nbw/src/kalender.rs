@@ -140,7 +140,8 @@ impl Fristenkalender {
     /// [`PlanFehler::FalscheSparte`] when the Änderungszeitpunkt was validated
     /// against a different Anwendungshilfe; [`PlanFehler::Kalender`] for a
     /// defect in the table itself; [`PlanFehler::VorbedingungZuSpaet`] when a
-    /// prerequisite falls after the milestone depending on it.
+    /// prerequisite falls after the milestone depending on it. A quantified deadline
+    /// outside the calendar returns [`PlanFehler::DeadlineOutOfRange`].
     pub fn plan(
         self,
         aenderungszeitpunkt: Aenderungszeitpunkt,
@@ -156,8 +157,13 @@ impl Fristenkalender {
         let faellig: Vec<Option<Date>> = self
             .meilensteine
             .iter()
-            .map(|m| m.faellig(aenderungszeitpunkt))
-            .collect();
+            .map(|m| match m.faellig(aenderungszeitpunkt) {
+                None if !matches!(m.vorlauf, crate::Vorlauf::NichtBeziffert(_)) => {
+                    Err(PlanFehler::DeadlineOutOfRange { milestone: m.key })
+                }
+                date => Ok(date),
+            })
+            .collect::<Result<_, _>>()?;
 
         // Teeth: a prerequisite that is due *after* what depends on it makes the
         // published order unexecutable.
@@ -303,6 +309,12 @@ pub enum KalenderFehler {
 /// Why an Änderungszeitpunkt cannot be planned against this calendar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum PlanFehler {
+    /// A quantified deadline falls outside the calendar.
+    #[error("Die Frist für {milestone} liegt außerhalb des Datumsbereichs")]
+    DeadlineOutOfRange {
+        /// Milestone whose deadline cannot be represented.
+        milestone: &'static str,
+    },
     /// The Änderungszeitpunkt belongs to the other Anwendungshilfe.
     #[error(
         "der Kalender führt die Sparte {kalender}, der Änderungszeitpunkt wurde gegen {zeitpunkt} \
@@ -351,6 +363,31 @@ mod tests {
 
     fn d(y: i32, m: Month, day: u8) -> Date {
         Date::from_calendar_date(y, m, day).expect("valid date")
+    }
+
+    #[test]
+    fn a_quantified_deadline_must_fit_the_calendar() {
+        const ROWS: &[Meilenstein] = &[Meilenstein {
+            vorlauf: Vorlauf::Monate(u32::MAX),
+            ..meilenstein::STROM[0]
+        }];
+        let calendar = Fristenkalender {
+            sparte: Sparte::Strom,
+            meilensteine: ROWS,
+        };
+        assert!(
+            matches!(calendar.plan(az(Sparte::Strom)), Err(PlanFehler::DeadlineOutOfRange { milestone }) if milestone == ROWS[0].key)
+        );
+        let date = Date::MIN;
+        assert_eq!(Vorlauf::Werktage(1).faellig(date), None);
+        assert_eq!(
+            Vorlauf::MonateUndWerktage {
+                monate: 1,
+                werktage: 1
+            }
+            .faellig(date),
+            None
+        );
     }
 
     fn heute() -> Date {

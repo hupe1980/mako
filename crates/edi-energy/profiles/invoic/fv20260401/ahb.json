@@ -3,7 +3,7 @@
   "anwendungsfaelle": [
     {
       "chapter": "3.1.1 Abschlags-, NN-, WiM- und MSB-Rechnung",
-      "communication": "ReErst an",
+      "communication": "ReErst an ReEmpf",
       "elements": [
         {
           "de": "0062",
@@ -1053,7 +1053,7 @@
           ]
         }
       ],
-      "name": "Abschlagsrechnung ReEmpf",
+      "name": "Abschlagsrechnung",
       "pid": 31001,
       "rows": [
         {
@@ -1272,7 +1272,7 @@
           ]
         },
         {
-          "before": "00043",
+          "before": "00041",
           "group": "SG27",
           "status": [
             "Muss",
@@ -1378,7 +1378,7 @@
     },
     {
       "chapter": "3.1.1 Abschlags-, NN-, WiM- und MSB-Rechnung",
-      "communication": "ReErst an",
+      "communication": "ReErst an ReEmpf",
       "elements": [
         {
           "de": "0062",
@@ -2944,7 +2944,7 @@
           ]
         }
       ],
-      "name": "NN- Rechnung ReEmpf",
+      "name": "NN- Rechnung",
       "pid": 31002,
       "rows": [
         {
@@ -3221,7 +3221,7 @@
           ]
         },
         {
-          "before": "00042",
+          "before": "00041",
           "group": "SG27",
           "status": [
             "Muss",
@@ -3481,7 +3481,7 @@
     },
     {
       "chapter": "3.1.1 Abschlags-, NN-, WiM- und MSB-Rechnung",
-      "communication": "ReErst an",
+      "communication": "ReErst an ReEmpf",
       "elements": [
         {
           "de": "0062",
@@ -4663,7 +4663,7 @@
           ]
         }
       ],
-      "name": "WiM- Rechnung ReEmpf",
+      "name": "WiM- Rechnung",
       "pid": 31003,
       "rows": [
         {
@@ -4913,7 +4913,7 @@
           ]
         },
         {
-          "before": "00043",
+          "before": "00041",
           "group": "SG27",
           "status": [
             "Muss",
@@ -5019,7 +5019,7 @@
     },
     {
       "chapter": "3.1.1 Abschlags-, NN-, WiM- und MSB-Rechnung",
-      "communication": "ReErst an",
+      "communication": "ReErst an ReEmpf",
       "elements": [
         {
           "de": "0062",
@@ -6172,7 +6172,7 @@
           ]
         }
       ],
-      "name": "MSB- Rechnung ReEmpf",
+      "name": "MSB- Rechnung",
       "pid": 31009,
       "rows": [
         {
@@ -6416,7 +6416,7 @@
           ]
         },
         {
-          "before": "00043",
+          "before": "00041",
           "group": "SG27",
           "status": [
             "Muss",
@@ -8019,7 +8019,7 @@
     },
     {
       "chapter": "3.1.3 MMM-Rechnungen",
-      "communication": "ReErst an",
+      "communication": "ReErst an ReEmpf",
       "elements": [
         {
           "de": "0062",
@@ -9179,7 +9179,7 @@
           ]
         }
       ],
-      "name": "MMM- Rechnung ReEmpf",
+      "name": "MMM- Rechnung",
       "pid": 31005,
       "rows": [
         {
@@ -9534,7 +9534,7 @@
     },
     {
       "chapter": "3.1.3 MMM-Rechnungen",
-      "communication": "ReErst an",
+      "communication": "ReErst an ReEmpf",
       "elements": [
         {
           "de": "0062",
@@ -10675,7 +10675,7 @@
           ]
         }
       ],
-      "name": "MMMselbst ausgest. Rechnung ReEmpf",
+      "name": "MMMselbst ausgest. Rechnung",
       "pid": 31006,
       "rows": [
         {
@@ -11023,7 +11023,7 @@
     },
     {
       "chapter": "3.1.3 MMM-Rechnungen",
-      "communication": "NB an",
+      "communication": "NB an MGV",
       "elements": [
         {
           "de": "0062",
@@ -12026,7 +12026,7 @@
           ]
         }
       ],
-      "name": "Aggreg. MMM- Rechnung MGV",
+      "name": "Aggreg. MMM- Rechnung",
       "pid": 31007,
       "rows": [
         {
@@ -12357,7 +12357,7 @@
     },
     {
       "chapter": "3.1.3 MMM-Rechnungen",
-      "communication": "NB an",
+      "communication": "NB an MGV",
       "elements": [
         {
           "de": "0062",
@@ -13360,7 +13360,7 @@
           ]
         }
       ],
-      "name": "Aggreg. MMMselbst ausgest. Rechnung MGV",
+      "name": "Aggreg. MMMselbst ausgest. Rechnung",
       "pid": 31008,
       "rows": [
         {

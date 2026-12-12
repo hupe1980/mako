@@ -17,6 +17,8 @@ use crate::{Error, MessageType, Pruefidentifikator, Release};
 /// the AHB rather than a hardcoded message-type list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PidSource {
+    /// A protocol message carries no Prüfidentifikator.
+    Exempt,
     /// `BGM` DE 1004 — the default for most EDI@Energy message types.
     #[default]
     BgmDe1004,

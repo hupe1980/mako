@@ -21,6 +21,7 @@ day of supply and 14 July at 06:00 as the exclusive assignment end. The same
 end boundary applies to a Fall-b correction. [AWH GeLi Gas 1.2, ch. 1.7,
 pp. 15–17 and ch. 2.5.2 step 4, p. 42](https://www.bdew-mako.de/pdf/BDEW_VKU_GEODE_FNBGas_AWH_GeLiGas_V1_2_20260326.pdf#page=16)
 
+For a meter removal, the WiM catalogue distinguishes the notice (21036) from the Strom reading (13017) and Gas reading (13002). Each cutoff starts from the actual removal date. [WiM Strom Teil 1, ch. 3.1.2, steps 5–6, pp. 47–48](https://www.bundesnetzagentur.de/DE/Beschlusskammern/1_GZ/BK6-GZ/2024/BK6-24-174/Beschluss/BK6-24-174_WiM_Teil1_Lesefassung_korr.pdf?__blob=publicationFile&v=4#page=47) · [AWH WiM Gas 2.0, ch. 4.1.2, steps 5–6, p. 50](https://www.bdew.de/media/documents/AWH-WiM-Gas_Version_2.0_20250804_final_1_dh7KDjj.pdf#page=50)
 
 ## Example
 

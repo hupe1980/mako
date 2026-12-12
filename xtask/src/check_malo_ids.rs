@@ -29,17 +29,9 @@
 //! and a Bilanzierungsgebiet, and there are **two** ways to get one wrong:
 //!
 //! * the sixteenth character is a check character, which `rubo4e` validates;
-//! * the third character is the ENTSO-E **object type**, and it is what
-//!   separates the two identifiers — a Bilanzkreis is a **Party** (`X`), held
-//!   by a Bilanzkreisverantwortlicher, while a Bilanzierungsgebiet is an
-//!   **Area** (`Y`). Germany issues them on that basis (EIC functions *Balance
-//!   Group* and *Metering Grid Area*, Energie Codes und Services).
-//!
-//! Both are sixteen characters and both can carry a valid check character, so
-//! nothing but the type separates them — and MSCONS SG6 carries both as free
-//! text under different `LOC` qualifiers. A series filed against the wrong one
-//! is a misfiling the BIKO cannot tell from a correct submission. So a literal
-//! on a line that *names* one identifier and carries the other is reported.
+//! * a grid area requires object type Y. A German Strom balance group admits
+//!   X and Y (BDEW-AWH EIC-Vergabe V1.0, ch. 3.5.1 and 3.6.1, pp. 12–14).
+//!   Its registered function distinguishes a Y-EIC balance group from a grid area.
 //!
 //! An EIC-shaped token of another length — two digits, an object type, a
 //! hyphen among the rest — is reported too: it cannot be an EIC at all, and
@@ -332,14 +324,7 @@ fn scan(path: &Path, scanned: &mut usize, findings: &mut Vec<Finding>) {
         });
     }
     for (code, line_no, want, got) in mistyped_eics(&src) {
-        let (is_kind, want_kind) = if want == 'Y' {
-            ("a Bilanzkreis (Party)", "a Bilanzierungsgebiet (Area, 'Y')")
-        } else {
-            ("a Bilanzierungsgebiet (Area)", "a Bilanzkreis (Party, 'X')")
-        };
-        let message = format!(
-            "{code} is {is_kind} — EIC object type '{got}' — but the line names {want_kind}"
-        );
+        let message = format!("{code} has EIC object type '{got}'; this field requires {want}");
         findings.push(Finding {
             path: path.to_path_buf(),
             line: line_no,
@@ -394,16 +379,8 @@ fn offending(src: &str) -> Vec<(String, usize)> {
     out
 }
 
-/// An EIC on a line that names the identifier it belongs to must carry the
-/// matching ENTSO-E object type.
-///
-/// A Bilanzkreis is a **Party** (`X`) — held by a Bilanzkreisverantwortlicher —
-/// and a Bilanzierungsgebiet is an **Area** (`Y`). Both are sixteen characters
-/// with a valid check character, so nothing but the type character separates
-/// them, and MSCONS SG6 carries both as free text under different `LOC`
-/// qualifiers. A fixture that names one and carries the other is the confusion
-/// the BIKO cannot detect, written down.
-fn mistyped_eics(src: &str) -> Vec<(String, usize, char, char)> {
+/// Check the permitted object types of a named German electricity identifier.
+fn mistyped_eics(src: &str) -> Vec<(String, usize, &'static str, char)> {
     let mut out = Vec::new();
     for (i, line) in src.lines().enumerate() {
         if line.trim_start().starts_with("//!") {
@@ -418,9 +395,9 @@ fn mistyped_eics(src: &str) -> Vec<(String, usize, char, char)> {
         let l = line.to_ascii_lowercase();
         // `bilanzierungsgebiet` contains `bilanz`, so test the longer word first.
         let want = if l.contains("bilanzierungsgebiet") {
-            'Y'
+            "Y"
         } else if l.contains("bilanzkreis") {
-            'X'
+            "X or Y"
         } else {
             continue;
         };
@@ -433,7 +410,7 @@ fn mistyped_eics(src: &str) -> Vec<(String, usize, char, char)> {
                 continue;
             }
             let got = b[2] as char;
-            if matches!(got, 'X' | 'Y' | 'Z' | 'W' | 'T' | 'V' | 'A') && got != want {
+            if matches!(got, 'X' | 'Y' | 'Z' | 'W' | 'T' | 'V' | 'A') && !want.contains(got) {
                 out.push((tok.to_owned(), i + 1, want, got));
             }
         }

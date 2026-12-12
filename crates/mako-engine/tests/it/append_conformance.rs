@@ -235,8 +235,114 @@ async fn an_outbox_entry_without_an_event_is_refused<S: Inspect>(store: &S) {
     assert!(store.outbox().await.is_empty());
 }
 
+async fn loaded_events_keep_append_order<S: Inspect>(store: &S) {
+    let tenant = TenantId::new();
+    let process = ProcessId::new();
+    let stream = StreamId::for_process(tenant, &process);
+    for values in [[7, 4], [9, 3]] {
+        let batch = values.map(|v| {
+            let mut item = event(tenant, process);
+            item.payload = serde_json::json!(v);
+            item
+        });
+        store
+            .append(AppendBatch::new(&stream, ExpectedVersion::Any, &batch))
+            .await
+            .unwrap();
+    }
+    let loaded = store.load(&stream).await.unwrap();
+    assert_eq!(
+        loaded
+            .iter()
+            .map(|e| (e.sequence_number, e.payload.as_i64().unwrap()))
+            .collect::<Vec<_>>(),
+        [(1, 7), (2, 4), (3, 9), (4, 3)]
+    );
+}
+
+async fn concurrent_deadline_writes<D: DeadlineStore>(store: &D) {
+    let tenant = TenantId::new();
+    let process = ProcessId::new();
+    let stream = StreamId::for_process(tenant, &process);
+    let at = OffsetDateTime::UNIX_EPOCH;
+    for _ in 0..8 {
+        let first = Deadline::new(stream.clone(), process, tenant, wid(), "first", at);
+        let second = Deadline::new(stream.clone(), process, tenant, wid(), "second", at);
+        let (left, right) = tokio::join!(store.register(&first), store.register(&second));
+        left.unwrap();
+        right.unwrap();
+        assert_eq!(store.len().await.unwrap(), 2);
+        let (left, right) = tokio::join!(
+            store.cancel(first.deadline_id()),
+            store.cancel(second.deadline_id())
+        );
+        left.unwrap();
+        right.unwrap();
+        assert_eq!(store.len().await.unwrap(), 0);
+        assert!(store.for_stream(&stream).await.unwrap().is_empty());
+        assert!(store.due_at(2, at).await.unwrap().deadlines.is_empty());
+    }
+}
+
+async fn exact_deadline_and_ack<D: DeadlineStore, O: OutboxStore>(deadlines: &D, outbox: &O) {
+    let tenant = TenantId::new();
+    let process = ProcessId::new();
+    let stream = StreamId::for_process(tenant, &process);
+    let at = OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
+    let deadline = Deadline::new(stream.clone(), process, tenant, wid(), "antwort", at);
+    deadlines.register(&deadline).await.unwrap();
+    assert!(
+        deadlines
+            .due_at(1, at - time::Duration::NANOSECOND)
+            .await
+            .unwrap()
+            .deadlines
+            .is_empty()
+    );
+    assert_eq!(
+        deadlines.due_at(1, at).await.unwrap().deadlines[0].deadline_id(),
+        deadline.deadline_id()
+    );
+
+    let message = OutboxMessage::new(
+        stream,
+        process,
+        tenant,
+        CorrelationId::new(),
+        ConversationId::new(),
+        mako_engine::ids::EventId::new(),
+        "APERAK",
+        "9900000000001",
+        serde_json::json!({}),
+    );
+    outbox
+        .enqueue(std::slice::from_ref(&message))
+        .await
+        .unwrap();
+    assert_eq!(
+        outbox.pending(1, message.created_at).await.unwrap()[0].message_id,
+        message.message_id
+    );
+    outbox.acknowledge(message.message_id).await.unwrap();
+    outbox.acknowledge(message.message_id).await.unwrap();
+    assert!(
+        outbox
+            .pending(1, message.created_at)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
 #[tokio::test]
 async fn the_in_memory_store_conforms() {
+    concurrent_deadline_writes(&mako_engine::deadline::InMemoryDeadlineStore::new()).await;
+    loaded_events_keep_append_order(&InMemoryEventStore::new()).await;
+    exact_deadline_and_ack(
+        &mako_engine::deadline::InMemoryDeadlineStore::new(),
+        &mako_engine::outbox::InMemoryOutboxStore::new(),
+    )
+    .await;
     a_full_batch_lands_whole(&InMemoryEventStore::new()).await;
     a_refused_batch_lands_nothing(&InMemoryEventStore::new()).await;
     an_outbox_entry_without_an_event_is_refused(&InMemoryEventStore::new()).await;
@@ -250,6 +356,10 @@ async fn slatedb() -> SlateDbStore {
 
 #[tokio::test]
 async fn the_slatedb_store_conforms() {
+    let store = slatedb().await;
+    concurrent_deadline_writes(&store.as_deadline_store()).await;
+    loaded_events_keep_append_order(&store).await;
+    exact_deadline_and_ack(&store.as_deadline_store(), &store).await;
     a_full_batch_lands_whole(&slatedb().await).await;
     a_refused_batch_lands_nothing(&slatedb().await).await;
     an_outbox_entry_without_an_event_is_refused(&slatedb().await).await;

@@ -334,11 +334,11 @@ async fn e2e_wim_geraetewechsel_positive_aperak() {
         NMSB_ID,
         "Aperak must be addressed to the nMSB sender"
     );
-    // The APERAK is typed: an Anerkennungsmeldung (29002) naming the UTILMD
+    // The APERAK is typed: an Anerkennungsmeldung naming the UTILMD
     // it acknowledges — never the UTILMD's own Prüfidentifikator.
     let payload = mako_engine::payload::AperakPayload::from_payload(&aperak.payload)
         .expect("an APERAK payload");
-    assert_eq!(payload.pid, mako_engine::payload::APERAK_PID_ANERKENNUNG);
+    assert!(!payload.is_fehler());
     assert!(
         !payload.is_fehler(),
         "a positive APERAK carries no error code"
@@ -443,7 +443,7 @@ async fn e2e_wim_geraetewechsel_negative_aperak() {
     assert_eq!(aperak.recipient.as_ref(), NMSB_ID);
     let typed = mako_engine::payload::AperakPayload::from_payload(&aperak.payload)
         .expect("an APERAK payload");
-    assert_eq!(typed.pid, mako_engine::payload::APERAK_PID_FEHLER);
+    assert!(typed.is_fehler());
     assert_eq!(
         typed.error_code.as_deref(),
         Some(mako_engine::erc::codes::Z29)

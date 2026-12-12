@@ -989,9 +989,17 @@ pub fn build_utilmd(
             );
         }
         if let Some(bk) = &tx.bilanzkreis {
-            t = t.produktpaket(edi_energy::utilmd_codes::Produktpaket::bilanzkreis(
-                bk.as_str(),
-            ));
+            t = if gas {
+                t.merkmal(
+                    edi_energy::utilmd_codes::produkt::CCI_BILANZKREIS_GAS,
+                    bk.as_str(),
+                )
+            } else {
+                let bk = edi_energy::utilmd_codes::StromBilanzkreis::new(bk).map_err(|error| {
+                    PyValueError::new_err(format!("invalid bilanzkreis: {error}"))
+                })?;
+                t.produktpaket(edi_energy::utilmd_codes::Produktpaket::bilanzkreis(&bk))
+            };
         }
         b = t.done();
     }
@@ -1096,17 +1104,6 @@ fn column_lists_de(
         .any(|l| af.element_rules(&l.nr).any(|r| r.de == de))
 }
 
-/// The APERAK Anwendungsfall by its `BGM` DE 1001: `313` Fehlermeldung
-/// (29001), `312` Anerkennungsmeldung (29002).
-fn aperak_pid(bytes: &[u8]) -> u32 {
-    let text = String::from_utf8_lossy(bytes);
-    if text.contains("BGM+312") {
-        29002
-    } else {
-        29001
-    }
-}
-
 /// Complete a built message to the Prüfschablone of its Anwendungsfall.
 ///
 /// A builder states what the business case knows; the column asks for more
@@ -1119,7 +1116,7 @@ fn complete_to_column(
     bytes: Vec<u8>,
     mt: MessageType,
     release: &edi_energy::Release,
-    pruefidentifikator: u32,
+    pruefidentifikator: impl Into<Option<u32>>,
 ) -> PyResult<Vec<u8>> {
     let Some(profile) = edi_energy::ReleaseRegistry::global()
         .profiles_for(mt)
@@ -1127,13 +1124,13 @@ fn complete_to_column(
     else {
         return Ok(bytes);
     };
-    let Some(af) = profile.anwendungsfall(pruefidentifikator) else {
-        return Ok(bytes);
-    };
     let segments: Vec<::edifact::OwnedSegment> = ::edifact::from_bytes(&bytes)
         .map(|s| s.map(::edifact::Segment::into_owned))
         .collect::<Result<_, _>>()
         .map_err(|e| PyRuntimeError::new_err(format!("{} re-parse failed: {e}", mt.as_str())))?;
+    let Some(af) = profile.identified_column(&segments, pruefidentifikator.into()) else {
+        return Ok(bytes);
+    };
     let party = |role: &str| {
         segments
             .iter()
@@ -1272,7 +1269,7 @@ pub fn build_mscons(
 /// the message is a positive acknowledgement.
 #[pyfunction]
 #[pyo3(signature = (
-    sender, receiver, *, on=None, release=None, pruefidentifikator=None,
+    sender, receiver, *, on=None, release=None, document_id=None,
     acw_ref=None, error_code=None, error_text=None, message_ref="1",
     document_date=None, document_code=None
 ))]
@@ -1285,7 +1282,7 @@ pub fn build_aperak(
     receiver: &str,
     on: Option<&str>,
     release: Option<&str>,
-    pruefidentifikator: Option<u32>,
+    document_id: Option<&str>,
     acw_ref: Option<&str>,
     error_code: Option<&str>,
     error_text: Option<&str>,
@@ -1298,8 +1295,8 @@ pub fn build_aperak(
         .sender(sender)
         .receiver(receiver)
         .message_ref(message_ref);
-    if let Some(p) = pruefidentifikator {
-        b = b.pruefidentifikator(pid(p)?);
+    if let Some(number) = document_id {
+        b = b.document_id(number);
     }
     if let Some(r) = acw_ref {
         b = b.acw_ref(r);
@@ -1324,8 +1321,7 @@ pub fn build_aperak(
     let bytes = b
         .serialize()
         .map_err(|e| PyRuntimeError::new_err(format!("APERAK serialize failed: {e}")))?;
-    let aperak = aperak_pid(&bytes);
-    complete_to_column(bytes, MessageType::Aperak, &rel, aperak)
+    complete_to_column(bytes, MessageType::Aperak, &rel, None)
 }
 
 /// Build a CONTRL — the **syntax-level** acknowledgement for an interchange.
@@ -1387,7 +1383,7 @@ pub fn build_contrl(
 #[pyfunction]
 #[pyo3(signature = (
     received, *, on=None, release=None, error_code=None, error_text=None,
-    pruefidentifikator=None, message_ref="1", message_index=0, findings=None
+    document_id=None, message_ref="1", message_index=0, findings=None
 ))]
 #[expect(
     clippy::too_many_arguments,
@@ -1399,7 +1395,7 @@ pub fn build_aperak_for(
     release: Option<&str>,
     error_code: Option<&str>,
     error_text: Option<&str>,
-    pruefidentifikator: Option<u32>,
+    document_id: Option<&str>,
     message_ref: &str,
     message_index: usize,
     findings: Option<Vec<(String, String, String)>>,
@@ -1418,8 +1414,8 @@ pub fn build_aperak_for(
     let mut b = AperakBuilder::new(rel.clone())
         .for_receipt(&envelope.receipt_context())
         .message_ref(message_ref);
-    if let Some(p) = pruefidentifikator {
-        b = b.pruefidentifikator(pid(p)?);
+    if let Some(id) = document_id {
+        b = b.document_id(id);
     }
     if let Some(c) = error_code {
         b = b.error_code(c).document_code("313");
@@ -1453,8 +1449,7 @@ pub fn build_aperak_for(
     let bytes = b
         .serialize()
         .map_err(|e| PyRuntimeError::new_err(format!("APERAK serialize failed: {e}")))?;
-    let aperak = aperak_pid(&bytes);
-    complete_to_column(bytes, MessageType::Aperak, &rel, aperak)
+    complete_to_column(bytes, MessageType::Aperak, &rel, None)
 }
 
 /// Build the UTILMD **business answer** to a received UTILMD request.
@@ -2412,7 +2407,7 @@ mod tests {
                 "4012345000023",
                 Some("2025-10-01"),
                 None,
-                Some(29002),
+                Some("ACK-1"),
                 Some("MSG-1"),
                 Some("Z10"),
                 Some("Marktlokation unbekannt"),

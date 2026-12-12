@@ -144,6 +144,7 @@ struct Day {
 #[derive(Deserialize)]
 struct Binding {
     id: String,
+    purpose: String,
     engine: String,
     account: String,
     product: String,
@@ -155,6 +156,46 @@ struct Binding {
 #[derive(Deserialize)]
 struct SiteLookup {
     site: Binding,
+}
+
+#[derive(Deserialize)]
+struct ReviewedClaims {
+    client_reference: String,
+    account: String,
+    contract: String,
+    evidence: String,
+    decided_on: String,
+    total: Option<usize>,
+    claims: Vec<ReviewedClaim>,
+}
+
+#[derive(Deserialize)]
+struct ReviewedClaim {
+    claim: String,
+    bill: Option<String>,
+    sources: Vec<String>,
+    matched: bool,
+}
+
+impl ReviewedClaims {
+    fn covers(&self, order: &Request, site: &Binding, decision: &Suspension) -> bool {
+        let mut seen = BTreeSet::new();
+        self.client_reference == order.client_reference
+            && self.account == order.account
+            && self.contract == site.contract
+            && self.evidence == decision.evidence_digest
+            && self.decided_on == decision.decided_on
+            && self.total == Some(self.claims.len())
+            && !self.claims.is_empty()
+            && self.claims.iter().all(|c| {
+                c.matched
+                    && seen.insert(&c.claim)
+                    && !c.claim.trim().is_empty()
+                    && c.bill.as_ref().is_some_and(|bill| !bill.trim().is_empty())
+                    && !c.sources.is_empty()
+                    && c.sources.iter().all(|source| source == &site.contract)
+            })
+    }
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -331,10 +372,21 @@ async fn receive(
         return Ok(());
     }
 
+    let reviewed = if request.items.iter().any(|i| i.action == Action::Suspend) {
+        up.json(
+            up.get("/v1/orders/claims")
+                .query(&[("client_reference", &request.client_reference)]),
+        )
+        .await?
+    } else {
+        None
+    };
     let mut decisions = Vec::with_capacity(request.items.len());
     for item in &request.items {
         decisions.push(match item.action {
-            Action::Suspend => Some(verify_suspend(pool, up, &request, item).await?),
+            Action::Suspend => {
+                Some(verify_suspend(pool, up, &request, item, reviewed.as_ref()).await?)
+            }
             Action::Resume => None,
         });
     }
@@ -428,10 +480,15 @@ async fn verify_suspend(
     up: &Upstream,
     request: &Request,
     item: &Item,
+    reviewed: Option<&ReviewedClaims>,
 ) -> anyhow::Result<Decision> {
-    if item.lifts.is_some() || !item.suspension.as_ref().is_some_and(Suspension::valid) {
+    let Some(suspension) = item
+        .suspension
+        .as_ref()
+        .filter(|s| s.valid() && item.lifts.is_none())
+    else {
         return Ok(Decision::reject("order.invalid"));
-    }
+    };
     let Ok(product) = Uuid::parse_str(&item.product.id) else {
         return Ok(Decision::reject("suspension.unknown-product"));
     };
@@ -478,6 +535,7 @@ async fn verify_suspend(
         ));
     };
     if !b.active
+        || b.purpose != "supply"
         || b.engine != "mako"
         || b.component != name
         || b.product != item.product.id
@@ -493,7 +551,11 @@ async fn verify_suspend(
         return Ok(Decision::reject("order.invalid"));
     }
     Ok(Decision::hold(
-        "case_ownership_unverified",
+        if reviewed.is_some_and(|claims| claims.covers(request, &b, suspension)) {
+            "local_claim_match_required"
+        } else {
+            "case_ownership_unverified"
+        },
         Some(OrderSite {
             binding_id: Some(b.id),
             component: name,
@@ -568,7 +630,7 @@ async fn lift(
     }
     // Only the never-commissioned hold can be withdrawn locally; no physical outcome is asserted.
     let withdrawn=sqlx::query("UPDATE konto_order_items SET state='cancelled',reason='creditor_withdrawal'
-        WHERE tenant=$1 AND reference=$2 AND item_id=$3 AND state='held' AND reason IN ('case_ownership_unverified','binding_missing')")
+        WHERE tenant=$1 AND reference=$2 AND item_id=$3 AND state='held' AND reason IN ('case_ownership_unverified','binding_missing','local_claim_match_required')")
         .bind(&request.creditor).bind(&original.reference).bind(&original.item_id).execute(&mut *conn).await?.rows_affected();
     if withdrawn == 1 {
         changed.insert(original.reference.clone());

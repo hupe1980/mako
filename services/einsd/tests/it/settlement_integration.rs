@@ -5545,6 +5545,9 @@ async fn feed_in_rated_charges_preserve_vat_and_never_repeat_a_credit() {
         assert!(line.get("account").is_none());
         assert!(!line.to_string().contains("DE021203"));
     }
+    if let Some(path) = std::env::var_os("MAKO_TEST_FEED_IN_CHARGES") {
+        std::fs::write(path, serde_json::to_vec_pretty(lines).unwrap()).unwrap();
+    }
     let events: i64 = sqlx::query_scalar("SELECT count(*) FROM event_outbox")
         .fetch_one(&pool)
         .await

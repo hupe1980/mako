@@ -812,9 +812,9 @@ mod tests {
             process_date: None,
         });
         assert_eq!(&*out.outbox[0].message_type, "APERAK");
-        // A rejection is Anwendungsfall 29001 (`BGM+313`, `SG4`
-        // Fehlerbeschreibung) — 29002 admits neither.
-        assert_eq!(out.outbox[0].payload["pid"], 29001);
+        // A rejection is Anwendungsfall Fehlermeldung (`BGM+313`, `SG4`
+        // Fehlerbeschreibung) — an acknowledgement admits neither.
+        assert!(out.outbox[0].payload["error_code"].is_string());
         assert_eq!(out.outbox[0].payload["orig_message_ref"], "MSG-2");
     }
 

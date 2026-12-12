@@ -5,7 +5,7 @@ use std::marker::PhantomData;
 use edifact::OwnedSegment;
 
 use crate::AgencyCode;
-use crate::{Error, Pruefidentifikator, Release};
+use crate::{Error, Release};
 
 use super::{Set, Unset};
 
@@ -186,9 +186,9 @@ impl<S, R> AperakBuilder<S, R> {
         self
     }
 
-    /// Set the Prüfidentifikator (BGM document identifier).
-    pub fn pruefidentifikator(mut self, pid: Pruefidentifikator) -> Self {
-        self.inner.document_id = Some(pid.as_u32().to_string());
+    /// Set the sender’s document number (BGM DE 1004).
+    pub fn document_id(mut self, number: impl Into<String>) -> Self {
+        self.inner.document_id = Some(number.into());
         self
     }
 
@@ -272,8 +272,8 @@ impl<S, R> AperakBuilder<S, R> {
     /// Leave it unset. The APERAK MIG admits exactly two codes and which one
     /// applies follows from the message itself:
     ///
-    /// - `"312"` — Anerkennungsmeldung (PID 29002), no `SG4` Fehlerbeschreibung
-    /// - `"313"` — Verarbeitbarkeitsfehlermeldung (PID 29001), `SG4` present
+    /// - `"312"` — Anerkennungsmeldung, no `SG4` Fehlerbeschreibung
+    /// - `"313"` — Verarbeitbarkeitsfehlermeldung, `SG4` present
     ///
     /// so the default is derived from [`error_code`](Self::error_code) rather
     /// than fixed. `"1000"` — the generic UN/EDIFACT APERAK code — is *not*
@@ -430,17 +430,11 @@ impl AperakBuilder<Set, Set> {
     ///
     /// Returns an [`Error`] if message construction fails.
     pub fn build(self) -> Result<crate::messages::aperak::AperakMessage, Error> {
-        let pid = self
-            .inner
-            .document_id
-            .as_deref()
-            .and_then(|s| s.parse::<u32>().ok());
         let segments = self.segments()?;
         Ok(crate::messages::aperak::AperakMessage::from_parts(
             segments,
             self.inner.message_ref,
             self.inner.release.as_str(),
-            pid,
         ))
     }
 }

@@ -40,6 +40,8 @@ assert_eq!(out.settlement_eur, Some(dec!(40.55)));
 | `Eigenverbrauch` | — | no feed-in remuneration |
 | `SonstigeDirektvermarktung` | § 21a EEG 2023 | EUR 0, no NB payment; period recorded |
 
+For EEG 2021 multi-block plants, a July 2021 monthly total needs dated negative-price quantities when grouping changes the exemption.
+
 A `NegativpreisInterval` pairs metered kWh and an exact `eeg::Price` with an
 `eeg::QuarterHour`. Supply each delivery instant once in increasing order.
 Per-quarter rules accept gaps between observations and require at least one reading.

@@ -160,8 +160,9 @@ crates. The closest one to the file being edited wins.
 BDEW identifiers carry check digits and mako validates them: **MaLo-ID** (11
 digits, *Lok- und Waggon-Kennzeichnungsverfahren*: odd positions + even
 positions×2, difference to the next multiple of ten — **not Luhn**) and **EIC**
-(16 characters; object type `X` = Party/Bilanzkreis, `Y` = Area/
-Bilanzierungsgebiet). `cargo xtask check-malo-ids` (in `just ci`) refuses a
+(16 characters; `X` = Party, `Y` = Area). A German Strom Bilanzkreis may use
+an X-EIC or a Y-EIC registered as a Balance Group (BDEW-AWH EIC-Vergabe V1.0,
+ch. 3.5.1 and 3.6.1, pp. 12–14). `cargo xtask check-malo-ids` (in `just ci`) refuses a
 literal with a wrong check digit anywhere in `crates/`, `services/`, `tools/`,
 `deploy/`, `xtask/`, `makotest/` or `site/`, using `metering` and `rubo4e` themselves so the guard cannot
 disagree with the validators. Fixtures: `51238696012` is the canonical valid

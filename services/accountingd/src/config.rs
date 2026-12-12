@@ -3,6 +3,16 @@
 use secrecy::SecretString;
 use serde::Deserialize;
 
+/// Who may issue the bank instruction for a feed-in credit.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum EegPayoutMode {
+    #[default]
+    Manual,
+    Automatic,
+    Konto,
+}
+
 /// EEG Einspeisevergütung payout configuration (`[eeg]` table in TOML).
 ///
 /// Controls whether `accountingd` automatically generates SEPA Credit Transfer
@@ -36,7 +46,7 @@ use serde::Deserialize;
 /// nb_mp_id       = "9900357000004"      # the Netzbetreiber that owes the payouts
 /// debtor_name    = "Stadtwerke Musterstadt GmbH"
 /// sepa_instant   = true
-/// auto_payout    = true
+/// payout_mode    = "automatic"
 /// debtor_iban    = "env:NB_BANK_IBAN"   # the Netzbetreiber's bank account (debit side)
 /// bank_submit_url = "https://banking-adapter.internal/api/v1/pain001"
 /// bank_api_key   = "env:BANK_API_KEY"
@@ -51,13 +61,9 @@ pub struct EegConfig {
     #[serde(default)]
     pub sepa_instant: bool,
 
-    /// Automatically generate and schedule a pain.001 immediately when
-    /// `de.mako.eeg.verguetung.berechnet` is received.
-    ///
-    /// When `false` (default), operators manually call
-    /// `POST /api/v1/eeg/payouts/run` to batch-generate pain.001 files.
+    /// Local manual or automatic transfers, or payment exclusively by konto.
     #[serde(default)]
-    pub auto_payout: bool,
+    pub payout_mode: EegPayoutMode,
 
     /// The Netzbetreiber whose EEG payables this ledger keeps — its BDEW- or
     /// DVGW-Codenummer, the `accounts.mp_id` every EEG plant account is kept
@@ -78,7 +84,7 @@ pub struct EegConfig {
     /// IBAN of the Netzbetreiber's bank account (debtor / sending account for
     /// EEG payouts).
     ///
-    /// **Required** when `auto_payout = true`.  Must be a valid SEPA IBAN.
+    /// **Required** in automatic mode.  Must be a valid SEPA IBAN.
     /// The service validates this at startup and refuses to auto-generate pain.001
     /// when this is absent or invalid.
     pub debtor_iban: Option<String>,

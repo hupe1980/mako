@@ -326,6 +326,8 @@ pub enum StammdatenEvent {
         objekt: StammdatenObjekt,
         /// Änderungsdatum (`YYYYMMDD`) — the values are valid from here.
         aenderungsdatum: String,
+        /// Dated Paket operations and authenticated transport origin.
+        paket: Option<Box<mako_markt::repository::PaketChange>>,
         /// EDIFACT message reference.
         message_ref: MessageRef,
     },
@@ -454,6 +456,8 @@ pub struct StammdatenData {
     pub objekt: StammdatenObjekt,
     /// Änderungsdatum (`YYYYMMDD`).
     pub aenderungsdatum: String,
+    /// Dated Paket operations retained for replay.
+    pub paket: Option<Box<mako_markt::repository::PaketChange>>,
 }
 
 /// State of a GPKE Stammdatenänderung process.
@@ -544,6 +548,8 @@ pub enum StammdatenCommand {
         /// The applied MaLo attribute patch (only for MaLo objects; the makod
         /// adapter carries the extracted values, serialized as JSON).
         patch: serde_json::Value,
+        /// Dated Paket operations and authenticated transport origin.
+        paket: Option<Box<mako_markt::repository::PaketChange>>,
         /// EDIFACT message reference.
         message_ref: MessageRef,
         /// `true` if structural validation returned no errors.
@@ -598,6 +604,10 @@ pub enum StammdatenCommand {
 
 impl CommandPayload for StammdatenCommand {}
 
+#[cfg(test)]
+#[path = "stammdatenaenderung/paket_tests.rs"]
+mod paket_tests;
+
 // ── Workflow ──────────────────────────────────────────────────────────────────
 
 /// Build the `ProcessCompleted` outbox payload that drives the marktd apply.
@@ -617,6 +627,7 @@ fn apply_outbox(data: &StammdatenData, patch: &serde_json::Value) -> PendingOutb
             "objekt":          data.objekt.as_str(),
             "aenderungsdatum": data.aenderungsdatum,
             "stammdaten_patch": patch,
+            "paket": data.paket,
         }),
     )
 }
@@ -669,6 +680,7 @@ impl Workflow for GpkeStammdatenaenderungWorkflow {
                 pruefidentifikator,
                 objekt,
                 aenderungsdatum,
+                paket,
                 ..
             } => StammdatenState::Eingegangen(StammdatenData {
                 vorgangsnummer: vorgangsnummer.clone(),
@@ -678,6 +690,7 @@ impl Workflow for GpkeStammdatenaenderungWorkflow {
                 pruefidentifikator: *pruefidentifikator,
                 objekt: *objekt,
                 aenderungsdatum: aenderungsdatum.clone(),
+                paket: paket.clone(),
             }),
             StammdatenEvent::ValidationPassed { .. } => match state {
                 StammdatenState::Eingegangen(data) => StammdatenState::ValidationPassed(data),
@@ -706,6 +719,7 @@ impl Workflow for GpkeStammdatenaenderungWorkflow {
                 pruefidentifikator: *pruefidentifikator,
                 objekt: *objekt,
                 aenderungsdatum: aenderungsdatum.clone(),
+                paket: None,
             }),
             StammdatenEvent::RueckmeldungErhalten { qualitaet, .. } => match state {
                 StammdatenState::Gesendet(data) => StammdatenState::Abgeschlossen {
@@ -749,6 +763,7 @@ impl Workflow for GpkeStammdatenaenderungWorkflow {
                 location_id,
                 aenderungsdatum,
                 patch,
+                paket,
                 message_ref,
                 validation_passed,
                 validation_errors,
@@ -762,6 +777,29 @@ impl Workflow for GpkeStammdatenaenderungWorkflow {
                         "PID {pid} is not a Stammdatenänderung Änderung PID",
                     )));
                 };
+                if (pid.as_u32() == 55_691) != paket.is_some() {
+                    return Err(WorkflowError::rejected(
+                        "55691 requires explicit dated Paket operations",
+                    ));
+                }
+                if let Some(change) = &paket {
+                    let Some(origin) = &change.origin else {
+                        return Err(WorkflowError::rejected(
+                            "55691 requires an authenticated receipt",
+                        ));
+                    };
+                    if change.changes.is_empty()
+                        || origin.pid != 55_691
+                        || origin.malo_id.as_ref() != location_id.as_str()
+                        || origin.nba.as_ref() != sender.as_str()
+                        || origin.receiver.as_ref() != receiver.as_str()
+                        || !patch.as_object().is_some_and(serde_json::Map::is_empty)
+                    {
+                        return Err(WorkflowError::rejected(
+                            "inconsistent Paket receipt binding",
+                        ));
+                    }
+                }
                 let sender_mp_id = sender.clone();
                 let receiver_gln = receiver.clone();
 
@@ -774,6 +812,7 @@ impl Workflow for GpkeStammdatenaenderungWorkflow {
                     objekt,
                     aenderungsdatum: aenderungsdatum.clone(),
                     message_ref: message_ref.clone(),
+                    paket: paket.clone(),
                 }];
 
                 if !validation_passed {
@@ -818,7 +857,10 @@ impl Workflow for GpkeStammdatenaenderungWorkflow {
                 // typed-column `patch_stammdaten` (MaLo/MeLo/NeLo/Tranche). SR/TR
                 // carry no grounded generic attributes (source-gated), so their
                 // patch is empty and they are acknowledged without an apply.
-                if objekt.hat_marktd_spalten() && patch.as_object().is_some_and(|o| !o.is_empty()) {
+                if paket.is_some()
+                    || objekt.hat_marktd_spalten()
+                        && patch.as_object().is_some_and(|o| !o.is_empty())
+                {
                     let data = StammdatenData {
                         vorgangsnummer,
                         location_id,
@@ -827,6 +869,7 @@ impl Workflow for GpkeStammdatenaenderungWorkflow {
                         pruefidentifikator: pid,
                         objekt,
                         aenderungsdatum,
+                        paket,
                     };
                     outbox.push(apply_outbox(&data, &patch).caused_by(1));
                 }
@@ -1008,6 +1051,7 @@ mod tests {
             location_id: malo("51238696781"),
             aenderungsdatum: "20260801".to_owned(),
             patch,
+            paket: None,
             message_ref: mref("SD-001"),
             validation_passed: ok,
             validation_errors: if ok {

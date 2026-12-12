@@ -5,8 +5,7 @@
 //! data element the column lists with its first admitted code or a synthetic
 //! value of the right shape. The result validates against the same profile —
 //! which is what makes it a witness of the extraction and the validator, a
-//! starting point for a real message, and the skeleton `cargo xtask
-//! generate-fixtures` writes.
+//! starting point for a real message, and the output of the `07_resolve --skeleton` example.
 
 use std::collections::{HashMap, HashSet};
 
@@ -875,6 +874,55 @@ impl Generator<'_> {
         chosen: &[Vec<String>],
         current: &[String],
     ) -> Option<String> {
+        // [132] fixes the start to the midnight after the actual header date.
+        if self.profile.ahb.message_type == "UTILMD"
+            && layout.tag == "DTM"
+            && el.id == "2380"
+            && current.first().is_some_and(|q| q == "Z25")
+            && self
+                .af
+                .segment_status(&layout.nr)
+                .into_iter()
+                .flatten()
+                .map(String::as_str)
+                .chain(
+                    rule.into_iter()
+                        .flat_map(|r| r.operands.iter().map(|o| o.operand.as_str())),
+                )
+                .filter_map(|s| Status::parse(s)?.expr)
+                .any(|expr| expr.cited().contains(&"132"))
+        {
+            let header = super::unique(
+                self.out
+                    .iter()
+                    .take_while(|s| s.tag != "IDE")
+                    .filter(|s| s.tag == "DTM" && s.component_str(0, 0) == Some("137")),
+            )?;
+            if header.component_str(0, 2)? != "303" {
+                return None;
+            }
+            return super::formatbedingung::following_midnight(header.component_str(0, 1)?);
+        }
+        if layout.tag == "RFF"
+            && el.id == "1156"
+            && let Some((_, family)) = super::conditions::period_number(
+                &self.profile.ahb.message_type,
+                rule?,
+                current.first()?,
+            )
+        {
+            // Period IDs restart at each IDE and each RFF reference family.
+            let issued = self
+                .out
+                .iter()
+                .rev()
+                .take_while(|s| s.tag != "IDE")
+                .filter(|s| {
+                    s.tag == "RFF" && s.component_str(0, 0).is_some_and(|q| family.contains(&q))
+                })
+                .count();
+            return Some((issued + 1).to_string());
+        }
         // [662] binds each SG8's series description to one of this IDE's two Z15 points.
         if self.af.pid == Some(55235)
             && layout.tag == "RFF"
@@ -1097,6 +1145,12 @@ impl Generator<'_> {
                 "MR" => self.parties.receiver.clone(),
                 _ => "9900357000004".into(),
             },
+            // UTILMD AHB Strom 2.2 ch. 9.1.4 pp. 309–310: CCI+Z67 carries the issued Paket-ID.
+            "7037" if layout.tag == "CCI" && qualifier == "Z67" => {
+                rubo4e::identifiers::PaketId::from_base("P900000001")
+                    .expect("valid synthetic Paket-ID base")
+                    .to_string()
+            }
             "0004" => self.parties.sender.clone(),
             "0010" => self.parties.receiver.clone(),
             "3055" => {

@@ -12,6 +12,7 @@
 //! ├── transport/    HTTP + mTLS builder, JWS sign/verify
 //! ├── directory/    Verzeichnisdienst — REST client, WebSocket client, server
 //! ├── client/       Electricity API clients  (feature = "client")
+//! │   ├── control_measures   Signed limits and releases to the MSB
 //! │   └── malo_ident         LF and NB callback calls
 //! └── server/       Electricity API servers  (feature = "server")
 //!     ├── control_measures   MSB and NB/LF receive handlers + axum router
@@ -23,7 +24,7 @@
 //!
 //! | Feature     | Enables                                                  |
 //! |-------------|----------------------------------------------------------|
-//! | `client`    | MaLo-Ident and directory HTTP clients (reqwest + rustls) |
+//! | `client`    | Control Measures, MaLo-Ident and directory HTTP clients (reqwest + rustls) |
 //! | `server`    | Axum router factories for server implementations         |
 //! | `websocket` | WebSocket subscription client (tokio-tungstenite)        |
 //!

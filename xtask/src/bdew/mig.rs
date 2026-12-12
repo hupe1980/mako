@@ -449,6 +449,10 @@ fn layouts<S: AsRef<str>>(
         // A segment tag stands alone at the left edge; a three-letter word at
         // the right is a wrapped code description (`… ZE/ZRT`).
         if let Some(c) = bare_tag.captures(line)
+            // REMADV MIG 2.9e pp. 21, 28 wraps “MSB” onto a line inside a remark.
+            && (mode != Mode::Remark || lines[idx..].iter().map(AsRef::as_ref)
+                .find(|next| !next.trim().is_empty())
+                .is_some_and(|next| seg_head.is_match(next) || group_head.is_match(next)))
             && tokens(line).first().is_some_and(|k| k.x + 20 < anw_x)
             && cur
                 .as_ref()
@@ -860,6 +864,17 @@ LOC+Z16+20072281644:::2'
             panic!()
         };
         assert_eq!(sg10.children.len(), 2, "CCI and CAV");
+    }
+
+    #[test]
+    fn a_market_role_in_a_remark_preserves_the_following_example() {
+        let layout = LAYOUT.replace("Beispiel:", "MSB\nSegmentlayout\nBeispiel:");
+        let lines: Vec<_> = layout.lines().collect();
+        let read = layouts(&lines, "UTILMD", &WrappedExamples::new()).unwrap();
+        assert_eq!(
+            read["00047"].example.as_deref(),
+            Some("LOC+Z16+20072281644:::2'")
+        );
     }
 
     #[test]

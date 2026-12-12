@@ -63,6 +63,15 @@ pub enum Bestellart {
     Einmalig,
 }
 
+// ORDRSP AHB 1.1b ch. 4.15 p. 62, SG2 AJT DE1082.
+const ORDER_ANSWER_TREES: &[&str] = &[EBD_ESA_BESTELLUNG, EBD_ESA_BEENDIGUNG];
+pub(crate) const ANSWER_TREES: &[(u32, &[&str])] = &[
+    (19_011, ORDER_ANSWER_TREES),
+    (19_012, ORDER_ANSWER_TREES),
+    (19_013, &[EBD_ESA_STORNIERUNG]),
+    (19_014, &[EBD_ESA_STORNIERUNG]),
+];
+
 /// The EBD an ORDRSP 19011/19012 must name, given the `IMD+7081` it carries.
 ///
 /// ORDRSP AHB 1.1b Kap. 4.15 conditions `[21]`–`[23]`: `Z01`/`Z03` → `E_0256`
@@ -888,6 +897,19 @@ mod tests {
 
     /// 19011/19012 answer two different processes; `IMD+7081` is what says
     /// which tree the `AJT` code came from.
+    #[test]
+    fn published_answer_inventory_matches_the_order_and_cancellation_paths() {
+        let start = ebd_fuer_antwort("Z01").unwrap();
+        let end = ebd_fuer_antwort("Z02").unwrap();
+        let answers: std::collections::BTreeMap<_, _> = crate::answer_trees().collect();
+        for pid in [19_011, 19_012] {
+            assert_eq!(answers[&pid], [start, end]);
+        }
+        for pid in [19_013, 19_014] {
+            assert_eq!(answers[&pid], [EBD_ESA_STORNIERUNG]);
+        }
+    }
+
     #[test]
     fn the_imd_selects_the_tree_for_the_shared_answer_pids() {
         assert_eq!(ebd_fuer_antwort("Z01"), Some(EBD_ESA_BESTELLUNG));

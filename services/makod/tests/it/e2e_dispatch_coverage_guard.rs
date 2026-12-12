@@ -149,13 +149,6 @@ fn fixture(pid: u32) -> Option<String> {
     let profile = edi_energy::ReleaseRegistry::global()
         .all_profiles()
         .iter()
-        // APERAK and CONTRL have internal profile identifiers that can overlap business PIDs.
-        .filter(|p| {
-            !matches!(
-                p.message_type(),
-                edi_energy::MessageType::Aperak | edi_energy::MessageType::Contrl
-            )
-        })
         .filter(|p| p.has_anwendungsfall(code))
         .max_by_key(|p| p.valid_from())?;
     let af = profile.anwendungsfall(pid)?;
@@ -444,8 +437,7 @@ async fn every_registered_pid_reaches_a_dispatch_arm() {
 async fn dispatch_coverage_is_not_silently_shrinking() {
     let platform = edi_energy::Platform::with_all_profiles();
     // Asked across every shipped profile rather than via a PID→message-type
-    // band map: the bands genuinely overlap (29xxx is both APERAK and COMDIS),
-    // so only the profiles can answer whether a PID was ever imported.
+    // band map so each lookup reflects the published AHB.
     let has_profile = |pid: u32| {
         let Ok(p) = edi_energy::Pruefidentifikator::new(pid) else {
             return false;
@@ -542,10 +534,20 @@ async fn every_conformant_skeleton_is_accepted_or_its_refusal_named() {
         } else {
             dispatcher
         };
-        match dispatcher
+        let result = dispatcher
             .dispatch(&msg, &wf, pid, time::OffsetDateTime::now_utc())
-            .await
-        {
+            .await;
+        // A 55691 must reach the receipt check even in this archive-free sweep.
+        // Accepting it here would let an unauthenticated sender change a Paket assignment.
+        if pid == 55_691 {
+            assert!(
+                matches!(&result, Err(mako_engine::error::EngineError::Deserialization(reason))
+                if reason == "55691 requires authenticated receipt"),
+                "55691 must parse successfully and require its authenticated receipt: {result:?}"
+            );
+            continue;
+        }
+        match result {
             Err(e) => refused.push((pid, wf, e.to_string())),
             Ok(IngestOutcome::Skipped {
                 reason: makod::ingest_dispatcher::SKIP_REFUSED_AT_DOOR,

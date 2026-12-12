@@ -26,18 +26,15 @@ use edifact::{EdifactDeserialize, EdifactSerialize};
 /// | Element | DE   | Meaning                                                  |
 /// |---------|------|----------------------------------------------------------|
 /// | 0       | 1001 | Document / message name code (e.g. `E01`, `1000`)        |
-/// | 1       | 1004 | Document / message number (Pruefidentifikator value)     |
+/// | 1       | 1004 | Document / message number     |
 /// | 2       | 1225 | Message function, coded (e.g. `9` = original)            |
 #[derive(Debug, Clone, PartialEq, Eq, EdifactDeserialize, EdifactSerialize)]
 #[edifact(segment = "BGM", layout = crate::messages::layouts::BGM)]
 pub struct Bgm {
-    /// DE 1001 — document / message name code.  In EDI@Energy this is the
-    /// message category identifier (e.g. `"E01"` for grid-feed-in UTILMD,
-    /// `"1000"` for a positive APERAK).
+    /// DE 1001 — document name code, such as `312` for an APERAK acknowledgement.
     #[edifact(element = "1001")]
     pub document_code: String,
-    /// DE 1004 — document / message number.  Carries the Pruefidentifikator
-    /// value (e.g. `"11001"`) or an 8-digit document reference number.
+    /// DE 1004 — document number assigned by the sender.
     #[edifact(element = "1004")]
     pub document_id: Option<String>,
     /// DE 1225 — message function, coded (e.g. `"9"` = original).
@@ -729,8 +726,7 @@ impl Pia {
 /// the Merkmal sits at element 2: a MIG may mark an element unused, it cannot
 /// renumber the ones after it. BDEW's own example is `CCI+15++BI1'`.
 ///
-/// `C240` carries **only** DE 7037 in the BDEW profile — DE 1131 (code list)
-/// and DE 3055 (agency) are not part of it, so there is nothing to read there.
+/// DE 7037 in `C240` identifies the characteristic.
 #[derive(Debug, Clone, PartialEq, Eq, EdifactDeserialize, EdifactSerialize)]
 #[edifact(segment = "CCI", layout = crate::messages::layouts::CCI)]
 pub struct Cci {
@@ -794,15 +790,15 @@ pub struct Cav {
 ///
 /// | Element | DE   | Meaning |
 /// |---|---|---|
-/// | 1 | 1245 | Statusanlass der Folge — `Z79` Bestandteil eines Produktpakets, `ZH0` Priorisierung erforderliches Produktpaket, … |
+/// | 1 | 1229 | Handlung, Code — `Z79` Bestandteil eines Produktpakets, `ZH0` Priorisierung erforderliches Produktpaket, … |
 /// | 2 | 1050 | Folgenummer (`C286`) — the Produktpaket-ID |
 ///
 /// `SEQ+Z79+1`.
 #[derive(Debug, Clone, PartialEq, Eq, EdifactDeserialize, EdifactSerialize)]
 #[edifact(segment = "SEQ", layout = crate::messages::layouts::SEQ)]
 pub struct Seq {
-    /// DE 1245 — Statusanlass der Folge.
-    #[edifact(element = "1245")]
+    /// DE 1229 — Handlung, Code.
+    #[edifact(element = "1229")]
     pub action: Option<String>,
     /// DE 1050 — Folgenummer (`C286`).
     #[edifact(element = "1050")]

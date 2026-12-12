@@ -111,26 +111,15 @@ def marktpartner_ids(*, kind: str = "bdew") -> SearchStrategy[str]:
 
 
 def bilanzkreise(*, issuer: str = "11") -> SearchStrategy[str]:
-    """Bilanzkreis-IDs — 16-character EICs with object type **`X`** (Party).
-
-    A Bilanzkreis is held by a Bilanzkreisverantwortlicher, which ENTSO-E
-    classifies as a party. The trailing character is the real ENTSO-E check
-    character, computed by `rubo4e`.
-    """
-    return _eic(issuer, "X", bilanzkreis_from_prefix)
+    """German balance-group EICs with a valid check character and object type X or Y."""
+    return st.one_of(
+        _eic(issuer, "X", bilanzkreis_from_prefix),
+        _eic(issuer, "Y", bilanzkreis_from_prefix),
+    )
 
 
 def bilanzierungsgebiete(*, issuer: str = "11") -> SearchStrategy[str]:
-    """Bilanzierungsgebiet-IDs — 16-character EICs with object type **`Y`** (Area).
-
-    A Bilanzierungsgebiet is a grid area, not a party, and the object-type
-    character at position 3 is the *only* thing separating it from a
-    Bilanzkreis: both are 16 characters and both carry a valid check character.
-    MSCONS SG6 carries both as free text under different `LOC` qualifiers, so a
-    series filed against the wrong one is a misfiling the BIKO cannot tell from
-    a correct submission — which is why these are two strategies rather than one
-    with a flag.
-    """
+    """Metering grid area EICs with a valid check character and object type Y."""
     return _eic(issuer, "Y", bilanzierungsgebiet_from_prefix)
 
 

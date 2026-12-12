@@ -1155,21 +1155,22 @@ pub const G_0030_CODES: &[AntwortCode] = &[code!(
 /// All four publish the same two codes and differ only in which Anwendungsfall
 /// they belong to, so one table serves them; the caller names the id the
 /// inbound message carried in `SG4 STS+E01` DE 1131.
-pub const EBD_ZUORDNUNG_LF: &[&str] = &["E_0603", "E_0604", "E_0605", "E_0606"];
+pub const EBD_ZUORDNUNG_LF: &[&str] = &[E_0603, E_0604, E_0605, E_0606];
 
 macro_rules! zuordnung_codes {
-    ($konst:ident, $ebd:literal) => {
-        #[doc = concat!("`", $ebd, "` — Zuordnung prüfen (55607 → 55608 / 55609).")]
+    ($konst:ident, $ebd:ident) => {
+        pub(crate) const $ebd: &str = stringify!($ebd);
+        #[doc = concat!("`", stringify!($ebd), "` — Zuordnung prüfen (55607 → 55608 / 55609).")]
         pub const $konst: &[AntwortCode] = &[
             code!("A01", Some($ebd), Zustimmung, "Zustimmung"),
             code!("A99", Some($ebd), Ablehnung, "Sonstiges", bemerkung),
         ];
     };
 }
-zuordnung_codes!(E_0603_CODES, "E_0603");
-zuordnung_codes!(E_0604_CODES, "E_0604");
-zuordnung_codes!(E_0605_CODES, "E_0605");
-zuordnung_codes!(E_0606_CODES, "E_0606");
+zuordnung_codes!(E_0603_CODES, E_0603);
+zuordnung_codes!(E_0604_CODES, E_0604);
+zuordnung_codes!(E_0605_CODES, E_0605);
+zuordnung_codes!(E_0606_CODES, E_0606);
 
 // ── E_0406 — Netznutzungsrechnung prüfen (INVOIC → REMADV 33001 / 33002) ─────
 
@@ -5170,20 +5171,9 @@ pub const E_0209_CODES: &[AntwortCode] = &[
         "A04",
         E_0209,
         Ablehnung,
-        "Frist nicht eingehalten — das Beendigungsdatum liegt vor dem Stichtag Eingangsdatum − (6 Wochen + 5 WT) (Prüfschritt 2)"
+        "Frist nicht eingehalten — das Beendigungsdatum liegt am oder vor dem Stichtag Eingangsdatum − (6 Wochen + 5 WT) (Prüfschritt 2)"
     ),
 ];
-
-/// The Rückwirkungsfrist of an LF-initiated Beendigung der Rechnungsabwicklung.
-///
-/// `E_0209` Prüfschritt 2 computes the Stichtag as
-/// „Eingangsdatum der Nachricht − (6 Wochen + 5 WT)" and refuses a
-/// Beendigungsdatum before it with `A04`. Both halves are needed: six calendar
-/// weeks and then five Werktage further back.
-pub const BEENDIGUNG_RUECKWIRKUNG_WOCHEN: i64 = 6;
-
-/// The Werktage added to [`BEENDIGUNG_RUECKWIRKUNG_WOCHEN`] — `E_0209` Prüfschritt 2.
-pub const BEENDIGUNG_RUECKWIRKUNG_WT: u32 = 5;
 
 // ── AWH „Änderung der Technik an Lokationen" — E_0278 … E_0287 ───────────────
 //
@@ -8137,7 +8127,7 @@ pub enum MsbRechnungsgegenstand {
 /// | 31009 | NB | **Preisblatt B** | `E_0273` | `E_0274` | `E_0277` | `E_0275` | Kap. 9.4 |
 /// | 31009 | LF | Messstellenbetrieb | `E_0210` | `E_0211` | — | `E_0243` | Kap. 8.13 |
 /// | 31009 | LF | **Preisblatt B** | `E_0270` | `E_0271` | `E_0276` | `E_0272` | Kap. 9.3 |
-/// | 31003 | NB / MSBN | — | `E_0259` | `E_0260` | — | `E_0261` | Kap. 8.15 |
+/// | 31003 Strom | NB / MSBN | — | `E_0259` | `E_0260` | — | `E_0261` | Kap. 8.15 |
 ///
 /// The ESA row ignores the Gegenstand: an ESA has no Preisblatt B — its prices
 /// come from the accepted QUOTES 15003, not from a PRICAT.
@@ -8148,11 +8138,17 @@ pub enum MsbRechnungsgegenstand {
 /// whichever Use-Case issued the invoice it cancels.
 #[must_use]
 pub const fn rechnungspruefung(
+    sector: Option<mako_fristen::Sparte>,
     pid: u32,
     empfaenger: mako_fristen::vorlauf::RechnungEmpfaenger,
     gegenstand: MsbRechnungsgegenstand,
 ) -> Option<RechnungspruefungTrees> {
     use mako_fristen::vorlauf::RechnungEmpfaenger as R;
+    if matches!(pid, 31_001..=31_003) && !matches!(sector, Some(mako_fristen::Sparte::Strom))
+        || pid == 31_009 && matches!(sector, Some(mako_fristen::Sparte::Gas))
+    {
+        return None;
+    }
     match (pid, empfaenger, gegenstand) {
         // Netznutzungsabrechnung — the only Strom quartet whose codes this
         // crate carries beyond the ESA one, and only in part
@@ -8329,6 +8325,23 @@ pub fn codes_im_cluster(
 #[cfg(test)]
 mod tests {
     #[test]
+    fn shared_invoice_pids_require_a_known_strom_sector_for_the_strom_tree() {
+        for pid in [31_001, 31_002, 31_003] {
+            for sector in [Some(mako_fristen::Sparte::Gas), None] {
+                assert!(
+                    rechnungspruefung(
+                        sector,
+                        pid,
+                        mako_fristen::vorlauf::RechnungEmpfaenger::Netzbetreiber,
+                        MsbRechnungsgegenstand::Messstellenbetrieb
+                    )
+                    .is_none()
+                );
+            }
+        }
+    }
+
+    #[test]
     fn configuration_refusals_name_the_requesters_tree() {
         for tree in [EBD_KONFIGURATION_ANFRAGE_NB, EBD_KONFIGURATION_ANFRAGE_LF] {
             for code in ["A01", "A02", "A03", "A04", "A05", "A06", "A07", "A99"] {
@@ -8437,7 +8450,12 @@ mod tests {
                     MsbRechnungsgegenstand::Messstellenbetrieb,
                     MsbRechnungsgegenstand::PreisblattB,
                 ] {
-                    let Some(trees) = rechnungspruefung(pid, empfaenger, gegenstand) else {
+                    let Some(trees) = rechnungspruefung(
+                        Some(mako_fristen::Sparte::Strom),
+                        pid,
+                        empfaenger,
+                        gegenstand,
+                    ) else {
                         continue;
                     };
                     assert_eq!(
@@ -8511,7 +8529,7 @@ mod tests {
         use MsbRechnungsgegenstand::{Messstellenbetrieb, PreisblattB};
         use mako_fristen::vorlauf::RechnungEmpfaenger as R;
         let q = |empf, geg| {
-            rechnungspruefung(31_009, empf, geg)
+            rechnungspruefung(Some(mako_fristen::Sparte::Strom), 31_009, empf, geg)
                 .unwrap_or_else(|| panic!("{empf:?}/{geg:?} is published"))
                 .rechnung
         };
@@ -8546,7 +8564,8 @@ mod tests {
             for empf in [R::Esa, R::Netzbetreiber, R::LieferantOderMsb] {
                 for geg in [Messstellenbetrieb, PreisblattB] {
                     assert_eq!(
-                        rechnungspruefung(pid, empf, geg).map(|t| t.rechnung),
+                        rechnungspruefung(Some(mako_fristen::Sparte::Strom), pid, empf, geg)
+                            .map(|t| t.rechnung),
                         Some(EBD_NETZNUTZUNGSRECHNUNG),
                     );
                 }
@@ -8554,7 +8573,15 @@ mod tests {
         }
         // The Sparte-neutral Storno belongs to the invoice it cancels, so it
         // has no quartet of its own.
-        assert!(rechnungspruefung(31_004, R::Esa, Messstellenbetrieb).is_none());
+        assert!(
+            rechnungspruefung(
+                Some(mako_fristen::Sparte::Strom),
+                31_004,
+                R::Esa,
+                Messstellenbetrieb
+            )
+            .is_none()
+        );
     }
 
     /// PID overview 4.0, pp. 26–27, rows 12100/12105 and 12110/12115 share the
@@ -8563,16 +8590,25 @@ mod tests {
     fn individual_mmm_invoices_have_one_codelist_and_no_comdis_round() {
         use mako_fristen::vorlauf::RechnungEmpfaenger as R;
         for pid in [31_005, 31_006] {
-            let tree =
-                rechnungspruefung(pid, R::LieferantOderMsb, MsbRechnungsgegenstand::default())
-                    .unwrap();
+            let tree = rechnungspruefung(
+                Some(mako_fristen::Sparte::Strom),
+                pid,
+                R::LieferantOderMsb,
+                MsbRechnungsgegenstand::default(),
+            )
+            .unwrap();
             assert_eq!(tree.rechnung, "E_0801");
             assert_eq!(MMM_RECHNUNG_CODELISTE, "GS_002");
             assert_eq!(tree.storno, "E_0804");
             assert_eq!((tree.nicht_zahlungsavis, tree.erneut), (None, None));
             assert!(
-                rechnungspruefung(pid, R::Netzbetreiber, MsbRechnungsgegenstand::default())
-                    .is_none()
+                rechnungspruefung(
+                    Some(mako_fristen::Sparte::Strom),
+                    pid,
+                    R::Netzbetreiber,
+                    MsbRechnungsgegenstand::default()
+                )
+                .is_none()
             );
         }
     }
@@ -8642,7 +8678,7 @@ mod tests {
             ),
         ];
         for (pid, empf, geg, kapitel, [rechnung, nza, erneut, storno]) in published {
-            let t = rechnungspruefung(*pid, *empf, *geg)
+            let t = rechnungspruefung(Some(mako_fristen::Sparte::Strom), *pid, *empf, *geg)
                 .unwrap_or_else(|| panic!("{pid}/{empf:?}/{geg:?} is in the table"));
             assert_eq!(&t.rechnung, rechnung, "EBD 4.3 Kap. {kapitel}");
             assert_eq!(t.nicht_zahlungsavis, Some(*nza), "EBD 4.3 Kap. {kapitel}");
@@ -8673,7 +8709,9 @@ mod tests {
                     MsbRechnungsgegenstand::Messstellenbetrieb,
                     MsbRechnungsgegenstand::PreisblattB,
                 ] {
-                    let Some(t) = rechnungspruefung(pid, empf, geg) else {
+                    let Some(t) =
+                        rechnungspruefung(Some(mako_fristen::Sparte::Strom), pid, empf, geg)
+                    else {
                         continue;
                     };
                     let carried = CODELISTEN.iter().any(|(id, _)| *id == t.rechnung);

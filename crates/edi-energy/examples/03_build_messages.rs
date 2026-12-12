@@ -111,7 +111,9 @@ fn build_utilmd() -> Result<(), Box<dyn std::error::Error>> {
         // SG8/SG12 — Produktpaket, Priorisierung and the Kunde des LF. All
         // Muss on 55001: without the Bilanzkreis the NB cannot assign the LF
         // to the Marktlokation, and the answer would be an Ablehnung.
-        .produktpaket(Produktpaket::bilanzkreis("11XBK-STD------Y"))
+        .produktpaket(Produktpaket::bilanzkreis(
+            &edi_energy::utilmd_codes::StromBilanzkreis::new("11XBK-STD------Y").unwrap(),
+        ))
         .stammdaten(utilmd_codes::SEQ_DATEN_DER_MARKTLOKATION)
         .cci("", "Z15")
         .done()
@@ -169,14 +171,14 @@ fn build_mscons() -> Result<(), Box<dyn std::error::Error>> {
 // ── APERAK ───────────────────────────────────────────────────────────────────
 
 fn build_aperak() -> Result<(), Box<dyn std::error::Error>> {
-    println!("=== APERAK 29001 Fehlermeldung (BGM+313) ===");
+    println!("=== APERAK Fehlermeldung (BGM+313) ===");
 
     // No `document_code`: `BGM` DE 1001 follows from whether an error is
-    // reported — `313` here, `312` for the 29002 Anerkennungsmeldung — and the
+    // reported — `313` here, `312` for the Anerkennungsmeldung — and the
     // builder derives it. `1000`, the generic UN/EDIFACT APERAK code, is
     // admitted by no EDI@Energy Prüfschablone.
     let bytes = AperakBuilder::new(releases::aperak_fv20251001().clone())
-        .pruefidentifikator(Pruefidentifikator::new(29001)?)
+        .document_id("ACK-1")
         .sender(NB_STROM)
         .receiver(LF)
         .message_ref("MSG-003")
@@ -190,7 +192,7 @@ fn build_aperak() -> Result<(), Box<dyn std::error::Error>> {
         .build()?
         .serialize()?;
 
-    show("APERAK 29001", &bytes)
+    show("APERAK", &bytes)
 }
 
 // ── CONTRL ───────────────────────────────────────────────────────────────────

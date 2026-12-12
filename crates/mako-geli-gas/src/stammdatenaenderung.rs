@@ -1999,7 +1999,7 @@ mod tests {
     /// Geschäftsvorfalls … nur eines der beiden Ergebnisse … via APERAK
     /// mitgeteilt: Das Ergebnis, dass der geprüfte Geschäftsvorfall einen
     /// Verarbeitbarkeitsfehler enthält." Processability follows from the
-    /// Frist passing without one, so an APERAK 29002 (`BGM+312`) here is wire
+    /// Frist passing without one, so an APERAK acknowledgement (`BGM+312`) here is wire
     /// output the AHB does not allow.
     #[test]
     fn a_valid_aenderung_enqueues_no_aperak() {

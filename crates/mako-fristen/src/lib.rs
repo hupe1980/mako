@@ -1040,31 +1040,17 @@ pub fn add_hours(from: OffsetDateTime, hours: u32) -> OffsetDateTime {
 }
 
 // ── Werktage helpers ──────────────────────────────────────────────────────────
-/// Shift a date `n` calendar months forward, clamping to the month's last day.
-///
-/// Month arithmetic is not day arithmetic and `Date::replace_month` is not
-/// month arithmetic: it keeps the year, so December + 1 lands in January of the
-/// *same* year — earlier than where it started — and it fails outright on a day
-/// the target month does not have. Both show up as silently wrong schedules
-/// rather than errors, so calendar-month steps go through here.
-///
-/// The clamp is § 188 Abs. 3 BGB: where the target month has no such day, the
-/// Frist ends on its last one.
+/// Add calendar months, clamping the day to the target month’s last day.
+/// Returns `None` if the resulting date is outside the supported range.
 ///
 /// ```
-/// use time::{Date, Month};
-/// use mako_fristen as fristen;
-///
-/// let jan31 = Date::from_calendar_date(2026, Month::January, 31).unwrap();
-/// // February has no 31st — § 188 Abs. 3 BGB clamps to the 28th.
-/// assert_eq!(fristen::add_months(jan31, 1), Date::from_calendar_date(2026, Month::February, 28).unwrap());
-/// // The year carries.
-/// let dec15 = Date::from_calendar_date(2026, Month::December, 15).unwrap();
-/// assert_eq!(fristen::add_months(dec15, 2), Date::from_calendar_date(2027, Month::February, 15).unwrap());
+/// use time::macros::date;
+/// assert_eq!(mako_fristen::add_months(date!(2026-01-31), 1), Some(date!(2026-02-28)));
+/// assert_eq!(mako_fristen::add_months(time::Date::MAX, 1), None);
 /// ```
 #[must_use]
-pub fn add_months(date: Date, n: u32) -> Date {
-    shift_months(date, i32::try_from(n).unwrap_or(i32::MAX))
+pub fn add_months(date: Date, n: u32) -> Option<Date> {
+    checked_shift_months(date, i64::from(n))
 }
 
 /// Shift a date `n` calendar months back, clamping to the month's last day.
@@ -1074,11 +1060,6 @@ pub fn add_months(date: Date, n: u32) -> Date {
 #[must_use]
 pub fn subtract_months(date: Date, n: u32) -> Option<Date> {
     checked_shift_months(date, -i64::from(n))
-}
-
-/// Calendar shift for the scalar forward-date helper.
-fn shift_months(date: Date, delta: i32) -> Date {
-    checked_shift_months(date, i64::from(delta)).unwrap_or(date)
 }
 
 fn checked_shift_months(date: Date, delta: i64) -> Option<Date> {

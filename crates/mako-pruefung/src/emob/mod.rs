@@ -45,6 +45,13 @@ pub use modellwechsel::{
 };
 pub use types::{EmobAntwort, EmobEntscheidung};
 
+/// The Modell-2 request PID, its answer PID and the trees permitted on that answer.
+pub const ANSWER_TREES: &[(u32, u32, &[&str])] = &[
+    (55_238, 55_239, &[EBD_DIREKT_ABLEHNBAR, EBD_ANMELDUNG]),
+    (55_240, 55_241, &[EBD_BEENDIGUNG]),
+    (55_242, 55_243, &[EBD_ABMELDUNG]),
+];
+
 /// The Prüfidentifikator an answer to `trigger_pid` rides on, and the tree that
 /// decides it.
 ///
@@ -55,12 +62,10 @@ pub use types::{EmobAntwort, EmobEntscheidung};
 /// — the GPKE habit — would look for a PID that does not exist.
 #[must_use]
 pub fn antwort_pid(trigger_pid: u32) -> Option<(u32, &'static [&'static str])> {
-    Some(match trigger_pid {
-        55_238 => (55_239, &[EBD_DIREKT_ABLEHNBAR, EBD_ANMELDUNG]),
-        55_240 => (55_241, &[EBD_BEENDIGUNG]),
-        55_242 => (55_243, &[EBD_ABMELDUNG]),
-        _ => return None,
-    })
+    ANSWER_TREES
+        .iter()
+        .find(|(request, _, _)| *request == trigger_pid)
+        .map(|&(_, answer, trees)| (answer, trees))
 }
 
 #[cfg(test)]

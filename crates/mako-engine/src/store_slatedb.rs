@@ -1409,24 +1409,36 @@ async fn write_deadlines_txn(
     if deadlines.is_empty() {
         return Ok(());
     }
-    let dl_count_before = read_dl_count_txn(txn).await?;
-    txn.put(
-        DL_COUNT_KEY,
-        (dl_count_before + deadlines.len() as u64)
-            .to_le_bytes()
-            .as_slice(),
-    )
-    .map_err(to_deadline_err)?;
+    let mut added = 0u64;
     for deadline in deadlines {
         let payload =
             serde_json::to_vec(deadline).map_err(|e| EngineError::deadline(e.to_string()))?;
         let dl_k = dl_key(&deadline.deadline_id());
         let time_key = dt_key(deadline.due_at(), &deadline.deadline_id());
         let stream_key = ds_key(deadline.stream_id(), &deadline.deadline_id());
+        if let Some(bytes) = txn.get(dl_k.as_bytes()).await.map_err(to_deadline_err)? {
+            let previous: Deadline =
+                serde_json::from_slice(&bytes).map_err(|e| EngineError::deadline(e.to_string()))?;
+            if previous.due_at() != deadline.due_at() {
+                txn.delete(dt_key(previous.due_at(), &previous.deadline_id()).as_bytes())
+                    .map_err(to_deadline_err)?;
+            }
+            if previous.stream_id() != deadline.stream_id() {
+                txn.delete(ds_key(previous.stream_id(), &previous.deadline_id()).as_bytes())
+                    .map_err(to_deadline_err)?;
+            }
+        } else {
+            added += 1;
+        }
         txn.put(dl_k.as_bytes(), payload.as_slice())
             .map_err(to_deadline_err)?;
         txn.put(time_key.as_bytes(), b"").map_err(to_deadline_err)?;
         txn.put(stream_key.as_bytes(), b"")
+            .map_err(to_deadline_err)?;
+    }
+    if added > 0 {
+        let count = read_dl_count_txn(txn).await?;
+        txn.put(DL_COUNT_KEY, (count + added).to_le_bytes().as_slice())
             .map_err(to_deadline_err)?;
     }
     Ok(())
@@ -1885,78 +1897,65 @@ pub struct SlateDbDeadlineStore {
     db: Db,
 }
 
-impl DeadlineStore for SlateDbDeadlineStore {
-    /// Register a deadline atomically, incrementing `_count/dl`.
-    ///
-    /// Uses an SSI transaction so the counter read-modify-write is safe under
-    /// concurrent callers. Deadline IDs are globally unique (UUID v4)
-    /// so there is no logical conflict risk between concurrent registrations —
-    /// the transaction exists solely to keep the counter consistent.
-    async fn register(&self, deadline: &Deadline) -> Result<(), EngineError> {
-        let payload =
-            serde_json::to_vec(deadline).map_err(|e| EngineError::deadline(e.to_string()))?;
-        let dl_k = dl_key(&deadline.deadline_id());
-        let time_key = dt_key(deadline.due_at(), &deadline.deadline_id());
-        let stream_key = ds_key(deadline.stream_id(), &deadline.deadline_id());
-        let txn = self
-            .db
-            .begin(IsolationLevel::SerializableSnapshot)
-            .await
-            .map_err(to_deadline_err)?;
-        // Only increment the counter for *new* deadlines; updates (upserts)
-        // for an existing deadline_id must not grow the count.
-        let is_new = txn
-            .get(dl_k.as_bytes())
-            .await
-            .map_err(to_deadline_err)?
-            .is_none();
-        if is_new {
-            let current_count = read_dl_count_txn(&txn).await?;
-            txn.put(DL_COUNT_KEY, (current_count + 1).to_le_bytes().as_slice())
-                .map_err(to_deadline_err)?;
-        }
-        txn.put(dl_k.as_bytes(), payload.as_slice())
-            .map_err(to_deadline_err)?;
-        txn.put(time_key.as_bytes(), b"").map_err(to_deadline_err)?;
-        txn.put(stream_key.as_bytes(), b"")
-            .map_err(to_deadline_err)?;
-        txn.commit().await.map_err(to_deadline_err)?;
-        Ok(())
-    }
+enum DeadlineWrite<'a> {
+    Register(&'a Deadline),
+    Cancel(DeadlineId),
+}
 
-    /// Cancel a deadline atomically, decrementing `_count/dl`.
-    ///
-    /// Uses an SSI transaction so the counter decrement is safe under
-    /// concurrent cancellations. No-op if the deadline does not exist.
-    async fn cancel(&self, id: DeadlineId) -> Result<(), EngineError> {
-        let dl_k = dl_key(&id);
-        if let Some(bytes) = self
-            .db
-            .get(dl_k.as_bytes())
-            .await
-            .map_err(to_deadline_err)?
-        {
-            let deadline: Deadline =
-                serde_json::from_slice(&bytes).map_err(|e| EngineError::deadline(e.to_string()))?;
-            let time_key = dt_key(deadline.due_at(), &id);
-            let stream_key = ds_key(deadline.stream_id(), &id);
+impl SlateDbDeadlineStore {
+    // Independent deadlines share the counter. Repeat the full mutation against
+    // a fresh snapshot after a write conflict, including reading the old indexes.
+    async fn update(&self, change: DeadlineWrite<'_>) -> Result<(), EngineError> {
+        for _ in 0..8 {
             let txn = self
                 .db
                 .begin(IsolationLevel::SerializableSnapshot)
                 .await
                 .map_err(to_deadline_err)?;
-            let current_count = read_dl_count_txn(&txn).await?;
-            txn.put(
-                DL_COUNT_KEY,
-                current_count.saturating_sub(1).to_le_bytes().as_slice(),
-            )
-            .map_err(to_deadline_err)?;
-            txn.delete(dl_k.as_bytes()).map_err(to_deadline_err)?;
-            txn.delete(time_key.as_bytes()).map_err(to_deadline_err)?;
-            txn.delete(stream_key.as_bytes()).map_err(to_deadline_err)?;
-            txn.commit().await.map_err(to_deadline_err)?;
+            match change {
+                DeadlineWrite::Register(deadline) => {
+                    write_deadlines_txn(&txn, std::slice::from_ref(deadline)).await?;
+                }
+                DeadlineWrite::Cancel(id) => {
+                    let key = dl_key(&id);
+                    let Some(bytes) = txn.get(key.as_bytes()).await.map_err(to_deadline_err)?
+                    else {
+                        return Ok(());
+                    };
+                    let deadline: Deadline = serde_json::from_slice(&bytes)
+                        .map_err(|e| EngineError::deadline(e.to_string()))?;
+                    let count = read_dl_count_txn(&txn).await?;
+                    txn.put(
+                        DL_COUNT_KEY,
+                        count.saturating_sub(1).to_le_bytes().as_slice(),
+                    )
+                    .map_err(to_deadline_err)?;
+                    txn.delete(key.as_bytes()).map_err(to_deadline_err)?;
+                    txn.delete(dt_key(deadline.due_at(), &id).as_bytes())
+                        .map_err(to_deadline_err)?;
+                    txn.delete(ds_key(deadline.stream_id(), &id).as_bytes())
+                        .map_err(to_deadline_err)?;
+                }
+            }
+            match txn.commit().await {
+                Ok(_) => return Ok(()),
+                Err(e) if e.kind() == ErrorKind::Transaction => tokio::task::yield_now().await,
+                Err(e) => return Err(to_deadline_err(e)),
+            }
         }
-        Ok(())
+        Err(EngineError::transient_deadline(
+            "deadline update conflict: too many retries",
+        ))
+    }
+}
+
+impl DeadlineStore for SlateDbDeadlineStore {
+    async fn register(&self, deadline: &Deadline) -> Result<(), EngineError> {
+        self.update(DeadlineWrite::Register(deadline)).await
+    }
+
+    async fn cancel(&self, id: DeadlineId) -> Result<(), EngineError> {
+        self.update(DeadlineWrite::Cancel(id)).await
     }
 
     async fn due_now(&self, limit: usize) -> Result<DueNowResult, EngineError> {
@@ -2002,7 +2001,10 @@ impl DeadlineStore for SlateDbDeadlineStore {
             {
                 let deadline: Deadline = serde_json::from_slice(&bytes)
                     .map_err(|e| EngineError::deadline(e.to_string()))?;
-                if deadline.due_at() > now {
+                // A concurrent reschedule can replace the record after the index scan.
+                if deadline.due_at() > now
+                    || key != dt_key(deadline.due_at(), &deadline.deadline_id())
+                {
                     continue;
                 }
                 if deadlines.len() == limit {
@@ -2048,7 +2050,9 @@ impl DeadlineStore for SlateDbDeadlineStore {
             {
                 let deadline: Deadline = serde_json::from_slice(&bytes)
                     .map_err(|e| EngineError::deadline(e.to_string()))?;
-                result.push(deadline);
+                if deadline.stream_id() == stream_id {
+                    result.push(deadline);
+                }
             }
         }
         Ok(result)
@@ -4043,24 +4047,27 @@ mod tests {
 
     #[tokio::test]
     async fn deadline_register_upserts_same_id() {
-        use crate::ids::ProcessId;
         let (_, ds) = make_deadline_store().await;
-        // Register two distinct deadlines; the total should be 2 (not a collision).
-        let d1 = make_deadline(OffsetDateTime::now_utc() + Duration::days(5));
-        let d2 = make_deadline(OffsetDateTime::now_utc() + Duration::days(10));
-        ds.register(&d1).await.unwrap();
-        ds.register(&d2).await.unwrap();
-        assert_eq!(ds.len().await.unwrap(), 2);
-        // Re-registering the same deadline (upsert) must not grow the count.
-        ds.register(&d1).await.unwrap();
-        // Payload is overwritten; time-index gets an extra entry for the old key.
-        // The payload count stays the same (old + new time-index entries both exist,
-        // but both payload keys map to the same deadline_id). In practice the test
-        // verifies that re-registering d1 doesn't corrupt the store.
-        let _ = ProcessId::new(); // suppress unused import warning
+        let original = make_deadline(OffsetDateTime::now_utc());
+        let next = make_deadline(original.due_at() + Duration::hours(1));
+        let mut document = serde_json::to_value(&next).unwrap();
+        document["deadline_id"] = serde_json::to_value(original.deadline_id()).unwrap();
+        let moved: Deadline = serde_json::from_value(document).unwrap();
+        ds.register(&original).await.unwrap();
+        ds.register(&moved).await.unwrap();
+        assert!(
+            ds.due_at(1, original.due_at())
+                .await
+                .unwrap()
+                .deadlines
+                .is_empty()
+        );
+        let due = ds.due_at(1, moved.due_at()).await.unwrap();
+        assert_eq!(due.deadlines.len(), 1);
+        assert!(!due.has_more);
         assert_eq!(
             ds.len().await.unwrap(),
-            2,
+            1,
             "upsert must not grow the payload count"
         );
     }

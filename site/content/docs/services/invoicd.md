@@ -221,7 +221,7 @@ Entscheidungsbaum or its published codelist. The decision depends on the invoice
 | 31009 | NB, **Preisblatt B** (`TEC`) | `E_0273` | `E_0274` | `E_0277` | `E_0275` |
 | 31009 | LF, Messstellenbetrieb (`MSB`) | `E_0210` | `E_0211` | — | `E_0243` |
 | 31009 | LF, **Preisblatt B** (`TEC`) | `E_0270` | `E_0271` | `E_0276` | `E_0272` |
-| 31003 | NB / MSBN | `E_0259` | `E_0260` | — | `E_0261` |
+| 31003, Strom | NB / MSBN | `E_0259` | `E_0260` | — | `E_0261` |
 
 A DTM+137 after the original Berlin receipt date produces REMADV 33002 with
 `Z43`. Individual MMM (31005/31006) uses `GS_002`. Aggregate Gas MMM
@@ -241,10 +241,12 @@ setting.
 The answer's shape picks the REMADV PID (REMADV AHB 1.0a): one code rides 33002
 (Kap. 3.1.1), a set rides 33003 (Kopf/Summe) or 33004 (Position) (Kap. 3.1.2).
 
+For a Netznutzungsrechnung, a header refusal ends the check. Position refusals name each affected invoice line on 33004. An unresolved refusal remains `Offen` with `invoice_refusal_evidence_required` (EBD 4.3 ch. 6.10.1, p. 99; REMADV AHB 1.0a ch. 3.1.2).
+
 | Family | Walk |
 |---|---|
 | ESA (`E_0264`) and both Preisblatt-B (`E_0270`, `E_0273`) | walked in full by `mako_pruefung::rechnung`, codes emitted with Ebene and Positionsnummer |
-| Messstellenbetrieb (`E_0566`, `E_0210`) | trees and Codelisten resolve, so inbound REMADVs read correctly; no walk — the dispute carries **no** code and is logged for an operator |
+| Messstellenbetrieb (`E_0566`, `E_0210`) | inbound codes resolve against their tree. An unresolved refusal stays open for review |
 
 `E_0264` has three levels with disjoint codes: Kopf 10–90 (`A01`–`A07`, `A90`),
 Position 300–430 (`A09`–`A15`, `A20`, `A99`), Summe 500–550 (`A21`–`A24`, `A96`).

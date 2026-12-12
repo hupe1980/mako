@@ -1236,14 +1236,15 @@ impl<S, R> UtilmdTransactionBuilder<S, R> {
     /// ```rust
     /// # use edi_energy::{Release, Pruefidentifikator};
     /// # use edi_energy::builders::UtilmdBuilder;
-    /// # use edi_energy::utilmd_codes::{Produktpaket, dtm};
+    /// # use edi_energy::utilmd_codes::{Produktpaket, StromBilanzkreis, dtm};
+    /// let balance_group = StromBilanzkreis::new("11XBK-EEG------Q").unwrap();
     /// let edi = UtilmdBuilder::new(Release::new("S2.2"))
     ///     .pruefidentifikator(Pruefidentifikator::new(55608).unwrap())
     ///     .sender("9900987654321")
     ///     .receiver("9900123456789")
     ///     .transaction("VORGANG-0001")
     ///     .date(dtm::BEGINN_ZUM, "202610312300")
-    ///     .produktpaket(Produktpaket::bilanzkreis("11XBK-EEG------Q"))
+    ///     .produktpaket(Produktpaket::bilanzkreis(&balance_group))
     ///     .marktlokation("51238696012")
     ///     .done()
     ///     .serialize()?;

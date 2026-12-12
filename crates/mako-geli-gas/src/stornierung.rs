@@ -193,7 +193,7 @@ pub enum GeliGasStornierungEvent {
         /// Reference of the validated message.
         message_ref: MessageRef,
     },
-    /// AHB profile validation failed — answered with APERAK 29001.
+    /// AHB profile validation failed — answered with APERAK error notice.
     ValidationFailed {
         /// Human-readable list of validation issue strings.
         errors: Vec<String>,

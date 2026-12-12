@@ -22,7 +22,7 @@
 //! M         = SHA-256(uri) ‖ SHA-256(payload) ‖ SHA-256(creationDateTime)
 //!           ‖ SHA-256(transactionId) [‖ SHA-256(initialTransactionId)]
 //! digest    = SHA-256(M)
-//! signature = ECDSA-P256(prehash = digest)
+//! signature = ECDSA-brainpoolP256r1(prehash = digest)
 //! ```
 //!
 //! Both values are **standard Base64** (with padding, RFC 4648 §4). The
@@ -82,15 +82,15 @@
 //! ```
 
 use base64ct::{Base64, Encoding};
-use p256::ecdsa::signature::hazmat::{PrehashSigner, PrehashVerifier};
-use p256::ecdsa::{Signature, SigningKey, VerifyingKey};
+use bp256::r1::{BrainpoolP256r1, ecdsa::Signature};
+use ecdsa::signature::hazmat::{PrehashSigner, PrehashVerifier};
 
-/// The ECDSA P-256 key types this module signs and verifies with.
-///
-/// Re-exported so a consumer needs no direct `p256` dependency of its own: two
-/// `p256` versions in one build are two incompatible `SigningKey` types, and
-/// the compiler error says only that the types differ.
-pub use p256::ecdsa::{SigningKey as ContentSigningKey, VerifyingKey as ContentVerifyingKey};
+/// EMT.API content signing key (TR-03116-3 §9.1, table 24).
+pub type ContentSigningKey = ecdsa::SigningKey<BrainpoolP256r1>;
+/// EMT.API content verification key.
+pub type ContentVerifyingKey = ecdsa::VerifyingKey<BrainpoolP256r1>;
+
+use self::{ContentSigningKey as SigningKey, ContentVerifyingKey as VerifyingKey};
 use p256::pkcs8::{DecodePrivateKey, DecodePublicKey};
 use sha2::{Digest as _, Sha256};
 
@@ -109,6 +109,35 @@ pub const HEADER_SIGNATURE: &str = "X-BDEW-SIGNATURE";
 /// HTTP header carrying the certificate of the signing key, encoded as RFC 9440
 /// §2.1 encodes a TLS certificate (same chapter).
 pub const HEADER_CERT: &str = "X-BDEW-CERT";
+
+/// Extract the content-signature public key from a DER end-entity certificate.
+pub fn certificate_key(der: &[u8]) -> Result<ContentVerifyingKey, Error> {
+    use x509_cert::der::{Decode as _, Encode as _};
+    let certificate = x509_cert::Certificate::from_der(der)
+        .map_err(|e| Error::Signature(format!("invalid EMT.API certificate: {e}")))?;
+    // BSI TR-03109-4 Annex A, tables 19 and 22, pp. 38–39.
+    use x509_cert::ext::pkix::{ExtendedKeyUsage, KeyUsage};
+    let tbs = &certificate.tbs_certificate;
+    let usage = tbs
+        .get::<KeyUsage>()
+        .map_err(|e| Error::Signature(e.to_string()))?;
+    let extended = tbs
+        .get::<ExtendedKeyUsage>()
+        .map_err(|e| Error::Signature(e.to_string()))?;
+    if !usage.is_some_and(|(critical, usage)| critical && usage.digital_signature())
+        || extended.is_some()
+    {
+        return Err(Error::Signature(
+            "expected an SM-PKI content-signing certificate".into(),
+        ));
+    }
+    let spki = certificate
+        .tbs_certificate
+        .subject_public_key_info
+        .to_der()
+        .map_err(|e| Error::Signature(e.to_string()))?;
+    ContentVerifyingKey::from_public_key_der(&spki).map_err(|e| Error::Signature(e.to_string()))
+}
 
 /// The value of [`HEADER_CERT`] for a DER certificate: RFC 9440 §2.1's Byte
 /// Sequence — the DER in standard Base64, between colons.
@@ -161,9 +190,9 @@ pub fn sign_request(
 ///
 /// Checks that:
 /// 1. The received [`HEADER_DIGEST`] matches the independently recomputed digest.
-/// 2. The [`HEADER_SIGNATURE`] is a valid ECDSA-P256 signature over that digest.
+/// 2. The [`HEADER_SIGNATURE`] is a valid brainpoolP256r1 signature over that digest.
 ///
-/// `verifying_key` is the EMT.API P-256 public key of the sender's certificate.
+/// `verifying_key` is the EMT.API brainpoolP256r1 public key of the sender's certificate.
 ///
 /// # Errors
 ///
@@ -211,7 +240,7 @@ pub fn canonical_json<T: serde::Serialize>(value: &T) -> Result<Vec<u8>, Error> 
 
 // ── Key helpers ───────────────────────────────────────────────────────────────
 
-/// Load a PKCS#8 PEM-encoded P-256 private (signing) key.
+/// Load a PKCS#8 PEM-encoded brainpoolP256r1 private (signing) key.
 ///
 /// The key must belong to an EMT.API certificate issued by the BSI SM-PKI.
 ///
@@ -223,7 +252,7 @@ pub fn signing_key_from_pem(pem: &str) -> Result<SigningKey, Error> {
         .map_err(|e| Error::Signature(format!("content-security private key: {e}")))
 }
 
-/// Load a SubjectPublicKeyInfo (SPKI) PEM-encoded P-256 public (verifying) key.
+/// Load a SubjectPublicKeyInfo (SPKI) PEM-encoded brainpoolP256r1 public (verifying) key.
 ///
 /// # Errors
 ///
@@ -267,15 +296,8 @@ fn sha256(data: &[u8]) -> [u8; 32] {
 mod tests {
     use super::*;
 
-    /// RFC 6979 §A.2.5 P-256/SHA-256 test private key scalar.
     fn test_signing_key() -> SigningKey {
-        let d: [u8; 32] = [
-            0xC9, 0xAF, 0xA9, 0xD8, 0x45, 0xBA, 0x75, 0x16, 0x6B, 0x5C, 0x21, 0x57, 0x67, 0xB1,
-            0xD6, 0x93, 0x4E, 0x50, 0xC3, 0xDB, 0x36, 0xE8, 0x9B, 0x12, 0x7B, 0x8A, 0x62, 0x2B,
-            0x12, 0x0F, 0x67, 0x21,
-        ];
-        let secret = p256::SecretKey::from_bytes((&d).into()).expect("valid RFC 6979 scalar");
-        SigningKey::from(&secret)
+        SigningKey::from_slice(&[0x42; 32]).expect("test scalar is inside the curve order")
     }
 
     fn inputs<'a>(uri: &'a str, payload: &'a [u8], dt: &'a str, tx: &'a str) -> SignedInputs<'a> {

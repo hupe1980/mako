@@ -90,6 +90,7 @@ mod occupancy_verdicts;
 mod openapi_coverage;
 mod orders_columns;
 mod outbound_utilmd_sweep;
+mod paket_assignment;
 mod pid_reference_guard;
 mod process_coverage;
 mod projection_prefix_guard;

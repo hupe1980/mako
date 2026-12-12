@@ -11,7 +11,7 @@ records `makod`'s process events and fans them out; `processd` decides.
 |---|---|
 | **Port** | 8180 (`deploy/ports.toml`) |
 | **Database** | PostgreSQL 15+ with `btree_gist`; validity is half-open `[valid_from, valid_to)` under `EXCLUDE` constraints |
-| **MCP** | 24 tools, 4 prompts at `/mcp` |
+| **MCP** | 25 tools, 4 prompts at `/mcp` |
 | **Emits** | `de.mako.markt.*` (e.g. `versorgung.changed`, `malo.updated`) and relayed `de.mako.engine.*`, HMAC-signed, from `urn:mako:marktd:tenant:{tenant}` |
 | **Consumes** | `de.mako.engine.*` from `makod` at `[webhook] inbound_path` (HMAC) |
 | **Depends on** | makod |
@@ -28,6 +28,15 @@ MARKTD_CONFIG=deploy/demo/marktd.toml cargo run -p marktd -- --check-config
 ```
 
 ## API
+
+`GET /api/v1/malos/{id}/paket-id?at=<RFC3339 instant>` and MCP `get_paket_id_at`
+return the authoritative assignment, withdrawal or unrecorded state at that
+instant. Recorded state includes the effective instant, retained signed makod
+completion and originating AS4 archive. Both reads require
+`read-utilmd-stammdaten` and use the deployment tenant. NBA authority comes from
+that tenant's dated Strom network contract immediately before the change;
+missing authority refuses ingest. Future and out-of-order deliveries do not
+change the effective-time ordering.
 
 `GET /api/v1/partners/{mp_id}` returns the tenant’s registered role, sector and recording time used for market-message validation. Registering an LF also queues the latest outstanding price sheet for each NB in the tenant.
 

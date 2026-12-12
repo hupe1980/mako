@@ -182,6 +182,18 @@ pub async fn ingest_event(
             .with_code("event_handling_invalid")
             .into_response();
     }
+    // UTILMD AHB Strom 2.2 ch. 9.1.4 pp. 309–310: the reply carries the
+    // counterparty's expected or recorded data. Only the NBA issues the change.
+    if event.ce_type == mako_events::mako::PROCESS_COMPLETED
+        && (event.extensions.makopid == Some(55_692) || event.data["pid"] == 55_692)
+        && (event.data.get("stammdaten_patch").is_some_and(|patch| {
+            !patch.is_null() && !patch.as_object().is_some_and(serde_json::Map::is_empty)
+        }) || event.data.get("paket").is_some_and(|p| !p.is_null()))
+    {
+        return ApiError::unprocessable("a Paket-ID clearing reply cannot apply master data")
+            .with_code("clearing_reply_has_patch")
+            .into_response();
+    }
     let switch_evidence = event.ce_type == mako_events::mako::MESSAGE_SENT
         && event.data["check_id"] == 55_010
         || event.ce_type == mako_events::mako::MESSAGE_RECEIVED
@@ -243,6 +255,61 @@ pub async fn ingest_event(
     if let Err(error) = withdrawal_identity(&event, signature_verified) {
         return error.into_response();
     }
+    if event.ce_type == mako_events::mako::PROCESS_COMPLETED
+        && (event.extensions.makopid == Some(55_691)
+            || event.data["pid"] == 55_691
+            || event.data["objekt"] == "PAKET_ID"
+                && event.extensions.makopid != Some(55_692)
+                && event.data["pid"] != 55_692
+            || event.data.get("paket").is_some_and(|p| !p.is_null()))
+    {
+        let change =
+            match crate::pg::paket_assignment::verify(&event, signature_verified, &state.tenant) {
+                Ok(change) => change,
+                Err(error) => return error.into_response(),
+            };
+        let mut tx = match pool.begin().await {
+            Ok(tx) => tx,
+            Err(error) => return ApiError::internal(error).into_response(),
+        };
+        // Retain a verification-key fingerprint, never the Standard Webhooks signing secret.
+        use sha2::{Digest as _, Sha256};
+        let key_id = format!(
+            "sha256:{}",
+            hex::encode(Sha256::digest(
+                secret.0.as_deref().unwrap_or_default().as_bytes()
+            ))
+        );
+        match crate::pg::paket_assignment::append(
+            &mut tx,
+            &state.tenant,
+            &event,
+            &change,
+            &headers,
+            &body,
+            &key_id,
+        )
+        .await
+        {
+            Ok(false) => return StatusCode::ACCEPTED.into_response(),
+            Err(error) => return error.into_response(),
+            Ok(true) => {}
+        }
+        // Subscribers receive the dated changes. The signed interchange and audit
+        // record are available through the tenant-scoped evidence read.
+        let mut notification_event = event;
+        if let Some(paket) = notification_event.data["paket"].as_object_mut() {
+            paket.remove("origin");
+        }
+        let notification = crate::events::forward(notification_event, &state.tenant);
+        if let Err(error) = crate::outbox::enqueue(&mut tx, &notification).await {
+            return ApiError::internal(error).into_response();
+        }
+        if let Err(error) = tx.commit().await {
+            return ApiError::internal(error).into_response();
+        }
+        return StatusCode::ACCEPTED.into_response();
+    }
     let process_id_for_vs = crate::events::process_id(&event);
     let assignment_event =
         event
@@ -302,6 +369,26 @@ pub async fn ingest_event(
     .await
     {
         Ok(result) if result.rows_affected() == 0 => {
+            // A clearing reply cannot disguise changed bytes as an accepted NBA delivery.
+            let accepted = sqlx::query_scalar::<_, Vec<u8>>(
+                "SELECT payload_digest FROM paket_sources WHERE tenant = $1 AND source_id = $2",
+            )
+            .bind(&state.tenant)
+            .bind(&event.id)
+            .fetch_optional(&mut *tx)
+            .await;
+            match accepted {
+                Ok(Some(digest)) => {
+                    use sha2::{Digest as _, Sha256};
+                    if digest != Sha256::digest(&body).as_slice() {
+                        return ApiError::conflict("delivery identity has different bytes")
+                            .with_code("paket_delivery_conflict")
+                            .into_response();
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => return ApiError::internal(error).into_response(),
+            }
             debug!(event_id = %event.id, source = %event.source, "event_ingest: duplicate, skipping");
             return StatusCode::ACCEPTED.into_response();
         }
@@ -1472,7 +1559,7 @@ async fn apply_object_stammdaten(
 
     match objekt {
         // The Paket-ID change is carried on the MaLo (LOC+Z16).
-        "MARKTLOKATION" | "PAKET_ID" => {
+        "MARKTLOKATION" => {
             let Ok(malo_id) = object_id.parse::<mako_markt::domain::MaloId>() else {
                 debug!(
                     object_id,

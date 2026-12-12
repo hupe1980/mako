@@ -1162,6 +1162,39 @@ impl MarktdClient {
             .map_err(|e| MarktdClientError::Deserialization(e.to_string()))
     }
 
+    /// Read the dated Paket-ID for a Marktlokation within the tenant.
+    #[must_use = "handle the dated assignment or read failure"]
+    pub async fn get_paket_id_at(
+        &self,
+        malo_id: &crate::domain::MaloId,
+        at: time::OffsetDateTime,
+    ) -> Result<Option<crate::paket_assignment::PaketIdAt>, MarktdClientError> {
+        let instant = at
+            .format(&time::format_description::well_known::Rfc3339)
+            .map_err(|e| MarktdClientError::Deserialization(e.to_string()))?;
+        let response = self
+            .client
+            .get(format!(
+                "{}/api/v1/malos/{}/paket-id",
+                self.base_url, malo_id
+            ))
+            .query(&[("at", instant)])
+            .bearer_auth(self.api_key.expose_secret())
+            .send()
+            .await?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        response
+            .error_for_status_ref()
+            .map_err(|e| MarktdClientError::Http(e.to_string()))?;
+        response
+            .json()
+            .await
+            .map(Some)
+            .map_err(|e| MarktdClientError::Deserialization(e.to_string()))
+    }
+
     /// `GET /api/v1/malos/{malo_id}/lokationsbuendel?stichtag=YYYY-MM-DD` —
     /// the Lokationsbündel of a Marktlokation on `stichtag` and the NB's
     /// Angaben of it, as marktd holds them.

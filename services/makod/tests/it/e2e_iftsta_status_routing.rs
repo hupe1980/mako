@@ -136,17 +136,17 @@ async fn unrelated_status_messages_do_not_route_to_a_supplier_change() {
 
 #[tokio::test]
 async fn gpke_sperrung_lf_dispatches_iftsta_21039() {
-    let msg =
-        super::e2e_sperrung_storno_routing::suspension_report("4012345000023", OWN_MP, LOCATION);
+    let at = time::macros::datetime!(2026-12-12 08:00 UTC);
+    let msg = super::e2e_sperrung_storno_routing::suspension_report(
+        "4012345000023",
+        OWN_MP,
+        LOCATION,
+        at,
+    );
     let outcome = dispatcher_for("LF")
         .await
         .0
-        .dispatch(
-            &msg,
-            "gpke-sperrung-lf",
-            21039,
-            time::OffsetDateTime::now_utc(),
-        )
+        .dispatch(&msg, "gpke-sperrung-lf", 21039, at)
         .await
         .unwrap();
     assert!(
@@ -198,6 +198,78 @@ async fn independent_wim_statuses_have_one_record_per_addressed_document() {
             "{pid}: {repeat:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn removal_notice_replays_the_reported_instant() {
+    use mako_engine::projection::Projection;
+    use mako_engine::{event_store::EventStore as _, ids::StreamId, workflow::Workflow};
+    use mako_wim::geraetewechsel::{
+        DeviceChangeProjection, DeviceChangeState, WimDeviceChangeWorkflow,
+    };
+
+    let (dispatcher, store) = dispatcher_for("MSB").await;
+    let mut wire = iftsta(21036);
+    let at = wire.find("DTM+293:").expect("SG15 completion time");
+    let end = at + wire[at..].find('\'').unwrap();
+    wire.replace_range(at..end, "DTM+293:200110282330?+00:303");
+    let received_at = time::macros::datetime!(2026-12-12 08:00 UTC);
+    let future = wire.replace("200110282330", "209910282330");
+    let invalid = edi_energy::parse(future.as_bytes()).unwrap();
+    assert!(matches!(
+        dispatcher
+            .dispatch(&invalid, "wim-device-change", 21036, received_at)
+            .await
+            .unwrap(),
+        IngestOutcome::Skipped {
+            reason: "invalid_status_transaction",
+            ..
+        }
+    ));
+    let message = edi_energy::parse(wire.as_bytes()).unwrap();
+    let outcome = dispatcher
+        .dispatch(&message, "wim-device-change", 21036, received_at)
+        .await
+        .unwrap();
+    let IngestOutcome::Spawned { process_id, .. } = outcome else {
+        panic!("{outcome:?}")
+    };
+    let stream = StreamId::for_process(TenantId::from_tenant(OWN_MP), &process_id);
+    let mut state = DeviceChangeState::default();
+    let mut projection = DeviceChangeProjection::default();
+    for envelope in store.load(&stream).await.unwrap() {
+        projection.handle_event(&envelope);
+        let event = WimDeviceChangeWorkflow::decode_event(
+            &envelope.event_type,
+            envelope.schema_version,
+            envelope.payload,
+        )
+        .unwrap();
+        state = WimDeviceChangeWorkflow::apply(state, &event);
+    }
+    assert_eq!(
+        projection.records[stream.as_str()].status(),
+        "RemovalRecorded"
+    );
+    let DeviceChangeState::RemovalRecorded(removal) = state else {
+        panic!("{state:?}")
+    };
+    let reading = removal.reading.as_ref().expect("addressed Strom MSB");
+    assert_eq!(reading.pid, 13017);
+    // Buß- und Bettag falls on 21 November in the BDEW calendar.
+    assert_eq!(reading.due_on, time::macros::date!(2001 - 11 - 20));
+    assert_eq!(removal.received_at, received_at);
+    // The BDEW calendar skips Reformationstag and Allerheiligen.
+    assert_eq!(removal.due_on, time::macros::date!(2001 - 11 - 05));
+    assert!(removal.overdue);
+    assert_eq!(
+        removal.removed_at,
+        time::macros::datetime!(2001-10-28 23:30 UTC)
+    );
+    assert_eq!(
+        mako_fristen::berlin_date(removal.removed_at),
+        time::macros::date!(2001 - 10 - 29)
+    );
 }
 
 /// IFTSTA AHB 2.1 ch. 6.1–6.2 pp. 17–20 assigns copies to additional receivers.

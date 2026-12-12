@@ -57,10 +57,7 @@ pub struct Source {
     pub ahb_version: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pid_exempt: bool,
-    /// Local selectors for named AHB columns. APERAK selects its column on the wire
-    /// with BGM DE 1001 (APERAK AHB 1.1, ch. 3, pp. 26–27).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub pids: BTreeMap<String, u32>,
+
     pub mig: String,
     pub ahb: String,
 }
@@ -198,6 +195,9 @@ pub fn run(workspace_root: &str, args: &[String]) -> bool {
 }
 
 fn import(root: &Path, args: &[String]) -> Result<(), String> {
+    if args.iter().any(|arg| arg == "--from-docx") {
+        return crate::docx_profiles::run(root, args);
+    }
     let selected = Selection::parse(args)?;
     let mirror = root.join(MIRROR_DIR);
     let manifest: Manifest = read_json(&mirror.join("manifest.json"))?;
@@ -453,30 +453,9 @@ fn import_one(
         mig::parse(&lines, &message_type, &bytes).map_err(|e| format!("{}: {e}", src.mig))?;
     let (bytes, ahb_source) = read_source(root, manifest, &src.ahb, consultation_sha[1])?;
     let lines = bdew::grid_lines(&bdew::pdf_text(&bytes, &["-bbox-layout"])?);
-    let stamp = |mut doc: ahb::AhbDoc| -> Result<ahb::AhbDoc, String> {
-        for (name, pid) in &src.pids {
-            let af = doc
-                .anwendungsfaelle
-                .iter_mut()
-                .find(|a| a.name == *name)
-                .ok_or_else(|| format!("{}: no column named {name:?} to carry {pid}", src.ahb))?;
-            af.pid = Some(*pid);
-        }
-        Ok(doc)
-    };
-    let ahb_doc = stamp(ahb::parse(&lines, &mig_doc).map_err(|e| format!("{}: {e}", src.ahb))?)?;
+    let ahb_doc = ahb::parse(&lines, &mig_doc).map_err(|e| format!("{}: {e}", src.ahb))?;
 
     sanity(&message_type, src, &mig_doc, &ahb_doc)?;
-
-    let pid_source = if ahb_doc.anwendungsfaelle.iter().any(|a| {
-        a.elements
-            .iter()
-            .any(|e| e.de == "1153" && e.operands.iter().any(|o| o.code.as_deref() == Some("Z13")))
-    }) {
-        "rff_z13"
-    } else {
-        "bgm_de1004"
-    };
 
     let mut mig_json = json!({
         "schema_version": 2,
@@ -484,7 +463,6 @@ fn import_one(
         "release": src.release,
         "valid_from": src.valid_from,
         "ahb_version": src.ahb_version,
-        "pid_source": pid_source,
         "source": mig_source,
         "structure": mig_doc.structure,
         "envelope": mig_doc.envelope,
@@ -523,7 +501,91 @@ fn import_one(
         ));
     }
 
+    set_pid_source(&mut mig_json, &ahb_json).map_err(|e| format!("PDF: {e}"))?;
     Ok((mig_json, ahb_json))
+}
+
+/// COMDIS MIG 1.0g p. 7 and AHB 1.0h p. 6 put the qualifier and PID in one RFF.
+#[must_use = "refuse an unproven PID source"]
+pub(crate) fn set_pid_source(mig: &mut Value, ahb: &Value) -> Result<(), String> {
+    use edi_energy::profile::model::{AhbProfile, MigProfile};
+    let layout = MigProfile::deserialize(&*mig).map_err(|e| e.to_string())?;
+    let rules = AhbProfile::deserialize(ahb).map_err(|e| e.to_string())?;
+    let mut mig_positions: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for segment in layout.segments().into_iter().filter(|s| s.tag == "RFF") {
+        for reference in segment.elements.iter().filter(|e| e.id == "C506") {
+            if reference
+                .components
+                .iter()
+                .any(|e| e.id == "1153" && e.codes.iter().any(|c| c.code == "Z13"))
+            {
+                for code in reference
+                    .components
+                    .iter()
+                    .filter(|e| e.id == "1154")
+                    .flat_map(|e| &e.codes)
+                {
+                    mig_positions
+                        .entry(&code.code)
+                        .or_default()
+                        .insert(&segment.nr);
+                }
+            }
+        }
+    }
+    if rules.anwendungsfaelle.is_empty() {
+        return Err(format!("{}: no AHB cases to verify", layout.message_type));
+    }
+    for case in &rules.anwendungsfaelle {
+        let Some(pid) = case.pid else {
+            if layout.pid_exempt {
+                continue;
+            }
+            return Err(format!(
+                "{}: missing PID for {}",
+                layout.message_type, case.name
+            ));
+        };
+        if layout.pid_exempt {
+            return Err(format!(
+                "{}: PID-free edition contains PID {pid}",
+                layout.message_type
+            ));
+        }
+        let value = pid.to_string();
+        let positions = |de: &str, code: &str| -> BTreeSet<&str> {
+            case.elements
+                .iter()
+                .filter(|e| {
+                    e.de == de
+                        && e.operands
+                            .iter()
+                            .any(|o| o.code.as_deref() == Some(code) && o.operand == "X")
+                })
+                .map(|e| e.nr.as_str())
+                .collect()
+        };
+        let qualifiers = positions("1153", "Z13");
+        let pids = positions("1154", &value);
+        let mig = mig_positions.get(value.as_str());
+        if !qualifiers
+            .intersection(&pids)
+            .any(|nr| mig.is_some_and(|places| places.contains(nr)))
+        {
+            return Err(format!(
+                "{} {} PID {pid}: no common RFF/C506. MIG Z13:{pid} positions {mig:?}, AHB DE 1153 Z13 {qualifiers:?}, AHB DE 1154 {pid} {pids:?}",
+                layout.message_type, layout.release
+            ));
+        }
+    }
+    if layout.pid_exempt {
+        mig.as_object_mut()
+            .expect("typed MIG object")
+            .remove("pid_source");
+    } else {
+        mig["pid_source"] = json!("rff_z13");
+    }
+    Ok(())
 }
 
 // BDEW Codeliste der Artikelnummern und Artikel-ID 5.6, consolidated
@@ -585,7 +647,112 @@ fn import_article_numbers(root: &Path, check: bool) -> Result<(), String> {
         &metering_articles(&chapter)?,
         name,
         check,
-    )
+    )?;
+    import_configuration_products(root, check)
+}
+
+fn import_configuration_products(root: &Path, check: bool) -> Result<(), String> {
+    use std::{collections::BTreeMap, fmt::Write as _};
+    // Konfigurationen chapters 2, 3 and 4.4–4.6 cover measurement products,
+    // 4.1–4.3 configuration products, and 7 changes of technology.
+    let product = regex::Regex::new(r"^\s*(9991 00000 [0-9]{3})(?: ([0-9]))?").unwrap();
+    for (
+        edition,
+        filename,
+        digest,
+        measurement_end,
+        technology_start,
+        technology_end,
+        technology_count,
+    ) in [
+        (
+            "1.3c",
+            "Codeliste_Konfigurationen_1.3c_-_konsolidierte_Lesefassung_Stand_11.12.2025.pdf",
+            "ac4b7ce10c1904eb5b3a4ddfc97c903db8612e28b75b668c7a2f032588b56490",
+            32,
+            55,
+            56,
+            13,
+        ),
+        (
+            "1.4",
+            "Codeliste_Konfigurationen_1.4.pdf",
+            "2b20b9cb8c2e68ef8f95e126356936d02609adb36f86856a07d319da40a91edc",
+            31,
+            58,
+            58,
+            9,
+        ),
+    ] {
+        let bytes = std::fs::read(mirror_path(root, filename)?).map_err(|e| e.to_string())?;
+        if sha256_hex(&bytes) != digest {
+            return Err(format!("unexpected digest for {filename}"));
+        }
+        let text = bdew::pdf_text(&bytes, &["-layout"])?;
+        let pages: Vec<_> = text.split('\u{c}').collect();
+        let mut products = BTreeMap::new();
+        for (start, end, kind) in [
+            (7, 16, "M"),
+            (17, 18, "K"),
+            (19, measurement_end, "M"),
+            (technology_start, technology_end, "T"),
+        ] {
+            for page in pages
+                .get(start - 1..end)
+                .ok_or("missing configuration catalogue page")?
+            {
+                let mut lines = page.lines().peekable();
+                while let Some(line) = lines.next() {
+                    let Some(cells) = product.captures(line) else {
+                        continue;
+                    };
+                    // Chapter 7 repeats a product in a prose footnote below the table.
+                    if line[cells.get(0).unwrap().end()..]
+                        .trim_start()
+                        .starts_with("und/oder ")
+                    {
+                        continue;
+                    }
+                    let digit = cells
+                        .get(2)
+                        .and_then(|v| v.as_str().chars().next())
+                        .or_else(|| {
+                            lines
+                                .peek()?
+                                .trim_start()
+                                .chars()
+                                .next()
+                                .filter(char::is_ascii_digit)
+                        })
+                        .ok_or_else(|| {
+                            format!("missing product check digit in {filename}: {line}")
+                        })?;
+                    let code = format!("{}{digit}", cells[1].replace(' ', ""));
+                    if products.insert(code.clone(), kind).is_some() {
+                        return Err(format!("duplicate product {code} in {filename}"));
+                    }
+                }
+            }
+        }
+        for (kind, expected) in [("M", 109), ("K", 3), ("T", technology_count)] {
+            if products.values().filter(|v| **v == kind).count() != expected {
+                return Err(format!("incomplete {kind} product table in {filename}"));
+            }
+        }
+        let mut table = String::new();
+        for (code, kind) in products {
+            writeln!(table, "{code}\t{kind}").unwrap();
+        }
+        article_table(
+            &root
+                .join(PROFILES_DIR)
+                .join(format!("pricat-products-{edition}.tsv")),
+            &table,
+            filename,
+            check,
+        )?;
+    }
+    Ok(())
 }
 
 // Chapter 3.5.1 (LF) and 3.5.2 (NB), pp. 53–56. Footnotes can be joined
@@ -666,7 +833,7 @@ fn article_table(path: &Path, tsv: &str, name: &str, check: bool) -> Result<(), 
     }
 }
 
-fn mirror_path(root: &Path, file: &str) -> Result<PathBuf, String> {
+pub(super) fn mirror_path(root: &Path, file: &str) -> Result<PathBuf, String> {
     if Path::new(file).file_name().and_then(|s| s.to_str()) != Some(file) || !file.ends_with(".pdf")
     {
         return Err(format!("invalid mirror PDF filename {file:?}"));
@@ -754,6 +921,11 @@ fn sanity(
                 af.chapter.clone().unwrap_or_default()
             ));
         }
+    }
+    if src.pid_exempt && ahb_doc.anwendungsfaelle.iter().any(|a| a.pid.is_some()) {
+        return Err(format!(
+            "{message_type}: protocol profile declares a Prüfidentifikator"
+        ));
     }
     if !src.pid_exempt && ahb_doc.anwendungsfaelle.iter().any(|a| a.pid.is_none()) {
         return Err(format!(
@@ -866,6 +1038,62 @@ fn condition_ids(expr: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_case_proves_its_own_pid_at_one_rff_position() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../crates/edi-energy/profiles/comdis/fv20260401");
+        let read = |file: &str| {
+            serde_json::from_slice::<Value>(&std::fs::read(path.join(file)).unwrap()).unwrap()
+        };
+        let mig = read("mig.json");
+        let ahb = read("ahb.json");
+        let mut valid = mig.clone();
+        valid.as_object_mut().unwrap().remove("pid_source");
+        set_pid_source(&mut valid, &ahb).unwrap();
+        assert_eq!(valid["pid_source"], "rff_z13");
+        let mut exempt = valid.clone();
+        exempt["pid_exempt"] = json!(true);
+        assert!(set_pid_source(&mut exempt, &ahb).is_err());
+        let mut unnumbered = ahb.clone();
+        for case in unnumbered["anwendungsfaelle"].as_array_mut().unwrap() {
+            case.as_object_mut().unwrap().remove("pid");
+        }
+        assert!(set_pid_source(&mut valid, &unnumbered).is_err());
+        set_pid_source(&mut exempt, &unnumbered).unwrap();
+        assert!(exempt.get("pid_source").is_none());
+        unnumbered["anwendungsfaelle"] = json!([]);
+        assert!(set_pid_source(&mut exempt, &unnumbered).is_err());
+        let mut incomplete = mig.clone();
+        let codes = incomplete["structure"][2]["elements"][0]["components"][1]["codes"]
+            .as_array_mut()
+            .unwrap();
+        assert_eq!(codes.pop().unwrap()["code"], "29002");
+        assert!(
+            set_pid_source(&mut incomplete, &ahb)
+                .unwrap_err()
+                .contains("PID 29002")
+        );
+        for (field, wrong) in [
+            ("nr", json!("00001")),
+            ("operands", json!([{"code":"29001","operand":"X"}])),
+            ("operands", json!([{"code":"29002","operand":""}])),
+        ] {
+            let mut changed = ahb.clone();
+            let element = changed["anwendungsfaelle"][1]["elements"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|e| e["de"] == "1154" && e["operands"][0]["code"] == "29002")
+                .unwrap();
+            element[field] = wrong;
+            assert!(
+                set_pid_source(&mut valid, &changed)
+                    .unwrap_err()
+                    .contains("PID 29002")
+            );
+        }
+    }
 
     #[test]
     fn selector_requires_one_listed_profile_shape_and_a_calendar_date() {

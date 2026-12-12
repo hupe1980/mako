@@ -308,6 +308,26 @@ fn conformance_utilmd_valid() {
 
 #[cfg(feature = "utilmd")]
 #[test]
+fn the_gas_balancing_code_requires_its_complete_codelist_value() {
+    // UTILMD AHB Gas 1.1 ch. 5.1 p. 22 prints the prefix and suffix in the same DE 1131.
+    let wire = include_str!("../fixtures/utilmd/valid/pid_44123_gas.edi");
+    let truncated = wire.replace("GABi-RLMmT", "RLMmT");
+    assert_ne!(wire, truncated);
+    let parsed = Platform::with_all_profiles()
+        .parse(truncated.as_bytes())
+        .unwrap();
+    let report = parsed
+        .validate_on_date(conformance_reference_date())
+        .unwrap();
+    assert!(
+        report
+            .sending_refusals()
+            .any(|i| i.rule_id() == Some("AHB-44123-00062-CCI-1131-CODE"))
+    );
+}
+
+#[cfg(feature = "utilmd")]
+#[test]
 fn conformance_utilmd_invalid() {
     run_invalid_fixtures("utilmd");
 }
@@ -405,18 +425,21 @@ fn conformance_partin_valid() {
 #[cfg(feature = "aperak")]
 #[test]
 fn aperak_selects_its_named_column_independently_of_the_document_number() {
-    for (fixture, original, column) in [
+    let unknown_edition = b"UNH+1+APERAK:D:07B:UN:NEXT'BGM+313+29001'UNT+3+1'";
+    assert_eq!(
+        edi_energy::parse_envelope_only(unknown_edition)
+            .unwrap()
+            .pruefidentifikator(),
+        None
+    );
+    for (fixture, original) in [
         (
-            include_bytes!("../fixtures/aperak/valid/beispiel_29001_verarbeitbarkeitsfehler.edi")
-                .as_slice(),
+            include_bytes!("../fixtures/aperak/valid/verarbeitbarkeitsfehler.edi").as_slice(),
             "00029001",
-            29001,
         ),
         (
-            include_bytes!("../fixtures/aperak/valid/beispiel_29002_anerkennungsmeldung.edi")
-                .as_slice(),
+            include_bytes!("../fixtures/aperak/valid/anerkennungsmeldung.edi").as_slice(),
             "00029002",
-            29002,
         ),
     ] {
         for document in ["29001", "29002", "73592", "REF-A"] {
@@ -426,19 +449,19 @@ fn aperak_selects_its_named_column_independently_of_the_document_number() {
                 .unwrap();
             let mut wire = fixture.to_vec();
             wire.splice(start..start + original.len(), document.bytes());
+            let light = edi_energy::parse_envelope_only(&wire).unwrap();
+            assert_eq!(light.pruefidentifikator(), None);
             let message = Platform::with_all_profiles().parse(&wire).unwrap();
             let report = message.validate().unwrap();
-            assert_eq!(report.pruefidentifikator(), Some(column));
+            assert_eq!(report.pruefidentifikator(), None);
+            assert!(message.detect_pruefidentifikator().is_err());
             for expected in [29001, 29002] {
                 let checked = edi_energy::validate_and_check_pid(
                     &message,
                     edi_energy::Pruefidentifikator::new(expected).unwrap(),
                 )
                 .unwrap();
-                assert_eq!(
-                    checked.issues_for_rule_id("EE-PID-001").count(),
-                    usize::from(expected != column)
-                );
+                assert_eq!(checked.issues_for_rule_id("EE-PID-001").count(), 1);
             }
             assert!(
                 report.is_sendable(),

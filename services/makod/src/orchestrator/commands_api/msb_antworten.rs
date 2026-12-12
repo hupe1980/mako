@@ -755,6 +755,9 @@ struct KonfigurationAntwortBody {
     /// `SG2 FTX+AAP` — Muss where the code needs the problem named.
     #[serde(default)]
     freitext: Option<String>,
+    /// Planned correction instant for 19130 A06, in RFC 3339.
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    planned_correction_at: Option<time::OffsetDateTime>,
 }
 
 pub(super) fn cmd_gpke_konfiguration_beantworten<'a>(
@@ -801,6 +804,7 @@ async fn dispatch_gpke_konfiguration_antwort(
     let cmd = KonfigurationAenderungCommand::SendAntwort {
         codeliste: required(&body.codeliste, "codeliste")?.to_owned(),
         antwortcode: required(&body.antwortcode, "antwortcode")?.to_owned(),
+        planned_correction_at: body.planned_correction_at,
         freitext: body.freitext,
         message_ref: MessageRef::new(uuid::Uuid::new_v4().simple().to_string()),
     };

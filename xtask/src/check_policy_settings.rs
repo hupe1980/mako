@@ -33,6 +33,10 @@ use crate::policy_inventory::{self, PolicyDecl, PolicyDefault};
 /// as operator policy, each with the reason. `service/field` → reason.
 pub const NOT_POLICY: &[(&str, &str)] = &[
     (
+        "accountingd/payout_mode",
+        "selects who issues the bank instruction and whether the local transfer needs manual release; the rated amount and creditor are independent of this deployment setting",
+    ),
+    (
         "agentd/journal",
         "a storage backend for the agent journal — where records are written, not a reading of \
          any source",

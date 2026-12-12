@@ -832,6 +832,25 @@ pub fn validate_bilanzkreise(rows: &[BilanzkreisEintrag]) -> Vec<mako_service::B
                 .bereich(Bereich::Bilanzierung),
             );
         }
+        if row.sparte == Sparte::Strom {
+            for (key, values) in [
+                ("eeg", &row.eeg),
+                ("kwkg", &row.kwkg),
+                ("standard", &row.standard),
+            ] {
+                for (index, value) in values.iter().enumerate() {
+                    if let Err(error) = edi_energy::utilmd_codes::StromBilanzkreis::new(value) {
+                        out.push(
+                            Befund::blockiert(
+                                format!("{pfad}.{key}[{index}]"),
+                                format!("invalid Strom Bilanzkreis: {error}"),
+                            )
+                            .bereich(Bereich::Bilanzierung),
+                        );
+                    }
+                }
+            }
+        }
         if row.sparte == Sparte::Gas && !(row.eeg.is_empty() && row.kwkg.is_empty()) {
             out.push(
                 Befund::blockiert(

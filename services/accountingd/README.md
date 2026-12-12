@@ -3,7 +3,7 @@
 `accountingd` is the Lieferant's customer account ledger (Massenkontokorrent):
 open items, Abschläge, dunning and the §§ 41f/41g EnWG Sperr-Sequenz, SEPA
 collections and payouts, bank-statement import and the Jahresabschluss. For the
-Netzbetreiber it pays the EEG Gutschriften `einsd` settles. Every money movement
+Netzbetreiber it pays the EEG Gutschriften `einsd` settles when local payout is enabled. Every money movement
 is one balanced entry in the [`doubleentry`](https://github.com/hupe1980/doubleentry)
 ledger, committed with the business change that causes it; it prices nothing.
 
@@ -67,6 +67,8 @@ Lieferant's customer features (Verbraucher status, Abschlag, payment plans,
 locks, interest, payment assignment) keep `?lf_mp_id=`. Both default to
 `lf_mp_id`, and a key a route does not take is refused.
 
+Set `[eeg] payout_mode = "konto"` when konto owns feed-in payments. Local manual and automatic transfers are disabled in this mode.
+
 ## Configuration
 
 `tenant` (the isolation key); `lf_mp_id`, the Lieferant whose customer accounts
@@ -79,7 +81,7 @@ refused — `503 creditor_name_not_configured` on a REST door), `[creditor_addre
 (without it every EEG receipt is refused `503 eeg_nb_not_configured` and
 redelivered), `[eeg] debtor_iban` / `debtor_name` / `[eeg.debtor_address]`, the
 Netzbetreiber as SEPA debtor of every EEG pain.001 (without the first two a
-payout is refused `503 eeg_debtor_not_configured`; `auto_payout = true` refuses
+payout is refused `503 eeg_debtor_not_configured`; `payout_mode = "automatic"` refuses
 the start without `nb_mp_id`, `debtor_iban` or `debtor_name`); `makod_url` / `makod_api_key` (without
 them the Sperr-Sequenz does not run); `outputd_url`, `vertragd_url`;
 `erp_webhook_url` / `erp_hmac_secret`. `dunning_auto_enabled` requires

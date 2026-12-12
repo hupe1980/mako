@@ -546,23 +546,31 @@ pub(super) fn render_utilmd(
     //
     // Neither is an `FTX+ACB` remark: on a Strom Zuordnungs-Bestätigung that
     // segment is admitted on the Ablehnung only (Bedingung [48]).
-    if let Some(bilanzkreis) = u.bilanzkreis.as_deref().filter(|s| !s.is_empty()) {
+    if let Some(bilanzkreis) = u.bilanzkreis.as_deref() {
         tx = match track {
+            ReleaseTrack::Gas if bilanzkreis.is_empty() => tx,
             ReleaseTrack::Gas => tx.merkmal(
                 edi_energy::utilmd_codes::produkt::CCI_BILANZKREIS_GAS,
                 bilanzkreis,
             ),
-            // Geschäftsvorfall 3 („der LFN wird einer neu zu bildenden Tranche
-            // zugeordnet") adds a second mandatory product to the same package.
-            _ if is_tranchenbildung(&u) => {
-                tx.produktpaket(edi_energy::utilmd_codes::Produktpaket::tranchenbildung(
-                    bilanzkreis,
-                    &tranchengroesse(&u, &release, pid)?,
-                ))
-            }
             _ => {
-                let mut paket = edi_energy::utilmd_codes::Produktpaket::bilanzkreis(bilanzkreis);
-                paket.umsetzung = column_umsetzungsgrad(&release, pid);
+                let bk =
+                    edi_energy::utilmd_codes::StromBilanzkreis::new(bilanzkreis).map_err(|e| {
+                        RenderError::MissingField {
+                            message_type: mt.into(),
+                            field: format!("invalid bilanzkreis: {e}").into(),
+                        }
+                    })?;
+                let paket = if is_tranchenbildung(&u) {
+                    edi_energy::utilmd_codes::Produktpaket::tranchenbildung(
+                        &bk,
+                        &tranchengroesse(&u, &release, pid)?,
+                    )
+                } else {
+                    let mut paket = edi_energy::utilmd_codes::Produktpaket::bilanzkreis(&bk);
+                    paket.umsetzung = column_umsetzungsgrad(&release, pid);
+                    paket
+                };
                 tx.produktpaket(paket)
             }
         };

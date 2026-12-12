@@ -235,8 +235,8 @@ pub enum SupplierChangeEvent {
     Activated,
     /// Process was rejected and closed.
     Rejected {
-        /// Human-readable rejection reason.
-        reason: String,
+        /// Validation findings in their original order.
+        reasons: Vec<String>,
     },
     /// A registered deadline expired before the process completed.
     ///
@@ -312,8 +312,13 @@ impl EventPayload for SupplierChangeEvent {
             }),
         }
     }
-    // schema_version defaults to 1; increment and add an upcast arm on next
-    // backward-incompatible payload layout change.
+    fn schema_version(&self) -> u32 {
+        if matches!(self, Self::Rejected { .. }) {
+            2
+        } else {
+            1
+        }
+    }
 }
 
 // ── Domain state ──────────────────────────────────────────────────────────────
@@ -845,6 +850,42 @@ impl Workflow for GpkeSupplierChangeWorkflow {
         &[GPKE_PROCESS_RESPONSE_LABEL, AUFHEBUNG_LABEL];
     const FRIST_LABELS: &'static [&'static str] = Self::DEADLINE_LABELS;
 
+    fn upcast(
+        event_type: &str,
+        version: u32,
+        mut payload: serde_json::Value,
+    ) -> Result<serde_json::Value, mako_engine::error::EngineError> {
+        use mako_engine::error::EngineError;
+        if (event_type == "SupplierChangeRejected")
+            != (payload.get("type").and_then(serde_json::Value::as_str) == Some("Rejected"))
+        {
+            return Err(EngineError::Deserialization(
+                "supplier rejection type disagrees with its envelope".into(),
+            ));
+        }
+        match (event_type, version) {
+            ("SupplierChangeRejected", 1) => {
+                let reason = payload
+                    .pointer("/data/reason")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| {
+                        EngineError::Deserialization(
+                            "v1 supplier rejection requires a reason".into(),
+                        )
+                    })?;
+                // Older text can contain semicolons inside a single finding.
+                payload["data"] = serde_json::json!({ "reasons": [reason] });
+            }
+            ("SupplierChangeRejected", 2) | (_, 1) => {}
+            _ => {
+                return Err(EngineError::Deserialization(format!(
+                    "unsupported {event_type} schema version {version}"
+                )));
+            }
+        }
+        Ok(payload)
+    }
+
     /// Deadline compensation for GPKE regulatory timeouts.
     ///
     /// | Label | State guard | Command emitted | BNetzA rule |
@@ -961,8 +1002,8 @@ impl Workflow for GpkeSupplierChangeWorkflow {
                 }
                 other => other,
             },
-            SupplierChangeEvent::Rejected { reason } => SupplierChangeState::Rejected {
-                reason: reason.clone(),
+            SupplierChangeEvent::Rejected { reasons } => SupplierChangeState::Rejected {
+                reason: reasons.join("; "),
             },
             SupplierChangeEvent::DeadlineExpired { label, .. } => match state {
                 SupplierChangeState::Initiated(_) | SupplierChangeState::ValidationPassed(_) => {
@@ -1063,7 +1104,7 @@ impl Workflow for GpkeSupplierChangeWorkflow {
                     });
                 } else {
                     events.push(SupplierChangeEvent::Rejected {
-                        reason: validation_errors.join("; "),
+                        reasons: validation_errors.clone(),
                     });
                 }
 
@@ -1566,7 +1607,11 @@ impl Projection for SupplierChangeProjection {
             .or_default();
         record.event_count += 1;
 
-        let Ok(event) = envelope.decode::<SupplierChangeEvent>() else {
+        let Ok(event) = GpkeSupplierChangeWorkflow::decode_event(
+            &envelope.event_type,
+            envelope.schema_version,
+            envelope.payload.clone(),
+        ) else {
             return;
         };
 
@@ -1625,10 +1670,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn recorded_supplier_rejections_keep_each_original_finding() {
+        let v1: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/supplier_rejection_v1.json"))
+                .unwrap();
+        assert!(serde_json::from_value::<SupplierChangeEvent>(v1.clone()).is_err());
+        let name = "SupplierChangeRejected";
+        let event = GpkeSupplierChangeWorkflow::decode_event(name, 1, v1.clone()).unwrap();
+        assert!(
+            matches!(&event, SupplierChangeEvent::Rejected { reasons } if reasons == &["invalid qualifier; expected Z01"])
+        );
+        assert!(
+            matches!(GpkeSupplierChangeWorkflow::apply(SupplierChangeState::default(), &event),
+            SupplierChangeState::Rejected { reason } if reason == "invalid qualifier; expected Z01")
+        );
+        let current = SupplierChangeEvent::Rejected {
+            reasons: vec![
+                "invalid qualifier; expected Z01".into(),
+                "reference missing".into(),
+            ],
+        };
+        let wire = serde_json::to_value(&current).unwrap();
+        assert_eq!(current.schema_version(), 2);
+        let decoded = GpkeSupplierChangeWorkflow::decode_event(name, 2, wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(decoded).unwrap(), wire);
+        assert!(GpkeSupplierChangeWorkflow::decode_event(name, 3, wire).is_err());
+        assert!(GpkeSupplierChangeWorkflow::decode_event(name, 2, v1).is_err());
+    }
+
+    #[test]
     fn verlauf_states_the_aperak_queued_beside_a_rejection() {
         assert_eq!(
             SupplierChangeEvent::Rejected {
-                reason: "x".to_owned(),
+                reasons: vec!["x".to_owned()],
             }
             .verlauf(),
             Some(Verlauf {

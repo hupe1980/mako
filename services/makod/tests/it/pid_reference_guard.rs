@@ -233,33 +233,7 @@ fn the_reference_names_the_workflow_that_actually_routes_each_pid() {
     );
 }
 
-/// Rows the reference names no workflow for **and** that do not yet say why.
-///
-/// The workflow column of an unrouted PID should carry its reason inline, the
-/// way `19301` does — `— (Herkunftsnachweisregister, not implemented)` — so a
-/// reader meets an explanation rather than a silence they have to read as
-/// either "deliberate" or "someone forgot".
-///
-/// [`NOT_ROUTED_BY_DESIGN`] cannot cover these: it is checked against the PIDs
-/// the reference *credits* to a workflow, and a row naming none is never in
-/// that set. So an unrouted PID could be added to the table with a bare `—` and
-/// no guard would see it.
-///
-/// This list is that blind spot, made explicit. It is a **ratchet, not a
-/// blessing** — every entry wants a one-line reason in the table, after which
-/// it is deleted from here. The guard below refuses a *new* bare `—` row, so
-/// the list can only shrink.
-const UNCLAIMED_WITHOUT_A_REASON: &[u32] = &[
-    55_074, 55_075, 55_076, 44_101, 44_102, 44_103, 44_104, 44_105, 44_183, 17_301, 21_040, 13_028,
-    29_002,
-];
-
-/// A row that names no workflow must say why — or be a known one that does not.
-///
-/// Adding an unrouted PID to the reference with a bare `—` fails here. Writing
-/// its reason into the table fails here too, until the entry is removed from
-/// [`UNCLAIMED_WITHOUT_A_REASON`] — which is the point: the list is meant to
-/// empty out.
+/// Every PID row identifies its receiver or explains the missing workflow.
 #[test]
 fn an_unclaimed_row_states_its_reason() {
     let path = concat!(
@@ -268,8 +242,13 @@ fn an_unclaimed_row_states_its_reason() {
     );
     let src = std::fs::read_to_string(path).expect("pid-reference.md is readable");
 
+    let mut rows = BTreeSet::new();
+    let mut section = "";
     let mut bare = BTreeSet::new();
     for line in src.lines() {
+        if let Some(heading) = line.strip_prefix("## ") {
+            section = heading;
+        }
         if !line.starts_with("| ") {
             continue;
         }
@@ -285,36 +264,24 @@ fn an_unclaimed_row_states_its_reason() {
         let Ok(pid) = cells[0].parse::<u32>() else {
             continue;
         };
+        assert!(
+            rows.insert((section, pid)),
+            "duplicate PID {pid} in {section}"
+        );
         let workflow = cells[cells.len() - 1];
         // A backtick means a workflow is named; that row is the other guard's.
         if workflow.contains('`') {
             continue;
         }
-        if workflow == "—" {
+        if workflow.is_empty() || workflow == "—" {
             bare.insert(pid);
         }
     }
 
+    assert!(!rows.is_empty(), "no PID rows parsed");
     assert!(
-        !bare.is_empty(),
-        "no unclaimed rows found at all — this guard has stopped parsing the table"
-    );
-
-    let known: BTreeSet<u32> = UNCLAIMED_WITHOUT_A_REASON.iter().copied().collect();
-
-    let undocumented: Vec<u32> = bare.difference(&known).copied().collect();
-    assert!(
-        undocumented.is_empty(),
-        "these PIDs name no workflow and give no reason: {undocumented:?} — \
-         either state why in the table's last column (e.g. \"— (not implemented)\") \
-         or add them to UNCLAIMED_WITHOUT_A_REASON"
-    );
-
-    let now_explained: Vec<u32> = known.difference(&bare).copied().collect();
-    assert!(
-        now_explained.is_empty(),
-        "UNCLAIMED_WITHOUT_A_REASON lists {now_explained:?}, but the table now \
-         explains or routes them — delete the entries"
+        bare.is_empty(),
+        "PIDs without a receiver or a reason: {bare:?}"
     );
 }
 

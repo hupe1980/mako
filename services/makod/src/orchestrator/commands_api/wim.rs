@@ -375,10 +375,7 @@ pub(super) async fn dispatch_wim_antwort(
         .or_else(|| payload.get("reason"))
         .and_then(|v| v.as_str())
         .map(str::to_owned);
-    let abweichender_termin = payload
-        .get("abweichender_termin")
-        .and_then(|v| v.as_str())
-        .map(normalise_process_date);
+    let abweichender_termin = process_date_field(payload, "abweichender_termin")?;
 
     if !bestaetigt && antwortcode.is_none() {
         return Err(DispatchError::InvalidPayload(
@@ -599,9 +596,24 @@ fn default_zustimmung_for(state: &mako_wim::DeviceChangeState) -> Option<String>
     mako_pruefung::codes::lookup(ebd, code).map(|c| c.code.to_owned())
 }
 
-/// `YYYY-MM-DD` or `YYYYMMDD` in, `YYYYMMDD` out.
-fn normalise_process_date(raw: &str) -> String {
-    raw.chars().filter(char::is_ascii_digit).collect()
+fn process_date_field(
+    payload: &serde_json::Value,
+    key: &str,
+) -> Result<Option<String>, DispatchError> {
+    let Some(value) = payload.get(key) else {
+        return Ok(None);
+    };
+    let date = value.as_str().and_then(parse_yyyymmdd).ok_or_else(|| {
+        DispatchError::InvalidPayload(format!(
+            "{key} must be a date in YYYY-MM-DD or YYYYMMDD form"
+        ))
+    })?;
+    Ok(Some(format!(
+        "{:04}{:02}{:02}",
+        date.year(),
+        date.month() as u8,
+        date.day()
+    )))
 }
 
 /// Report the outcome of the Gesamtvorgang as the **MSBN**
@@ -633,10 +645,7 @@ pub(super) async fn dispatch_wim_gesamtvorgang(
                 .to_owned(),
         ));
     };
-    let zuordnungsbeginn = payload
-        .get("zuordnungsbeginn")
-        .and_then(|v| v.as_str())
-        .map(normalise_process_date);
+    let zuordnungsbeginn = process_date_field(payload, "zuordnungsbeginn")?;
     if erfolgreich && zuordnungsbeginn.is_none() {
         return Err(DispatchError::InvalidPayload(
             "an erfolgreicher Gesamtvorgang must carry \"zuordnungsbeginn\" — the NB assigns \
@@ -837,13 +846,8 @@ impl ContinuationAnswer {
 }
 
 fn parse_process_date(raw: &str) -> Result<time::Date, DispatchError> {
-    time::Date::parse(
-        raw,
-        time::macros::format_description!("[year]-[month]-[day]"),
-    )
-    .or_else(|_| time::Date::parse(raw, time::macros::format_description!("[year][month][day]")))
-    .map_err(|e| {
-        DispatchError::InvalidPayload(format!("expected YYYY-MM-DD or YYYYMMDD, got {raw:?}: {e}"))
+    parse_yyyymmdd(raw).ok_or_else(|| {
+        DispatchError::InvalidPayload(format!("expected YYYY-MM-DD or YYYYMMDD, got {raw:?}"))
     })
 }
 
@@ -1751,41 +1755,15 @@ pub(super) async fn dispatch_wim_rechnungsabwicklung_beenden(
         })?
         .to_owned();
 
-    // This party ends the arrangement: an LF-only deployment as LF, an
-    // MSB-only one as MSB, one playing both names its role.
-    let rollen = &state.configured_marktrollen;
-    let ist = |r: &str| rollen.iter().any(|x| x.eq_ignore_ascii_case(r));
-    let beendet_durch = match payload.get("rolle").and_then(|v| v.as_str()) {
-        Some(r) if r.eq_ignore_ascii_case("lf") => BeendigungDurch::Lf,
-        Some(r) if r.eq_ignore_ascii_case("msb") => BeendigungDurch::Msb,
-        Some(other) => {
-            return Err(DispatchError::InvalidPayload(format!(
-                "\"rolle\" must be LF or MSB, not {other:?}"
-            )));
-        }
-        None if ist("LF") && !ist("MSB") => BeendigungDurch::Lf,
-        None if ist("MSB") && !ist("LF") => BeendigungDurch::Msb,
-        None => {
-            return Err(DispatchError::InvalidPayload(
-                "state \"rolle\" (LF or MSB) — the side that ends the Rechnungsabwicklung \
-                 decides whether the 17006 carries its Grund der Anforderung"
-                    .to_owned(),
-            ));
-        }
-    };
+    let beendet_durch = billing_arrangement_role(&state.configured_marktrollen, payload)?;
     // `DTM+203` is Muss (ORDERS AHB 1.1b Kap. 4.14.2, S. 93).
-    let ausfuehrungsdatum = payload
-        .get("ausfuehrungsdatum")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .map(normalise_process_date)
-        .ok_or_else(|| {
-            DispatchError::InvalidPayload(
-                "payload must contain \"ausfuehrungsdatum\" — the day the \
+    let ausfuehrungsdatum = process_date_field(payload, "ausfuehrungsdatum")?.ok_or_else(|| {
+        DispatchError::InvalidPayload(
+            "payload must contain \"ausfuehrungsdatum\" — the day the \
                  Rechnungsabwicklung ends (DTM+203)"
-                    .to_owned(),
-            )
-        })?;
+                .to_owned(),
+        )
+    })?;
     let grund = payload
         .get("grund")
         .and_then(|v| v.as_str())
@@ -1869,6 +1847,40 @@ pub(super) async fn dispatch_wim_rechnungsabwicklung_beenden(
 
 /// Answer a received Beendigung (ORDRSP 19009 Zustimmung / 19010 Ablehnung).
 ///
+fn billing_arrangement_role(
+    configured: &[String],
+    payload: &serde_json::Value,
+) -> Result<mako_wim::rechnungsabwicklung::BeendigungDurch, DispatchError> {
+    use mako_wim::rechnungsabwicklung::BeendigungDurch;
+    let invalid = || {
+        DispatchError::InvalidPayload(
+            "The billing arrangement requires the licensed LF or MSB role.".to_owned(),
+        )
+    };
+    let stated = payload
+        .get("rolle")
+        .map(|v| v.as_str().ok_or_else(invalid))
+        .transpose()?;
+    let licensed = super::ROLLE.try_with(|role| role.to_string()).ok();
+    if let (Some(stated), Some(licensed)) = (stated, licensed.as_deref())
+        && !stated.eq_ignore_ascii_case(licensed)
+    {
+        return Err(invalid());
+    }
+    let requested = licensed.as_deref().or(stated);
+    let mut matching = [("LF", BeendigungDurch::Lf), ("MSB", BeendigungDurch::Msb)]
+        .into_iter()
+        .filter(|(role, _)| {
+            requested.is_none_or(|r| r.eq_ignore_ascii_case(role))
+                && configured.iter().any(|r| r.eq_ignore_ascii_case(role))
+        });
+    let (_, role) = matching.next().ok_or_else(invalid)?;
+    if matching.next().is_some() {
+        return Err(invalid());
+    }
+    Ok(role)
+}
+
 /// Called for `wim.rechnungsabwicklung.zustimmen` / `.ablehnen` — the decision
 /// the counterparty's EBD (`E_0206`/`E_0209`) checks is the operator's to
 /// make, so it arrives here rather than being auto-echoed.
@@ -1896,33 +1908,18 @@ pub(super) async fn dispatch_wim_rechnungsabwicklung_antwort(
             )
         })?
         .to_owned();
-    // The answering role decides the tree. A deployment that plays only one
-    // of the two needs no statement; one that plays both names it.
-    let rollen = &state.configured_marktrollen;
-    let ist = |r: &str| rollen.iter().any(|x| x.eq_ignore_ascii_case(r));
-    let beendet_durch = match payload.get("rolle").and_then(|v| v.as_str()) {
-        Some(r) if r.eq_ignore_ascii_case("lf") => BeendigungDurch::Msb,
-        Some(r) if r.eq_ignore_ascii_case("msb") => BeendigungDurch::Lf,
-        Some(other) => {
-            return Err(DispatchError::InvalidPayload(format!(
-                "\"rolle\" must be LF or MSB, not {other:?}"
-            )));
-        }
-        None if ist("LF") && !ist("MSB") => BeendigungDurch::Msb,
-        None if ist("MSB") && !ist("LF") => BeendigungDurch::Lf,
-        None => {
-            return Err(DispatchError::InvalidPayload(
-                "this deployment plays both LF and MSB: state \"rolle\" (LF or MSB) — it \
-                 picks E_0206 or E_0209"
-                    .to_owned(),
-            ));
-        }
-    };
+    let (role, beendet_durch) =
+        match billing_arrangement_role(&state.configured_marktrollen, payload)? {
+            BeendigungDurch::Msb => ("MSB", BeendigungDurch::Lf),
+            BeendigungDurch::Lf => ("LF", BeendigungDurch::Msb),
+        };
+    let answering_party = MarktpartnerCode::new(state.own_mp_id(&[role], "rolle")?);
     dispatch_to_process::<WimRechnungsabwicklungWorkflow, _>(
         state,
         malo_id.as_str(),
         mako_wim::RECHNUNGSABWICKLUNG_WORKFLOW_NAME,
         move || RechnungsabwicklungCommand::SendAntwort {
+            answering_party,
             zustimmung,
             antwort_code: antwort_code.clone(),
             beendet_durch,

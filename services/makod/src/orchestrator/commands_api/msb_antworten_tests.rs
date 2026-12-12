@@ -991,6 +991,38 @@ async fn the_recipient_answers_a_konfiguration_orders() {
     assert_eq!(pids, vec![19_120, 19_132]);
 }
 
+#[tokio::test]
+async fn configuration_correction_requires_an_exact_planned_minute() {
+    let state = state_for(MSB_MP_ID, &["MSB"]).await;
+    seed_konfiguration_auftrag(&state, 17_128, "Z76").await;
+    let mut body = serde_json::json!({
+        "absender_mp_id": NB_MP_ID, "dokumentennummer": "KONF17128",
+        "codeliste": "E_0552", "antwortcode": "A06"
+    });
+    let send = async |body: &serde_json::Value| {
+        dispatch_command(
+            &state,
+            mako_engine::envelope::Akteur::System,
+            mako_markt::commands::GPKE_KONFIGURATION_BEANTWORTEN,
+            body,
+        )
+        .await
+    };
+    assert!(send(&body).await.is_err());
+    body["planned_correction_at"] = serde_json::json!("2026-12-15T00:15:01+01:00");
+    assert!(send(&body).await.is_err());
+    body["planned_correction_at"] = serde_json::json!("2026-12-15T00:15:00+01:00");
+    body["antwortcode"] = serde_json::json!("A05");
+    assert!(send(&body).await.is_err());
+    assert!(outbox(&state, "ORDRSP").await.is_empty());
+    body["antwortcode"] = serde_json::json!("A06");
+    send(&body).await.unwrap();
+    let replies = outbox(&state, "ORDRSP").await;
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].1["pid"], 19_130);
+    assert_eq!(replies[0].1["behebungszeitpunkt"], "202612142315");
+}
+
 // ── The ORDERS columns the requesting doors send ─────────────────────────────
 
 /// 17001, 17009 and 17004 render their AHB column (ORDERS AHB 1.1b Kap. 4.9.2,

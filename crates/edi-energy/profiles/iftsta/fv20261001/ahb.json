@@ -1589,7 +1589,7 @@
     },
     {
       "chapter": "5.3 Übermittlung des Daten- und Prüfstatus zur Summenzeitreihe",
-      "communication": "BIKO an NB /",
+      "communication": "BIKO an NB / ÜNB",
       "elements": [
         {
           "de": "0062",
@@ -2078,7 +2078,7 @@
           ]
         }
       ],
-      "name": "Statusmeldung ÜNB",
+      "name": "Statusmeldung",
       "pid": 21003,
       "rows": [
         {
@@ -2211,7 +2211,7 @@
     },
     {
       "chapter": "5.3 Übermittlung des Daten- und Prüfstatus zur Summenzeitreihe",
-      "communication": "BIKO an BKV",
+      "communication": "BIKO an BKV / NB",
       "elements": [
         {
           "de": "0062",
@@ -2694,7 +2694,7 @@
           ]
         }
       ],
-      "name": "Statusmeldung / NB",
+      "name": "Statusmeldung",
       "pid": 21004,
       "rows": [
         {
@@ -2827,7 +2827,7 @@
     },
     {
       "chapter": "5.3 Übermittlung des Daten- und Prüfstatus zur Summenzeitreihe",
-      "communication": "BKV / NB an",
+      "communication": "BKV / NB an BIKO",
       "elements": [
         {
           "de": "0062",
@@ -3268,7 +3268,7 @@
           ]
         }
       ],
-      "name": "Statusmeldung BIKO",
+      "name": "Statusmeldung",
       "pid": 21005,
       "rows": [
         {
@@ -3876,7 +3876,7 @@
     },
     {
       "chapter": "6.2 Übermittlung des Status des Gesamtvorgangs im Rahmen des MSB-Wechsels 2/2",
-      "communication": "MSBN an",
+      "communication": "MSBN an NB",
       "elements": [
         {
           "de": "0062",
@@ -4146,7 +4146,7 @@
           ]
         }
       ],
-      "name": "Statusmeldung NB",
+      "name": "Statusmeldung",
       "pid": 21009,
       "rows": [
         {
@@ -4241,7 +4241,7 @@
     },
     {
       "chapter": "6.2 Übermittlung des Status des Gesamtvorgangs im Rahmen des MSB-Wechsels 2/2",
-      "communication": "gMSB /",
+      "communication": "gMSB / MSBN an NB MSBN an MSBA",
       "elements": [
         {
           "de": "0062",
@@ -4540,7 +4540,7 @@
           ]
         }
       ],
-      "name": "Statusmeldung MSBN an NB MSBN an MSBA",
+      "name": "Statusmeldung",
       "pid": 21010,
       "rows": [
         {
@@ -4641,7 +4641,7 @@
     },
     {
       "chapter": "6.2 Übermittlung des Status des Gesamtvorgangs im Rahmen des MSB-Wechsels 2/2",
-      "communication": "NB an",
+      "communication": "NB an MSBN / MSBA / LF",
       "elements": [
         {
           "de": "0062",
@@ -4972,7 +4972,7 @@
           ]
         }
       ],
-      "name": "Statusmeldung MSBN / MSBA / LF",
+      "name": "Statusmeldung",
       "pid": 21011,
       "rows": [
         {
@@ -5079,7 +5079,7 @@
     },
     {
       "chapter": "6.2 Übermittlung des Status des Gesamtvorgangs im Rahmen des MSB-Wechsels 2/2",
-      "communication": "NB an",
+      "communication": "NB an MSBN",
       "elements": [
         {
           "de": "0062",
@@ -5416,7 +5416,7 @@
           ]
         }
       ],
-      "name": "Statusmeldung MSBN",
+      "name": "Statusmeldung",
       "pid": 21012,
       "rows": [
         {
@@ -5529,7 +5529,7 @@
     },
     {
       "chapter": "6.2 Übermittlung des Status des Gesamtvorgangs im Rahmen des MSB-Wechsels 2/2",
-      "communication": "NB an",
+      "communication": "NB an MSBN / MSBA / LF",
       "elements": [
         {
           "de": "0062",
@@ -5809,7 +5809,7 @@
           ]
         }
       ],
-      "name": "Statusmeldung MSBN / MSBA / LF",
+      "name": "Statusmeldung",
       "pid": 21013,
       "rows": [
         {
@@ -5903,7 +5903,7 @@
       ]
     },
     {
-      "chapter": "6.3 Übermittlung des MSB-Wechselabmeldestatus an MSBA (ausschließlich in der Sparte",
+      "chapter": "6.3 Übermittlung des MSB-Wechselabmeldestatus an MSBA (ausschließlich in der Sparte Strom)",
       "communication": "NB an MSBA",
       "elements": [
         {
@@ -6781,7 +6781,7 @@
     },
     {
       "chapter": "6.4 Übermittlung des Messstellenumbaustatus",
-      "communication": "MSB an NB /",
+      "communication": "MSB an NB / MSB",
       "elements": [
         {
           "de": "0062",
@@ -7106,7 +7106,7 @@
           ]
         }
       ],
-      "name": "Status-meldung MSB",
+      "name": "Status-meldung",
       "pid": 21027,
       "rows": [
         {
@@ -8031,7 +8031,7 @@
     },
     {
       "chapter": "6.7 Informationsaustausch im Rahmen des Ersteinbaus eines iMS",
-      "communication": "gMSB an",
+      "communication": "gMSB an MSB / LF / NB",
       "elements": [
         {
           "de": "0062",
@@ -8496,7 +8496,7 @@
           ]
         }
       ],
-      "name": "Vorabinformation MSB / LF / NB",
+      "name": "Vorabinformation",
       "pid": 21029,
       "rows": [
         {
@@ -8652,7 +8652,7 @@
     },
     {
       "chapter": "6.7 Informationsaustausch im Rahmen des Ersteinbaus eines iMS",
-      "communication": "MSB an",
+      "communication": "MSB an gMSB",
       "elements": [
         {
           "de": "0062",
@@ -9000,7 +9000,7 @@
           ]
         }
       ],
-      "name": "iMS- Ersteinbauzust. gMSB",
+      "name": "iMS- Ersteinbauzust.",
       "pid": 21030,
       "rows": [
         {
@@ -9113,7 +9113,7 @@
     },
     {
       "chapter": "6.7 Informationsaustausch im Rahmen des Ersteinbaus eines iMS",
-      "communication": "MSB an",
+      "communication": "MSB an gMSB",
       "elements": [
         {
           "de": "0062",
@@ -9432,7 +9432,7 @@
           ]
         }
       ],
-      "name": "Bestandss. / Eigenausbau iMS gMSB",
+      "name": "Bestandss. / Eigenausbau iMS",
       "pid": 21031,
       "rows": [
         {
@@ -9944,7 +9944,7 @@
     },
     {
       "chapter": "6.8 Information zur Ablehnung eines Angebots oder einer Anfrage",
-      "communication": "MSB an ESA / LF",
+      "communication": "MSB an ESA / LF / NB",
       "elements": [
         {
           "de": "0062",
@@ -10321,7 +10321,7 @@
           ]
         }
       ],
-      "name": "Ablehnung der Anfrage / NB",
+      "name": "Ablehnung der Anfrage",
       "pid": 21033,
       "rows": [
         {
@@ -12492,7 +12492,7 @@
     },
     {
       "chapter": "7.4 Bestellung einer Konfiguration",
-      "communication": "MSB an LF / MSB / NB",
+      "communication": "MSB an LF / MSB / NB NB an LF",
       "elements": [
         {
           "de": "0062",
@@ -12862,7 +12862,7 @@
           ]
         }
       ],
-      "name": "Bestellungsantwort / mitteilung NB an LF",
+      "name": "Bestellungsantwort / mitteilung",
       "pid": 21043,
       "rows": [
         {
@@ -14191,7 +14191,7 @@
     },
     {
       "chapter": "7.7 Bearbeitungsstandsmeldung",
-      "communication": "LF an MSB / NB",
+      "communication": "LF an MSB / NB MSB an LF / MSB / NB / ÜNB NB an LF / MSB / ÜNB",
       "elements": [
         {
           "de": "0062",
@@ -14596,7 +14596,7 @@
           ]
         }
       ],
-      "name": "Bearbeitungsstandsmeldung MSB an LF / MSB / NB / ÜNB NB an LF / MSB / ÜNB",
+      "name": "Bearbeitungsstandsmeldung",
       "pid": 21047,
       "rows": [
         {

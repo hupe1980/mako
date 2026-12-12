@@ -1481,7 +1481,7 @@
     },
     {
       "chapter": "4.1.2.2 Anfrage von Werten",
-      "communication": "LF an MSB (Strom),",
+      "communication": "LF an MSB (Strom), LF an NB (Gas)",
       "elements": [
         {
           "de": "0062",
@@ -1835,7 +1835,7 @@
           ]
         }
       ],
-      "name": "Anfrage von Werten LF an NB (Gas)",
+      "name": "Anfrage von Werten",
       "pid": 17102,
       "rows": [
         {
@@ -9041,7 +9041,7 @@
     },
     {
       "chapter": "4.5 Reklamation einer Definition",
-      "communication": "LF, MSB an NB",
+      "communication": "LF, MSB an NB MSB, NB an LF",
       "elements": [
         {
           "de": "0062",
@@ -9418,7 +9418,7 @@
           ]
         }
       ],
-      "name": "Reklamation einer Definition MSB, NB an LF",
+      "name": "Reklamation einer Definition",
       "pid": 17122,
       "rows": [
         {
@@ -11078,7 +11078,7 @@
     },
     {
       "chapter": "4.8 Reklamation von Werten/Lastgängen",
-      "communication": "LF, NB, ÜNB, MSB an MSB",
+      "communication": "LF, NB, ÜNB, MSB an MSB (Strom)",
       "elements": [
         {
           "de": "0062",
@@ -11593,7 +11593,7 @@
           ]
         }
       ],
-      "name": "Reklamation von Werten (Strom)",
+      "name": "Reklamation von Werten",
       "pid": 17113,
       "rows": [
         {
@@ -14252,7 +14252,7 @@
     },
     {
       "chapter": "4.13 Anforderung von Werten",
-      "communication": "LF, NB, MSB an MSB",
+      "communication": "LF, NB, MSB an MSB (Strom), NB an MSB (Gas)",
       "elements": [
         {
           "de": "0062",
@@ -14583,7 +14583,7 @@
           ]
         }
       ],
-      "name": "Anforderung von Werten (Strom), NB an MSB (Gas)",
+      "name": "Anforderung von Werten",
       "pid": 17004,
       "rows": [
         {
@@ -15140,7 +15140,7 @@
     },
     {
       "chapter": "4.14.2 Beendigung der Rechnungsabwicklung des Messstellenbetriebs über den LF",
-      "communication": "LF an MSB,",
+      "communication": "LF an MSB, MSB an LF",
       "elements": [
         {
           "de": "0062",
@@ -15459,7 +15459,7 @@
           ]
         }
       ],
-      "name": "Beendigung Rechnungsabwicklung MSB über LF MSB an LF",
+      "name": "Beendigung Rechnungsabwicklung MSB über LF",
       "pid": 17006,
       "rows": [
         {
@@ -19067,6 +19067,7 @@
           "nr": "00001",
           "operands": [
             {
+              "code": "ORDERS",
               "operand": "X"
             }
           ]
@@ -19427,7 +19428,7 @@
     },
     {
       "chapter": "5.1 Anwendungsfälle Übersicht 1",
-      "communication": "LF an NB,",
+      "communication": "LF an NB, ÜNB",
       "elements": [
         {
           "de": "0062",
@@ -19443,6 +19444,7 @@
           "nr": "00001",
           "operands": [
             {
+              "code": "ORDERS",
               "operand": "X"
             }
           ]
@@ -19773,7 +19775,7 @@
           ]
         }
       ],
-      "name": "Anforder. Lieferantenclearingliste ÜNB",
+      "name": "Anforder. Lieferantenclearingliste",
       "pid": 17202,
       "rows": [
         {
@@ -19906,7 +19908,7 @@
     },
     {
       "chapter": "5.1 Anwendungsfälle Übersicht 1",
-      "communication": "BKV an",
+      "communication": "BKV an NB, ÜNB",
       "elements": [
         {
           "de": "0062",
@@ -19922,6 +19924,7 @@
           "nr": "00001",
           "operands": [
             {
+              "code": "ORDERS",
               "operand": "X"
             }
           ]
@@ -20256,7 +20259,7 @@
           ]
         }
       ],
-      "name": "Anforder. Bilanzkreiszuordnungsliste NB, ÜNB",
+      "name": "Anforder. Bilanzkreiszuordnungsliste",
       "pid": 17203,
       "rows": [
         {
@@ -20382,7 +20385,7 @@
     },
     {
       "chapter": "5.1 Anwendungsfälle Übersicht 1",
-      "communication": "BKV an",
+      "communication": "BKV an BIKO",
       "elements": [
         {
           "de": "0062",
@@ -20398,6 +20401,7 @@
           "nr": "00001",
           "operands": [
             {
+              "code": "ORDERS",
               "operand": "X"
             }
           ]
@@ -20691,7 +20695,7 @@
           ]
         }
       ],
-      "name": "Anforder. Clearingliste BAS BIKO",
+      "name": "Anforder. Clearingliste BAS",
       "pid": 17204,
       "rows": [
         {
@@ -20818,7 +20822,7 @@
     },
     {
       "chapter": "5.1 Anwendungsfälle Übersicht 1",
-      "communication": "NB an",
+      "communication": "NB an BIKO",
       "elements": [
         {
           "de": "0062",
@@ -20834,6 +20838,7 @@
           "nr": "00001",
           "operands": [
             {
+              "code": "ORDERS",
               "operand": "X"
             }
           ]
@@ -21127,7 +21132,7 @@
           ]
         }
       ],
-      "name": "Anforder. Clearingliste DZR BIKO",
+      "name": "Anforder. Clearingliste DZR",
       "pid": 17205,
       "rows": [
         {

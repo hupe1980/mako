@@ -43,10 +43,6 @@ pub trait OutboundPayload: Serialize + DeserializeOwned {
 
 // ── APERAK ────────────────────────────────────────────────────────────────────
 
-/// APERAK Anwendungsfall **29001 Fehlermeldung** — `BGM+313`, `SG4`
-/// Fehlerbeschreibung present.
-pub const APERAK_PID_FEHLER: u32 = 29001;
-
 /// A reviewed UTILMD retains its exact transaction and all validated AHB groups.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -66,15 +62,8 @@ impl OutboundPayload for CompleteUtilmdPayload {
     const MESSAGE_TYPE: &'static str = "UTILMD";
 }
 
-/// APERAK Anwendungsfall **29002 Anerkennungsmeldung** — `BGM+312`, no `SG4`.
-pub const APERAK_PID_ANERKENNUNG: u32 = 29002;
-
-/// The payload of an `APERAK` outbox entry.
-///
-/// Built by [`AperakPayload::anerkennung`] or [`AperakPayload::fehler`], which
-/// pair the Anwendungsfall with its `BGM` code: 29002 admits only `312`, 29001
-/// only `313`. The renderer derives `BGM` from `error_code`, so a constructor
-/// that set one without the other could not exist.
+/// An APERAK acknowledges processing or reports the supplied error code.
+/// BGM DE 1001 identifies the outcome (APERAK AHB 1.1, ch. 3, pp. 26–27).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AperakPayload {
@@ -84,9 +73,6 @@ pub struct AperakPayload {
     /// the outbox entry's recipient.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub receiver: Option<String>,
-    /// The APERAK Anwendungsfall — [`APERAK_PID_ANERKENNUNG`] or
-    /// [`APERAK_PID_FEHLER`].
-    pub pid: u32,
     /// `UNH` DE 0062 of the acknowledged message: `SG2 RFF+ACE`, Muss in both
     /// Anwendungsfälle.
     pub orig_message_ref: String,
@@ -139,14 +125,13 @@ impl OutboundPayload for AperakPayload {
 }
 
 impl AperakPayload {
-    /// An **Anerkennungsmeldung** (29002, `BGM+312`) from `sender` to
+    /// An **Anerkennungsmeldung** (`BGM+312`) from `sender` to
     /// `receiver` for the message `orig_message_ref`.
     #[must_use]
     pub fn anerkennung(sender: &str, receiver: &str, orig_message_ref: &str) -> Self {
         Self {
             sender: sender.to_owned(),
             receiver: Some(receiver.to_owned()),
-            pid: APERAK_PID_ANERKENNUNG,
             orig_message_ref: orig_message_ref.to_owned(),
             error_code: None,
             reason: None,
@@ -158,7 +143,7 @@ impl AperakPayload {
         }
     }
 
-    /// A **Verarbeitbarkeitsfehlermeldung** (29001, `BGM+313`) carrying the
+    /// A **Verarbeitbarkeitsfehlermeldung** (`BGM+313`) carrying the
     /// `ERC` code `error_code` and the free text `reason`.
     #[must_use]
     pub fn fehler(
@@ -171,7 +156,6 @@ impl AperakPayload {
         Self {
             sender: sender.to_owned(),
             receiver: Some(receiver.to_owned()),
-            pid: APERAK_PID_FEHLER,
             orig_message_ref: orig_message_ref.to_owned(),
             error_code: Some(error_code.to_owned()),
             reason: Some(reason.into()),
@@ -1662,10 +1646,8 @@ mod tests {
     #[test]
     fn the_anwendungsfall_follows_the_error_code() {
         let ok = AperakPayload::anerkennung("9900000000001", "9900000000002", "UNH1");
-        assert_eq!(ok.pid, APERAK_PID_ANERKENNUNG);
         assert!(!ok.is_fehler());
         let err = AperakPayload::fehler("9900000000001", "9900000000002", "UNH1", "Z29", "x");
-        assert_eq!(err.pid, APERAK_PID_FEHLER);
         assert!(err.is_fehler());
     }
 

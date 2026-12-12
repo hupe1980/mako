@@ -150,8 +150,8 @@ mod tests {
             .collect()
     }
 
-    /// A Berechnungsformel with one Rechenschritt over one Messlokation — the
-    /// shape of a Summenmessung's smallest case — passes its AHB.
+    /// Two metering operands share one addition step. A 1:1 assignment carries
+    /// status Z40 (UTILTS AHB 1.1 ch. 4 p. 5, ch. 5.1 pp. 13–15).
     #[test]
     fn a_berechnungsformel_passes_its_profile() {
         let p = UtiltsPayload {
@@ -167,20 +167,31 @@ mod tests {
                 status: "Z33".into(),
                 ergebnis_schritt: Some(1),
             }],
-            bestandteile: vec![UtiltsBestandteil {
+            bestandteile: [
+                "DE0000011000000000000000012345678",
+                "DE0000011000000000000000087654321",
+            ]
+            .into_iter()
+            .map(|melo| UtiltsBestandteil {
                 schritt: 1,
                 zeitraum_id: 1,
                 operator: "Z69".into(),
-                messlokation: Some("DE0000011000000000000000012345678".into()),
+                messlokation: Some(melo.into()),
                 schritt_ref: None,
                 richtung: Some("Z71".into()),
                 verlust_trafo: None,
                 verlust_leitung: None,
                 aufteilung: None,
-            }],
+            })
+            .collect(),
             ..UtiltsPayload::default()
         };
         assert_eq!(refusals(&p), Vec::<String>::new());
+        let mut identity = p;
+        identity.zeitraeume[0].status = "Z40".into();
+        identity.zeitraeume[0].ergebnis_schritt = None;
+        identity.bestandteile.clear();
+        assert_eq!(refusals(&identity), Vec::<String>::new());
     }
 
     /// The MSB's Antwort with an `A99` and its remark passes its AHB.

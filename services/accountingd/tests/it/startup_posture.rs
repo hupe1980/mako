@@ -100,7 +100,7 @@ fn an_insecure_deployment_starts_only_when_it_is_asked_for_by_name() {
         .expect("allow_insecure_no_auth is the dev escape hatch");
 }
 
-/// `[eeg] auto_payout = true` pays each Vergütung receipt as it arrives; with no
+/// `[eeg] automatic payout mode` pays each Vergütung receipt as it arrives; with no
 /// account to pay from, every one of those payouts would fail. The config is
 /// refused before the first receipt, not discovered on it.
 #[test]
@@ -111,7 +111,7 @@ fn auto_payout_without_a_debtor_iban_is_refused() {
     let with = |eeg: serde_json::Value| {
         config(serde_json::json!({ "allow_insecure_no_auth": true, "eeg": eeg }))
     };
-    let refused = with(serde_json::json!({ "auto_payout": true }));
+    let refused = with(serde_json::json!({ "payout_mode": "automatic" }));
     let err = als_ergebnis(accountingd::Accountingd::validate(&refused))
         .expect_err("auto_payout without debtor_iban must not start");
     assert!(err.to_string().contains("debtor_iban"), "{err}");
@@ -121,7 +121,7 @@ fn auto_payout_without_a_debtor_iban_is_refused() {
         .expect_err("an invalid debtor IBAN is refused");
 
     let ok = with(serde_json::json!({
-        "auto_payout": true, "debtor_iban": "DE89370400440532013000"
+        "payout_mode": "automatic", "debtor_iban": "DE89370400440532013000"
     }));
     als_ergebnis(accountingd::Accountingd::validate(&ok)).expect("a payable configuration starts");
     als_ergebnis(accountingd::Accountingd::validate(&with(
@@ -134,7 +134,7 @@ fn auto_payout_without_a_debtor_iban_is_refused() {
 #[test]
 fn two_defects_are_both_reported() {
     use mako_service::Daemon as _;
-    let cfg = config(serde_json::json!({ "eeg": { "auto_payout": true } }));
+    let cfg = config(serde_json::json!({ "eeg": { "payout_mode": "automatic" } }));
     let pfade: Vec<String> = accountingd::Accountingd::validate(&cfg)
         .into_iter()
         .map(|b| b.pfad)
@@ -236,7 +236,7 @@ fn a_missing_creditor_name_is_named() {
         pfade(serde_json::json!({
             "allow_insecure_no_auth": true,
             "creditor_name": "  ",
-            "eeg": { "auto_payout": true, "debtor_iban": "DE89370400440532013000" },
+            "eeg": { "payout_mode": "automatic", "debtor_iban": "DE89370400440532013000" },
         })),
         [("creditor_name".to_owned(), false)]
     );
@@ -274,7 +274,7 @@ fn the_eeg_netzbetreiber_is_a_setting_of_its_own() {
             "eeg": {
                 "nb_mp_id": null,
                 "debtor_name": "  ",
-                "auto_payout": true,
+                "payout_mode": "automatic",
                 "debtor_iban": "DE89370400440532013000",
             },
         })),

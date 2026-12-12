@@ -19,7 +19,7 @@ import { type Answer, type Hinweis, hinweise, type VorschlagArt, vorschlaege } f
 import { lesen } from "../data/api/lesen";
 import { abgelehntWeil, buchungsart } from "../data/buchung";
 import { call, ServiceUnavailable } from "../data/mcp";
-import { needsMmmEvidence, offeneSchritte } from "../data/rechnung";
+import { invoiceReviewReason, offeneSchritte } from "../data/rechnung";
 import type { BusinessDate, Decimal, Instant } from "../format/brands";
 import { formatCount } from "../format/count";
 import { formatBusinessDate, formatInstant, vormonat } from "../format/date";
@@ -345,6 +345,7 @@ function useGehalten(aktiv: boolean): Stand {
   const eintraege: Eintrag[] = (q.data?.gehalten ?? []).map((g) => {
     const schritte = offeneSchritte(g.offen);
     const erster = schritte[0];
+    const reason = invoiceReviewReason(g.offen);
     return {
       id: `prozess:${g.process_id}`,
       quelle: "gehalten",
@@ -362,8 +363,8 @@ function useGehalten(aktiv: boolean): Stand {
         .join(" · "),
       grund: erster
         ? wort().gehaltenGrund(schritte.length, formatCount(schritte.length), erster.detail)
-        : needsMmmEvidence(g.offen)
-          ? katalog().rechnungen.mmmEvidence
+        : reason
+          ? katalog().rechnungen[reason]
           : wort().gehaltenOhneSchritt,
       frist: (g.frist as Instant | null) ?? null,
       bezug: [g.process_id],

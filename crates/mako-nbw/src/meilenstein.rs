@@ -35,7 +35,7 @@
 use serde::{Deserialize, Serialize};
 use time::Date;
 
-use crate::{Aenderungszeitpunkt, Sparte, monate_zurueck};
+use crate::{Aenderungszeitpunkt, Sparte};
 
 /// Werktag calendar the two Werktag-denominated Gas Fristen count in.
 ///
@@ -328,19 +328,19 @@ impl Vorlauf {
     /// The latest date a first transmission should happen, where the Übersicht
     /// quantifies one.
     ///
-    /// `None` for [`Self::NichtBeziffert`] — the Frist exists but lives in
-    /// another document, and inventing a date for it would put a deadline in a
-    /// plan that the Anwendungshilfe does not set.
+    /// Returns `None` for an unquantified or unrepresentable deadline.
     #[must_use]
     pub fn faellig(self, aenderungszeitpunkt: Date) -> Option<Date> {
         match self {
-            Self::Monate(n) => Some(monate_zurueck(aenderungszeitpunkt, n)),
-            Self::MonateUndWerktage { monate, werktage } => Some(mako_fristen::sub_werktage(
-                monate_zurueck(aenderungszeitpunkt, monate),
+            Self::Monate(n) => mako_fristen::subtract_months(aenderungszeitpunkt, n),
+            Self::MonateUndWerktage { monate, werktage } => mako_fristen::checked_sub_werktage(
+                mako_fristen::subtract_months(aenderungszeitpunkt, monate)?,
                 werktage,
                 KALENDER,
-            )),
-            Self::Werktage(n) => Some(mako_fristen::sub_werktage(aenderungszeitpunkt, n, KALENDER)),
+            ),
+            Self::Werktage(n) => {
+                mako_fristen::checked_sub_werktage(aenderungszeitpunkt, n, KALENDER)
+            }
             Self::NichtBeziffert(_) => None,
         }
     }

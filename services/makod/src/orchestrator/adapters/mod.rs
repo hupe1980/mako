@@ -1117,7 +1117,7 @@ coverage_table! {
     wim_invoic_remadv_registry,
     wim_preisanfrage_registry(time::OffsetDateTime::UNIX_EPOCH),
     wim_preisliste_registry,
-    wim_rechnungsabwicklung_registry,
+    wim_rechnungsabwicklung_registry(time::OffsetDateTime::UNIX_EPOCH),
     wim_registry(time::OffsetDateTime::UNIX_EPOCH),
     wim_technik_aenderung_registry,
     wim_weiterverpflichtung_registry(mako_engine::types::Sparte::Strom),

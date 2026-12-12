@@ -24,7 +24,7 @@
 #![deny(unsafe_code)]
 
 use edi_energy::{
-    Platform, Pruefidentifikator, Release,
+    Platform, Release,
     builders::{AperakBuilder, ContrlBuilder, RemadvBuilder},
 };
 use libfuzzer_sys::{arbitrary, fuzz_target};
@@ -40,8 +40,7 @@ struct BuilderInputs {
     error_code:  String,
     error_text:  String,
     acw_ref:     String,
-    /// PID value 10000–99999 to occasionally hit valid range.
-    raw_pid:     u32,
+    document_id: String,
 }
 
 fuzz_target!(|inputs: BuilderInputs| {
@@ -53,12 +52,6 @@ fuzz_target!(|inputs: BuilderInputs| {
         // release lookup path (which is covered by fuzz_parse_validate).
         let release = Release::new("2.1i");
 
-        // Build an APERAK — errors (e.g. unknown PID) are expected; panics are not.
-        let pid_value = (inputs.raw_pid % 90000) + 10000; // 10000–99999
-        let pid = Pruefidentifikator::new(pid_value).unwrap_or_else(|_| {
-            Pruefidentifikator::new(11001).unwrap()
-        });
-
         let builder = AperakBuilder::new(release.clone())
             .sender(&inputs.sender_id)
             .receiver(&inputs.receiver_id)
@@ -66,7 +59,7 @@ fuzz_target!(|inputs: BuilderInputs| {
             .error_code(&inputs.error_code)
             .error_text(&inputs.error_text)
             .acw_ref(&inputs.acw_ref)
-            .pruefidentifikator(pid);
+            .document_id(&inputs.document_id);
 
         // serialize() is the full path: build → encode → serialise.
         if let Ok(bytes) = builder.serialize() {

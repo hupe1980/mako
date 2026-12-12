@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! crates/mako-markt/   ← record types, domain types, optional HTTP clients
-//!                         NO axum, NO utoipa, NO server framework
+//!                         NO axum, NO server framework
 //! services/marktd/     ← axum handlers, routes, config, PostgreSQL impls, main.rs
 //! ```
 //!
@@ -45,6 +45,7 @@ pub mod makod_client;
 pub mod market_patch;
 #[cfg(feature = "marktd-client")]
 pub mod marktd_client;
+pub mod paket_assignment;
 pub mod referenzreihen;
 pub mod repository;
 pub mod utilmd_stammdaten;

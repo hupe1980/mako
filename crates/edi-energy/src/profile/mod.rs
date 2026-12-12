@@ -187,6 +187,9 @@ impl Profile {
     /// Where messages of this type carry their Prüfidentifikator.
     #[must_use]
     pub fn pid_source(&self) -> PidSource {
+        if self.pid_exempt() {
+            return PidSource::Exempt;
+        }
         match self.mig.pid_source.as_deref() {
             Some("rff_z13") => PidSource::RffZ13,
             _ => PidSource::BgmDe1004,
@@ -480,4 +483,9 @@ fn truncate(s: &str, n: usize) -> String {
         t.push('…');
         t
     }
+}
+
+fn unique<T>(mut matches: impl Iterator<Item = T>) -> Option<T> {
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
 }

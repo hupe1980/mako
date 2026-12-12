@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 use time::Date;
 use uuid::Uuid;
 
+pub use crate::paket_assignment::{DatedPaketOperation, PaketChange, PaketOperation, PaketOrigin};
+
 use crate::{
     domain::{Lokationstyp, MaloId, MarktpartnerId, MeloId, ProcessStatus, Sparte},
     error::MdmError,

@@ -4211,15 +4211,49 @@ async fn a_paid_up_customer_is_not_dunned_again_for_the_mahngebuehr() {
 
 /// Instalments step by calendar month, carrying the year and clamping the day.
 ///
-/// The schedule used `Date::replace_month`, which keeps the year: instalment 3
-/// of a November plan landed in February of the *same* year — four months
-/// before instalment 1 — and a 31st that the target month lacks fell back to
-/// `first_due`, duplicating a due date. Both produced a plan that looked
-/// complete and could never be collected in order.
+/// Instalments cross the year boundary and clamp to the target month's last day.
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_payment_plan_schedule_carries_the_year_and_clamps_the_day() {
     let (pool, _ledger, _pg) = setup().await;
+
+    let invalid_malo = uniq_malo();
+    let request = |total_ct, abwendung_lock_id| pg::CreatePaymentPlanRequest {
+        malo_id: invalid_malo.clone(),
+        lf_mp_id: None,
+        total_ct,
+        installment_ct: 1,
+        billing_day: 15,
+        first_due_date: "2026-11-30".into(),
+        dunning_case_id: None,
+        abwendung_lock_id,
+        note: None,
+        operator_sub: None,
+    };
+    let invalid = request(i64::from(i32::MAX), None);
+    let missing_lock = request(1, Some(uuid::Uuid::new_v4()));
+    let error = pg::create_payment_plan(&pool, TENANT, "LF1", invalid)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("last installment"));
+    assert!(
+        pg::fetch_account(&pool, &invalid_malo, "LF1", TENANT)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    assert!(
+        pg::create_payment_plan(&pool, TENANT, "LF1", missing_lock)
+            .await
+            .is_err()
+    );
+    assert!(
+        pg::fetch_account(&pool, &invalid_malo, "LF1", TENANT)
+            .await
+            .unwrap()
+            .is_none()
+    );
 
     // November + 3 instalments crosses into the next year.
     let plan_id = pg::create_payment_plan(

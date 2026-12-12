@@ -99,19 +99,16 @@ fn pid_bands(mt: MessageType) -> &'static [(u32, u32)] {
         MessageType::Insrpt => &[(23000, 23999)],
         MessageType::Utilts => &[(25000, 25999)],
         MessageType::Pricat => &[(27000, 27999)],
-        MessageType::Aperak => &[(29000, 29999)],
         MessageType::Invoic => &[(31000, 31999)],
         MessageType::Remadv => &[(33000, 33999)],
         MessageType::Reqote => &[(35000, 35999)],
         MessageType::Partin => &[(37000, 37999)],
         MessageType::Ordchg => &[(39000, 39999)],
         MessageType::Utilmd => &[(44000, 44999), (55000, 55999)],
-        // COMDIS shares APERAK's 29xxx band — both AHBs declare 29001/29002,
-        // so neither owns it and a PID there resolves to *both*.
         MessageType::Comdis => &[(29000, 29999)],
         // CONTRL is a technical acknowledgement; its profiles are `pid_exempt`
         // and the AHB assigns it no Prüfidentifikatoren at all.
-        MessageType::Contrl => &[],
+        MessageType::Aperak | MessageType::Contrl => &[],
         // `MessageType` is #[non_exhaustive]. A type added upstream without a
         // band here reports "no PIDs" rather than guessing a range; the
         // `every_pid_carrying_message_type_has_a_band` test fails so it is not
@@ -223,7 +220,6 @@ pub fn pruefidentifikatoren(
 #[pyfunction]
 pub fn pid_carrying_message_types() -> Vec<String> {
     const TYPES: &[MessageType] = &[
-        MessageType::Aperak,
         MessageType::Comdis,
         MessageType::Iftsta,
         MessageType::Insrpt,
@@ -251,14 +247,9 @@ pub fn pid_carrying_message_types() -> Vec<String> {
 }
 
 /// Every EDIFACT message type whose compiled profiles declare `pid`.
-///
-/// A list, because a Prüfidentifikator does **not** identify one message type:
-/// APERAK and COMDIS both declare 29001 and 29002, so a function returning one
-/// name has to be wrong for one of them.
 #[pyfunction]
 pub fn message_types_of(pid: u32) -> Vec<String> {
     const TYPES: &[MessageType] = &[
-        MessageType::Aperak,
         MessageType::Comdis,
         MessageType::Iftsta,
         MessageType::Insrpt,
@@ -371,7 +362,6 @@ mod tests {
         for mt in [
             MessageType::Utilmd,
             MessageType::Mscons,
-            MessageType::Aperak,
             MessageType::Invoic,
             MessageType::Remadv,
             MessageType::Orders,
@@ -427,7 +417,7 @@ mod tests {
             (17115, vec!["ORDERS"]),
             (31009, vec!["INVOIC"]),
             (33001, vec!["REMADV"]),
-            (29001, vec!["APERAK", "COMDIS"]),
+            (29001, vec!["COMDIS"]),
         ] {
             assert_eq!(message_types_of(pid), expected, "pid {pid}");
         }

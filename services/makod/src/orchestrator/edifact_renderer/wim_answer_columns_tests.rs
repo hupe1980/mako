@@ -394,6 +394,7 @@ fn the_rechnungsabwicklung_answers_carry_their_column() {
                 receiver: MarktpartnerCode::new(LF),
                 message_ref: MessageRef::new("UNH-17006"),
                 dokumentennummer: "ORD-17006-9".to_owned(),
+                received_on: time::macros::date!(2026 - 10 - 28),
                 ausfuehrungsdatum: Some("20270101".to_owned()),
                 validation_passed: true,
                 validation_errors: Vec::new(),
@@ -404,6 +405,7 @@ fn the_rechnungsabwicklung_answers_carry_their_column() {
         let out = W::handle(
             &state,
             C::SendAntwort {
+                answering_party: MarktpartnerCode::new(LF),
                 zustimmung,
                 antwort_code: code.to_owned(),
                 beendet_durch: BeendigungDurch::Msb,

@@ -337,7 +337,7 @@ mod tests {
             zeitraum_von: von,
             // `Month::next()` wraps December to January without carrying the
             // year, so a December fixture would end *before* it began.
-            zeitraum_bis: mako_fristen::add_months(von, 1),
+            zeitraum_bis: mako_fristen::add_months(von, 1).unwrap(),
             verfahren,
             mehrmenge_kwh: Decimal::from(mehr),
             mindermenge_kwh: Decimal::from(minder),

@@ -110,24 +110,17 @@ class TestEic:
         assert eic_is_valid("10YDE-EON------1")
         assert not eic_is_valid("10YDE-EON------2")
 
-    def test_bilanzkreis_is_a_party_and_bilanzierungsgebiet_an_area(self):
-        """The object-type character is the *only* thing separating them.
-
-        Both are 16 characters, both carry a valid check character, and MSCONS
-        SG6 carries both as free text under different LOC qualifiers — so a
-        series filed against the wrong one is a misfiling the BIKO cannot tell
-        from a correct submission.
-        """
+    def test_bilanzkreis_admits_a_party_or_area_eic(self):
         bk = bilanzkreis_from_prefix("11XSWKIEL------")
         bg = bilanzierungsgebiet_from_prefix("11YSWKIEL------")
         assert eic_type_char(bk) == "X"
         assert eic_type_char(bg) == "Y"
         assert bilanzkreis_is_valid(bk) and not bilanzierungsgebiet_is_valid(bk)
-        assert bilanzierungsgebiet_is_valid(bg) and not bilanzkreis_is_valid(bg)
+        assert bilanzierungsgebiet_is_valid(bg) and bilanzkreis_is_valid(bg)
 
     def test_the_wrong_object_type_is_refused_at_construction(self):
         with pytest.raises(ValueError):
-            bilanzkreis_from_prefix("11YSWKIEL------")
+            bilanzkreis_from_prefix("11WSWKIEL------")
 
 
 class TestResourceIds:

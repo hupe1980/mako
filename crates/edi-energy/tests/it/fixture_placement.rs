@@ -1,14 +1,5 @@
 //! A fixture must live under a message type that actually declares its PID.
-//!
-//! `iftsta/valid/pid_44001.edi` was an IFTSTA interchange announcing
-//! Prüfidentifikator **44001** — a UTILMD Gas code that no IFTSTA AHB defines.
-//! It parsed, so nothing rejected it, while asserting a message-type/PID
-//! pairing that does not exist.
-//!
-//! The check reads the shipped profiles rather than a hardcoded PID→type map:
-//! the bands overlap in practice (29xxx is shared by APERAK and COMDIS, and
-//! `comdis/valid/pid_29002.edi` is correct precisely because both profiles
-//! declare 29002), so only the profiles can settle it.
+//! The compiled AHB determines which message type owns each numbered column.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};

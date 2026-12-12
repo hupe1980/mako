@@ -50,9 +50,6 @@ pub(super) fn render_aperak(
         .receiver(receiver)
         .message_ref(message_ref)
         .acw_ref(&payload.orig_message_ref);
-    if let Ok(ep) = Pruefidentifikator::new(payload.pid) {
-        builder = builder.pruefidentifikator(ep);
-    }
     if let Some(c) = payload.error_code.as_deref() {
         builder = builder.error_code(c);
     }

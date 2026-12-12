@@ -4,6 +4,7 @@
 
 pub mod ausfallarbeit;
 pub mod codes;
+pub mod list_families;
 pub mod liste;
 pub mod profil;
 pub mod types;

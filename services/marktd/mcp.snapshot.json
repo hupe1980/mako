@@ -526,6 +526,221 @@
     "outputSchema": null
   },
   {
+    "name": "get_paket_id_at",
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "required": [
+        "malo_id",
+        "at"
+      ],
+      "additionalProperties": false,
+      "type": "object",
+      "properties": {
+        "malo_id": {
+          "description": "Validated 11-digit MaLo ID.",
+          "type": "string"
+        },
+        "at": {
+          "description": "Required RFC3339 instant.",
+          "type": "string"
+        }
+      }
+    },
+    "outputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$defs": {
+        "PaketStatus": {
+          "description": "Effective authoritative state; withdrawal differs from absence of a record.",
+          "oneOf": [
+            {
+              "description": "A Paket-ID is assigned.",
+              "type": "string",
+              "const": "assigned"
+            },
+            {
+              "description": "The NBA explicitly withdraws the assignment.",
+              "type": "string",
+              "const": "withdrawn"
+            },
+            {
+              "description": "No authoritative operation is recorded at or before the instant.",
+              "type": "string",
+              "const": "unrecorded"
+            }
+          ]
+        },
+        "AcceptedPaketSource": {
+          "description": "Retained signed completion and the authenticated originating source.",
+          "type": "object",
+          "properties": {
+            "delivery_id": {
+              "description": "Original accepted delivery identity.",
+              "type": "string"
+            },
+            "process_id": {
+              "description": "Originating local workflow process.",
+              "type": "string"
+            },
+            "origin": {
+              "description": "Immutable receipt and archived interchange.",
+              "$ref": "#/$defs/PaketOrigin"
+            },
+            "signed_bytes": {
+              "description": "Original signed JSON bytes of the `CloudEvent`.",
+              "type": "string"
+            },
+            "signature_metadata": {
+              "description": "Standard Webhooks verification headers.",
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "verified_at": {
+              "description": "Verification instant recorded when accepting the delivery.",
+              "type": "string"
+            },
+            "key_id": {
+              "description": "Fingerprint identifying the configured verification key.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "delivery_id",
+            "process_id",
+            "origin",
+            "signed_bytes",
+            "signature_metadata",
+            "verified_at",
+            "key_id"
+          ]
+        },
+        "PaketOrigin": {
+          "description": "Authenticated receipt binding carried unchanged by the pure workflow.",
+          "type": "object",
+          "properties": {
+            "process_id": {
+              "description": "Process that commits the received operation; attached by completion rendering.\nLocal workflow bound to the archived source message.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "tenant": {
+              "description": "Tenant identifier — data-isolation key written to every database row.\nTypically the operator's BDEW- or DVGW-Codenummer, but any stable unique string is valid.",
+              "type": "string"
+            },
+            "malo_id": {
+              "description": "Marktlokation named in the source transaction.",
+              "type": "string"
+            },
+            "nba": {
+              "description": "Abgebender Netzbetreiber identified as the sender.",
+              "type": "string"
+            },
+            "receiver": {
+              "description": "Market partner addressed by the transaction.",
+              "type": "string"
+            },
+            "pid": {
+              "description": "Prüfidentifikator of the received message.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "fv": {
+              "description": "Formatversion of the source interchange.",
+              "type": "string"
+            },
+            "receipt_ref": {
+              "description": "Archive reference of the originating receipt.",
+              "type": "string"
+            },
+            "receipt_digest": {
+              "description": "Content digest recorded for the originating receipt.",
+              "type": "string"
+            },
+            "wire_base64": {
+              "description": "Exact archived interchange bytes, encoded as base64.",
+              "type": "string"
+            },
+            "audit": {
+              "description": "Existing AS4 audit export, including the signed signal and signer identity."
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "process_id",
+            "tenant",
+            "malo_id",
+            "nba",
+            "receiver",
+            "pid",
+            "fv",
+            "receipt_ref",
+            "receipt_digest",
+            "wire_base64",
+            "audit"
+          ]
+        }
+      },
+      "required": [
+        "malo_id",
+        "at",
+        "status",
+        "paket_id",
+        "effective_at",
+        "source"
+      ],
+      "type": "object",
+      "properties": {
+        "malo_id": {
+          "description": "Requested Marktlokation.",
+          "type": "string"
+        },
+        "at": {
+          "description": "Requested instant, normalised to UTC.",
+          "type": "string"
+        },
+        "status": {
+          "description": "assigned, withdrawn or unrecorded.",
+          "$ref": "#/$defs/PaketStatus"
+        },
+        "paket_id": {
+          "description": "Present only for assigned state.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "effective_at": {
+          "description": "Exact instant of the selected change.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "description": "Retained signed completion and immutable originating archive.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AcceptedPaketSource"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
     "name": "get_partner",
     "annotations": {
       "readOnlyHint": true,

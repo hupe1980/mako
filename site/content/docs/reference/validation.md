@@ -17,6 +17,8 @@ profiles ([vocabulary](@/docs/reference/_index.md#vocabulary)):
 
 ---
 
+To inspect a minimal 55001 message, run `cargo run -p edi-energy --all-features --example 07_resolve -- --skeleton UTILMD S2.1 55001`. The corpus checks the generated message against its profile and verifies the rule IDs for individual field changes.
+
 ## The Validation Layers
 
 Numeric MIG fields and numeric Formatbedingungen use the decimal mark from `UNA` (default `.`). Send `0.5` under a point declaration or `0,5` under a comma declaration. Positive values have no sign. Only digits count toward a numeric field’s width. [BDEW Allgemeine Festlegungen 6.1d, ch. 2.18, pp. 22–23](https://www.bdew-mako.de/api/downloadFile/12145) · UN/EDIFACT syntax rules, ch. 10
@@ -321,9 +323,7 @@ rule can be looked up in the profile and in the published document.
 | `AHB-SKIP-NO-PID` | no column could be selected (warning) |
 | `FMT-{PID}-{Nr}-{TAG}-{DE}-{n}` | the value does not satisfy Formatbedingung `[n]` or Zeitpunktangabe `[UBn]` the column attaches to the place (warning) |
 
-`{PID}` is the Prüfidentifikator. CONTRL is the one message type whose AHB
-publishes no Prüfidentifikatoren, so its three columns are named `col1`, `col2`,
-`col3`. (APERAK does publish them — `29001` and `29002`.)
+`{PID}` is the Prüfidentifikator where the AHB assigns one. APERAK uses `col1` for the Fehlermeldung (BGM 313) and `col2` for the Anerkennungsmeldung (BGM 312). CONTRL uses `col1` through `col3`. The APERAK document number is independent of its column (APERAK AHB 1.1, ch. 3, pp. 26–27).
 
 Examples, taken from the fixtures `tests/validation_snapshot.txt` pins:
 
@@ -363,6 +363,11 @@ Some formats depend on other fields in the message.
 - In UTILMD Strom S2.1 and S2.2, `[39]` decides whether a product needs a value and `[40]` checks its format. Both use the product in the current SG8 and, for a Tranche, the property in the current SG10. A Bilanzkreis allows up to 17 characters. A percentage must exceed zero, stay below 100 and have at most two decimal places. S2.2 also checks a technical-resource allocation as a TR-ID. [BDEW Codeliste der Konfigurationen 1.3c, ch. 6.1.1, pp. 46–47](https://www.bdew-mako.de/api/downloadFile/12001) · [Edition 1.4, ch. 6.1.1, pp. 45–46](https://www.bundesnetzagentur.de/DE/Beschlusskammern/BK06/BK6_83_Zug_Mess/835_mitteilungen_datenformate/Mitteilung_56/Anlagen/Codeliste-Konfigurationen_1_4_20260401.pdf?__blob=publicationFile&v=2)
 - `[911]` compares the position with its ordinal in the message. PRICAT line numbering continues across price groups. IFTSTA counts consignments and equipment separately. Each finding points to the incorrect field and gives the expected number. [PRICAT MIG 2.1, SG17 and SG36 LIN, pp. 18 and 27](https://www.bdew-mako.de/api/downloadFile/12206) · [IFTSTA MIG 2.1, CNI and EQD, pp. 14 and 25](https://www.bdew-mako.de/api/downloadFile/12166)
 - `[941]` on PRICAT line items checks the price sheet’s use of the article number. For PID 27001 only the MaBiS column applies. For PID 27002 the BGM code and, for Z32, the validity start select the applicable number or identifier. The historic branch ends at midnight on 1 January 2024 in Berlin. On the MaBiS and historic H branches, a malformed article number fails even without list 5.6. Without the list, a number with a valid check digit gets a missing-edition advisory. [PRICAT AHB 2.0f, ch. 5.1, p. 11](https://www.bdew-mako.de/api/downloadFile/12015) · [PRICAT AHB 2.1, ch. 4.1, p. 10](https://www.bdew-mako.de/api/downloadFile/12203) · [BDEW Codeliste Artikelnummern und Artikel-ID 5.6, ch. 2, pp. 5–10](https://www.bdew-mako.de/api/downloadFile/11908)
+- For UTILMD Strom, net-use article pairs must occur in distinct SG8s of the same transaction and period. Bundle-object references compare the object code and the sequence qualifier, period or ordinal specified by the condition. [UTILMD AHB Strom 2.2, ch. 8.12 pp. 195–197 and ch. 9.1.10 pp. 393–394](https://www.bdew-mako.de/api/downloadFile/12279)
+- UTILMD and UTILTS usage periods use the original DTM+137 message date in Berlin. The selected rule requires the first start at the following midnight or allows an earlier midnight. A subsequent start must equal the preceding period's end in the same transaction and reference family. [UTILMD AHB Strom 2.2, ch. 8.12–13 pp. 184–185, 207–208](https://www.bdew-mako.de/api/downloadFile/12279) · [UTILTS AHB 1.1, ch. 5 p. 12](https://www.bdew-mako.de/api/downloadFile/12230)
+- In a UTILTS calculation, operands share a step only when both the calculation-step identifier and the period match. Division takes one divisor and one dividend. Positivwert stands alone. [UTILTS AHB 1.1, ch. 3 pp. 4–5 and ch. 5.1 pp. 15–19](https://www.bdew-mako.de/api/downloadFile/12230)
+- In PRICAT Z94, technology tier 02 starts at zero. Subsequent lower bounds must meet an upper bound for the same product. In a zoned network-operator article, the link uses all article digits except the final zone digit. [PRICAT AHB 2.1, ch. 4.1 pp. 15–16 and ch. 4.2 p. 20](https://www.bdew-mako.de/api/downloadFile/12203)
+- For PID 27002, Z77 accepts measurement and configuration products with suffix 01, 02 or 03. Z94 accepts technology-change products with a nonzero two-digit suffix, or the fixed failure article `9991000003030-01`. PRICAT 2.0e uses configuration list 1.3c and 2.1 uses 1.4. [PRICAT AHB 2.1, ch. 4.1, p. 10](https://www.bdew-mako.de/api/downloadFile/12203) · [Article catalogue 5.6, ch. 3.4, pp. 49–51](https://www.bdew-mako.de/api/downloadFile/11908)
 - For a modern Z32 price sheet (27002), [45] checks each metering article against the LF or NB table at the sheet’s DTM+157 start. The start must fall at German midnight [UB1]. Only an LF row restricted to gMSB or wMSB needs the sender's capacity for this service. The SDK accepts verified capacity in `PartnerContext::sender_msb_capacity`. In makod, the party directory supplies roles and sectors. A restricted row whose decision still depends on sender capacity produces an advisory. A wrong recipient, excluded sender or expired row identifies LIN DE 7140. [Article catalogue 5.6, ch. 3.5, pp. 53–56](https://www.bdew-mako.de/api/downloadFile/11908) · [PRICAT AHB 2.1, ch. 4.1, pp. 8, 10 and correction 26992](https://www.bdew-mako.de/api/downloadFile/12203)
 
 For `[952]`, send the 14-character device number without label spaces, for example `7ELS9636042229`. The check covers the sector, manufacturer code, production block and serial number. [UTILMD Strom MIG S2.2, SG10 CAV, p. 351](https://www.bdew-mako.de/api/downloadFile/12305) · [DIN 43863-5 implementation guide, ch. 2, pp. 1–4](https://netze.estw.de/erlangenGips/Erlangen/__attic__20210120_155237__estw1.de/Kopfnavigation/Netze/Messwesen/Messwesen/Herstelleruebergreifende-Identifikationsnummer-fuer-Messeinrichtungen.pdf)
@@ -503,6 +508,8 @@ does, because a `Soll`- or `Kann`-Operand is the sender's call.
 `profile.pruefschablone(pid)` prints the whole column.
 
 ---
+
+For UTILTS 25001, a sum can use the same operator for several Messlokationen. Each operand has its own operator. The validator counts Messlokationen within the same transaction and period (UTILTS AHB 1.1, ch. 3, p. 4 and ch. 5.1, p. 15).
 
 ## See Also
 

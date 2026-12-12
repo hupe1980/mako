@@ -333,11 +333,11 @@ impl control_measures::ControlMeasuresHandler for MakodApiHandler {
     /// - `wim.steuerungsauftrag.ablehnen`    — send final negative response
     fn on_konfiguration(
         &self,
-        tx_id: String,
-        _creation_dt: String,
+        meta: control_measures::RequestMeta,
         location_id: energy_api::models::electricity::LocationId,
         command: energy_api::models::electricity::CommandControl,
     ) -> impl std::future::Future<Output = Result<(), energy_api::Error>> + Send {
+        let tx_id = meta.reference_id().to_string();
         let store = self.store.clone();
         let tenant_id = self.tenant_id;
         let caller = caller_mp_id();
@@ -366,11 +366,11 @@ impl control_measures::ControlMeasuresHandler for MakodApiHandler {
     /// MSB receives a reset command from NB/LF.
     fn on_initial_zustand(
         &self,
-        tx_id: String,
-        _creation_dt: String,
+        meta: control_measures::RequestMeta,
         location_id: energy_api::models::electricity::LocationId,
         command: energy_api::models::electricity::CommandRegular,
     ) -> impl std::future::Future<Output = Result<(), energy_api::Error>> + Send {
+        let tx_id = meta.reference_id().to_string();
         let store = self.store.clone();
         let tenant_id = self.tenant_id;
         let caller = caller_mp_id();
@@ -493,6 +493,15 @@ impl wim_order::WimOrderHandler for MakodApiHandler {
                 return Err(caller_mismatch_error(&caller, &claimed));
             }
 
+            let process_date = time::Date::parse(
+                &request.process_date,
+                time::macros::format_description!("[year]-[month]-[day]"),
+            )
+            .map_err(|_| energy_api::Error::Http {
+                status: 422,
+                body: "processDate must be a calendar date in YYYY-MM-DD format".into(),
+            })?;
+
             // Idempotency — accept only the first delivery of this tx_id.
             let inbox_key = format!("wim-order:{tenant_id}:{tx_id}");
             let claim = match claim_inbox(&store, &inbox_key).await? {
@@ -521,16 +530,18 @@ impl wim_order::WimOrderHandler for MakodApiHandler {
 
             let sender_mp_id = party_id_to_marktpartner(caller);
             let melo_id = MeLo::new(&*request.melo_id);
-            // Represent device_category as a string; the workflow records it
-            // in DeviceChangeData.document_date (process_date|category=...).
-            let device_category = format!("{:?}", request.device_category);
-
+            use energy_api::models::electricity::WimDeviceCategory;
+            let category = match request.device_category {
+                WimDeviceCategory::IMSys => "iMSys",
+                WimDeviceCategory::Mme => "mME",
+                WimDeviceCategory::MmeKme => "mME+KME",
+            };
             let domain_cmd = DeviceChangeCommand::ReceiveRestOrder {
                 tx_id: tx_id.clone(),
                 sender_mp_id,
                 melo_id,
-                device_category,
-                process_date: request.process_date.clone(),
+                device_category: category.into(),
+                process_date,
             };
 
             let process_id =
@@ -726,7 +737,9 @@ fn latest_format_version() -> mako_engine::version::FormatVersion {
 /// same port.
 pub fn router(handler: Arc<MakodApiHandler>) -> Router {
     Router::new()
-        .merge(control_measures::router(Arc::clone(&handler)))
+        .merge(control_measures::router_behind_verifier(Arc::clone(
+            &handler,
+        )))
         .merge(malo_ident::router(Arc::clone(&handler)))
         .merge(wim_order::router(handler))
 }
@@ -967,7 +980,7 @@ impl ContentSigning {
 /// When the PEM holds no certificate or its key is not P-256.
 pub(crate) fn verifying_key_from_cert_pem(
     cert_pem: &str,
-) -> Result<energy_api::transport::content_security::ContentVerifyingKey, String> {
+) -> Result<energy_api::transport::jws::RecordVerifyingKey, String> {
     use base64::Engine as _;
     let body: String = cert_pem
         .lines()
@@ -979,9 +992,10 @@ pub(crate) fn verifying_key_from_cert_pem(
     let der = base64::engine::general_purpose::STANDARD
         .decode(body)
         .map_err(|e| format!("not a PEM CERTIFICATE: {e}"))?;
-    verifying_key_from_rfc9440(&energy_api::transport::content_security::cert_header_value(
-        &der,
-    ))
+    use p256::pkcs8::DecodePublicKey as _;
+    let spki = subject_public_key_info(&der).ok_or("invalid directory signing certificate")?;
+    energy_api::transport::jws::RecordVerifyingKey::from_public_key_der(spki)
+        .map_err(|e| e.to_string())
 }
 
 /// The verifying key of the certificate in an RFC 9440 §2.1 header value — the
@@ -998,20 +1012,7 @@ fn verifying_key_from_rfc9440(
     let der = base64::engine::general_purpose::STANDARD
         .decode(inner)
         .map_err(|e| format!("{HEADER_BDEW_CERT} Base64: {e}"))?;
-    let spki = subject_public_key_info(&der)
-        .ok_or_else(|| format!("{HEADER_BDEW_CERT} is not an X.509 certificate"))?;
-    // RFC 7468 §2: the Base64 body wraps at 64 characters.
-    let b64 = base64::engine::general_purpose::STANDARD.encode(spki);
-    let body: Vec<&str> = b64
-        .as_bytes()
-        .chunks(64)
-        .map(|c| std::str::from_utf8(c).unwrap_or_default())
-        .collect();
-    let pem = format!(
-        "-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n",
-        body.join("\n")
-    );
-    energy_api::transport::content_security::verifying_key_from_pem(&pem).map_err(|e| e.to_string())
+    energy_api::transport::content_security::certificate_key(&der).map_err(|e| e.to_string())
 }
 
 /// The `subjectPublicKeyInfo` of a DER X.509 certificate (RFC 5280 §4.1):
@@ -1190,6 +1191,14 @@ mod retry_tests {
     const CALLER: &str = "9900001000001";
     const TX: &str = "f81d4fae-7dec-11d0-a765-00a0c91e6bf6";
 
+    fn control_meta() -> control_measures::RequestMeta {
+        control_measures::RequestMeta {
+            transaction_id: TX.parse().unwrap(),
+            initial_transaction_id: None,
+            creation_date_time: time::OffsetDateTime::UNIX_EPOCH,
+        }
+    }
+
     async fn store() -> SlateDbStore {
         SlateDbStore::open_in_memory()
             .await
@@ -1268,7 +1277,7 @@ mod retry_tests {
         let store = store().await;
         let first = as_caller(async {
             failing(&store)
-                .on_konfiguration(TX.into(), String::new(), location(), control())
+                .on_konfiguration(control_meta(), location(), control())
                 .await
         })
         .await;
@@ -1277,7 +1286,7 @@ mod retry_tests {
 
         as_caller(async {
             handler(store.clone())
-                .on_konfiguration(TX.into(), String::new(), location(), control())
+                .on_konfiguration(control_meta(), location(), control())
                 .await
         })
         .await
@@ -1286,7 +1295,7 @@ mod retry_tests {
 
         as_caller(async {
             handler(store.clone())
-                .on_konfiguration(TX.into(), String::new(), location(), control())
+                .on_konfiguration(control_meta(), location(), control())
                 .await
         })
         .await
@@ -1299,29 +1308,26 @@ mod retry_tests {
         let store = store().await;
         let h = handler(store.clone());
         as_caller(async {
-            h.on_konfiguration(TX.into(), String::new(), location(), control())
+            h.on_konfiguration(control_meta(), location(), control())
                 .await
         })
         .await
         .unwrap();
+        let retry = || control_measures::RequestMeta::new(Some(control_meta().transaction_id));
+        as_caller(async { h.on_konfiguration(retry(), location(), control()).await })
+            .await
+            .unwrap();
         let other_sender = CLIENT_MP_ID
             .scope(Some("9900000000003".into()), async {
-                h.on_konfiguration(TX.into(), String::new(), location(), control())
-                    .await
+                h.on_konfiguration(retry(), location(), control()).await
             })
             .await;
-        let release = as_caller(async {
-            h.on_initial_zustand(TX.into(), String::new(), location(), regular())
-                .await
-        })
-        .await;
+        let release =
+            as_caller(async { h.on_initial_zustand(retry(), location(), regular()).await }).await;
         let mut changed = control();
         changed.maximum_power_value.0 = "8.400".into();
-        let limit = as_caller(async {
-            h.on_konfiguration(TX.into(), String::new(), location(), changed)
-                .await
-        })
-        .await;
+        let limit =
+            as_caller(async { h.on_konfiguration(retry(), location(), changed).await }).await;
         for result in [other_sender, release, limit] {
             assert!(matches!(
                 result,
@@ -1342,7 +1348,7 @@ mod retry_tests {
         let store = store().await;
         let first = as_caller(async {
             failing(&store)
-                .on_initial_zustand(TX.into(), String::new(), location(), regular())
+                .on_initial_zustand(control_meta(), location(), regular())
                 .await
         })
         .await;
@@ -1351,7 +1357,7 @@ mod retry_tests {
 
         as_caller(async {
             handler(store.clone())
-                .on_initial_zustand(TX.into(), String::new(), location(), regular())
+                .on_initial_zustand(control_meta(), location(), regular())
                 .await
         })
         .await
@@ -1360,11 +1366,37 @@ mod retry_tests {
 
         as_caller(async {
             handler(store.clone())
-                .on_initial_zustand(TX.into(), String::new(), location(), regular())
+                .on_initial_zustand(control_meta(), location(), regular())
                 .await
         })
         .await
         .expect("duplicate");
+        assert_eq!(processes_under(&store, TX).await, 1);
+    }
+
+    #[tokio::test]
+    async fn an_invalid_installation_date_leaves_the_order_id_available() {
+        let store = store().await;
+        let mut order = anmeldung();
+        order.process_date = "2026-02-30".into();
+        let result = as_caller(async {
+            handler(store.clone())
+                .on_anmeldung(TX.into(), String::new(), order)
+                .await
+        })
+        .await;
+        assert!(matches!(
+            result,
+            Err(energy_api::Error::Http { status: 422, .. })
+        ));
+        assert_eq!(processes_under(&store, TX).await, 0);
+        as_caller(async {
+            handler(store.clone())
+                .on_anmeldung(TX.into(), String::new(), anmeldung())
+                .await
+        })
+        .await
+        .unwrap();
         assert_eq!(processes_under(&store, TX).await, 1);
     }
 

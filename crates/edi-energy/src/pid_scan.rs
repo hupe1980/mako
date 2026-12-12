@@ -56,6 +56,7 @@ fn from_rff_z13<S: PidSegment>(segments: &[S]) -> Option<u32> {
 /// Read the Prüfidentifikator, trying `source` first and the other location second.
 pub(crate) fn detect<S: PidSegment>(segments: &[S], source: PidSource) -> Option<u32> {
     match source {
+        PidSource::Exempt => None,
         PidSource::RffZ13 => from_rff_z13(segments).or_else(|| from_bgm(segments)),
         PidSource::BgmDe1004 => from_bgm(segments).or_else(|| from_rff_z13(segments)),
     }

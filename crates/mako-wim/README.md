@@ -15,6 +15,10 @@ For a Gerätewechsel, the provisional Zuordnungsbeginn from the NB anchors the R
 
 For a Weiterverpflichtung, ORDERS 17002 opens one answer window per NB, MSBA and document number. ORDRSP 19003/19004 echoes the original number in `SG1 RFF+ON`. [ORDRSP AHB 1.1b, chapter 4.11, pp. 49–50](https://www.bdew-mako.de/api/downloadFile/12190)
 
+When the LF ends MSB billing with ORDERS 17006, the MSB checks the end date against the Berlin day of receipt. Only the MP-ID addressed by the order can issue its answer. Under E_0209 step 2 the date must fall strictly after the cutoff (EBD 4.3, ch. 8.12.1, p. 552).
+
+API device orders retain the requested installation date and equipment category (`iMSys`, `mME` or `mME+KME`) in separate fields.
+
 ## Example
 
 ```rust
@@ -32,6 +36,8 @@ let ctx = EngineBuilder::new()
 
 assert!(ctx.registered_workflows().contains(&mako_wim::geraetewechsel::WORKFLOW_NAME));
 ```
+
+For IFTSTA 21036, `RemovalNotice::reading` gives the expected MSCONS PID and receipt date when the addressed sector is known.
 
 ## What it covers
 

@@ -217,6 +217,21 @@ fn select_anwendungsfall<'p>(
     by_bgm(profile, segments)
 }
 
+impl Profile {
+    /// The published AHB column identified by a PID or the document code in BGM DE 1001.
+    #[must_use]
+    pub fn identified_column(
+        &self,
+        segments: &[Segment<'_>],
+        pid: Option<u32>,
+    ) -> Option<&Anwendungsfall> {
+        match select_anwendungsfall(self, segments, pid) {
+            Selected::Some(column) => Some(column),
+            _ => None,
+        }
+    }
+}
+
 fn by_bgm<'p>(profile: &'p Profile, segments: &[Segment<'_>]) -> Selected<'p> {
     let bgm_code = segments
         .iter()
@@ -448,6 +463,12 @@ fn anchored(mut v: Voraussetzung, layouts: &[super::model::SegmentNode]) -> Vora
         Voraussetzung::Partner { .. }
         | Voraussetzung::Z32ArticleShape { .. }
         | Voraussetzung::InCodeList(_)
+        | Voraussetzung::MatchingBundleObject { .. }
+        | Voraussetzung::SingleMeteringStep
+        | Voraussetzung::FormulaOperators(_)
+        | Voraussetzung::PriceRange(_)
+        | Voraussetzung::PeriodStart(_)
+        | Voraussetzung::PeriodArticlePair { .. }
         | Voraussetzung::ProductValueRequired => {}
     }
     v
@@ -854,6 +875,8 @@ fn condition_advisory(
 }
 
 struct Ctx<'a, 'd> {
+    #[cfg(test)]
+    scope_audit: Option<scope_audit::Audit>,
     structure: &'a Structure,
     res: &'a Resolution,
     segments: &'a [Segment<'d>],
@@ -901,6 +924,8 @@ impl<'a, 'd> Ctx<'a, 'd> {
             })
             .collect();
         Self {
+            #[cfg(test)]
+            scope_audit: None,
             structure,
             res,
             segments,
@@ -1065,6 +1090,29 @@ impl<'a, 'd> Ctx<'a, 'd> {
         expr.eval_recording(causes, &mut |id, causes| self.truth(id, instance, causes))
     }
 
+    fn related_value_findings(
+        &self,
+        af: &Anwendungsfall,
+        layout: &SegmentNode,
+        element: &ElementRule,
+        instance: InstanceId,
+        index: usize,
+    ) -> Vec<(String, String)> {
+        let segment = &self.segments[index];
+        match segment.tag.as_ref() {
+            "DTM" | "RFF" => self.period_findings(af, layout, element, instance, segment),
+            "RNG" => self
+                .price_range_finding(element, instance, index)
+                .into_iter()
+                .collect(),
+            "CAV" => self
+                .formula_finding(af, element, instance, segment)
+                .into_iter()
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// The truth of a status expression, or `Unknown` when it does not
     /// evaluate — an expression the Allgemeine Festlegungen do not admit is
     /// never a ground for rejection.
@@ -1226,6 +1274,106 @@ impl<'a, 'd> Ctx<'a, 'd> {
         }
     }
 
+    fn matching_bundle_object(
+        &self,
+        instance: InstanceId,
+        codes: &[&str],
+        same_period: bool,
+        same_position: bool,
+    ) -> Option<bool> {
+        let own = self.res.enclosing(self.structure, instance, "SG8")?;
+        let owner = &self.res.instances[own];
+        let object_key = |row: &super::structure::Instance| {
+            let mut refs = row
+                .segments
+                .iter()
+                .map(|&i| &self.segments[i])
+                .filter(|s| s.tag == "RFF" && s.component_str(0, 0) == Some("Z33"));
+            let rff = refs.next()?;
+            if refs.next().is_some() {
+                return None;
+            }
+            let object = rff.component_str(0, 1).filter(|v| !v.is_empty())?;
+            let seq = &self.segments[row.first];
+            let period = if same_period {
+                Some(seq.component_str(1, 0).filter(|v| !v.is_empty())?)
+            } else {
+                None
+            };
+            let position = if same_position {
+                Some(rff.component_str(0, 2).filter(|v| !v.is_empty())?)
+            } else {
+                None
+            };
+            Some((object, period, position))
+        };
+        let qualifier = self.segments[owner.first].component_str(0, 0)?;
+        if !codes.contains(&qualifier) {
+            return Some(false);
+        }
+        let key = object_key(owner)?;
+        let mut known = Some(false);
+        for &sibling in &self.res.instances[owner.parent?].children {
+            let row = &self.res.instances[sibling];
+            if sibling == own
+                || row.node != owner.node
+                || self.segments[row.first].component_str(0, 0) != Some(qualifier)
+            {
+                continue;
+            }
+            match object_key(row) {
+                Some(other) if other == key => return Some(true),
+                None => known = None,
+                _ => {}
+            }
+        }
+        known
+    }
+
+    fn period_article_pair(
+        &self,
+        instance: InstanceId,
+        first: &str,
+        counterparts: &[&str],
+    ) -> Option<bool> {
+        let own = self.res.enclosing(self.structure, instance, "SG8")?;
+        let own = &self.res.instances[own];
+        let period = self.segments[own.first]
+            .component_str(1, 0)
+            .filter(|v| !v.is_empty())?;
+        let mut saw_first = false;
+        let mut saw_counterpart = false;
+        for &sibling in &self.res.instances[own.parent?].children {
+            let row = &self.res.instances[sibling];
+            let seq = &self.segments[row.first];
+            if row.node.and_then(|node| self.structure.group(node)) != Some("SG8")
+                || seq.tag != "SEQ"
+                || seq.component_str(0, 0) != Some("Z45")
+                || seq.component_str(1, 0) != Some(period)
+            {
+                continue;
+            }
+            let mut has_first = false;
+            let mut has_counterpart = false;
+            for &index in &row.segments {
+                let pia = &self.segments[index];
+                if pia.tag == "PIA"
+                    && pia.component_str(0, 0) == Some("Z02")
+                    && let Some(code) = pia.component_str(1, 0)
+                {
+                    has_first |= code == first;
+                    has_counterpart |= counterparts.contains(&code);
+                }
+            }
+            if (saw_first && has_counterpart) || (saw_counterpart && has_first) {
+                return Some(true);
+            }
+            saw_first |= has_first;
+            saw_counterpart |= has_counterpart;
+        }
+        Some(false)
+    }
+
     fn assigned_msb_differs(
         &self,
         instance: InstanceId,
@@ -1275,7 +1423,6 @@ impl<'a, 'd> Ctx<'a, 'd> {
         scope: &Scope,
         patterns: &[super::conditions::SegmentPattern],
         alternatives: bool,
-        within: std::ops::Range<usize>,
     ) -> bool {
         let contains_path = |within: std::ops::Range<usize>| {
             let segments = &self.segments[within];
@@ -1299,6 +1446,18 @@ impl<'a, 'd> Ctx<'a, 'd> {
                     })
             }
         };
+        let matches_within = |range: std::ops::Range<usize>| {
+            #[cfg(test)]
+            if let Some(audit) = &self.scope_audit
+                && !alternatives
+                && patterns.len() > 1
+                && contains_path(range.clone())
+                && !scope_audit::nested_path(self, range.clone(), patterns)
+            {
+                audit.crosses_owner();
+            }
+            contains_path(range)
+        };
         // A path in a named group must fit inside one occurrence, including
         // when the parent evaluates whether another occurrence is owed.
         match scope {
@@ -1312,20 +1471,27 @@ impl<'a, 'd> Ctx<'a, 'd> {
             {
                 self.res.instances.iter().any(|candidate| {
                     candidate.node.and_then(|n| self.structure.group(n)) == Some(group.as_str())
-                        && contains_path(candidate.first..candidate.last)
+                        && matches_within(candidate.first..candidate.last)
                 })
             }
-            _ => contains_path(within),
+            _ => matches_within(self.scope_range(instance, scope)),
         }
     }
 
     fn scope_range(&self, instance: InstanceId, scope: &Scope) -> std::ops::Range<usize> {
         match scope {
             Scope::Message => 0..self.segments.len(),
-            Scope::Group(g) => match self.res.enclosing(self.structure, instance, g) {
-                Some(i) => self.res.instances[i].first..self.res.instances[i].last,
-                None => 0..self.segments.len(),
-            },
+            Scope::Group(g) => {
+                if let Some(i) = self.res.enclosing(self.structure, instance, g) {
+                    self.res.instances[i].first..self.res.instances[i].last
+                } else {
+                    #[cfg(test)]
+                    if let Some(audit) = &self.scope_audit {
+                        audit.falls_back();
+                    }
+                    0..self.segments.len()
+                }
+            }
         }
     }
 
@@ -1354,13 +1520,17 @@ impl<'a, 'd> Ctx<'a, 'd> {
         }
     }
 
-    /// Two sibling LOC groups are alternatives within one list member (UTILMD AHB Strom 2.2 ch. 13.8 p. 895).
+    /// One Vorgang owns these LOC alternatives and the period’s transaction reason (UTILMD AHB Strom 2.2 pp. 207–208, 895).
     fn presence_scope(&self, text: &str, scope: Scope) -> Scope {
         if self.ahb.message_type == "UTILMD"
             && matches!(
                 text,
                 "Wenn SG5 LOC+Z16 (Marktlokation) nicht vorhanden"
                     | "Wenn SG5 LOC+Z21 (Tranche) nicht vorhanden"
+                    | "Wenn STS+7++ZX3 (Transaktionsgrund: Abrechnungsdaten BK-Abrechnung verbrauchender MaLo) vorhanden"
+                    | "Wenn STS+7++ZAN (Transaktionsgrund: Korrektur Abrechnungsdaten BK-Abrechnung verbrauchender MaLo) vorhanden"
+                    | "Wenn STS+7++ZX2 (Transaktionsgrund: Abrechnungsdaten BK-Abrechnung erzeugender MaLo) vorhanden"
+                    | "Wenn STS+7++ZA0 (Transaktionsgrund: Korrektur Abrechnungsdaten BK-Abrechnung erzeugender MaLo) vorhanden"
             )
         {
             Scope::Group("SG4".to_owned())
@@ -1383,6 +1553,33 @@ impl<'a, 'd> Ctx<'a, 'd> {
         else {
             return UnknownKind::Unreadable.record(id, causes);
         };
+        self.predicate_truth(v, id, text, instance, causes)
+    }
+
+    // PARTIN AHB 1.0f ch. 3 pp. 4–5: packages 2P and 3P select a party before testing its country.
+    fn group_leader_excludes(
+        &self,
+        instance: InstanceId,
+        scope: &Scope,
+        pattern: &super::conditions::SegmentPattern,
+    ) -> bool {
+        let Scope::Group(group) = scope else {
+            return false;
+        };
+        self.res
+            .enclosing(self.structure, instance, group)
+            .and_then(|id| self.segments.get(self.res.instances[id].first))
+            .is_some_and(|leader| leader.tag == pattern.tag && !pattern.matches(leader))
+    }
+
+    fn predicate_truth(
+        &self,
+        v: Voraussetzung,
+        id: &str,
+        text: &str,
+        instance: InstanceId,
+        causes: &mut Causes,
+    ) -> Truth {
         match v {
             Voraussetzung::Z32ArticleShape { modern } => {
                 super::article::z32_article_shape(self.segments, modern)
@@ -1395,6 +1592,31 @@ impl<'a, 'd> Ctx<'a, 'd> {
                 |kind| kind.record(id, causes),
                 |detail| Truth::from(matches!(detail, ValueDetail::Required(_))),
             ),
+            Voraussetzung::SingleMeteringStep => self
+                .single_metering_step(instance)
+                .map_or_else(|| UnknownKind::Undetermined.record(id, causes), Truth::from),
+            Voraussetzung::FormulaOperators(rule) => self
+                .formula_gate(instance, rule)
+                .map_or_else(|| UnknownKind::Undetermined.record(id, causes), Truth::from),
+            Voraussetzung::PriceRange(rule) => self
+                .price_range_gate(instance, rule)
+                .map_or_else(|| UnknownKind::Undetermined.record(id, causes), Truth::from),
+            Voraussetzung::PeriodStart(rule) => self
+                .period_gate(instance, rule)
+                .map_or_else(|| UnknownKind::Undetermined.record(id, causes), Truth::from),
+            Voraussetzung::MatchingBundleObject {
+                codes,
+                same_period,
+                same_position,
+            } => self
+                .matching_bundle_object(instance, codes, same_period, same_position)
+                .map_or_else(|| UnknownKind::Undetermined.record(id, causes), Truth::from),
+            Voraussetzung::PeriodArticlePair {
+                first,
+                counterparts,
+            } => self
+                .period_article_pair(instance, first, counterparts)
+                .map_or_else(|| UnknownKind::Undetermined.record(id, causes), Truth::from),
             Voraussetzung::AssignedMsbDiffers { path } => {
                 self.assigned_msb_differs(instance, &path, id, causes)
             }
@@ -1405,13 +1627,7 @@ impl<'a, 'd> Ctx<'a, 'd> {
                 negate,
             } => {
                 let scope = self.presence_scope(text, scope);
-                let found = self.contains_patterns(
-                    instance,
-                    &scope,
-                    &patterns,
-                    alternatives,
-                    self.scope_range(instance, &scope),
-                );
+                let found = self.contains_patterns(instance, &scope, &patterns, alternatives);
                 Truth::from(found != negate)
             }
             Voraussetzung::ElementShape {
@@ -1444,14 +1660,7 @@ impl<'a, 'd> Ctx<'a, 'd> {
                 suffix,
             } => {
                 let within = self.scope_range(instance, &scope);
-                // A role-qualified group leader selects the party before its country is tested.
-                // PARTIN AHB 1.0f, ch. 3, pp. 4–5 (packages 2P and 3P).
-                if let Scope::Group(group) = &scope
-                    && let Some(id) = self.res.enclosing(self.structure, instance, group)
-                    && let Some(leader) = self.segments.get(self.res.instances[id].first)
-                    && leader.tag == pattern.tag
-                    && !pattern.matches(leader)
-                {
+                if self.group_leader_excludes(instance, &scope, &pattern) {
                     Truth::False
                 } else {
                     Truth::from(
@@ -1517,10 +1726,6 @@ impl From<bool> for Truth {
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one linear procedure; splitting it would scatter its steps across helpers used once"
-)]
 fn ahb_checks(
     profile: &Profile,
     af: &Anwendungsfall,
@@ -1531,6 +1736,22 @@ fn ahb_checks(
 ) {
     let structure = &profile.structure;
     let ctx = Ctx::new(structure, res, segments, &profile.ahb, af.pid, inputs);
+    check_column(&ctx, profile, af, issues);
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "one linear procedure; splitting it would scatter its steps across helpers used once"
+)]
+fn check_column(
+    ctx: &Ctx<'_, '_>,
+    profile: &Profile,
+    af: &Anwendungsfall,
+    issues: &mut Vec<ValidationIssue>,
+) {
+    let structure = ctx.structure;
+    let res = ctx.res;
+    let segments = ctx.segments;
     let pid = column_key(profile, af);
     let tag_issue = |issue: ValidationIssue| issue.with_context_entry("pid", pid.clone());
 
@@ -1554,6 +1775,10 @@ fn ahb_checks(
         };
         for &child in children {
             let node = &structure.nodes[child];
+            #[cfg(test)]
+            if let Some(audit) = &ctx.scope_audit {
+                audit.row(inst_id, child);
+            }
             match &node.kind {
                 Kind::Segment { nr, tag, .. } => {
                     let count = res.count(inst_id, child);
@@ -1697,11 +1922,11 @@ fn ahb_checks(
             continue;
         }
         element_rules(
-            &ctx, af, &pid, layout, seg, i, a.instance, &positions, issues,
+            ctx, af, &pid, layout, seg, i, a.instance, &positions, issues,
         );
     }
 
-    paket_checks(&ctx, af, &pid, issues);
+    paket_checks(ctx, af, &pid, issues);
 }
 
 /// The Paketmerkmale of one column: how often each Qualifier/Code of a Paket
@@ -1764,16 +1989,11 @@ fn check_package_bounds(
         let Some((ei, ci, el)) = layout.locate(&rule.de, rule.occurrence) else {
             continue;
         };
-        let at = |issue: ValidationIssue| {
-            issue
-                .with_context_entry("pid", pid.to_owned())
-                .with_context_entry("nr", layout.nr.clone())
-                .with_context_entry("de", el.id.clone())
-                .with_segment(layout.tag.clone())
-                .with_segment_position(here[0] + 1)
-                .with_element_index(ei)
-                .with_component_index(ci)
-        };
+        let at = |issue| element_location(issue, pid, layout, el, here[0], ei, ci);
+        #[cfg(test)]
+        if let Some(audit) = &ctx.scope_audit {
+            audit.element(here[0], ei, ci);
+        }
         for op in &rule.operands {
             let (Some(code), Some(status)) = (&op.code, Status::parse(&op.operand)) else {
                 continue;
@@ -1858,6 +2078,17 @@ fn check_package_bounds(
 /// repeats with the group, so it is counted one level further out — as far
 /// out as the first level that repeats at all.
 fn paket_scope(ctx: &Ctx<'_, '_>, assigned: super::structure::Assigned) -> InstanceId {
+    // UTILTS AHB 1.1 ch. 3 p. 4 and ch. 5.1 p. 15: each Z37 operand has
+    // one operator. The same operator may recur in another operand of the sum.
+    if ctx.ahb.message_type == "UTILTS"
+        && ctx.structure.tag(assigned.node) == Some("CAV")
+        && let Some(group) = ctx.res.enclosing(ctx.structure, assigned.instance, "SG9")
+        && ctx.segments[ctx.res.instances[group].first].component_str(2, 0) == Some("Z86")
+        && let Some(step) = ctx.res.enclosing(ctx.structure, group, "SG8")
+        && ctx.segments[ctx.res.instances[step].first].component_str(0, 0) == Some("Z37")
+    {
+        return step;
+    }
     let mut instance = assigned.instance;
     let mut node = assigned.node;
     loop {
@@ -1897,6 +2128,10 @@ fn element_rules(
         let Some((ei, ci, el)) = layout.locate(&rule.de, rule.occurrence) else {
             continue;
         };
+        #[cfg(test)]
+        if let Some(audit) = &ctx.scope_audit {
+            audit.element(index, ei, ci);
+        }
         ruled.insert((ei, ci));
         let value = seg.component_str(ei, ci).unwrap_or("");
         let mut causes = Vec::new();
@@ -1919,19 +2154,12 @@ fn element_rules(
             coded = true;
             admitted = el.codes.iter().map(|c| c.code.clone()).collect();
         }
-        let at = |issue: ValidationIssue| {
-            issue
-                .with_context_entry("pid", pid.to_owned())
-                .with_context_entry("nr", nr.to_owned())
-                // The MIG's name for the segment — the obligatory Ortsangabe of
-                // an AHB-Fehler (APERAK AHB 1.1 Kap. 2.1.2.1).
-                .with_context_entry("segment_name", layout.name.clone())
-                .with_context_entry("de", el.id.clone())
-                .with_segment(tag.clone())
-                .with_segment_position(index + 1)
-                .with_element_index(ei)
-                .with_component_index(ci)
-        };
+        let at = |issue| element_location(issue, pid, layout, el, index, ei, ci);
+        for (id, detail) in ctx.related_value_findings(af, layout, rule, instance, index) {
+            issues.push(at(ValidationIssue::new(ValidationSeverity::Error, detail)
+                .with_context_entry("condition", id.clone())
+                .with_rule_id(format!("AHB-{pid}-{nr}-{tag}-{}-{id}", el.id))));
+        }
         if tag == "LIN"
             && el.id == "7140"
             && let Some(issue) = ctx.metering_article_issue(value, &mut causes, || {
@@ -1994,6 +2222,27 @@ fn element_rules(
     }
     admit_composite_repetitions(af, layout, &mut ruled);
     unlisted_elements(pid, layout, seg, index, &ruled, issues);
+}
+
+fn element_location(
+    issue: ValidationIssue,
+    pid: &str,
+    layout: &SegmentNode,
+    element: &Element,
+    index: usize,
+    ei: usize,
+    ci: usize,
+) -> ValidationIssue {
+    // APERAK AHB 1.1 ch. 2.1.2.1 requires the MIG segment name in the Ortsangabe.
+    issue
+        .with_context_entry("pid", pid.to_owned())
+        .with_context_entry("nr", layout.nr.clone())
+        .with_context_entry("segment_name", layout.name.clone())
+        .with_context_entry("de", element.id.clone())
+        .with_segment(layout.tag.clone())
+        .with_segment_position(index + 1)
+        .with_element_index(ei)
+        .with_component_index(ci)
 }
 
 fn unlisted_elements(
@@ -2232,6 +2481,13 @@ fn format_violations(
     out
 }
 
+mod formula_steps;
+mod periods;
+mod price_ranges;
+
+#[cfg(test)]
+mod scope_audit;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2239,7 +2495,7 @@ mod tests {
     /// A one-segment-group profile: `SG10 CCI`/`CAV`, whose `CAV` DE 7111
     /// takes the codes `ZA1`, `ZA2` and `ZA3` under the Pakete `packages`
     /// defines.
-    fn profile(packages: &str, operands: &str) -> Profile {
+    pub(super) fn profile(packages: &str, operands: &str) -> Profile {
         let mig = r#"{
           "schema_version": 2, "message_type": "UTILMD", "release": "S2.2",
           "valid_from": "2026-10-01", "ahb_version": "2.2", "source": {"file": "x"},
@@ -2279,11 +2535,120 @@ mod tests {
         Profile::from_json(mig, &ahb).expect("the test profile parses")
     }
 
-    fn message(edi: &str) -> Vec<edifact::OwnedSegment> {
+    pub(super) fn message(edi: &str) -> Vec<edifact::OwnedSegment> {
         edifact::from_bytes(edi.as_bytes())
             .map(|s| s.map(edifact::Segment::into_owned))
             .collect::<Result<Vec<_>, _>>()
             .expect("the test message parses")
+    }
+
+    #[cfg(feature = "utilmd")]
+    #[test]
+    fn article_pair_joins_two_occurrences_in_the_same_period_and_transaction() {
+        let facts = PartnerContext::default();
+        for profile in crate::ReleaseRegistry::global()
+            .all_profiles()
+            .iter()
+            .filter(|p| p.anwendungsfall(55218).is_some())
+        {
+            for (condition, first, second) in [
+                ("149", "1-02-0-017", "1-02-0-018"),
+                ("169", "1-02-0-002", "1-02-0-004"),
+            ] {
+                for (separation, period, expected) in [
+                    ("", "1", Truth::True),
+                    ("", "2", Truth::False),
+                    ("IDE+24+NEXT'", "1", Truth::False),
+                ] {
+                    let wire = format!(
+                        "UNH+1+UTILMD:D:11A:UN:S2.2'BGM+E03'IDE+24+ONE'SEQ+Z45+1'PIA+Z02+{first}:Z09'{separation}SEQ+Z45+{period}'PIA+Z02+{second}:Z09'UNT+8+1'"
+                    );
+                    let segments = message(&wire);
+                    let res = profile.resolve(&segments);
+                    let instance = res.assigned[3].expect("the first SEQ resolves").instance;
+                    let ctx = Ctx::new(
+                        &profile.structure,
+                        &res,
+                        &segments,
+                        &profile.ahb,
+                        Some(55218),
+                        Inputs {
+                            partners: &facts,
+                            lists: super::super::CodeListRegistry::published(),
+                            decimal_mark: '.',
+                        },
+                    );
+                    assert_eq!(
+                        ctx.prerequisite_truth(condition, instance, &mut Vec::new()),
+                        expected,
+                        "{condition} {wire}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "utilmd")]
+    #[test]
+    fn bundle_object_join_uses_exactly_the_keys_in_each_condition() {
+        let facts = PartnerContext::default();
+        for profile in crate::ReleaseRegistry::global()
+            .all_profiles()
+            .iter()
+            .filter(|p| p.anwendungsfall(55175).is_some())
+        {
+            for (period, position, code, object, results) in [
+                (
+                    "1",
+                    "1",
+                    "Z58",
+                    "9992000001024",
+                    [true, true, true, true, true],
+                ),
+                (
+                    "2",
+                    "1",
+                    "Z58",
+                    "9992000001024",
+                    [false, true, true, false, false],
+                ),
+                (
+                    "1",
+                    "2",
+                    "Z58",
+                    "9992000001024",
+                    [true, false, true, false, true],
+                ),
+                ("1", "1", "ZC9", "9992000001024", [false; 5]),
+                ("1", "1", "Z58", "9992000001016", [false; 5]),
+            ] {
+                let wire = format!(
+                    "UNH+1+UTILMD:D:11A:UN:S2.2'BGM+E03'IDE+24+ONE'SEQ+Z58+1'RFF+Z33:9992000001024:1'SEQ+{code}+{period}'RFF+Z33:{object}:{position}'UNT+8+1'"
+                );
+                let segments = message(&wire);
+                let res = profile.resolve(&segments);
+                let instance = res.assigned[3].unwrap().instance;
+                let ctx = Ctx::new(
+                    &profile.structure,
+                    &res,
+                    &segments,
+                    &profile.ahb,
+                    Some(55175),
+                    Inputs {
+                        partners: &facts,
+                        lists: super::super::CodeListRegistry::published(),
+                        decimal_mark: '.',
+                    },
+                );
+                for (id, expected) in ["160", "175", "179", "196", "229"].into_iter().zip(results) {
+                    assert_eq!(
+                        ctx.prerequisite_truth(id, instance, &mut Vec::new()),
+                        Truth::from(expected),
+                        "{id} {wire}"
+                    );
+                }
+            }
+        }
     }
 
     const ONE_CAV: &str = "UNH+1+UTILMD:D:11A:UN:S2.2'BGM+E01'CCI+++ZB4'CAV+ZA1'UNT+5+1'";

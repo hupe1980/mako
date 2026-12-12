@@ -72,7 +72,7 @@ pub struct FixedSupplyTerm {
 /// Kept in one type so the Strom and Gas workflows cannot drift apart on what
 /// they publish, and so a new fact is added once.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct LfVorgangsdaten {
     /// LF statements from 44001 that the GNB must restate on 44002 (UTILMD AHB Gas 1.2, chapter 5.6, pp. 46–65).
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -40,9 +40,10 @@ Building a 55001 Anmeldung:
 
 ```rust,no_run
 use edi_energy::builders::UtilmdBuilder;
-use edi_energy::utilmd_codes::{Produktpaket, Transaktionsgrund, dtm, transaktionsgrund};
+use edi_energy::utilmd_codes::{Produktpaket, StromBilanzkreis, Transaktionsgrund, dtm, transaktionsgrund};
 use edi_energy::{Pruefidentifikator, Release};
 
+let balance_group = StromBilanzkreis::new("11XBK-STD------Y")?;
 let bytes = UtilmdBuilder::new(Release::new("S2.2"))
     .pruefidentifikator(Pruefidentifikator::new(55001)?)
     .sender("4012345000023")
@@ -52,7 +53,7 @@ let bytes = UtilmdBuilder::new(Release::new("S2.2"))
     .date(dtm::BEGINN_ZUM, "202610312300")    // 01.11.2026 00:00 MEZ in UTC
     .transaktionsgrund(Transaktionsgrund::verbrauchende_malo(transaktionsgrund::WECHSEL))
     // SG8 SEQ+Z79 Produktpaket — Muss on an Anmeldung (UTILMD AHB Strom 2.2 Kap. 5.3).
-    .produktpaket(Produktpaket::bilanzkreis("11XBK-STD------Y"))
+    .produktpaket(Produktpaket::bilanzkreis(&balance_group))
     .marktlokation("51238696799")             // SG5 LOC+Z16
     .stammdaten("Z01").cci("", "Z15").done()
     .stammdaten("Z75").cci("Z61", "ZF9").cav("ZU5").done()
@@ -74,10 +75,10 @@ REQOTE and UTILMD carry SM-PKI issuer and subject names as free text. Serializat
 - **Profiles** — one MIG + AHB per format version
   (`profiles/<message>/fv<yyyymmdd>/`), chosen by the `UNH` DE 0057 wire code
   and the date, so several format versions coexist; `profiles/sources.json`
-  names every source PDF. Each MIG and AHB records its PDF digest and Poppler version. The validator checks the selected PID’s fields, codes and format rules, including DIN 43863-5 device numbers in UTILMD.
+  names every source PDF. Each MIG and AHB records its PDF digest and Poppler version. Condition references resolve by the identifier inside the brackets, including when the publisher leaves space before the closing bracket. The validator checks the selected PID’s fields, codes and format rules, including DIN 43863-5 device numbers in UTILMD.
 - **Product values** — UTILMD Strom checks the required value and its format using the product and property in the message’s own group and configuration-list edition. The report names the failing format or the missing selector.
 - **Party conditions** — pass a `PartnerContext` to `validate_on_date_with_partners` when you know the roles or sectors of NAD+MS and NAD+MR. A missing fact produces an informational finding when it affects the decision.
-- **Code lists** — PARTIN, UTILMD and ORDRSP check postcode presence against the address country. PRICAT checks article numbers against the price-sheet column. For Z32, supply the receiver role. Set `PartnerContext::sender_msb_capacity` only when the evidence covers every restricted LF item on the sheet.
+- **Code lists** — PARTIN, UTILMD and ORDRSP check postcode presence against the address country. PRICAT checks article numbers against the price-sheet column and product-derived identifiers against the applicable configuration catalogue and price suffix. Price tiers with a shared article reference must have adjoining bounds where the price sheet requires them. For Z32, supply the receiver role. Set `PartnerContext::sender_msb_capacity` only when the evidence covers every restricted LF item on the sheet.
 - **Findings name the place** — `AHB-55001-SG6-00057-MISSING`,
   `MIG-00050-LOC-3225-FORMAT`.
 - **Envelope identity** — `parse` refuses a message whose `NAD+MS`/`NAD+MR`
@@ -87,6 +88,12 @@ REQOTE and UTILMD carry SM-PKI issuer and subject names as free text. Serializat
 - **Limits** — `ParseConfig` bounds input, segment and message size
   (`max_message_bytes`); a writer refusal is `Error::Serialize`.
 - **Isolation** — `parse` uses the global registry. Platform-parsed messages retain their registry and its selected code lists. Use `ReleaseRegistry::with_code_lists` to select editions or an explicit process context to override the registry.
+
+In a profile, each AHB status or code operand carries its own condition. Preserve the order when inspecting alternatives for a case.
+
+Run `cargo test -p edi-energy --all-features --test it generated_corpus` for a sample of binding columns. Add `-- --ignored` for the full weekly sweep. To compare send decisions for identical generated messages, case chapters, packages and message structure from the independent Word reading with a binding profile, follow the [release guide](../../site/content/docs/compliance/annual-release-workflow.md#cross-check-a-word-reading). Each mutation must produce the expected rule ID for its missing field, segment or group, forbidden code or invalid format. The scratch report’s `word-origins.json` locates each element operand field in the original Word XML.
+
+To compare answer PIDs and decision-tree IDs with an independent edition, run `cargo xtask check-oracle /path/to/FV2610` from the workspace. The report lists documented omissions and entries outside the binding profiles. [Edition directories](https://github.com/Hochfrequenz/machine-readable_entscheidungsbaumdiagramme)
 
 ## Features
 

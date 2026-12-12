@@ -1200,8 +1200,8 @@ fn angaben_payload(
 
 /// The APERAK the receiver owes on an inbound ORDERS.
 ///
-/// `reason` present → Verarbeitbarkeitsfehlermeldung (29001, `BGM+313`);
-/// absent → Anerkennungsmeldung (29002, `BGM+312`), which Gas keeps off the
+/// `reason` present → Verarbeitbarkeitsfehlermeldung (`BGM+313`);
+/// absent → Anerkennungsmeldung (`BGM+312`), which Gas keeps off the
 /// wire. `orders_ref` is the acknowledged ORDERS' `UNH` DE 0062.
 fn aperak(
     from: &MarktpartnerCode,
@@ -1832,7 +1832,7 @@ mod tests {
         )
         .expect("valid");
         let strom = AperakPayload::from_payload(&strom.outbox[0].payload).expect("an APERAK");
-        assert_eq!(strom.pid, mako_engine::payload::APERAK_PID_ANERKENNUNG);
+        assert!(!strom.is_fehler());
         assert_eq!(strom.orig_message_ref, "ORD-1");
         assert!(!strom.suppress_wire);
 

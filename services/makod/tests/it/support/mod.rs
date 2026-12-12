@@ -95,14 +95,14 @@ pub async fn assert_notice_append_rollback(
 /// way a counterparty does (Regelungen zum Übertragungsweg für API-Webdienste
 /// 1.2, Kap. 3.3).
 pub const WEBDIENSTE_CALLER_KEY: &str = "-----BEGIN PRIVATE KEY-----
-MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgckWBECvjQWtsSdvR
-HoiIfDEkbWbAnYri4WAvp2St+v+hRANCAASu1tuAaW6ZKbVOAyetJgFYgZEEYP/a
-r/Ox8QqIhDVKepRV09o6tWyu3o1V8IeBpSlvcWRWS2J39e8qjUDwmCPr
+MIGIAgEAMBQGByqGSM49AgEGCSskAwMCCAEBBwRtMGsCAQEEIIdp8Md0BP+Bvxe8
+mayoxWud1h4dojF0x6vq8b6sIm5ioUQDQgAEZjxttfRXS/7q6e/L/5twKtuq8AY5
+wEY/04iUgojgCGAwUkuaNezmwWsbyD2kKYS7N/eLNvNl7gKUoPpn4HbUiQ==
 -----END PRIVATE KEY-----";
 
-/// A self-signed P-256 certificate over [`WEBDIENSTE_CALLER_KEY`]'s public key, DER in
+/// A self-signed brainpoolP256r1 certificate over [`WEBDIENSTE_CALLER_KEY`]'s public key, DER in
 /// standard Base64.
-pub const WEBDIENSTE_CALLER_CERT: &str = "MIIBhDCCASugAwIBAgIUd0O+Mx2XBxfhEKRqlUdnmSSHU2UwCgYIKoZIzj0EAwIwGDEWMBQGA1UEAwwNOTkwMDAwMTAwMDAwMTAeFw0yNjEwMDUxNDIzMTlaFw0zNjEwMDIxNDIzMTlaMBgxFjAUBgNVBAMMDTk5MDAwMDEwMDAwMDEwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAASu1tuAaW6ZKbVOAyetJgFYgZEEYP/ar/Ox8QqIhDVKepRV09o6tWyu3o1V8IeBpSlvcWRWS2J39e8qjUDwmCPro1MwUTAdBgNVHQ4EFgQUswL8Izc4762WL12or5ykXpaTBJAwHwYDVR0jBBgwFoAUswL8Izc4762WL12or5ykXpaTBJAwDwYDVR0TAQH/BAUwAwEB/zAKBggqhkjOPQQDAgNHADBEAiBxBiWnEciLutLqz4JaEIF6cpxmbA9BWAKi5qJSxOcTKwIgYUlfsyMjm3jaGMbpPZdu1Br5vFG97Ob7Kwj1Qcc7cyk=";
+pub const WEBDIENSTE_CALLER_CERT: &str = "MIIBXDCCAQOgAwIBAgIUCrSvhAF+CHlv78s+Rom9vWI0fVkwCgYIKoZIzj0EAwIwHDEaMBgGA1UEAwwRbWFrb2QgdGVzdCBzaWduZXIwIBcNMjAwMTAxMDAwMDAwWhgPMjA1MDAxMDEwMDAwMDBaMBwxGjAYBgNVBAMMEW1ha29kIHRlc3Qgc2lnbmVyMFowFAYHKoZIzj0CAQYJKyQDAwIIAQEHA0IABGY8bbX0V0v+6unvy/+bcCrbqvAGOcBGP9OIlIKI4AhgMFJLmjXs5sFrG8g9pCmEuzf3izbzZe4ClKD6Z+B21ImjIDAeMAwGA1UdEwEB/wQCMAAwDgYDVR0PAQH/BAQDAgeAMAoGCCqGSM49BAMCA0cAMEQCIHlzcRZhbYTLSlGGcHQJHXGHAvb09/q0KTY+zd293fWmAiBXPrOF/eB9dytqraTGMwuLeqWI+A5rhIr3hV0cOH25ig==";
 
 /// `req` signed with [`WEBDIENSTE_CALLER_KEY`] as an API-Webdienste
 /// counterparty signs it: over `https://{Host}{path?query}`, the RFC 8785

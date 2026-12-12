@@ -63,6 +63,12 @@ to retrieve the full EDIFACT interchange. The default conservative policy
 grants `ReadMarketMessage` to `erp-operator`. Raw bytes can include names and
 addresses. The event carries neither.
 
+For a Strom Paket-ID change (UTILMD 55691), makod requires the authenticated
+receipt before it records the change. To check which Paket-ID applies at a given
+instant, use the [marktd Paket-ID timeline](@/docs/services/marktd.md#look-up-a-paket-id).
+
+A meter removal notice (IFTSTA 21036) records its receipt deadline. When the addressed MSB identifies the sector, the removal record also gives the expected MSCONS reading and its cutoff (PID 13017 for Strom or 13002 for Gas). The notice’s overdue flag applies to the notice itself.
+
 ## Simulate a deadline
 
 For a development instance, set `[development]` with
@@ -735,6 +741,8 @@ for the CSV record types and a reproducible sample.
 `signing_key_*` keys describe the identity used when calling another party's
 API-Webdienste.
 
+WiM installation orders carry a calendar date in `processDate` and an equipment category in `deviceCategory`. An invalid date returns HTTP 422. Correct the date and retry with the same transaction ID.
+
 | TOML key | Env var | CLI flag | Description |
 |---|---|---|---|
 | `addr` | `MAKOD_API_WEBDIENSTE_ADDR` | `--api-webdienste-addr` | Listen address |
@@ -742,7 +750,7 @@ API-Webdienste.
 | `trust_client_mp_id_header` | `MAKOD_WEBDIENSTE_TRUST_CLIENT_MP_ID_HEADER` | `--webdienste-trust-client-mp-id-header` | Read the caller from `X-Mako-Client-MP-ID`; implied by `allow_unauthenticated` |
 | `client_cert_pem` / `_file` | `MAKOD_WEBDIENSTE_CLIENT_CERT_PEM` | `--webdienste-client-cert-pem` | Outbound mTLS chain (EMT.API, BSI SM-PKI) |
 | `client_key_pem` / `_file` | `MAKOD_WEBDIENSTE_CLIENT_KEY_PEM` | `--webdienste-client-key-pem` | Its PKCS#8 key |
-| `client_root_ca_pem_files` | `MAKOD_WEBDIENSTE_ROOT_CA_PEM` | `--webdienste-root-ca-pem` | SM-PKI roots to trust when calling out |
+| `client_root_ca_pem_files` | `MAKOD_WEBDIENSTE_ROOT_CA_PEM` | `--webdienste-root-ca-pem` | Exclusive SM-PKI trust anchors for outbound calls |
 | `signing_key_pem` / `_file` | `MAKOD_WEBDIENSTE_SIGNING_KEY_PEM` | `--webdienste-signing-key-pem` | EMT.API key for content signing |
 | `signing_cert_pem` / `_file` | `MAKOD_WEBDIENSTE_SIGNING_CERT_PEM` | `--webdienste-signing-cert-pem` | Its certificate, sent as `X-BDEW-CERT`; required with the key, and the boot refuses a pair that does not belong together |
 | `allow_unauthenticated_client` | `MAKOD_ALLOW_UNAUTHENTICATED_WEBDIENSTE_CLIENT` | `--allow-unauthenticated-webdienste-client` | **Dev/test:** call out without identity or signing key |
@@ -755,7 +763,7 @@ API-Webdienste.
   API-Webdienste 1.2, Kap. 3.3 („Jede API-Interaktion und der übertragene
   Payload wird signiert.") signs the URI, the RFC 8785 canonical body,
   `creationDateTime`, `transactionId` and — when present —
-  `initialTransactionId`, with the algorithms of TR-03116-3; the digest travels
+  `initialTransactionId`, with brainpoolP256r1 and SHA-256 (TR-03116-3 §9.1, table 24, p. 27). The digest travels
   in `X-BDEW-DIGEST`, the signature in `X-BDEW-SIGNATURE` and the certificate in
   `X-BDEW-CERT`.
   It applies to Control Measures and MaLo Identification; the Verzeichnisdienst
@@ -768,7 +776,8 @@ API-Webdienste.
   `https://{Host}{path?query}`, the canonical body and the `creationDateTime` /
   `transactionId` / `initialTransactionId` headers before any handler runs. An
   unsigned request, a mismatch and a partial or repeated header set are `401`.
-  The proxy, not makod, validates the SM-PKI chain.
+  The ingress proxy must validate the SM-PKI content-signing chain, check revocation and bind the signer to the authenticated Marktpartner. makod checks the signature with the supplied leaf key.
+- Control Measures retries share the first attempt’s UUID. Use that UUID to correlate the asynchronous answer (API-Guideline 1.0b §3.4.1, pp. 11–12).
 - **Directory records are verified.** A Verzeichnisdienst record is the
   provider's statement, verifiable against its EMT.API signature certificate
   (Regelungen zum Verzeichnisdienst 1.1, Kap. 2.2, S. 6), and the directory
@@ -1608,12 +1617,12 @@ Only fields the ERP owns; MP-IDs are resolved by the engine.
 | `gpke.sperrung.fehlgeschlagen` | The same original order, parties and operation, with `auftragsstatus_code: "Z13"` and `reason`. Both reports require the matching EBD `pruefschritt_code`. |
 | `gpke.anfrage-sperrung.beantworten` · `geli.anfrage-sperrung.beantworten` | `malo_id`, `antwortcode` (`E_0488` resp. `E_1001`), `freitext` (with `A02`/`A03`), `market_reference` when several orders are open at the MaLo. Copy an address from the process or `open_references`. ORDERS has no `transaction`. |
 | `gpke.datenabruf.anfordern` | `msb_mp_id`, `lokation_id`, `grund` (`Z46`/`Z47`/`Z49`), `wertzeitpunkt` (`YYYY-MM-DD`), `dokumentennummer` (optional, an..35) |
-| `wim.rechnungsabwicklung.beenden` | `malo_id`, `counterparty_mp_id`, `ausfuehrungsdatum` (`DTM+203`), `grund` (`Z61`/`Z62`/`Z63`, Muss from the MSB, none from the LF), `rolle` (`LF`/`MSB`, where the deployment plays both) |
+| `wim.rechnungsabwicklung.beenden` | `malo_id`, `counterparty_mp_id`, `ausfuehrungsdatum` (`DTM+203`), `grund` (`Z61`/`Z62`/`Z63`, Muss from the MSB, none from the LF). The command envelope’s `marktrolle` selects the issuing party |
 | `wim.technik-aenderung.bestellen` | `besteller` (`NB`/`LF`), `msb_mp_id`, `melo_id`, `ausfuehrungsdatum` (`YYYY-MM-DD`), `produkte` (Codeliste der Konfigurationen Kap. 7, Ebene Messlokation; an LF only Einbau iMS / kME), `marktlokation` and `msb_marktlokation` (with „weitere Energieflussrichtung"), `dokumentennummer` (optional, an..35) |
 | `gpke.datenabruf.ablehnen` | `anfragender_mp_id`, `dokumentennummer`, `codeliste` (the tree), `antwortcode`, `ansprechpartner` (on a 19114) |
 | `gpke.datenabruf.werte-senden` | `anfragender_mp_id`, `dokumentennummer`, and either `werte` (each `quantity_kwh`, `dtm_from`, `dtm_to`, `obis_code`, optional `ersatzwert`) or `zaehlerstaende` (each `obis_code`, `quantity`, `gueltig`, optional `ablesedatum`; on an `ersatzwert` its `ersatzwert_verfahren` and `ersatzwert_grund`) with exactly one of `geraetenummer` (`RFF+MG`) or `konfigurations_id` (`RFF+AGK`, iMS) |
 | `gpke.configuration.order` | `message` (one current ORDERS from UNH to UNT, with the configured issuing MP-ID in NAD+MS) |
-| `gpke.konfiguration.beantworten` | `absender_mp_id`, `dokumentennummer`, `codeliste` (a tree of the ORDRSP column), `antwortcode`, `freitext` (where the code names the problem) |
+| `gpke.konfiguration.beantworten` | `absender_mp_id`, `dokumentennummer`, `codeliste` (a tree of the ORDRSP column), `antwortcode`, `freitext` (where the code names the problem), `planned_correction_at` (RFC 3339 with minute precision, required for 19130 A06) |
 | `gabi.allokationsliste.abonnieren` | `nb_mp_id`, `document` (unique order number), `month` (`YYYY-MM`) |
 | `gabi.allokationsliste.ablehnen` | `lf_mp_id`, `dokumentennummer` (the 17110's `BGM`), `antwortcode` |
 | `gpke.abrechnung.annehmen` | `rechnung` (BO4E `RECHNUNG`) |
@@ -2739,7 +2748,7 @@ the run (or as the dead letter):
 
 | Inbound | Answer |
 |---|---|
-| processed Strom message, no APERAK from its workflow | Anerkennungsmeldung `BGM+312` (29002), naming the message's `UNH`, `BGM` and `DTM+137` in `SG2` — not for the WiM Gerätewechsel, whose operator decides it later (`wim.geraetewechsel.aperak`) |
+| processed Strom message, no APERAK from its workflow | Anerkennungsmeldung `BGM+312`, naming the message's `UNH`, `BGM` and `DTM+137` in `SG2` — not for the WiM Gerätewechsel, whose operator decides it later (`wim.geraetewechsel.aperak`) |
 | failed AHB check, either Sparte | `Z29` (missing Muss element) or `Z39` (code not permitted), one `ERC` group per finding with the MIG segment name as `FTX+Z02`; dispatch stops before the workflow |
 | Formatbedingung finding (`FMT-`) | `Z35` with the affected segment as Ortsangabe. Dispatch stops before the workflow |
 | Prüfidentifikator no Marktrolle here processes | `Z31` |
@@ -2924,4 +2933,4 @@ emit no event.
 - [API-Webdienste Strom](@/docs/architecture/api-webdienste.md) — REST/JSON channel for iMS processes
 - [AS4 / BDEW](@/docs/reference/as4-bdew.md) — the AS4 profile
 - [`marktd`](@/docs/services/marktd.md) · [`edmd`](@/docs/services/edmd.md) · [`processd`](@/docs/services/processd.md)
-- [Annual Release Workflow](@/docs/compliance/annual-release-workflow.md) — incorporating new BDEW specs
+- [Verify a BDEW format release](@/docs/compliance/annual-release-workflow.md) — incorporating new BDEW specs

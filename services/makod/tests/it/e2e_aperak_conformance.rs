@@ -1,21 +1,4 @@
-//! Every APERAK mako sends must pass the APERAK AHB.
-//!
-//! The APERAK is the one message every inbound EDIFACT stream produces — 28
-//! workflow sites enqueue one — and it is the one message no workflow test
-//! reads back off the wire. That combination hid three defects at once:
-//!
-//! - `AperakBuilder` defaulted `BGM` DE 1001 to `"1000"`, the generic
-//!   UN/EDIFACT code. The EDI@Energy MIG admits `312` and `313` and nothing
-//!   else.
-//! - The Anerkennungsmeldung was enqueued under PID **29001**, whose
-//!   Prüfschablone admits only `BGM+313` and requires an `SG4`
-//!   Fehlerbeschreibung. Its Anwendungsfall is **29002**.
-//! - No site carried `orig_message_ref`, so `SG2` — Muss in *both*
-//!   Anwendungsfälle — was never emitted.
-//!
-//! Each of those renders, parses and looks plausible; only the AHB check says
-//! otherwise. So this suite renders what the workflows enqueue and runs mako's
-//! own validator over the result.
+//! The rendered acknowledgement must satisfy its BGM-selected AHB column.
 
 use edi_energy::EdiEnergyMessage as _;
 use mako_engine::ids::{ConversationId, CorrelationId, EventId, ProcessId, StreamId, TenantId};
@@ -89,12 +72,12 @@ fn render_and_validate(pending: PendingOutbox) -> String {
     wire
 }
 
-/// PID 29002 `BGM+312`, `SG2` complete, no `SG4`.
+/// `BGM+312`, `SG2` complete, no `SG4`.
 #[test]
 fn anerkennungsmeldung_passes_the_ahb() {
     let wire = render_and_validate(PendingOutbox::aperak_anerkennung(NB, LF, ORIG_REF));
 
-    assert!(wire.contains("BGM+312+29002'"), "{wire}");
+    assert!(wire.contains("BGM+312+"), "{wire}");
     // SG2 Nr 00004/00005 — which message, and when it was sent.
     assert!(wire.contains(&format!("RFF+ACE:{ORIG_REF}'")), "{wire}");
     assert!(wire.contains("DTM+171:"), "{wire}");
@@ -106,7 +89,7 @@ fn anerkennungsmeldung_passes_the_ahb() {
     assert!(!wire.contains("RFF+ACW:"), "{wire}");
 }
 
-/// PID 29001 `BGM+313`, `SG4` Fehlerbeschreibung with its `SG5` references.
+/// `BGM+313`, `SG4` Fehlerbeschreibung with its `SG5` references.
 #[test]
 fn fehlermeldung_passes_the_ahb() {
     let wire = render_and_validate(PendingOutbox::aperak_fehler(
@@ -117,7 +100,7 @@ fn fehlermeldung_passes_the_ahb() {
         "SG8 Produktpaket fehlt",
     ));
 
-    assert!(wire.contains("BGM+313+29001'"), "{wire}");
+    assert!(wire.contains("BGM+313+"), "{wire}");
     assert!(wire.contains("RFF+ACE:"), "{wire}");
     assert!(wire.contains("ERC+Z29'"), "{wire}");
     assert!(wire.contains("FTX+ABO+++SG8 Produktpaket fehlt'"), "{wire}");
@@ -137,7 +120,7 @@ fn an_aperak_without_the_acknowledged_reference_is_refused() {
     let msg = materialise(PendingOutbox::new(
         "APERAK",
         LF,
-        serde_json::json!({ "sender": NB, "receiver": LF, "pid": 29002 }),
+        serde_json::json!({ "sender": NB, "receiver": LF }),
     ));
 
     match render_to_wire_bytes(&msg, &registry()) {
@@ -152,21 +135,15 @@ fn an_aperak_without_the_acknowledged_reference_is_refused() {
     }
 }
 
-/// The two Anwendungsfälle differ only in whether an error is reported, so the
-/// constructors — not the caller — decide the PID and the `BGM` code. A
-/// rejection stamped 29002, or an Anerkennung stamped 29001, is refused by the
-/// AHB.
+/// The status follows from the reported error. APERAK does not carry a PID.
 #[test]
-fn the_constructors_pair_the_pid_with_the_bgm_code() {
+fn the_error_selects_the_acknowledgement_kind() {
     let ack = PendingOutbox::aperak_anerkennung(NB, LF, ORIG_REF);
-    assert_eq!(
-        ack.payload["pid"],
-        mako_engine::outbox::APERAK_PID_ANERKENNUNG
-    );
+    assert!(ack.payload.get("pid").is_none());
     assert!(ack.payload.get("error_code").is_none());
 
     let nak = PendingOutbox::aperak_fehler(NB, LF, ORIG_REF, "Z29", "why");
-    assert_eq!(nak.payload["pid"], mako_engine::outbox::APERAK_PID_FEHLER);
+    assert!(nak.payload.get("pid").is_none());
     assert_eq!(nak.payload["error_code"], "Z29");
 
     // Neither states `document_code`: it follows from the Anwendungsfall, and
@@ -226,7 +203,7 @@ fn the_supplier_change_workflow_enqueues_a_renderable_aperak() {
 
     // It answers the message it received, and it is the Anerkennungsmeldung.
     assert_eq!(aperak.payload["orig_message_ref"], "MSG-001");
-    assert_eq!(aperak.payload["pid"], 29002);
+    assert!(aperak.payload.get("error_code").is_none());
 
     let msg = materialise(aperak.clone());
     let rendered = render_to_wire_bytes(&msg, &registry())

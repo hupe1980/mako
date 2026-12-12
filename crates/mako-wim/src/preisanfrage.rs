@@ -130,18 +130,19 @@ pub fn quotes_response_pid(reqote_pid: u32) -> Option<Pruefidentifikator> {
 #[must_use]
 pub fn refused_request(tree: &str) -> Option<(u32, mako_engine::marktrolle::Marktrolle)> {
     use mako_engine::marktrolle::Marktrolle::{Lf, Nb};
-    use mako_pruefung::codes::{
-        EBD_KONFIGURATION_ANFRAGE_LF, EBD_KONFIGURATION_ANFRAGE_NB,
-        EBD_RECHNUNGSABWICKLUNG_ANFRAGE, EBD_TECHNIK_ANFRAGE_LF, EBD_TECHNIK_ANFRAGE_NB,
-    };
-    match tree {
-        EBD_RECHNUNGSABWICKLUNG_ANFRAGE => Some((35002, Lf)),
-        EBD_KONFIGURATION_ANFRAGE_NB => Some((35004, Nb)),
-        EBD_KONFIGURATION_ANFRAGE_LF => Some((35004, Lf)),
-        EBD_TECHNIK_ANFRAGE_NB => Some((35005, Nb)),
-        EBD_TECHNIK_ANFRAGE_LF => Some((35005, Lf)),
-        _ => None,
-    }
+    use mako_pruefung::msb::{LF_PRICE_REQUEST_REFUSALS, NB_PRICE_REQUEST_REFUSALS};
+
+    [
+        (Lf, LF_PRICE_REQUEST_REFUSALS),
+        (Nb, NB_PRICE_REQUEST_REFUSALS),
+    ]
+    .into_iter()
+    .find_map(|(role, requests)| {
+        requests
+            .iter()
+            .find(|(_, ebd)| *ebd == tree)
+            .map(|(pid, _)| (*pid, role))
+    })
 }
 
 /// The MSB's dated refusal of a price request.
@@ -212,8 +213,13 @@ impl ReviewedPriceRefusal {
             Some("MSB".into()),
             Some(role.as_code().into()),
         );
-        let msg = edi_energy::builders::parse_profile_message(&wire, profile, 21033, &roles)
-            .map_err(|e| WorkflowError::rejected(e.to_string()))?;
+        let msg = edi_energy::builders::parse_profile_message(
+            &wire,
+            profile,
+            mako_fristen::antwort::PRICE_REQUEST_REFUSAL_PID,
+            &roles,
+        )
+        .map_err(|e| WorkflowError::rejected(e.to_string()))?;
         let edi_energy::AnyMessage::Iftsta(message) = msg else {
             return Err(WorkflowError::rejected(
                 "the approved refusal must be IFTSTA",
@@ -1250,6 +1256,22 @@ mod tests {
     }
     fn mref(s: &str) -> MessageRef {
         MessageRef::new(s)
+    }
+
+    #[test]
+    fn commercial_refusal_tree_identifies_the_request_and_recipient() {
+        use mako_engine::marktrolle::Marktrolle::{Lf, Nb};
+        for (tree, request, recipient) in [
+            ("E_0207", 35002, Lf),
+            ("E_0524", 35004, Nb),
+            ("E_0531", 35004, Lf),
+            ("E_0278", 35005, Nb),
+            ("E_0281", 35005, Lf),
+        ] {
+            assert_eq!(refused_request(tree), Some((request, recipient)));
+        }
+        // The ESA workflow owns the sixth tree on the same IFTSTA column.
+        assert_eq!(refused_request("E_0252"), None);
     }
 
     fn apply_all(init: PreisanfrageState, events: &[PreisanfrageEvent]) -> PreisanfrageState {

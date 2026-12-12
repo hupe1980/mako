@@ -175,6 +175,10 @@ export type MarktdVerfahren = "SYNTHETISCH" | "ANALYTISCH";
  */
 export type MarktdObjekttyp = "MALO" | "MELO" | "NELO" | "SR" | "TR";
 /**
+ * assigned, withdrawn or unrecorded.
+ */
+export type MarktdPaketStatus = "assigned" | "withdrawn" | "unrecorded";
+/**
  * Lifecycle state of an MSB framework contract.
  */
 export type MarktdMsbRvStatus = "angeboten" | "abgeschlossen" | "anpassung_erforderlich" | "beendet";
@@ -438,6 +442,10 @@ export type MarktdDeliveryStatus2 = "pending" | "delivered" | "dead_lettered";
  * Who owns an endpoint.
  */
 export type MarktdOwner2 = "config" | "api";
+/**
+ * Effective authoritative state; withdrawal differs from absence of a record.
+ */
+export type MarktdPaketStatus1 = "assigned" | "withdrawn" | "unrecorded";
 /**
  * `pending`, `delivered` or `dead_lettered`.
  */
@@ -2222,6 +2230,14 @@ export interface Api {
             };
           };
           403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": AccountingdApiError;
+            };
+          };
+          409: {
             headers: {
               [k: string]: unknown | undefined;
             };
@@ -13677,6 +13693,43 @@ export interface Api {
             };
             content: {
               "application/json": MarktdApiError;
+            };
+          };
+        };
+      };
+    };
+    "/svc/marktd/api/v1/malos/{id}/paket-id": {
+      get: {
+        parameters: {
+          path: {
+            id: string;
+          };
+          query: {
+            at: string;
+          };
+        };
+        responses: {
+          200: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": MarktdPaketIdAt;
+            };
+          };
+          403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+          };
+          404: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+          };
+          422: {
+            headers: {
+              [k: string]: unknown | undefined;
             };
           };
         };
@@ -27159,6 +27212,7 @@ export interface Api {
       "makod.UpsertResponse": MakodUpsertResponse;
       "makod.Urteil": MakodUrteil1;
       "makod.Window": MakodWindow1;
+      "marktd.AcceptedPaketSource": MarktdAcceptedPaketSource1;
       "marktd.Angaben": MarktdAngaben1;
       "marktd.ApiError": MarktdApiError;
       "marktd.Delivery": MarktdDelivery;
@@ -27197,6 +27251,9 @@ export interface Api {
       "marktd.Page_Delivery": MarktdPageDelivery;
       "marktd.Page_Endpoint": MarktdPageEndpoint;
       "marktd.Page_Value": MarktdPageValue;
+      "marktd.PaketIdAt": MarktdPaketIdAt;
+      "marktd.PaketOrigin": MarktdPaketOrigin1;
+      "marktd.PaketStatus": MarktdPaketStatus1;
       "marktd.PartnerUpsertRequest": MarktdPartnerUpsertRequest;
       "marktd.PreisblattDlUpsertRequest": MarktdPreisblattDlUpsertRequest;
       "marktd.PreisblattHwUpsertRequest": MarktdPreisblattHwUpsertRequest;
@@ -31939,6 +31996,114 @@ export interface MarktdKante {
   von_id: string;
   von_typ: MarktdObjekttyp;
 }
+/**
+ * Authoritative state returned by both operator read doors.
+ */
+export interface MarktdPaketIdAt {
+  /**
+   * Requested instant, normalised to UTC.
+   */
+  at: string;
+  /**
+   * Exact instant of the selected change.
+   */
+  effective_at?: string | null;
+  /**
+   * Requested Marktlokation.
+   */
+  malo_id: string;
+  /**
+   * Present only for assigned state.
+   */
+  paket_id?: string | null;
+  source?: null | MarktdAcceptedPaketSource;
+  status: MarktdPaketStatus;
+}
+/**
+ * Retained signed completion and immutable originating archive.
+ */
+export interface MarktdAcceptedPaketSource {
+  /**
+   * Original accepted delivery identity.
+   */
+  delivery_id: string;
+  /**
+   * Fingerprint identifying the configured verification key.
+   */
+  key_id: string;
+  origin: MarktdPaketOrigin;
+  /**
+   * Originating local workflow process.
+   */
+  process_id: string;
+  /**
+   * Standard Webhooks verification headers.
+   */
+  signature_metadata: {
+    [k: string]: string | undefined;
+  };
+  /**
+   * Original signed JSON bytes of the `CloudEvent`.
+   */
+  signed_bytes: string;
+  /**
+   * Verification instant recorded when accepting the delivery.
+   */
+  verified_at: string;
+}
+/**
+ * Immutable receipt and archived interchange.
+ */
+export interface MarktdPaketOrigin {
+  /**
+   * Existing AS4 audit export, including the signed signal and signer identity.
+   */
+  audit: {
+    [k: string]: unknown | undefined;
+  };
+  /**
+   * Formatversion of the source interchange.
+   */
+  fv: string;
+  /**
+   * Marktlokation named in the source transaction.
+   */
+  malo_id: string;
+  /**
+   * Abgebender Netzbetreiber identified as the sender.
+   */
+  nba: string;
+  /**
+   * Prüfidentifikator of the received message.
+   */
+  pid: number;
+  /**
+   * Process that commits the received operation; attached by completion rendering.
+   * Local workflow bound to the archived source message.
+   */
+  process_id?: string | null;
+  /**
+   * Content digest recorded for the originating receipt.
+   */
+  receipt_digest: string;
+  /**
+   * Archive reference of the originating receipt.
+   */
+  receipt_ref: string;
+  /**
+   * Market partner addressed by the transaction.
+   */
+  receiver: string;
+  /**
+   * Tenant identifier — data-isolation key written to every database row.
+   * Typically the operator's BDEW- or DVGW-Codenummer, but any stable unique string is valid.
+   */
+  tenant: string;
+  /**
+   * Exact archived interchange bytes, encoded as base64.
+   */
+  wire_base64: string;
+}
 export interface MarktdMeloResponse {
   /**
    * Validated BO4E `Messlokation` payload in canonical camelCase form.
@@ -36530,6 +36695,38 @@ export interface MakodWindow1 {
   to: string;
 }
 /**
+ * Retained signed completion and the authenticated originating source.
+ */
+export interface MarktdAcceptedPaketSource1 {
+  /**
+   * Original accepted delivery identity.
+   */
+  delivery_id: string;
+  /**
+   * Fingerprint identifying the configured verification key.
+   */
+  key_id: string;
+  origin: MarktdPaketOrigin;
+  /**
+   * Originating local workflow process.
+   */
+  process_id: string;
+  /**
+   * Standard Webhooks verification headers.
+   */
+  signature_metadata: {
+    [k: string]: string | undefined;
+  };
+  /**
+   * Original signed JSON bytes of the `CloudEvent`.
+   */
+  signed_bytes: string;
+  /**
+   * Verification instant recorded when accepting the delivery.
+   */
+  verified_at: string;
+}
+/**
  * The NB's Angaben of the bündel no BO4E object carries — one dated row.
  */
 export interface MarktdAngaben1 {
@@ -36592,6 +36789,59 @@ export interface MarktdDelivery {
    */
   ordering_key?: string | null;
   status: MarktdDeliveryStatus1;
+}
+/**
+ * Authenticated receipt binding carried unchanged by the pure workflow.
+ */
+export interface MarktdPaketOrigin1 {
+  /**
+   * Existing AS4 audit export, including the signed signal and signer identity.
+   */
+  audit: {
+    [k: string]: unknown | undefined;
+  };
+  /**
+   * Formatversion of the source interchange.
+   */
+  fv: string;
+  /**
+   * Marktlokation named in the source transaction.
+   */
+  malo_id: string;
+  /**
+   * Abgebender Netzbetreiber identified as the sender.
+   */
+  nba: string;
+  /**
+   * Prüfidentifikator of the received message.
+   */
+  pid: number;
+  /**
+   * Process that commits the received operation; attached by completion rendering.
+   * Local workflow bound to the archived source message.
+   */
+  process_id?: string | null;
+  /**
+   * Content digest recorded for the originating receipt.
+   */
+  receipt_digest: string;
+  /**
+   * Archive reference of the originating receipt.
+   */
+  receipt_ref: string;
+  /**
+   * Market partner addressed by the transaction.
+   */
+  receiver: string;
+  /**
+   * Tenant identifier — data-isolation key written to every database row.
+   * Typically the operator's BDEW- or DVGW-Codenummer, but any stable unique string is valid.
+   */
+  tenant: string;
+  /**
+   * Exact archived interchange bytes, encoded as base64.
+   */
+  wire_base64: string;
 }
 /**
  * Master-data inputs behind a [`SharingEligibilityResponse`].

@@ -42,7 +42,7 @@ async fn public_sites_bind_the_exact_account_and_resume_only_its_uncommissioned_
     let page = Arc::new(Mutex::new(Vec::<Value>::new()));
     let bindings = Arc::new(Mutex::new(BTreeMap::new()));
     for (component, account) in [(a, "unpaid"), (b, "paid")] {
-        bindings.lock().unwrap().insert(component.to_string(),json!({"site":{"id":format!("binding-{component}"),"engine":"mako","component":component,"contract":contract,"product":product,"account":account,"active":true}}));
+        bindings.lock().unwrap().insert(component.to_string(),json!({"site":{"id":format!("binding-{component}"),"engine":"mako","component":component,"contract":contract,"product":product,"account":account,"active":true,"purpose":"supply"}}));
     }
     let publish = |order: Value| {
         *page.lock().unwrap() = vec![order];
@@ -53,6 +53,7 @@ async fn public_sites_bind_the_exact_account_and_resume_only_its_uncommissioned_
     };
     let orders = Arc::clone(&page);
     let sites = Arc::clone(&bindings);
+    let claim_contract = contract.clone();
     let api = Router::new()
         .route(
             "/v1/orders",
@@ -68,6 +69,36 @@ async fn public_sites_bind_the_exact_account_and_resume_only_its_uncommissioned_
                     }
                 },
             ),
+        )
+        .route(
+            "/v1/orders/claims",
+            get(move |headers: HeaderMap, Query(q): Query<BTreeMap<String, String>>| {
+                let reference = q.get("client_reference").cloned().unwrap_or_default();
+                let contract = claim_contract.clone();
+                async move {
+                    if !checked(&headers) { return Err(StatusCode::UNAUTHORIZED); }
+                    let claims: Vec<_> = (0..501).map(|i| json!({
+                        "claim": format!("R-{i}#1"), "bill": format!("R-{i}"),
+                        "sources": [contract], "matched": true
+                    })).collect();
+                    let mut snapshot = json!({
+                        "client_reference": reference, "account": "unpaid", "contract": contract,
+                        "evidence": format!("sha256:{}", "1".repeat(64)), "decided_on": "2026-10-01",
+                        "total": 501, "claims": claims
+                    });
+                    match reference.as_str() {
+                        "incomplete" => { snapshot["claims"].as_array_mut().unwrap().pop(); }
+                        "foreign-claim" => snapshot["claims"][500]["sources"] = json!(["mako:vertrag/other"]),
+                        "duplicate" => snapshot["claims"][500]["claim"] = snapshot["claims"][0]["claim"].clone(),
+                        "wrong-order" => snapshot["client_reference"] = json!("another-order"),
+                        "wrong-account" => snapshot["account"] = json!("another-account"),
+                        "wrong-digest" => snapshot["evidence"] = json!(format!("sha256:{}", "2".repeat(64))),
+                        "wrong-date" => snapshot["decided_on"] = json!("2026-10-02"),
+                        _ => {}
+                    }
+                    Ok(Json(snapshot))
+                }
+            }),
         )
         .route(
             "/v1/sites",
@@ -142,7 +173,7 @@ async fn public_sites_bind_the_exact_account_and_resume_only_its_uncommissioned_
                 "first".into(),
                 "held".into(),
                 Some("51238696012".into()),
-                Some("case_ownership_unverified".into())
+                Some("local_claim_match_required".into())
             ),
             (
                 "foreign".into(),
@@ -196,7 +227,7 @@ async fn public_sites_bind_the_exact_account_and_resume_only_its_uncommissioned_
     konto::pull(&pool, tenant, &up).await.unwrap();
     publish(order("konto:suspend/concurrent", vec![first.clone()]));
     konto::pull(&pool, tenant, &up).await.unwrap();
-    bindings.lock().unwrap().remove(&a.to_string());
+    let original_binding = bindings.lock().unwrap().remove(&a.to_string()).unwrap();
     resume["lifts"] = json!({"client_reference":"konto:suspend/1","item":"first"});
     publish(order("konto:resume/1", vec![resume.clone()]));
     konto::pull(&pool, tenant, &up).await.unwrap();
@@ -216,7 +247,38 @@ async fn public_sites_bind_the_exact_account_and_resume_only_its_uncommissioned_
         json!({"id":"lift","action":"resume","product":{"id":product},"state":"completed"})
     );
 
-    bindings.lock().unwrap().insert(a.to_string(),json!({"site":{"id":"rebound","engine":"mako","component":a,"contract":format!("mako:vertrag/{product}"),"product":product,"account":"unpaid","active":true}}));
+    bindings
+        .lock()
+        .unwrap()
+        .insert(a.to_string(), original_binding);
+    for reference in [
+        "incomplete",
+        "foreign-claim",
+        "duplicate",
+        "wrong-order",
+        "wrong-account",
+        "wrong-digest",
+        "wrong-date",
+    ] {
+        publish(order(reference, vec![first.clone()]));
+        konto::pull(&pool, tenant, &up).await.unwrap();
+        let held: (String, String) = sqlx::query_as(
+            "SELECT state,reason FROM konto_order_items WHERE tenant=$1 AND reference=$2",
+        )
+        .bind(tenant)
+        .bind(reference)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(held, ("held".into(), "case_ownership_unverified".into()));
+    }
+
+    bindings.lock().unwrap().insert(a.to_string(),json!({"site":{"id":"rebound","engine":"mako","component":a,"contract":format!("mako:vertrag/{product}"),"product":product,"account":"unpaid","active":true,"purpose":"supply"}}));
+    bindings.lock().unwrap().get_mut(&a.to_string()).unwrap()["site"]["purpose"] = json!("feed-in");
+    publish(order("konto:suspend/generator", vec![first.clone()]));
+    konto::pull(&pool, tenant, &up).await.unwrap();
+    assert_eq!(read("konto:suspend/generator").await.unwrap(), "rejected");
+    bindings.lock().unwrap().get_mut(&a.to_string()).unwrap()["site"]["purpose"] = json!("supply");
     first["site"].as_object_mut().unwrap().remove("contract");
     publish(order("konto:suspend/2", vec![first.clone()]));
     konto::pull(&pool, tenant, &up).await.unwrap();

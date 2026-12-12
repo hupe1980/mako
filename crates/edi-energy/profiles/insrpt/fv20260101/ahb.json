@@ -2,8 +2,8 @@
   "ahb_version": "1.1g",
   "anwendungsfaelle": [
     {
-      "chapter": "4.1 Anwendungsfälle: Störungsmeldung, Ablehnung bzw. Bestätigung der Störungsmeldung",
-      "communication": "LF/NB/MSB",
+      "chapter": "4.1 Anwendungsfälle: Störungsmeldung, Ablehnung bzw. Bestätigung der Störungsmeldung und Ergebnisbericht",
+      "communication": "LF/NB/MSB an MSB",
       "elements": [
         {
           "de": "0062",
@@ -513,7 +513,7 @@
           ]
         }
       ],
-      "name": "Störungsmeldung an MSB",
+      "name": "Störungsmeldung",
       "pid": 23001,
       "rows": [
         {
@@ -709,8 +709,8 @@
       ]
     },
     {
-      "chapter": "4.1 Anwendungsfälle: Störungsmeldung, Ablehnung bzw. Bestätigung der Störungsmeldung",
-      "communication": "MSB an",
+      "chapter": "4.1 Anwendungsfälle: Störungsmeldung, Ablehnung bzw. Bestätigung der Störungsmeldung und Ergebnisbericht",
+      "communication": "MSB an LF/NB/MSB",
       "elements": [
         {
           "de": "0062",
@@ -1065,7 +1065,7 @@
           ]
         }
       ],
-      "name": "Ablehnung LF/NB/MSB",
+      "name": "Ablehnung",
       "pid": 23003,
       "rows": [
         {
@@ -1204,8 +1204,8 @@
       ]
     },
     {
-      "chapter": "4.1 Anwendungsfälle: Störungsmeldung, Ablehnung bzw. Bestätigung der Störungsmeldung",
-      "communication": "MSB an",
+      "chapter": "4.1 Anwendungsfälle: Störungsmeldung, Ablehnung bzw. Bestätigung der Störungsmeldung und Ergebnisbericht",
+      "communication": "MSB an LF/NB/MSB",
       "elements": [
         {
           "de": "0062",
@@ -1628,7 +1628,7 @@
           ]
         }
       ],
-      "name": "Bestätigung LF/NB/MSB",
+      "name": "Bestätigung",
       "pid": 23004,
       "rows": [
         {
@@ -1785,8 +1785,8 @@
       ]
     },
     {
-      "chapter": "4.1 Anwendungsfälle: Störungsmeldung, Ablehnung bzw. Bestätigung der Störungsmeldung",
-      "communication": "MSB an",
+      "chapter": "4.1 Anwendungsfälle: Störungsmeldung, Ablehnung bzw. Bestätigung der Störungsmeldung und Ergebnisbericht",
+      "communication": "MSB an LF/NB/MSB",
       "elements": [
         {
           "de": "0062",
@@ -2256,7 +2256,7 @@
           ]
         }
       ],
-      "name": "Ergebnisbericht LF/NB/MSB",
+      "name": "Ergebnisbericht",
       "pid": 23008,
       "rows": [
         {
@@ -2414,7 +2414,7 @@
     },
     {
       "chapter": "4.2 Anwendungsfälle: Informationsmeldungen des MSB (Sparten Gas und Strom)",
-      "communication": "MSB an NB",
+      "communication": "MSB an NB (Gas)/MSB (Strom)",
       "elements": [
         {
           "de": "0062",
@@ -2798,7 +2798,7 @@
           ]
         }
       ],
-      "name": "Informationsmeldung (Gas)/MSB (Strom)",
+      "name": "Informationsmeldung",
       "pid": 23005,
       "rows": [
         {
@@ -2937,7 +2937,7 @@
     },
     {
       "chapter": "4.2 Anwendungsfälle: Informationsmeldungen des MSB (Sparten Gas und Strom)",
-      "communication": "MSB an NB",
+      "communication": "MSB an NB (Gas)/MSB (Strom)",
       "elements": [
         {
           "de": "0062",
@@ -3403,7 +3403,7 @@
           ]
         }
       ],
-      "name": "Informationsmeldung (Gas)/MSB (Strom)",
+      "name": "Informationsmeldung",
       "pid": 23009,
       "rows": [
         {
@@ -3561,7 +3561,7 @@
     },
     {
       "chapter": "4.3 Anwendungsfälle: Informationsmeldungen des MSB in der Sparte Strom",
-      "communication": "MSB an",
+      "communication": "MSB an NB/LF/ÜNB",
       "elements": [
         {
           "de": "0062",
@@ -3956,7 +3956,7 @@
           ]
         }
       ],
-      "name": "Informationsmeldung NB/LF/ÜNB",
+      "name": "Informationsmeldung",
       "pid": 23011,
       "rows": [
         {
@@ -4101,7 +4101,7 @@
     },
     {
       "chapter": "4.3 Anwendungsfälle: Informationsmeldungen des MSB in der Sparte Strom",
-      "communication": "MSB an",
+      "communication": "MSB an NB/LF/ÜNB",
       "elements": [
         {
           "de": "0062",
@@ -4582,7 +4582,7 @@
           ]
         }
       ],
-      "name": "Informationsmeldung NB/LF/ÜNB",
+      "name": "Informationsmeldung",
       "pid": 23012,
       "rows": [
         {

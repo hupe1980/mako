@@ -31,9 +31,9 @@ const TX: &str = "f81d4fae-7dec-11d0-a765-00a0c91e6bf6";
 
 /// Somebody else's key.
 const OTHER_KEY: &str = "-----BEGIN PRIVATE KEY-----
-MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgr2t8BwvjUy+M8WBQ
-4zJBX7eVicBSIdhKHbe18eRxaoahRANCAAR4D1MXBv46lR4KZPHG9k2M+inHQNPo
-HllI3m64ULR61sjxN6lkT9mltScv1FHQMfUGte1/1opz1FAZfvbFSBlz
+MIGIAgEAMBQGByqGSM49AgEGCSskAwMCCAEBBwRtMGsCAQEEIBPLlWruMBLAsNwl
+vyI5yp3Biw8nHJATA9E7FmtmPRC/oUQDQgAEbvN3Y3nTE8UXkbMDmClyL4Sx98ui
+fjz38iiz6osoxIBcsx0kuEMKpJ4Xlu1CC2numVikCECyL5Dc5yewScd77A==
 -----END PRIVATE KEY-----";
 
 async fn app() -> axum::Router {

@@ -36,10 +36,6 @@ const RULELESS_BY_DESIGN: &[(u32, &str)] = &[
 const KNOWN_PROFILE_GAPS: &[u32] = &[];
 
 /// Message type a PID belongs to, from its leading digits.
-///
-/// 29xxx is declared by both APERAK and COMDIS. Either resolves the same way
-/// here — both profiles carry identical rules for 29001/29002 — so the coarse
-/// mapping is sufficient for a has-rules check.
 fn message_type_of(pid: u32) -> Option<MessageType> {
     Some(match pid / 1000 {
         13 => MessageType::Mscons,
@@ -50,7 +46,7 @@ fn message_type_of(pid: u32) -> Option<MessageType> {
         23 => MessageType::Insrpt,
         25 => MessageType::Utilts,
         27 => MessageType::Pricat,
-        29 => MessageType::Aperak,
+        29 => MessageType::Comdis,
         31 => MessageType::Invoic,
         33 => MessageType::Remadv,
         35 => MessageType::Reqote,

@@ -79,10 +79,7 @@ impl MabisConfig {
     /// One finding each:
     ///
     /// - The configured [`SubmissionTarget`] has no implementation.
-    /// - `bilanzierungsgebiet_id` is not a Y-type (Area) EIC. A Bilanzkreis is
-    ///   type `X` (Party) and the same length, so only the object type
-    ///   separates them — and `LOC+107` carries the value as free text, which
-    ///   means the BIKO would accept either.
+    /// - `bilanzierungsgebiet_id` requires a Y-EIC for the metering grid area.
     #[must_use]
     pub fn validate(&self) -> Vec<mako_service::Befund> {
         use mako_service::findings::{Befund, Bereich};
@@ -99,8 +96,7 @@ impl MabisConfig {
                     format!(
                         "[mabis] bilanzierungsgebiet_id `{}` is not a Bilanzierungsgebiet-EIC: \
                          {e}. A Bilanzierungsgebiet is a 16-character EIC of ENTSO-E object type \
-                         `Y` (Area); a Bilanzkreis is type `X` (Party) and belongs in a \
-                         different field.",
+                         `Y` (Area).",
                         self.bilanzierungsgebiet_id
                     ),
                 )

@@ -722,6 +722,7 @@
           "status": "D"
         }
       ],
+      "example": "IMD++MMM+Z06'\nIMD++JVR'",
       "max": 1,
       "name": "Rechnungstyp",
       "nr": "00014",

@@ -21,8 +21,8 @@ const NB: &str = "9900357000004";
 
 pub(super) struct Harness {
     pub(super) pool: PgPool,
-    base: String,
-    http: reqwest::Client,
+    pub(super) base: String,
+    pub(super) http: reqwest::Client,
     _pg: testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
 }
 
@@ -405,6 +405,36 @@ async fn a_netzzugang_antrag_and_its_status_roll_back_without_their_event() {
         Some("erfasst"),
         "the status must not commit without its event"
     );
+}
+
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn a_package_clearing_reply_cannot_write_master_data() {
+    let h = harness().await;
+    h.sql("INSERT INTO malo (malo_id, sparte, data, netzebene) VALUES ('51238696012', 'STROM', '{}', 'NSP')").await;
+    let mut event = serde_json::json!({
+        "specversion": "1.0", "id": "package-reply", "source": "/makod/test",
+        "time": "2026-12-12T08:00:00Z", "type": mako_events::mako::PROCESS_COMPLETED,
+        "subject": "6f1c1e8e-0000-4000-8000-000000000001", "makopid": 55692,
+        "data": {"pid": 55692, "malo_id": "51238696012", "objekt": "PAKET_ID",
+                 "stammdaten_patch": {"netzebene": "MSP"}}
+    });
+    let refused = h.ingest(&event).await;
+    assert_eq!(refused.status(), 422);
+    assert_eq!(
+        refused.json::<serde_json::Value>().await.unwrap()["code"],
+        "clearing_reply_has_patch"
+    );
+    assert_eq!(
+        h.scalar("SELECT netzebene FROM malo").await.as_deref(),
+        Some("NSP")
+    );
+    event["data"]
+        .as_object_mut()
+        .unwrap()
+        .remove("stammdaten_patch");
+    assert_eq!(h.ingest(&event).await.status(), 202);
+    assert_eq!(h.events(mako_events::markt::STAMMDATEN_GEAENDERT).await, 0);
 }
 
 /// The ingest's idempotency marker commits with the Stammdatenänderung it

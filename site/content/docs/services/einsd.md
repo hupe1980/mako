@@ -38,6 +38,8 @@ graph TB
 
 ---
 
+For a konto-connected generator, bind its feed-in contract to the verified generator account and its TR-ID to the feed-in site. Deliver the settlement’s `rated_charges` to konto and set accountingd’s `[eeg] payout_mode = "konto"`. Corrections retain their original charge reference.
+
 ## EEG versions
 
 `eeg_anlagen.eeg_gesetz` (stored as 0, 2000, 2004, 2009, 2012, 2017, 2021 or
@@ -597,6 +599,8 @@ missing round holds settlement. Record the award notification separately as
 | 2021-01-01 – 2022-12-31 | ≥ **4** consecutive hours | < 500 kW | ausschreibungspflichtige only |
 | 2023-01-01 – 2025-02-24 | staged **4-3-2-1 h** (4 h in 2023, 3 h in 2024–2025, 2 h in 2026, 1 h from 2027) | < **400 kW** | ausschreibungspflichtige only |
 | ≥ 2025-02-25 | first negative quarter-hour | < 100 kW until iMSys · < 2 kW until the § 85 Abs. 2 Nr. 12 Festlegung | all plants |
+
+For EEG 2021 plants, the 500 kW exemption uses each plant’s own capacity through 26 July 2021 and grouped capacity from 27 July. A July total stays open when grouping changes the result and the negative-price quantity cannot be assigned to either period. [Act of 16 July 2021, Art. 11, BGBl. I p. 3026](https://www.clearingstelle-eeg-kwkg.de/sites/default/files/2021-07/bgbl121s3026_79929.pdf)
 
 Record the registered designation in `pilot_wind_basis`. For `WIND_ONSHORE`, use `ONSHORE_PROTOTYPE` (category a) or `ONSHORE_RESEARCH` (category b). For `WIND_OFFSHORE`, use `OFFSHORE_PILOT`. Omit the field for an ordinary plant. Under the historical § 51 pilot exemption, onshore research and offshore pilots qualify. The Solarspitzengesetz cohort uses the capacity exemptions above. [EEG 2021 § 51(2), p. 110](https://www.clearingstelle-eeg-kwkg.de/sites/default/files/2025-04/EEG-210101-201221-web.pdf) · [Bundestag clarification, BT-Drs. 18/12988, p. 33](https://dserver.bundestag.de/btd/18/129/1812988.pdf)
 

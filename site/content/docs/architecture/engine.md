@@ -219,12 +219,12 @@ enqueued none.
 `EventEnvelope::payload` is `serde_json::Value` at rest; `apply()` works on the
 typed `*Event` enum the engine deserialises it into.
 
-Event payloads are **tolerant readers**: a field added later carries
+Event payloads, including nested meter readings and supplier application facts, are **tolerant readers**: a field added later carries
 `#[serde(default)]`, so older events still fold, and no event payload denies
 unknown fields — `cargo xtask check-event-payloads` refuses one, because an
 event is read back years later and a removed field must not make a § 147 AO
 record unfoldable. A change that cannot be expressed that way is an `upcast`
-(`Workflow::upcast`, keyed on `EventPayload::schema_version`).
+(`Workflow::upcast`, keyed on `EventPayload::schema_version`). Use `Workflow::decode_event` when a projection or receipt reader opens a stored workflow event. It applies the same version conversion as process replay. The default reader accepts schema version 1. A workflow with another version supplies its reader. A format migration saves a snapshot only when replaying the stream with the target workflow produces the same state.
 
 ---
 

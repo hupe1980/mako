@@ -220,6 +220,8 @@ pub(crate) fn device_status(
     msg: &edi_energy::messages::iftsta::IftstaMessage,
     pid: u32,
     recipient_role: Option<&str>,
+    received_at: time::OffsetDateTime,
+    sector: Option<mako_engine::types::Sparte>,
 ) -> Option<mako_wim::geraetewechsel::StatusNotice> {
     if pid == 21007 && !matches!(recipient_role, Some("LF" | "MSB"))
         || matches!(pid, 21015 | 21018 | 21036) && recipient_role != Some("MSB")
@@ -278,7 +280,33 @@ pub(crate) fn device_status(
     if segments.iter().filter(|s| s.tag == "RFF").count() != expected {
         return None;
     }
+    // IFTSTA AHB 2.1 ch. 6.5: SG15 DTM+293 is the removal instant.
+    let removal = if pid == 21036 {
+        let dtm = single_iftsta_segment(msg, "DTM", Some("293"))?;
+        let value = dtm.component_str(0, 1)?;
+        if segments.get(sts + 1 + expected) != Some(dtm)
+            || dtm.component_str(0, 2) != Some("303")
+            || !value.ends_with("+00")
+        {
+            return None;
+        }
+        let removed_at = super::parse_dtm_datetime(value, Some("303"))?;
+        let issued = single_iftsta_segment(msg, "DTM", Some("137"))?;
+        if !segments[..at].contains(issued)
+            || removed_at > super::dtm_instant(&segments[..at], "137")?
+        {
+            return None;
+        }
+        Some(mako_wim::geraetewechsel::RemovalNotice::from_receipt(
+            removed_at,
+            received_at,
+            sector,
+        )?)
+    } else {
+        None
+    };
     Some(mako_wim::geraetewechsel::StatusNotice {
+        removal,
         location,
         document,
         original_document,
@@ -2087,13 +2115,14 @@ pub fn wim_weiterverpflichtung_registry(
 /// [`RechnungsabwicklungCommand::ReceiveOrders`]: mako_wim::RechnungsabwicklungCommand::ReceiveOrders
 /// [`RechnungsabwicklungCommand::ReceiveAntwort`]: mako_wim::RechnungsabwicklungCommand::ReceiveAntwort
 #[must_use]
-pub fn wim_rechnungsabwicklung_registry()
--> AdapterRegistry<mako_wim::WimRechnungsabwicklungWorkflow> {
+pub fn wim_rechnungsabwicklung_registry(
+    received_at: time::OffsetDateTime,
+) -> AdapterRegistry<mako_wim::WimRechnungsabwicklungWorkflow> {
     use mako_wim::RechnungsabwicklungCommand;
     let mut registry = AdapterRegistry::new();
     registry.register(FnAdapter::new(
         is_known_fv,
-        |raw: &dyn Any, _fv: &FormatVersion| {
+        move |raw: &dyn Any, _fv: &FormatVersion| {
             let msg = raw.downcast_ref::<AnyMessage>().ok_or_else(|| {
                 EngineError::Deserialization(
                     "expected AnyMessage for WiM Rechnungsabwicklung adapter".into(),
@@ -2111,6 +2140,7 @@ pub fn wim_rechnungsabwicklung_registry()
                 AnyMessage::Orders(o) => {
                     let (validation_passed, validation_errors) = super::ahb_verdict(msg);
                     Ok(RechnungsabwicklungCommand::ReceiveOrders {
+                        received_on: mako_fristen::berlin_date(received_at),
                         pid,
                         sender: MarktpartnerCode::new(
                             o.sender().and_then(|n| n.party_id.as_deref()).unwrap_or(""),

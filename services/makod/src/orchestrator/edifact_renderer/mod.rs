@@ -850,6 +850,7 @@ mod tests {
                     "ueberweisungsbetrag": "0",
                     "rechnungsdatum": "2026-04-01",
                 },
+                "antwort_code": "A11",
                 "antwort_codeliste": "E_0264",
                 "antwort_befunde": [
                     {
@@ -881,6 +882,8 @@ mod tests {
         // position was refused with — repeated „bis alle Fehler der
         // Positionsebene genannt sind" (condition [525]). One code where the
         // walk found two tells the issuer to correct half of it.
+        let (header, _) = wire.split_once("DLI+1+7").expect("position 7");
+        assert!(!header.contains("AJT+"), "{wire}");
         assert!(wire.contains("DLI+1+7"), "{wire}");
         // The ESA tree, not the Netznutzungs one — `A11` means nothing in
         // `E_0406`, and DE 1082 is what the counterparty resolves against.
@@ -1741,7 +1744,7 @@ mod tests {
     /// which balancing circle to book the Marktlokation into.
     #[test]
     fn the_55001_anmeldung_carries_its_bilanzkreis() {
-        let msg = fake_msg(
+        let mut msg = fake_msg(
             "UTILMD",
             "9900987654321",
             serde_json::json!({
@@ -1758,6 +1761,14 @@ mod tests {
             render_to_wire_bytes(&msg, &test_registry("9900123456789")).expect("55001 renders");
         let text = String::from_utf8_lossy(&wire.bytes);
         assert!(text.contains("CAV+ZV4:::11XBK-STD------Y"), "{text}");
+        msg.payload["bilanzkreis"] = "11YN-0000-0001-Q".into();
+        let wire = render_to_wire_bytes(&msg, &test_registry("9900123456789")).expect("Y-EIC");
+        assert!(String::from_utf8_lossy(&wire.bytes).contains("CAV+ZV4:::11YN-0000-0001-Q"));
+        msg.payload["bilanzkreis"] = "11XBK-STD------Y"[..15].into();
+        assert!(matches!(
+            render_to_wire_bytes(&msg, &test_registry("9900123456789")),
+            Err(RenderError::MissingField { field, .. }) if field.contains("bilanzkreis")
+        ));
     }
 
     /// A 55007 with `STS+7++Z33` Auszug wegen Stilllegung carries `SG4

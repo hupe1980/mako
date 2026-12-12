@@ -538,10 +538,11 @@ curl -X POST "http://accountingd:9380/api/v1/accounts/51238696012/payment-plans"
   }'
 ```
 
-The plan is created `ACTIVE` with `ceil(total_ct / installment_ct)` instalments,
-the last covering the remainder; `installment_ct ≤ 0` is refused. `DELETE
-/api/v1/payment-plans/{id}` sets `CANCELLED`. An `ACTIVE` plan keeps the
-account out of every phase of the Sperr-Sequenz.
+The plan starts `ACTIVE` with one instalment per month. The last instalment
+covers the remainder. Both amounts must be positive and the final due date must
+fit in the calendar. An out-of-range final date is refused before account creation.
+An active plan keeps the account out of the Sperr-Sequenz.
+`DELETE /api/v1/payment-plans/{id}` cancels it.
 
 When the plan is the Ratenzahlung of an Abwendungsvereinbarung, name its lock
 as `abwendung_lock_id`; it must be a live `abwendungsvereinbarung` lock on the
@@ -992,13 +993,9 @@ correction then leaves the amount owed back as a debit — never dunned (see
 `EEG_RUECKZAHLUNG` and drops the chain from the list once nothing is owed;
 more than is owed is `422`.
 
-With `[eeg] auto_payout = true` each receipt is paid as it arrives;
-otherwise, and to pay a chain again after a rejected order,
-`POST /api/v1/eeg/payouts/run` pays the billing month's chains by the same rule.
-`auto_payout = true` without a valid `debtor_iban`, `debtor_name` or
-`nb_mp_id`, or with an unparseable `pain001_schema`, is refused at startup;
-without `auto_payout` a missing `nb_mp_id` or `debtor_name` is a warning, and a
-`nb_mp_id` that is no MP-ID is refused either way. A payout that is owed but cannot be
+Set `[eeg] payout_mode = "konto"` when konto pays feed-in credits. Accountingd keeps the receipt and refuses local payment runs with `409 eeg_payout_owned_by_konto`. A plant’s first recorded receipt for a billing month fixes its payout owner for corrections and redeliveries. Reconcile outstanding local bank instructions before moving existing payables to konto.
+
+Standalone deployments use `manual` (default) or `automatic`. Manual runs use `POST /api/v1/eeg/payouts/run`. Automatic runs require a valid `debtor_iban`, `debtor_name` and `nb_mp_id`. A payout that is owed but cannot be
 ordered — a pain.001 that does not build, an invalid creditor IBAN — answers the
 event `500`, so einsd redelivers it; the receipt stays recorded and the run pays
 it once the cause is fixed. A receipt missing its plant, billing month, receipt
@@ -1282,7 +1279,7 @@ nb_mp_id        = "9900357000004"   # the Netzbetreiber the EEG plant accounts a
 debtor_name     = "Muster Netz GmbH"   # the Netzbetreiber as SEPA debtor of every EEG pain.001
 debtor_iban     = "env:NB_BANK_IBAN"   # the Netzbetreiber's account the payouts are debited from
 sepa_instant    = true
-auto_payout     = true
+payout_mode     = "automatic"
 bank_submit_url = "https://banking-adapter.internal/api/v1/pain001"
 bank_api_key    = "env:BANK_API_KEY"
 

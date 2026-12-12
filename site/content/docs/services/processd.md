@@ -568,7 +568,7 @@ Bilanzierungsgebiet because MaBiS (BK6-24-174 Anlage 3) Kap. 10.2.1 grants the Z
 lookup reads only the rows of the answer's Sparte, the fallback row included,
 so a supplier of Strom and Gas never names one Sparte's Bilanzkreis on the
 other's message. Startup refuses two rows for one Sparte and
-Bilanzierungsgebiet, and an `eeg` or `kwkg` list on a Gas row.
+Bilanzierungsgebiet, and an `eeg` or `kwkg` list on a Gas row. Each Strom Bilanzkreis needs a 16-character X- or Y-EIC with a valid check character (BDEW-AWH EIC-Vergabe V1.0, ch. 3.5.1 and 3.6.1, pp. 12–14).
 
 ### Contract facts
 

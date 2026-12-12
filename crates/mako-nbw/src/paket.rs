@@ -16,8 +16,8 @@
 //!
 //! | NBN at application time | What the NBA files | Modelled as |
 //! |---|---|---|
-//! | not yet known | sprechender Name, MP-ID NBA, **geplanter** Änderungszeitpunkt | [`PaketAntrag::NbnUnbekannt`] |
-//! | known, different from the NBA | sprechender Name, MP-ID NBA, MP-ID NBN, Änderungszeitpunkt | [`PaketAntrag::NbnBekannt`] |
+//! | not yet known | sprechender Name, MP-ID NBA, **geplanter** Änderungszeitpunkt | [`PaketAntrag::nbn_unbekannt`] |
+//! | known, different from the NBA | sprechender Name, MP-ID NBA, MP-ID NBN, Änderungszeitpunkt | [`PaketAntrag::nbn_bekannt`] |
 //! | known, **identical** to the NBA | nothing — „ist keine Paket-ID anzulegen" | [`PaketAntragFehler::NbnIdentischMitNba`] |
 //!
 //! Kap. 3 excludes the third case from the rest of the document, and Kap. 1.2
@@ -40,73 +40,8 @@ use crate::{Aenderungszeitpunkt, Sparte};
 
 pub use crate::zeitpunkt::{NBN_MELDUNG_VORLAUF_MONATE, PAKET_ID_VORLAUF_MONATE};
 
-/// A Paket-ID as issued by the Energie Codes & Services GmbH.
-///
-/// # The Anwendungshilfe states no format
-///
-/// Kap. 3 describes what the NBA *supplies* — a sprechender Name, one or two
-/// MP-IDs and a date — and says that the Paket-ID is created by the Energie
-/// Codes & Services GmbH and communicated back to the NBA. It states no length,
-/// no character set and no check digit, and neither does Kap. 2.2. This type
-/// therefore accepts any non-empty token and normalises only surrounding
-/// whitespace. Inventing a structural check here would refuse identifiers the
-/// issuing body is free to hand out, and a rejected Paket-ID stops every one of
-/// the Kap.-5 milestones — the failure is total and it is the crate's fault, not
-/// the market's.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
-pub struct PaketId(String);
-
-impl PaketId {
-    /// Wrap an issued Paket-ID, trimming surrounding whitespace.
-    ///
-    /// # Errors
-    ///
-    /// [`PaketIdFehler`] when nothing but whitespace is left.
-    pub fn neu(wert: impl Into<String>) -> Result<Self, PaketIdFehler> {
-        let wert: String = wert.into();
-        let getrimmt = wert.trim();
-        if getrimmt.is_empty() {
-            return Err(PaketIdFehler::Leer);
-        }
-        Ok(Self(getrimmt.to_owned()))
-    }
-
-    /// The issued token.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl std::fmt::Display for PaketId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-/// Deserialization goes through [`PaketId::neu`].
-///
-/// A Paket-ID reaches a service as JSON far more often than it is built in
-/// code; deriving this would let a payload produce the one value the
-/// constructor rejects.
-impl<'de> Deserialize<'de> for PaketId {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let roh = String::deserialize(d)?;
-        Self::neu(roh).map_err(serde::de::Error::custom)
-    }
-}
-
-/// A value offered as a Paket-ID that carries nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum PaketIdFehler {
-    /// Empty or whitespace only.
-    #[error(
-        "eine Paket-ID ohne Inhalt — die Paket-ID wird von der Energie Codes & Services GmbH \
-         vergeben und an jeder betroffenen Marktlokation kommuniziert (Kap. 2.2, Kap. 3); ohne \
-         sie ist keine der betroffenen Lokationen einem NB-Wechsel zuzuordnen"
-    )]
-    Leer,
-}
+/// BDEW Identifikatoren V1.2 ch. 7.2–7.3, pp. 13–14 defines the P9 prefix and check digit.
+pub use rubo4e::identifiers::PaketId;
 
 /// The Marktpartner-ID of a Netzbetreiber.
 pub type MpId = rubo4e::identifiers::MarktpartnerId;
@@ -117,9 +52,29 @@ pub type MpId = rubo4e::identifiers::MarktpartnerId;
 /// the NBN unknown the date is the „geplanter Änderungszeitpunkt" and there is
 /// no NBN MP-ID; with the NBN known it is the „Änderungszeitpunkt" and both
 /// MP-IDs are filed.
+///
+/// Construct each application through its checked constructor.
+///
+/// ```compile_fail
+/// use mako_nbw::{Aenderungszeitpunkt, PaketAntrag, paket::MpId};
+/// fn apply(nba: MpId, date: Aenderungszeitpunkt) -> PaketAntrag {
+///     PaketAntrag::NbnUnbekannt { name: String::new(), nba, geplanter_aenderungszeitpunkt: date }
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use mako_nbw::{Aenderungszeitpunkt, PaketAntrag, paket::MpId};
+/// fn apply(nba: MpId, date: Aenderungszeitpunkt) -> PaketAntrag {
+///     PaketAntrag::NbnBekannt { name: String::new(), nbn: nba.clone(), nba, aenderungszeitpunkt: date }
+/// }
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct PaketAntrag(Application);
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "fall", rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum PaketAntrag {
+enum Application {
     /// „Ist der NBN dabei noch nicht bekannt, gibt der NBA für die Paket-ID
     /// einen sprechenden Namen, die MP-ID des NBA und den „geplanten
     /// Änderungszeitpunkt" an" (Kap. 3).
@@ -161,11 +116,11 @@ impl PaketAntrag {
     ) -> Result<Self, PaketAntragFehler> {
         let name = pruefe_name(name)?;
         pruefe_sparte(geplanter_aenderungszeitpunkt)?;
-        Ok(Self::NbnUnbekannt {
+        Ok(Self(Application::NbnUnbekannt {
             name,
             nba,
             geplanter_aenderungszeitpunkt,
-        })
+        }))
     }
 
     /// Kap. 3, second and third case — the NBN is known.
@@ -186,39 +141,48 @@ impl PaketAntrag {
         if nba == nbn {
             return Err(PaketAntragFehler::NbnIdentischMitNba { mp_id: nbn });
         }
-        Ok(Self::NbnBekannt {
+        Ok(Self(Application::NbnBekannt {
             name,
             nba,
             nbn,
             aenderungszeitpunkt,
-        })
+        }))
     }
 
     /// The sprechender Name.
     #[must_use]
     pub fn name(&self) -> &str {
-        match self {
-            Self::NbnUnbekannt { name, .. } | Self::NbnBekannt { name, .. } => name,
+        match &self.0 {
+            Application::NbnUnbekannt { name, .. } | Application::NbnBekannt { name, .. } => name,
         }
     }
 
     /// The MP-ID of the Netzbetreiber alt.
     #[must_use]
     pub const fn nba(&self) -> &MpId {
-        match self {
-            Self::NbnUnbekannt { nba, .. } | Self::NbnBekannt { nba, .. } => nba,
+        match &self.0 {
+            Application::NbnUnbekannt { nba, .. } | Application::NbnBekannt { nba, .. } => nba,
+        }
+    }
+
+    /// The incoming operator when it is known at filing.
+    #[must_use]
+    pub const fn nbn(&self) -> Option<&MpId> {
+        match &self.0 {
+            Application::NbnUnbekannt { .. } => None,
+            Application::NbnBekannt { nbn, .. } => Some(nbn),
         }
     }
 
     /// The Änderungszeitpunkt — „geplant" while the NBN is unknown.
     #[must_use]
     pub const fn aenderungszeitpunkt(&self) -> Aenderungszeitpunkt {
-        match self {
-            Self::NbnUnbekannt {
+        match &self.0 {
+            Application::NbnUnbekannt {
                 geplanter_aenderungszeitpunkt: z,
                 ..
             }
-            | Self::NbnBekannt {
+            | Application::NbnBekannt {
                 aenderungszeitpunkt: z,
                 ..
             } => *z,
@@ -332,8 +296,8 @@ impl Paket {
     /// ([`Self::id_zugeteilt`]).
     #[must_use]
     pub fn beantragen(antrag: PaketAntrag) -> Self {
-        match antrag {
-            PaketAntrag::NbnUnbekannt {
+        match antrag.0 {
+            Application::NbnUnbekannt {
                 name,
                 nba,
                 geplanter_aenderungszeitpunkt,
@@ -345,7 +309,7 @@ impl Paket {
                 id: None,
                 status: PaketStatus::BeantragtOhneNbn,
             },
-            PaketAntrag::NbnBekannt {
+            Application::NbnBekannt {
                 name,
                 nba,
                 nbn,
@@ -397,7 +361,7 @@ impl Paket {
     /// # Errors
     ///
     /// [`PaketFehler::FalscherStatus`] unless the Paket is still waiting for its
-    /// NBN.
+    /// NBN, or [`PaketFehler::SectorMismatch`] for a date from another sector.
     pub fn nbn_gemeldet(
         &mut self,
         nbn: MpId,
@@ -409,6 +373,11 @@ impl Paket {
                 ist: self.status,
                 aktion: "Meldung des NBN",
             });
+        }
+        let expected = self.aenderungszeitpunkt.sparte();
+        let supplied = aenderungszeitpunkt.sparte();
+        if supplied != expected {
+            return Err(PaketFehler::SectorMismatch { expected, supplied });
         }
         self.status = if nbn == self.nba {
             PaketStatus::KeinNbWechsel
@@ -538,6 +507,14 @@ impl Paket {
 /// Why a Paket cannot make the requested transition.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PaketFehler {
+    /// A confirmed handover date must belong to the same sector as the application.
+    #[error("the handover date is for {supplied}, the application is for {expected}")]
+    SectorMismatch {
+        /// Sector of the filed application.
+        expected: Sparte,
+        /// Sector of the proposed date.
+        supplied: Sparte,
+    },
     /// The transition is not defined from the current state.
     #[error("{aktion} ist im Status {ist:?} nicht möglich (erwartet: {erwartet:?})")]
     FalscherStatus {
@@ -603,27 +580,14 @@ mod tests {
         MpId::new("9900000000002").expect("13-stellige MP-ID")
     }
 
-    /// Kap. 3 states no format for the Paket-ID, so the only thing that can be
-    /// refused is a token carrying nothing.
     #[test]
-    fn a_paket_id_is_an_opaque_non_empty_token() {
-        assert_eq!(
-            PaketId::neu("  NBW-2027-MUSTERSTADT ")
-                .expect("gültig")
-                .as_str(),
-            "NBW-2027-MUSTERSTADT"
-        );
-        assert_eq!(PaketId::neu("   "), Err(PaketIdFehler::Leer));
-        assert_eq!(PaketId::neu(""), Err(PaketIdFehler::Leer));
-    }
-
-    /// The Paket-ID usually arrives as JSON, so `Deserialize` runs the same
-    /// check the constructor does.
-    #[test]
-    fn deserialization_cannot_bypass_the_constructor() {
-        let ok: PaketId = serde_json::from_str("\"NBW-2027-MUSTERSTADT\"").expect("gültig");
-        assert_eq!(ok.as_str(), "NBW-2027-MUSTERSTADT");
-        assert!(serde_json::from_str::<PaketId>("\"\"").is_err());
+    fn package_identity_is_validated_at_the_json_boundary() {
+        let issued = PaketId::from_base("P900000001").unwrap();
+        let json = serde_json::to_string(&issued).unwrap();
+        assert_eq!(serde_json::from_str::<PaketId>(&json).unwrap(), issued);
+        for invalid in ["NBW-2027-MUSTERSTADT", "P9000000011", "P8000000010"] {
+            assert!(serde_json::from_value::<PaketId>(serde_json::json!(invalid)).is_err());
+        }
     }
 
     /// Kap. 3, third case — „Ist der NBN bereits bekannt und identisch mit dem
@@ -663,6 +627,45 @@ mod tests {
     /// The lifecycle of Kap. 3 with the NBN unknown at application: beantragt →
     /// Paket-ID zugeteilt → NBN gemeldet → in Umsetzung → abgeschlossen.
     #[test]
+    fn application_evidence_distinguishes_planned_and_confirmed_dates() {
+        let date = az(Sparte::Strom);
+        let planned = PaketAntrag::nbn_unbekannt("Handover", nba(), date).unwrap();
+        let confirmed = PaketAntrag::nbn_bekannt("Handover", nba(), nbn(), date).unwrap();
+        assert_eq!(planned.nbn(), None);
+        assert_eq!(confirmed.nbn(), Some(&nbn()));
+        assert_eq!(
+            serde_json::to_value(planned).unwrap(),
+            serde_json::json!({
+                "fall": "NBN_UNBEKANNT", "name": "Handover", "nba": nba(), "geplanter_aenderungszeitpunkt": date
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(confirmed).unwrap(),
+            serde_json::json!({
+                "fall": "NBN_BEKANNT", "name": "Handover", "nba": nba(), "nbn": nbn(), "aenderungszeitpunkt": date
+            })
+        );
+    }
+
+    #[test]
+    fn confirming_a_strom_handover_with_a_gas_date_preserves_the_application() {
+        let application =
+            PaketAntrag::nbn_unbekannt("Musterstadt", nba(), az(Sparte::Strom)).unwrap();
+        let original = Paket::beantragen(application);
+        for incoming in [nbn(), nba()] {
+            let mut paket = original.clone();
+            assert_eq!(
+                paket.nbn_gemeldet(incoming, az(Sparte::Gas)),
+                Err(PaketFehler::SectorMismatch {
+                    expected: Sparte::Strom,
+                    supplied: Sparte::Gas
+                })
+            );
+            assert_eq!(paket, original);
+        }
+    }
+
+    #[test]
     fn the_full_lifecycle_with_an_unknown_nbn() {
         let antrag = PaketAntrag::nbn_unbekannt("Musterstadt", nba(), az(Sparte::Strom))
             .expect("gültiger Antrag");
@@ -671,7 +674,7 @@ mod tests {
         assert_eq!(paket.nbn(), None);
 
         paket
-            .id_zugeteilt(PaketId::neu("NBW-2027-MUSTERSTADT").unwrap())
+            .id_zugeteilt(PaketId::from_base("P900000001").unwrap())
             .expect("erste Zuteilung");
         // Kap. 4 Rahmenbedingung 1 is still open — the NBN is not fixed.
         assert!(paket.umsetzung_beginnen().is_err());
@@ -700,7 +703,7 @@ mod tests {
             Err(PaketFehler::RahmenbedingungOffen { nummer: 3, .. })
         ));
         paket
-            .id_zugeteilt(PaketId::neu("NBW-2027-MUSTERSTADT").unwrap())
+            .id_zugeteilt(PaketId::from_base("P900000001").unwrap())
             .unwrap();
         assert!(paket.umsetzung_beginnen().is_ok());
     }
@@ -713,7 +716,7 @@ mod tests {
         let antrag = PaketAntrag::nbn_unbekannt("Musterstadt", nba(), az(Sparte::Strom)).unwrap();
         let mut paket = Paket::beantragen(antrag);
         paket
-            .id_zugeteilt(PaketId::neu("NBW-2027-MUSTERSTADT").unwrap())
+            .id_zugeteilt(PaketId::from_base("P900000001").unwrap())
             .unwrap();
         assert_eq!(
             paket.nbn_gemeldet(nba(), az(Sparte::Strom)).unwrap(),
@@ -734,12 +737,13 @@ mod tests {
         let antrag = PaketAntrag::nbn_bekannt("Musterstadt", nba(), nbn(), az(Sparte::Strom))
             .expect("gültiger Antrag");
         let mut paket = Paket::beantragen(antrag);
-        paket.id_zugeteilt(PaketId::neu("A").unwrap()).unwrap();
+        let original = PaketId::from_base("P900000001").unwrap();
+        paket.id_zugeteilt(original.clone()).unwrap();
         assert!(matches!(
-            paket.id_zugeteilt(PaketId::neu("B").unwrap()),
+            paket.id_zugeteilt(PaketId::from_base("P900000002").unwrap()),
             Err(PaketFehler::IdBereitsZugeteilt { .. })
         ));
-        assert_eq!(paket.id().map(PaketId::as_str), Some("A"));
+        assert_eq!(paket.id(), Some(&original));
     }
 
     /// Kap. 3 — the Antrag is due 6 Monate, the NBN report 4 Monate before the

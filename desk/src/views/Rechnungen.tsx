@@ -23,7 +23,7 @@ import { FREIGEBEN, UEBERNEHMEN } from "../app/keys";
 import type { Vorschlag } from "../data/agent";
 import type { Pruefposten } from "../data/gen/billingd";
 import type { Disput, GehalteneRechnung } from "../data/gen/invoicd";
-import { Abgelehnt, needsMmmEvidence, offeneSchritte, SchonErledigt } from "../data/rechnung";
+import { Abgelehnt, invoiceReviewReason, offeneSchritte, SchonErledigt } from "../data/rechnung";
 import { useVerweigert, Verweigert } from "../data/verweigert";
 import { Gehalten } from "../design/Gehalten";
 import { Icon } from "../design/Icon";
@@ -382,10 +382,11 @@ export function GehaltenEntscheiden({ g, onDone }: { g: GehalteneRechnung; onDon
     return () => window.removeEventListener("keydown", onKey);
   });
 
-  if (needsMmmEvidence(g.offen)) {
+  const reason = invoiceReviewReason(g.offen);
+  if (reason) {
     return (
       <Notice tone="info" title={t.entscheidung.titel}>
-        {k.mmmEvidence}
+        {k[reason]}
       </Notice>
     );
   }

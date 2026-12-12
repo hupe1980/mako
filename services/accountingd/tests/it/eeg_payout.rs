@@ -52,7 +52,10 @@ async fn app_with(
         .or_insert_with(|| toml::Value::Table(toml::map::Map::new()))
         .as_table_mut()
         .expect("[eeg] is a table");
-    eeg.insert("auto_payout".into(), toml::Value::Boolean(auto_payout));
+    eeg.insert(
+        "payout_mode".into(),
+        toml::Value::String(if auto_payout { "automatic" } else { "manual" }.into()),
+    );
     eeg.insert(
         "debtor_iban".into(),
         toml::Value::String(DEBTOR_IBAN.into()),
@@ -383,6 +386,72 @@ async fn an_overtaken_receipt_does_not_reopen_the_period() {
     deliver(&app, &p.receipt("ce-orig-4", 1, original, None, "100.00")).await;
     let amounts: Vec<i64> = p.orders(&pool).await.into_iter().map(|o| o.0).collect();
     assert_eq!(amounts, vec![11_000]);
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn konto_owned_receipts_and_corrections_never_create_a_local_transfer() {
+    let (app, pool, _pg) = app_with(false, |eeg| {
+        eeg.insert("payout_mode".into(), toml::Value::String("konto".into()));
+    })
+    .await
+    .unwrap();
+    let period = Periode::new();
+    let original = Uuid::new_v4();
+    let initial = period.receipt("konto-first", 1, original, None, "20.00");
+    let correction_id = Uuid::new_v4();
+    let correction = period.receipt(
+        "konto-correction",
+        2,
+        correction_id,
+        Some(original),
+        "25.00",
+    );
+    for receipt in [&initial, &initial, &correction, &correction] {
+        deliver(&app, receipt).await;
+    }
+    let candidates = accountingd::eeg_auszahlung::ketten_im_monat(
+        &pool,
+        TENANT,
+        period.year,
+        period.month,
+        Some(&period.malo_id),
+    )
+    .await
+    .unwrap();
+    assert!(
+        candidates.is_empty(),
+        "a future local batch must exclude a konto-owned chain"
+    );
+    let run = serde_json::json!({"billing_year":period.year, "billing_month":period.month});
+    let (status, error) = call(&app, post_json("/api/v1/eeg/payouts/run", &run)).await;
+    assert_eq!(status, axum::http::StatusCode::CONFLICT);
+    assert_eq!(error["code"], "eeg_payout_owned_by_konto");
+    let mut local: accountingd::config::AccountingdConfig =
+        toml::from_str(include_str!("../../../../deploy/demo/accountingd.toml")).unwrap();
+    local.database.url = pool.connect_options().to_url_lossy().to_string();
+    local.database.migration_url = None;
+    local.eeg.debtor_iban = Some(DEBTOR_IBAN.into());
+    let local = mako_service::build_for_test_on::<accountingd::Accountingd>(local, pool.clone())
+        .await
+        .unwrap();
+    let later = period.receipt(
+        "after-owner-switch",
+        3,
+        Uuid::new_v4(),
+        Some(correction_id),
+        "30.00",
+    );
+    deliver(&local, &later).await;
+    let (status, report) = call(&local, post_json("/api/v1/eeg/payouts/run", &run)).await;
+    assert!(status.is_success(), "{report}");
+    assert_eq!(report["generated"], 0);
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM eeg_payout_orders WHERE tenant=$1")
+        .bind(TENANT)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
 }
 
 /// `POST /api/v1/eeg/payouts/run` pays a receipt by its plant and billing

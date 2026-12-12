@@ -14,6 +14,7 @@ mod mcp_round_trips;
 mod melo_graph_integration;
 mod openapi_coverage;
 mod overlap_is_a_client_error;
+mod paket_assignment;
 mod published_examples;
 mod referenzreihen_integration;
 mod registries_integration;

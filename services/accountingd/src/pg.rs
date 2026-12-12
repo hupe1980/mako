@@ -5108,9 +5108,6 @@ pub async fn create_payment_plan(
     let first_due = time::Date::parse(&req.first_due_date, &Iso8601::DEFAULT)
         .context("parse first_due_date")?;
 
-    let mp_id = req.lf_mp_id.as_deref().unwrap_or(default_lf_mp_id);
-    let account_id = upsert_account(pool, &req.malo_id, mp_id, tenant).await?;
-
     // ceil(total/installment) without the `total + installment - 1` form,
     // which overflows near `i64::MAX`. Both operands are positive here.
     let installment_count =
@@ -5118,7 +5115,13 @@ pub async fn create_payment_plan(
     let installment_count = i32::try_from(installment_count)
         .context("installment_count does not fit in i32 — check total_ct/installment_ct")?;
 
+    let last_offset = u32::try_from(installment_count - 1)?;
+    mako_fristen::add_months(first_due, last_offset)
+        .context("last installment exceeds the supported date range")?;
+
     let mut tx = pool.begin().await.context("create_payment_plan: begin")?;
+    let mp_id = req.lf_mp_id.as_deref().unwrap_or(default_lf_mp_id);
+    let account_id = upsert_account(&mut *tx, &req.malo_id, mp_id, tenant).await?;
 
     // The link is what lets a missed instalment break the agreement by itself,
     // so it must name the agreement this account actually holds.
@@ -5163,12 +5166,8 @@ pub async fn create_payment_plan(
 
     let mut remaining = req.total_ct;
     for n in 0..installment_count {
-        // `mako_fristen::add_months`, never `Date::replace_month`: the latter
-        // keeps the year, so instalment 2 of a plan starting in November lands
-        // in February of the *same* year — before the first one — and it fails
-        // outright on a day the target month does not have, which the old
-        // `unwrap_or(first_due)` turned into a duplicate due date.
-        let due_date = mako_fristen::add_months(first_due, n as u32);
+        let due_date = mako_fristen::add_months(first_due, n as u32)
+            .context("installment exceeds the supported date range")?;
 
         let amount = if n == installment_count - 1 {
             remaining // last installment covers any rounding remainder

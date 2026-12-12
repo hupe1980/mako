@@ -752,23 +752,27 @@ fn negativpreis_threshold_at_boundary() {
     // The Solarspitzengesetz boundary sits inside 2025.
     assert_eq!(
         R::fuer_inbetriebnahme(date!(2025 - 02 - 24))
-            .minimum_run_quarters(date!(2025 - 01 - 01).try_into().unwrap()),
+            .minimum_run_quarters(date!(2025 - 01 - 01).try_into().unwrap())
+            .unwrap(),
         Some(12)
     );
     assert_eq!(
         R::fuer_inbetriebnahme(date!(2025 - 02 - 25))
-            .minimum_run_quarters(date!(2025 - 01 - 01).try_into().unwrap()),
+            .minimum_run_quarters(date!(2025 - 01 - 01).try_into().unwrap())
+            .unwrap(),
         Some(1)
     );
     // The §100 Abs. 1 Satz 4 EEG 2017 boundary sits at 01.01.2016.
     assert_eq!(
         R::fuer_inbetriebnahme(date!(2015 - 12 - 31))
-            .minimum_run_quarters(date!(2025 - 01 - 01).try_into().unwrap()),
+            .minimum_run_quarters(date!(2025 - 01 - 01).try_into().unwrap())
+            .unwrap(),
         None
     );
     assert_eq!(
         R::fuer_inbetriebnahme(date!(2016 - 01 - 01))
-            .minimum_run_quarters(date!(2025 - 01 - 01).try_into().unwrap()),
+            .minimum_run_quarters(date!(2025 - 01 - 01).try_into().unwrap())
+            .unwrap(),
         Some(24)
     );
 }
@@ -1323,7 +1327,8 @@ use eeg_billing::NegativpreisRegime as Regime;
 fn regel(ibn: time::Date, art: Option<ErzeugungsArt>) -> (Option<usize>, Option<Decimal>) {
     let r = Regime::fuer_inbetriebnahme(ibn);
     (
-        r.minimum_run_quarters(date!(2025 - 01 - 01).try_into().unwrap()),
+        r.minimum_run_quarters(date!(2025 - 01 - 01).try_into().unwrap())
+            .unwrap(),
         r.kw_grenze(art),
     )
 }
@@ -1368,7 +1373,8 @@ fn negativpreis_eeg2023_as_enacted_is_staged_and_400kw() {
 fn negativpreis_solarspitzen_is_the_first_quarter_hour() {
     let r = Regime::fuer_inbetriebnahme(date!(2025 - 06 - 01));
     assert_eq!(
-        r.minimum_run_quarters(date!(2025 - 01 - 01).try_into().unwrap()),
+        r.minimum_run_quarters(date!(2025 - 01 - 01).try_into().unwrap())
+            .unwrap(),
         Some(1)
     );
     assert_eq!(r.kw_grenze(None), Some(Decimal::from(100)));
@@ -1489,7 +1495,8 @@ fn negativpreis_pre_2016_never_applies() {
     ] {
         let r = Regime::fuer_inbetriebnahme(ibn);
         assert_eq!(
-            r.minimum_run_quarters(date!(2025 - 01 - 01).try_into().unwrap()),
+            r.minimum_run_quarters(date!(2025 - 01 - 01).try_into().unwrap())
+                .unwrap(),
             None,
             "IBN {ibn}"
         );

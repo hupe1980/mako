@@ -3566,8 +3566,7 @@ pub(super) async fn confirmed_assignment_origin(
         return Ok(None);
     };
     let decode = |e: &mako_engine::envelope::EventEnvelope| {
-        e.decode::<SupplierChangeEvent>()
-            .map_err(|e| mako_engine::error::EngineError::Deserialization(e.to_string()))
+        <mako_gpke::wechselprozesse::GpkeSupplierChangeWorkflow as mako_engine::workflow::Workflow>::decode_event(&e.event_type, e.schema_version, e.payload.clone())
     };
     let SupplierChangeEvent::Initiated {
         pruefidentifikator,

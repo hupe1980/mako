@@ -129,11 +129,11 @@ in DE 1131 — or, for an invoice, in REMADV `AJT`.
 
 ### Bilanzkreis and Bilanzierungsgebiet
 
-Both are 16-character ENTSO-E EIC codes; ENTSO-E types them differently:
+Both use 16-character EICs. The registered EIC function distinguishes a balance group from a metering grid area when both carry type Y. [BDEW-AWH EIC-Vergabe V1.0, ch. 3.5.1 and 3.6.1, pp. 12–14](https://bdew-codes.de/Content/Files/EIC/Awh_20171218_EIC-Vergabe_V1-0.pdf)
 
 | | EIC object type | What it is | `LOC` |
 |---|---|---|---|
-| **Bilanzkreis** (BK) | `X` — Party | the account energy is balanced in, held by a **BKV** | `237` |
+| **Bilanzkreis** (BK) | `X` or `Y` | the account energy is balanced in, held by a **BKV** | `237` |
 | **Bilanzierungsgebiet** (BG) | `Y` — Area | the grid region a Marktlokation balances **in** | `107` |
 
 A Bilanzierungsgebiet consolidates one or more Netzgebiete for settlement; the
@@ -432,15 +432,10 @@ format, distinguished by the first character.
 
 ### Paket-ID — Netzbetreiberwechsel (11 chars)
 
-Identifies a bundle of market locations affected by a DSO ownership transfer
-(Netzbetreiberwechsel). Used in PARTIN messages.
-
-| Position | Length | Content |
-|---|---|---|
-| 1 | 1 | Type code (assigned by Vergabestelle) |
-| 2 | 1 | Sub-type (assigned by Vergabestelle) |
-| 3–10 | 8 | Sequence number (auto-assigned) |
-| 11 | 1 | Check digit (**ASCII-Verfahren**) |
+The NBA assigns the issued Paket-ID to the Marktlokationen in a Strom Netzbetreiberwechsel.
+The ID consists of `P9`, eight uppercase letters or digits, and one ASCII-Verfahren check digit.
+UTILMD 55691 carries an assignment or withdrawal. PID 55692 carries the counterparty’s reply.
+[BDEW Identifikatoren V1.2, ch. 7 and 8.2, pp. 13–16](https://www.bdew.de/service/anwendungshilfen/identifikatoren-in-der-marktkommunikation/) · [UTILMD PID reference](@/docs/regulatory/pid-reference.md)
 
 ---
 
@@ -560,7 +555,7 @@ so **length alone separates two of them**:
 |---|---|---|
 | `172` | Meldepunkt — the point a Summenzeitreihe is filed under | 33-char Zählpunktbezeichnung |
 | `107` | Bilanzierungsgebiet | 16-char EIC, object type `Y` (Area) |
-| `237` | **Bilanzkreis** | 16-char EIC, object type `X` (Party) |
+| `237` | **Bilanzkreis** | 16-char X- or Y-EIC |
 
 A Bilanzierungsgebiet EIC in `LOC+172` parses, validates and is **accepted by
 the BIKO**, which files the series against the wrong Meldepunkt.
@@ -824,7 +819,7 @@ ALOCAT messages may be sent as initial, corrected, or final allocations:
 | Identifier | Format | Standard | Example |
 |---|---|---|---|
 | EIC (BKV / FNB / MGV) | 16 chars alphanumeric | ENTSO-E EIC code | `21X000000001368W` |
-| Bilanzkreis-EIC | 16 chars, object type `X` (Party) | ENTSO-E EIC code | `11XSUEDWESTSTRO8` |
+| Bilanzkreis-EIC | 16-char X- or Y-EIC | ENTSO-E EIC code | `11XSUEDWESTSTRO8` |
 | Bilanzierungsgebiet-EIC | 16 chars, object type `Y` (Area) | ENTSO-E EIC code | `10YDE-EON------1` |
 | DVGW-Codenummer (NB) | 13 digits, starts `98` | DVGW registry | `9800357000001` |
 | BDEW-Codenummer (LF) | 13 digits, starts `99` | BDEW registry | `9900357000004` |

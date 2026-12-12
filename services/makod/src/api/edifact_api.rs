@@ -1694,7 +1694,7 @@ UNH+1+UTILMD:D:11A:UN:S2.1'BGM+E01+55001+9'DTM+137:202608041045?+00:303'\
     #[test]
     fn an_aperak_is_never_routed_by_its_document_number() {
         let wire = include_bytes!(
-            "../../../../crates/edi-energy/tests/fixtures/aperak/valid/beispiel_29001_verarbeitbarkeitsfehler.edi"
+            "../../../../crates/edi-energy/tests/fixtures/aperak/valid/verarbeitbarkeitsfehler.edi"
         );
         let msg = edi_energy::parse(wire).expect("the APERAK fixture parses");
         assert_eq!(

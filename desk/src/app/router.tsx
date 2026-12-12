@@ -190,6 +190,14 @@ const hydrogen = createRoute({
   ),
 });
 
+const formatImpact = createRoute({
+  getParentRoute: () => root,
+  path: "/formatwechsel",
+  component: lazy(() =>
+    import("../views/FormatImpact").then((m) => ({ default: m.FormatImpactView })),
+  ),
+});
+
 const shadowReview = createRoute({
   getParentRoute: () => root,
   path: "/schattenbetrieb",
@@ -306,6 +314,7 @@ const routeTree = root.addChildren(
         assistent,
         einrichtung,
         shadowReview,
+        formatImpact,
         hydrogen,
         gallery,
       ]
@@ -330,6 +339,7 @@ const routeTree = root.addChildren(
         assistent,
         einrichtung,
         shadowReview,
+        formatImpact,
         hydrogen,
       ],
 );

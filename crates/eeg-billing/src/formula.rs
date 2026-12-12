@@ -139,6 +139,44 @@ fn sect51_greift(
         )
 }
 
+/// A monthly total cannot allocate negative-price kWh across a mid-month change of exemption.
+fn block_reduction(
+    input: &SettleInput,
+    own: Decimal,
+    grouped: Decimal,
+    regime: NegativpreisRegime,
+) -> Option<bool> {
+    let grouped_reduction = sect51_greift(input, Some(grouped), regime);
+    if regime != NegativpreisRegime::Eeg2021 {
+        return Some(grouped_reduction);
+    }
+    let own_reduction = sect51_greift(input, Some(own), regime);
+    if own_reduction == grouped_reduction {
+        return Some(own_reduction);
+    }
+    // Act of 16 July 2021, Art. 11, BGBl. I p. 3026: § 51(2) starts grouping on 27 July.
+    let day = input.billing_date?;
+    if day < time::macros::date!(2021 - 07 - 01) {
+        Some(own_reduction)
+    } else if day >= time::macros::date!(2021 - 07 - 27) {
+        Some(grouped_reduction)
+    } else {
+        None
+    }
+}
+
+fn missing_block_price_period() -> SettleOutput {
+    SettleOutput {
+        positions: vec![pos(
+            "Dated negative-price quantities are required for the change in grouped capacity on 27 July 2021",
+            "§51 Abs. 2 EEG 2021",
+            Decimal::ZERO,
+            Decimal::ZERO,
+        )],
+        ..SettleOutput::default()
+    }
+}
+
 /// §52 Abs. 5 EEG 2023 — the Pflichtzahlung after the per-Kalendermonat cap.
 ///
 /// „Wenn in demselben Kalendermonat Zahlungen aufgrund von mehreren
@@ -367,7 +405,10 @@ fn calculate_with_capacity_blocks(
 
         // §51 Negativpreisregel — the size test runs on the aggregated plant
         // (§51 Abs. 2 Satz 2 i.V.m. §24), the deduction on this block's share.
-        if sect51_greift(input, Some(total_kwp), regime) {
+        let Some(reduce) = block_reduction(input, primary_kwp, total_kwp, regime) else {
+            return missing_block_price_period();
+        };
+        if reduce {
             // This block's share of the negative-price hours, split the same
             // way the energy is.
             let neg_share = negative_kwh_split[0];
@@ -400,11 +441,15 @@ fn calculate_with_capacity_blocks(
         // §51 per-block: each block carries its own commissioning date, and the
         // §51 regime is keyed on that date — a block added after the
         // Solarspitzengesetz is governed by it even when the primary block is not.
-        if sect51_greift(
+        let Some(reduce) = block_reduction(
             input,
-            Some(total_kwp),
+            block.leistung_kwp,
+            total_kwp,
             crate::negativpreis::NegativpreisRegime::fuer_inbetriebnahme(block.inbetriebnahme),
-        ) {
+        ) else {
+            return missing_block_price_period();
+        };
+        if reduce {
             let neg_share = negative_kwh_split[idx + 1];
             block_kwh = apply_negativpreis(block_kwh, neg_share);
         }
@@ -613,7 +658,14 @@ pub fn calculate_settlement(input: &SettleInput) -> SettleOutput {
         && let Some(lost_qh) = input.negative_price_quarter_hours.filter(|&q| q > 0)
         && input.scheme.negativpreis_rule_applicable()
         && regime.verlaengerungsanspruch(input.gebotstermin.is_some())
-        && sect51_greift(input, aggregierte_leistung_kwp(input), regime)
+        && input
+            .leistung_kwp
+            .zip(aggregierte_leistung_kwp(input))
+            .map_or_else(
+                || sect51_greift(input, None, regime),
+                |(own, grouped)| block_reduction(input, own, grouped, regime) == Some(true),
+            )
+        && result.settlement_eur.is_some()
     {
         let is_solar = input.erzeugungsart.is_some_and(|a| a.is_solar());
         result.verlaengerungsanspruch_qh =

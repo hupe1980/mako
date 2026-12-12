@@ -210,15 +210,15 @@ mod aperak_roundtrip {
     proptest! {
         /// A built APERAK must re-parse to an APERAK message.
         #[test]
-        fn aperak_pid_survives_roundtrip(
+        fn aperak_document_number_does_not_become_a_pid(
             pid_u32 in 10_000u32..=99_999,
             release_idx in 0usize..APERAK_RELEASES.len(),
         ) {
-            let pid = Pruefidentifikator::new(pid_u32).unwrap();
+            let document_id = pid_u32.to_string();
             let release = Release::new(APERAK_RELEASES[release_idx]);
 
             let bytes = AperakBuilder::new(release.clone())
-                .pruefidentifikator(pid)
+                .document_id(&document_id)
                 .sender("4012345000023")
                 .receiver("9900357000004")
                 .serialize()
@@ -228,9 +228,9 @@ mod aperak_roundtrip {
                 .expect("serialized APERAK must re-parse without errors");
 
             prop_assert_eq!(reparsed.try_message_type(), Some(MessageType::Aperak));
-            let reparsed_pid = reparsed.detect_pruefidentifikator()
-                .expect("re-parsed APERAK must carry a PID");
-            prop_assert_eq!(reparsed_pid.as_u32(), pid_u32);
+            prop_assert!(reparsed.detect_pruefidentifikator().is_err());
+            let edi_energy::AnyMessage::Aperak(ack) = reparsed else { unreachable!() };
+            prop_assert_eq!(ack.bgm().and_then(|b| b.document_id.as_deref()), Some(document_id.as_str()));
         }
     }
 }
@@ -1976,7 +1976,9 @@ fn a_strom_anmeldung_round_trips_its_bilanzkreis_produktpaket() {
         .transaktionsgrund(Transaktionsgrund::verbrauchende_malo(
             transaktionsgrund::WECHSEL,
         ))
-        .produktpaket(Produktpaket::bilanzkreis("11XBK-STD------Y"))
+        .produktpaket(Produktpaket::bilanzkreis(
+            &edi_energy::utilmd_codes::StromBilanzkreis::new("11XBK-STD------Y").unwrap(),
+        ))
         .marktlokation("51238696781")
         // What the 55001 column demands beyond the Bilanzkreis: the
         // Marktlokation's Stammdaten (`SEQ+Z01`), the Kunde's (`SEQ+Z75`),
@@ -2056,7 +2058,9 @@ fn two_products_in_one_produktpaket_keep_their_own_values() {
                 eigenschaft: Some(produkt::TRANCHE_PROZENTUALE_AUFTEILUNG.to_owned()),
                 wert: Some("40".to_owned()),
             },
-            Produkt::bilanzkreis("11XBK-STD------Y"),
+            Produkt::bilanzkreis(
+                &edi_energy::utilmd_codes::StromBilanzkreis::new("11XBK-STD------Y").unwrap(),
+            ),
         ],
         umsetzung: edi_energy::utilmd_codes::Umsetzungsgrad::Vollumfaenglich,
     };

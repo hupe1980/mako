@@ -134,3 +134,16 @@ pub mod baum {
         }
     }
 }
+
+/// LF request PIDs and their refusal trees (IFTSTA AHB 2.1, ch. 6.8, pp. 36–38).
+pub const LF_PRICE_REQUEST_REFUSALS: &[(u32, &str)] = &[
+    (35002, crate::codes::EBD_RECHNUNGSABWICKLUNG_ANFRAGE),
+    (35004, crate::codes::EBD_KONFIGURATION_ANFRAGE_LF),
+    (35005, crate::codes::EBD_TECHNIK_ANFRAGE_LF),
+];
+
+/// NB request PIDs and their refusal trees (IFTSTA AHB 2.1, ch. 6.8, pp. 36–38).
+pub const NB_PRICE_REQUEST_REFUSALS: &[(u32, &str)] = &[
+    (35004, crate::codes::EBD_KONFIGURATION_ANFRAGE_NB),
+    (35005, crate::codes::EBD_TECHNIK_ANFRAGE_NB),
+];

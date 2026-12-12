@@ -319,7 +319,7 @@ async fn supplier_suspension_applies_only_the_addressed_reply_and_execution_repo
             ..
         })
     ));
-    let status = suspension_report(NB, OWN_MP, MALO);
+    let status = suspension_report(NB, OWN_MP, MALO, at);
     let outcome = dispatcher
         .dispatch(&status, "gpke-sperrung-lf", 21039, at)
         .await
@@ -563,13 +563,18 @@ fn reply_to(pid: u32, qualifier: &str, document: &str) -> String {
 }
 
 /// IFTSTA AHB 2.1 ch. 7.2, pp. 45–46 and EBD 4.3 ch. 6.12.4, p. 244.
-pub(super) fn suspension_report(nb: &str, lf: &str, malo: &str) -> edi_energy::AnyMessage {
+pub(super) fn suspension_report(
+    nb: &str,
+    lf: &str,
+    malo: &str,
+    issued_at: time::OffsetDateTime,
+) -> edi_energy::AnyMessage {
     let wire = edi_energy::builders::IftstaBuilder::new(edi_energy::Release::new("2.1"))
         .sender(nb)
         .receiver(lf)
         .document_code("Z33")
         .document_date(
-            time::OffsetDateTime::now_utc()
+            issued_at
                 .format(time::macros::format_description!(
                     "[year][month][day][hour][minute]"
                 ))

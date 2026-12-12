@@ -41,6 +41,22 @@ fn router_for(rollen: &[Rolle], roles: &DeploymentRoles) -> PidRouter {
 }
 
 #[test]
+fn a_transfer_series_and_a_pog_basis_cannot_enter_the_meter_readings_workflow() {
+    use mako_engine::marktrolle::Marktrolle;
+    for (pid, role, deployment) in [
+        (13_026, Rolle::NbStrom, DeploymentRoles::nb()),
+        (
+            13_026,
+            Rolle::BkvStrom,
+            DeploymentRoles::from_roles([Marktrolle::Bkv]),
+        ),
+        (13_028, Rolle::MsbStrom, DeploymentRoles::msb()),
+    ] {
+        assert_eq!(router_for(&[role], &deployment).route(pid), None);
+    }
+}
+
+#[test]
 fn the_reading_order_refusal_is_routed_on_each_supplier_deployment() {
     use mako_engine::types::Sparte;
     for (role, sector, workflow) in [

@@ -161,36 +161,19 @@ pub const FAMILIEN: &[RechnungsFamilie] = &[ESA, PREISBLATT_B_LF, PREISBLATT_B_N
 /// not resolve them a second time by hand.
 #[must_use]
 pub fn familie_fuer(
+    sector: Option<mako_fristen::Sparte>,
     pid: u32,
     empfaenger: mako_fristen::vorlauf::RechnungEmpfaenger,
     gegenstand: codes::MsbRechnungsgegenstand,
 ) -> Option<RechnungsFamilie> {
-    let trees = codes::rechnungspruefung(pid, empfaenger, gegenstand)?;
+    let trees = codes::rechnungspruefung(sector, pid, empfaenger, gegenstand)?;
     FAMILIEN
         .iter()
         .copied()
         .find(|f| f.rechnung == trees.rechnung)
 }
 
-/// Minimum Werktage between the Rechnungseingang and the Zahlungsziel.
-///
-/// `E_0264` Prüfschritt 70's own Hinweis: „Fälligkeit unterschritten bedeutet:
-/// Zahlungsziel ≤ 10 WT zum Rechnungseingangsdatum". WiM Teil 2 UC 4.5.2 Nr. 1
-/// states the same rule from the sender's side („Das Zahlungsziel darf 10 WT
-/// nach Empfang der Rechnung nicht unterschreiten"), which is why this is a
-/// refusal and not a warning: the MSB had the rule too.
-///
-/// **The rule is not only the ESA's.** WiM Teil 1 Kap. 3.7.2 Nr. 1 states the
-/// identical sentence three times — once for each Abrechnungsart of the
-/// Dienstleistungsrechnung (Messstellenbetrieb, Geräteübernahme,
-/// Zusatz-/Kontrollablesung) — so it binds PID **31003** as well. These walks
-/// cover the 31009 families only; `invoic-checker` enforces it on 31003 as
-/// a plausibility finding, since 31003's own tree is not walked here
-/// (`E_0566`/`E_0210`).
-///
-/// One value with [`mako_fristen::vorlauf::ZAHLUNGSZIEL_MINDEST_WT`], which
-/// carries every Fundstelle.
-pub const ZAHLUNGSZIEL_MINDEST_WT: u32 = mako_fristen::vorlauf::ZAHLUNGSZIEL_MINDEST_WT;
+pub use mako_fristen::vorlauf::ZAHLUNGSZIEL_MINDEST_WT;
 
 /// Which level of the EBD a Befund came from.
 ///
@@ -757,7 +740,7 @@ fn kopfebene(
         )));
     }
 
-    // 70 — Zahlungsziel ≤ 10 WT nach dem Rechnungseingangsdatum.
+    // Step 70 accepts the tenth Werktag after receipt as the earliest Zahlungsziel.
     let Some(ziel) = r.zahlungsziel else {
         return Err(offen(70, "Die Rechnung nennt kein Zahlungsziel"));
     };
@@ -1422,17 +1405,17 @@ mod tests {
         assert_eq!(a.remadv_pid(), Some(33_003));
     }
 
-    /// Prüfschritt 70's own Hinweis: „Zahlungsziel ≤ 10 WT zum
-    /// Rechnungseingangsdatum" is a refusal — the MSB had the same rule from
-    /// UC 4.5.2 Nr. 1 and undercut it.
+    /// WiM Teil 2, ch. 4.5.2 no. 1 counts ten Werktage from receipt, including the tenth.
     #[test]
-    fn a_short_zahlungsziel_is_refused() {
+    fn the_tenth_werktag_meets_the_zahlungsziel_floor() {
         let mut r = rechnung();
         r.eingangsdatum = date!(2026 - 04 - 01);
-        r.zahlungsziel = Some(date!(2026 - 04 - 08));
-        let a = pruefe_rechnung(ESA, &r, CAL);
-        assert_eq!(a.codes(), vec!["A07"]);
-        assert_eq!(a.befunde[0].pruefschritt, 70);
+        r.zahlungsziel = Some(date!(2026 - 04 - 16));
+        let answer = pruefe_rechnung(ESA, &r, CAL);
+        assert_eq!(answer.codes(), vec!["A07"]);
+        assert_eq!(answer.befunde[0].pruefschritt, 70);
+        r.zahlungsziel = Some(date!(2026 - 04 - 17));
+        assert!(pruefe_rechnung(ESA, &r, CAL).ist_zustimmung());
     }
 
     /// „Alle im Positionsteil gefundenen Fehler sind, unter Nennung der
@@ -1927,9 +1910,21 @@ mod tests {
             (R::Netzbetreiber, G::Messstellenbetrieb, None),
             (R::LieferantOderMsb, G::Messstellenbetrieb, None),
         ] {
-            assert_eq!(familie_fuer(31_009, empf, geg), want, "{empf:?}/{geg:?}");
+            assert_eq!(
+                familie_fuer(Some(mako_fristen::Sparte::Strom), 31_009, empf, geg),
+                want,
+                "{empf:?}/{geg:?}"
+            );
         }
-        assert_eq!(familie_fuer(31_004, R::Esa, G::Messstellenbetrieb), None);
+        assert_eq!(
+            familie_fuer(
+                Some(mako_fristen::Sparte::Strom),
+                31_004,
+                R::Esa,
+                G::Messstellenbetrieb
+            ),
+            None
+        );
     }
 
     /// The Storno walk is step-for-step identical across families — `E_0267`

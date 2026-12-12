@@ -77,7 +77,8 @@ pub const ANFRAGE_PID: Pruefidentifikator = Pruefidentifikator::const_new(35003)
 /// QUOTES — "Angebot zur Anfrage von Werten für ESA" (MSB → ESA), UC 4.1 Nr. 2.
 pub const ANGEBOT_PID: Pruefidentifikator = Pruefidentifikator::const_new(15003);
 /// IFTSTA AHB 2.1 ch. 6.8, pp. 36–38 — refusal of the ESA’s REQOTE 35003.
-pub const ANFRAGE_ABLEHNUNG_PID: Pruefidentifikator = Pruefidentifikator::const_new(21033);
+pub const ANFRAGE_ABLEHNUNG_PID: Pruefidentifikator =
+    Pruefidentifikator::const_new(mako_fristen::antwort::PRICE_REQUEST_REFUSAL_PID);
 
 /// ORDERS — "Bestellung von Werten ESA" (ESA → MSB), UC 4.1 Nr. 3.
 pub const BESTELLUNG_PID: Pruefidentifikator = Pruefidentifikator::const_new(17007);

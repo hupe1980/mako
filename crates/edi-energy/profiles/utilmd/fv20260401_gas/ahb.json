@@ -597,12 +597,15 @@
           "nr": "00062",
           "operands": [
             {
+              "code": "GABi-RLMNEV",
               "operand": "X"
             },
             {
+              "code": "GABi-RLMmT",
               "operand": "X"
             },
             {
+              "code": "GABi-RLMoT",
               "operand": "X"
             }
           ]
@@ -1846,12 +1849,15 @@
           "nr": "00062",
           "operands": [
             {
+              "code": "GABi-RLMNEV",
               "operand": "X"
             },
             {
+              "code": "GABi-RLMmT",
               "operand": "X"
             },
             {
+              "code": "GABi-RLMoT",
               "operand": "X"
             }
           ]
@@ -3085,12 +3091,15 @@
           "nr": "00062",
           "operands": [
             {
+              "code": "GABi-RLMNEV",
               "operand": "X"
             },
             {
+              "code": "GABi-RLMmT",
               "operand": "X"
             },
             {
+              "code": "GABi-RLMoT",
               "operand": "X"
             }
           ]
@@ -3717,7 +3726,7 @@
     },
     {
       "chapter": "5.2 Anwendungsübersicht Stornierungsmeldung",
-      "communication": "Beteiligte",
+      "communication": "Beteiligte aus Ursprungsnachricht",
       "elements": [
         {
           "de": "0062",
@@ -4070,7 +4079,7 @@
           ]
         }
       ],
-      "name": "Anfrage nach Stornierung aus Ursprungsnachricht",
+      "name": "Anfrage nach Stornierung",
       "pid": 44022,
       "rows": [
         {
@@ -4197,7 +4206,7 @@
     },
     {
       "chapter": "5.2 Anwendungsübersicht Stornierungsmeldung",
-      "communication": "zurück an",
+      "communication": "zurück an den Absender",
       "elements": [
         {
           "de": "0062",
@@ -4560,7 +4569,7 @@
           ]
         }
       ],
-      "name": "Bestätigung Anfrage Stornierung den Absender",
+      "name": "Bestätigung Anfrage Stornierung",
       "pid": 44023,
       "rows": [
         {
@@ -4687,7 +4696,7 @@
     },
     {
       "chapter": "5.2 Anwendungsübersicht Stornierungsmeldung",
-      "communication": "zurück an",
+      "communication": "zurück an den Absender",
       "elements": [
         {
           "de": "0062",
@@ -5069,7 +5078,7 @@
           ]
         }
       ],
-      "name": "Ablehnung Anfrage Stornierung den Absender",
+      "name": "Ablehnung Anfrage Stornierung",
       "pid": 44024,
       "rows": [
         {
@@ -11603,12 +11612,15 @@
           "nr": "00062",
           "operands": [
             {
+              "code": "GABi-RLMNEV",
               "operand": "X"
             },
             {
+              "code": "GABi-RLMmT",
               "operand": "X"
             },
             {
+              "code": "GABi-RLMoT",
               "operand": "X"
             }
           ]
@@ -13535,12 +13547,15 @@
           "nr": "00062",
           "operands": [
             {
+              "code": "GABi-RLMNEV",
               "operand": "X"
             },
             {
+              "code": "GABi-RLMmT",
               "operand": "X"
             },
             {
+              "code": "GABi-RLMoT",
               "operand": "X"
             }
           ]
@@ -18337,7 +18352,7 @@
       ]
     },
     {
-      "chapter": "5.8 Anwendungsübersicht Informationsmeldung über bestehende Zuordnung, Beendigung",
+      "chapter": "5.8 Anwendungsübersicht Informationsmeldung über bestehende Zuordnung, Beendigung der Zuordnung und Aufhebung einer zukünftigen Zuordnung",
       "communication": "NB an LF",
       "elements": [
         {
@@ -18862,7 +18877,7 @@
       ]
     },
     {
-      "chapter": "5.8 Anwendungsübersicht Informationsmeldung über bestehende Zuordnung, Beendigung",
+      "chapter": "5.8 Anwendungsübersicht Informationsmeldung über bestehende Zuordnung, Beendigung der Zuordnung und Aufhebung einer zukünftigen Zuordnung",
       "communication": "NB an LF",
       "elements": [
         {
@@ -19379,7 +19394,7 @@
       ]
     },
     {
-      "chapter": "5.8 Anwendungsübersicht Informationsmeldung über bestehende Zuordnung, Beendigung",
+      "chapter": "5.8 Anwendungsübersicht Informationsmeldung über bestehende Zuordnung, Beendigung der Zuordnung und Aufhebung einer zukünftigen Zuordnung",
       "communication": "NB an LF",
       "elements": [
         {
@@ -20769,12 +20784,15 @@
           "nr": "00062",
           "operands": [
             {
+              "code": "GABi-RLMNEV",
               "operand": "X"
             },
             {
+              "code": "GABi-RLMmT",
               "operand": "X"
             },
             {
+              "code": "GABi-RLMoT",
               "operand": "X"
             }
           ]
@@ -24362,12 +24380,15 @@
           "nr": "00062",
           "operands": [
             {
+              "code": "GABi-RLMNEV",
               "operand": "X"
             },
             {
+              "code": "GABi-RLMmT",
               "operand": "X"
             },
             {
+              "code": "GABi-RLMoT",
               "operand": "X"
             }
           ]
@@ -27352,7 +27373,7 @@
       ]
     },
     {
-      "chapter": "5.10.1 Nicht bilanzierungsrelevante Änderung vom NB ohne Abhängigkeiten (jedes Stamm-",
+      "chapter": "5.10.1 Nicht bilanzierungsrelevante Änderung vom NB ohne Abhängigkeiten (jedes Stammdatum kann einzeln übermittelt werden)",
       "communication": "NB an LF",
       "elements": [
         {
@@ -29122,7 +29143,7 @@
       ]
     },
     {
-      "chapter": "5.10.1 Nicht bilanzierungsrelevante Änderung vom NB ohne Abhängigkeiten (jedes Stamm-",
+      "chapter": "5.10.1 Nicht bilanzierungsrelevante Änderung vom NB ohne Abhängigkeiten (jedes Stammdatum kann einzeln übermittelt werden)",
       "communication": "NB an MSB",
       "elements": [
         {
@@ -30195,8 +30216,8 @@
       ]
     },
     {
-      "chapter": "5.10.1 Nicht bilanzierungsrelevante Änderung vom NB ohne Abhängigkeiten (jedes Stamm-",
-      "communication": "LF an NB",
+      "chapter": "5.10.1 Nicht bilanzierungsrelevante Änderung vom NB ohne Abhängigkeiten (jedes Stammdatum kann einzeln übermittelt werden)",
+      "communication": "LF an NB MSB an NB",
       "elements": [
         {
           "de": "0062",
@@ -30574,7 +30595,7 @@
           ]
         }
       ],
-      "name": "Antwort auf Änderung vom NB MSB an NB",
+      "name": "Antwort auf Änderung vom NB",
       "pid": 44115,
       "rows": [
         {
@@ -30713,7 +30734,7 @@
       ]
     },
     {
-      "chapter": "5.11.1 Bilanzierungsrelevante Änderung vom NB mit Abhängigkeiten (alle an der Marktloka-",
+      "chapter": "5.11.1 Bilanzierungsrelevante Änderung vom NB mit Abhängigkeiten (alle an der Marktlokation vorhandenen Stammdaten werden übermittelt)",
       "communication": "NB an LF",
       "elements": [
         {
@@ -31176,12 +31197,15 @@
           "nr": "00062",
           "operands": [
             {
+              "code": "GABi-RLMNEV",
               "operand": "X"
             },
             {
+              "code": "GABi-RLMmT",
               "operand": "X"
             },
             {
+              "code": "GABi-RLMoT",
               "operand": "X"
             }
           ]
@@ -31551,7 +31575,7 @@
       ]
     },
     {
-      "chapter": "5.11.1 Bilanzierungsrelevante Änderung vom NB mit Abhängigkeiten (alle an der Marktloka-",
+      "chapter": "5.11.1 Bilanzierungsrelevante Änderung vom NB mit Abhängigkeiten (alle an der Marktlokation vorhandenen Stammdaten werden übermittelt)",
       "communication": "LF an NB",
       "elements": [
         {
@@ -33166,8 +33190,8 @@
       ]
     },
     {
-      "chapter": "5.11.3 Nicht bilanzierungsrelevante Änderung vom LF ohne Abhängigkeiten (jedes Stamm-",
-      "communication": "LF an NB",
+      "chapter": "5.11.3 Nicht bilanzierungsrelevante Änderung vom LF ohne Abhängigkeiten (jedes Stammdatum kann einzeln übermittelt werden)",
+      "communication": "LF an NB [Berechtigter]",
       "elements": [
         {
           "de": "0062",
@@ -33747,7 +33771,7 @@
           ]
         }
       ],
-      "name": "Nicht bila.rel. Änderung vom LF [Berechtigter]",
+      "name": "Nicht bila.rel. Änderung vom LF",
       "pid": 44109,
       "rows": [
         {
@@ -33956,8 +33980,8 @@
       ]
     },
     {
-      "chapter": "5.11.3 Nicht bilanzierungsrelevante Änderung vom LF ohne Abhängigkeiten (jedes Stamm-",
-      "communication": "NB",
+      "chapter": "5.11.3 Nicht bilanzierungsrelevante Änderung vom LF ohne Abhängigkeiten (jedes Stammdatum kann einzeln übermittelt werden)",
+      "communication": "NB [Berechtigter] an LF",
       "elements": [
         {
           "de": "0062",
@@ -34331,7 +34355,7 @@
           ]
         }
       ],
-      "name": "Antwort auf Änderung vom LF [Berechtigter] an LF",
+      "name": "Antwort auf Änderung vom LF",
       "pid": 44111,
       "rows": [
         {
@@ -34470,7 +34494,7 @@
       ]
     },
     {
-      "chapter": "5.11.4 Bilanzierungsrelevante Änderung vom LF ohne Abhängigkeiten (jedes Stammdatum",
+      "chapter": "5.11.4 Bilanzierungsrelevante Änderung vom LF ohne Abhängigkeiten (jedes Stammdatum kann einzeln übermittelt werden)",
       "communication": "LF an NB",
       "elements": [
         {
@@ -35042,7 +35066,7 @@
       ]
     },
     {
-      "chapter": "5.11.4 Bilanzierungsrelevante Änderung vom LF ohne Abhängigkeiten (jedes Stammdatum",
+      "chapter": "5.11.4 Bilanzierungsrelevante Änderung vom LF ohne Abhängigkeiten (jedes Stammdatum kann einzeln übermittelt werden)",
       "communication": "NB an LF",
       "elements": [
         {
@@ -35557,7 +35581,7 @@
     },
     {
       "chapter": "5.11.5 Änderung vom MSB mit Abhängigkeiten (Daten werden immer gesamt übermittelt.)",
-      "communication": "MSB an NB",
+      "communication": "MSB an NB [Verteiler]",
       "elements": [
         {
           "de": "0062",
@@ -36656,7 +36680,7 @@
           ]
         }
       ],
-      "name": "Änderung vom MSB mit Abhängig keiten [Verteiler]",
+      "name": "Änderung vom MSB mit Abhängig keiten",
       "pid": 44116,
       "rows": [
         {
@@ -37130,7 +37154,7 @@
     },
     {
       "chapter": "5.11.5 Änderung vom MSB mit Abhängigkeiten (Daten werden immer gesamt übermittelt.)",
-      "communication": "NB",
+      "communication": "NB [Verteiler] an LF",
       "elements": [
         {
           "de": "0062",
@@ -38141,7 +38165,7 @@
           ]
         }
       ],
-      "name": "Änderung vom MSB mit Abhängig keiten [Verteiler] an LF",
+      "name": "Änderung vom MSB mit Abhängig keiten",
       "pid": 44117,
       "rows": [
         {
@@ -38578,7 +38602,7 @@
     },
     {
       "chapter": "5.11.5 Änderung vom MSB mit Abhängigkeiten (Daten werden immer gesamt übermittelt.)",
-      "communication": "NB",
+      "communication": "NB [Verteiler] an MSB LF an NB [Verteiler]",
       "elements": [
         {
           "de": "0062",
@@ -38956,7 +38980,7 @@
           ]
         }
       ],
-      "name": "Antwort auf Änderung vom MSB [Verteiler] an MSB LF an NB [Verteiler]",
+      "name": "Antwort auf Änderung vom MSB",
       "pid": 44119,
       "rows": [
         {
@@ -39095,8 +39119,8 @@
       ]
     },
     {
-      "chapter": "5.11.6 Änderung vom MSB ohne Abhängigkeiten (jedes Stammdatum kann einzeln übermit-",
-      "communication": "MSB an NB",
+      "chapter": "5.11.6 Änderung vom MSB ohne Abhängigkeiten (jedes Stammdatum kann einzeln übermittelt werden)",
+      "communication": "MSB an NB [Verteiler]",
       "elements": [
         {
           "de": "0062",
@@ -39734,7 +39758,7 @@
           ]
         }
       ],
-      "name": "Änderung vom MSB ohne Abhängigkeit en [Verteiler]",
+      "name": "Änderung vom MSB ohne Abhängigkeit en",
       "pid": 44159,
       "rows": [
         {
@@ -39924,8 +39948,8 @@
       ]
     },
     {
-      "chapter": "5.11.6 Änderung vom MSB ohne Abhängigkeiten (jedes Stammdatum kann einzeln übermit-",
-      "communication": "NB",
+      "chapter": "5.11.6 Änderung vom MSB ohne Abhängigkeiten (jedes Stammdatum kann einzeln übermittelt werden)",
+      "communication": "NB [Verteiler] an LF [Berechtigt]",
       "elements": [
         {
           "de": "0062",
@@ -40400,7 +40424,7 @@
           ]
         }
       ],
-      "name": "Änderung vom MSB ohne Abhängigkeit en [Verteiler] an LF [Berechtigt]",
+      "name": "Änderung vom MSB ohne Abhängigkeit en",
       "pid": 44160,
       "rows": [
         {
@@ -40551,8 +40575,8 @@
       ]
     },
     {
-      "chapter": "5.11.6 Änderung vom MSB ohne Abhängigkeiten (jedes Stammdatum kann einzeln übermit-",
-      "communication": "NB",
+      "chapter": "5.11.6 Änderung vom MSB ohne Abhängigkeiten (jedes Stammdatum kann einzeln übermittelt werden)",
+      "communication": "NB [Verteiler] an MSB LF [Berechtigt] an NB [Verteiler]",
       "elements": [
         {
           "de": "0062",
@@ -40930,7 +40954,7 @@
           ]
         }
       ],
-      "name": "Antwort auf Änderung [Verteiler] an MSB LF [Berechtigt] an NB [Verteiler]",
+      "name": "Antwort auf Änderung",
       "pid": 44161,
       "rows": [
         {
@@ -43926,7 +43950,7 @@
     },
     {
       "chapter": "5.12.1 Nicht bilanzierungsrelevante Anfrage an NB ohne Abhängigkeiten",
-      "communication": "NB an LF",
+      "communication": "NB an LF NB an MSB",
       "elements": [
         {
           "de": "0062",
@@ -45330,7 +45354,7 @@
           ]
         }
       ],
-      "name": "Antwort auf Anfrage NB an MSB",
+      "name": "Antwort auf Anfrage",
       "pid": 44142,
       "rows": [
         {
@@ -46319,12 +46343,15 @@
           "nr": "00062",
           "operands": [
             {
+              "code": "GABi-RLMNEV",
               "operand": "X"
             },
             {
+              "code": "GABi-RLMmT",
               "operand": "X"
             },
             {
+              "code": "GABi-RLMoT",
               "operand": "X"
             }
           ]
@@ -47204,12 +47231,15 @@
           "nr": "00062",
           "operands": [
             {
+              "code": "GABi-RLMNEV",
               "operand": "X"
             },
             {
+              "code": "GABi-RLMmT",
               "operand": "X"
             },
             {
+              "code": "GABi-RLMoT",
               "operand": "X"
             }
           ]
@@ -49213,8 +49243,8 @@
       ]
     },
     {
-      "chapter": "5.12.4 Nicht bilanzierungsrelevante Anfrage an LF ohne Abhängigkeiten (jedes Stammda-",
-      "communication": "NB [Berechtigt]",
+      "chapter": "5.12.4 Nicht bilanzierungsrelevante Anfrage an LF ohne Abhängigkeiten (jedes Stammdatum kann einzeln in der Antwort übermittelt werden)",
+      "communication": "NB [Berechtigt] an LF",
       "elements": [
         {
           "de": "0062",
@@ -49794,7 +49824,7 @@
           ]
         }
       ],
-      "name": "Nicht bila.rel. Anfrage an LF an LF",
+      "name": "Nicht bila.rel. Anfrage an LF",
       "pid": 44137,
       "rows": [
         {
@@ -50003,8 +50033,8 @@
       ]
     },
     {
-      "chapter": "5.12.4 Nicht bilanzierungsrelevante Anfrage an LF ohne Abhängigkeiten (jedes Stammda-",
-      "communication": "LF an NB",
+      "chapter": "5.12.4 Nicht bilanzierungsrelevante Anfrage an LF ohne Abhängigkeiten (jedes Stammdatum kann einzeln in der Antwort übermittelt werden)",
+      "communication": "LF an NB [Berechtigt]",
       "elements": [
         {
           "de": "0062",
@@ -50632,7 +50662,7 @@
           ]
         }
       ],
-      "name": "Antwort auf Anfrage [Berechtigt]",
+      "name": "Antwort auf Anfrage",
       "pid": 44138,
       "rows": [
         {
@@ -52586,7 +52616,7 @@
     },
     {
       "chapter": "5.12.6.1 Anfrage vom LF",
-      "communication": "LF an NB",
+      "communication": "LF an NB [Verteiler]",
       "elements": [
         {
           "de": "0062",
@@ -53597,7 +53627,7 @@
           ]
         }
       ],
-      "name": "Anfrage an MSB mit Abhängigkeiten [Verteiler]",
+      "name": "Anfrage an MSB mit Abhängigkeiten",
       "pid": 44143,
       "rows": [
         {
@@ -54033,7 +54063,7 @@
     },
     {
       "chapter": "5.12.6.1 Anfrage vom LF",
-      "communication": "NB",
+      "communication": "NB [Verteiler] an LF",
       "elements": [
         {
           "de": "0062",
@@ -55092,7 +55122,7 @@
           ]
         }
       ],
-      "name": "Antwort auf Anfrage [Verteiler] an LF",
+      "name": "Antwort auf Anfrage",
       "pid": 44145,
       "rows": [
         {
@@ -55548,7 +55578,7 @@
     },
     {
       "chapter": "5.12.6.1 Anfrage vom LF",
-      "communication": "NB",
+      "communication": "NB [Verteiler] an LF",
       "elements": [
         {
           "de": "0062",
@@ -55922,7 +55952,7 @@
           ]
         }
       ],
-      "name": "Ablehnung der Anfrage [Verteiler] an LF",
+      "name": "Ablehnung der Anfrage",
       "pid": 44146,
       "rows": [
         {
@@ -56062,7 +56092,7 @@
     },
     {
       "chapter": "5.12.6.2 Anfrage vom NB",
-      "communication": "NB",
+      "communication": "NB [Verteiler] an MSB",
       "elements": [
         {
           "de": "0062",
@@ -57073,7 +57103,7 @@
           ]
         }
       ],
-      "name": "Anfrage an MSB mit Abhängigkeiten [Verteiler] an MSB",
+      "name": "Anfrage an MSB mit Abhängigkeiten",
       "pid": 44147,
       "rows": [
         {
@@ -57509,7 +57539,7 @@
     },
     {
       "chapter": "5.12.6.2 Anfrage vom NB",
-      "communication": "NB",
+      "communication": "NB [Berechtigt] an MSB",
       "elements": [
         {
           "de": "0062",
@@ -58608,7 +58638,7 @@
           ]
         }
       ],
-      "name": "Anfrage an MSB mit Abhängigkeiten [Berechtigt] an MSB",
+      "name": "Anfrage an MSB mit Abhängigkeiten",
       "pid": 44148,
       "rows": [
         {
@@ -59081,7 +59111,7 @@
     },
     {
       "chapter": "5.12.6.2 Anfrage vom NB",
-      "communication": "MSB an NB",
+      "communication": "MSB an NB [Verteiler] MSB an NB [Berechtigt]",
       "elements": [
         {
           "de": "0062",
@@ -60228,7 +60258,7 @@
           ]
         }
       ],
-      "name": "Antwort auf Anfrage [Verteiler] MSB an NB [Berechtigt]",
+      "name": "Antwort auf Anfrage",
       "pid": 44149,
       "rows": [
         {
@@ -60720,8 +60750,8 @@
       ]
     },
     {
-      "chapter": "5.12.7 Nicht bilanzierungsrelevante Anfrage an MSB ohne Abhängigkeiten (jedes Stammda-",
-      "communication": "LF [Berechtigt]",
+      "chapter": "5.12.7 Nicht bilanzierungsrelevante Anfrage an MSB ohne Abhängigkeiten (jedes Stammdatum kann einzeln in der Antwort übermittelt werden)",
+      "communication": "LF [Berechtigt] an NB [Verteiler]",
       "elements": [
         {
           "de": "0062",
@@ -61196,7 +61226,7 @@
           ]
         }
       ],
-      "name": "Anfrage an MSB ohne Abhängigkeite n an NB [Verteiler]",
+      "name": "Anfrage an MSB ohne Abhängigkeite n",
       "pid": 44162,
       "rows": [
         {
@@ -61347,8 +61377,8 @@
       ]
     },
     {
-      "chapter": "5.12.7 Nicht bilanzierungsrelevante Anfrage an MSB ohne Abhängigkeiten (jedes Stammda-",
-      "communication": "NB [Verteiler]",
+      "chapter": "5.12.7 Nicht bilanzierungsrelevante Anfrage an MSB ohne Abhängigkeiten (jedes Stammdatum kann einzeln in der Antwort übermittelt werden)",
+      "communication": "NB [Verteiler] an LF [Berechtigt]",
       "elements": [
         {
           "de": "0062",
@@ -61871,7 +61901,7 @@
           ]
         }
       ],
-      "name": "Antwort auf Anfrage an LF [Berechtigt]",
+      "name": "Antwort auf Anfrage",
       "pid": 44163,
       "rows": [
         {
@@ -62041,8 +62071,8 @@
       ]
     },
     {
-      "chapter": "5.12.7 Nicht bilanzierungsrelevante Anfrage an MSB ohne Abhängigkeiten (jedes Stammda-",
-      "communication": "NB [Verteiler]",
+      "chapter": "5.12.7 Nicht bilanzierungsrelevante Anfrage an MSB ohne Abhängigkeiten (jedes Stammdatum kann einzeln in der Antwort übermittelt werden)",
+      "communication": "NB [Verteiler] an LF [Berechtigt]",
       "elements": [
         {
           "de": "0062",
@@ -62416,7 +62446,7 @@
           ]
         }
       ],
-      "name": "Ablehnung Anfrage an LF [Berechtigt]",
+      "name": "Ablehnung Anfrage",
       "pid": 44164,
       "rows": [
         {
@@ -62555,8 +62585,8 @@
       ]
     },
     {
-      "chapter": "5.12.7 Nicht bilanzierungsrelevante Anfrage an MSB ohne Abhängigkeiten (jedes Stammda-",
-      "communication": "NB [Verteiler]",
+      "chapter": "5.12.7 Nicht bilanzierungsrelevante Anfrage an MSB ohne Abhängigkeiten (jedes Stammdatum kann einzeln in der Antwort übermittelt werden)",
+      "communication": "NB [Verteiler] an MSB",
       "elements": [
         {
           "de": "0062",
@@ -63031,7 +63061,7 @@
           ]
         }
       ],
-      "name": "Nicht bila.rel. Anfrage an MSB ohne Abhängigkeite n an MSB",
+      "name": "Nicht bila.rel. Anfrage an MSB ohne Abhängigkeite n",
       "pid": 44165,
       "rows": [
         {
@@ -63182,8 +63212,8 @@
       ]
     },
     {
-      "chapter": "5.12.7 Nicht bilanzierungsrelevante Anfrage an MSB ohne Abhängigkeiten (jedes Stammda-",
-      "communication": "NB",
+      "chapter": "5.12.7 Nicht bilanzierungsrelevante Anfrage an MSB ohne Abhängigkeiten (jedes Stammdatum kann einzeln in der Antwort übermittelt werden)",
+      "communication": "NB [Berechtigt] an MSB",
       "elements": [
         {
           "de": "0062",
@@ -63821,7 +63851,7 @@
           ]
         }
       ],
-      "name": "Nicht bila.rel. Anfrage an MSB ohne Abhängigkeite n [Berechtigt] an MSB",
+      "name": "Nicht bila.rel. Anfrage an MSB ohne Abhängigkeite n",
       "pid": 44166,
       "rows": [
         {
@@ -64011,7 +64041,7 @@
       ]
     },
     {
-      "chapter": "5.12.7 Nicht bilanzierungsrelevante Anfrage an MSB ohne Abhängigkeiten (jedes Stammda-",
+      "chapter": "5.12.7 Nicht bilanzierungsrelevante Anfrage an MSB ohne Abhängigkeiten (jedes Stammdatum kann einzeln in der Antwort übermittelt werden)",
       "communication": "MSB an NB",
       "elements": [
         {
@@ -65521,12 +65551,15 @@
           "nr": "00062",
           "operands": [
             {
+              "code": "GABi-RLMNEV",
               "operand": "X"
             },
             {
+              "code": "GABi-RLMmT",
               "operand": "X"
             },
             {
+              "code": "GABi-RLMoT",
               "operand": "X"
             }
           ]
@@ -67673,7 +67706,7 @@
     },
     {
       "chapter": "5.14 Anwendungsübersicht Geschäftsdatenanfrage durch den MSB",
-      "communication": "NB an MSB (Strom bzw.",
+      "communication": "NB an MSB (Strom bzw. Gas)",
       "elements": [
         {
           "de": "0062",
@@ -69020,7 +69053,7 @@
           ]
         }
       ],
-      "name": "Antwort auf die Geschäftsdatenanfrage Gas)",
+      "name": "Antwort auf die Geschäftsdatenanfrage",
       "pid": 44060,
       "rows": [
         {
@@ -69615,7 +69648,7 @@
     },
     {
       "chapter": "6.1 Anwendungsübersicht zur Kündigung des Messstellenbetriebs",
-      "communication": "MSBN an",
+      "communication": "MSBN an MSBA",
       "elements": [
         {
           "de": "0062",
@@ -70133,7 +70166,7 @@
           ]
         }
       ],
-      "name": "Kündigung MSB MSBA",
+      "name": "Kündigung MSB",
       "pid": 44039,
       "rows": [
         {
@@ -70324,7 +70357,7 @@
     },
     {
       "chapter": "6.1 Anwendungsübersicht zur Kündigung des Messstellenbetriebs",
-      "communication": "MSBA an",
+      "communication": "MSBA an MSBN",
       "elements": [
         {
           "de": "0062",
@@ -70909,7 +70942,7 @@
           ]
         }
       ],
-      "name": "Bestätigung Kündigung MSB MSBN",
+      "name": "Bestätigung Kündigung MSB",
       "pid": 44040,
       "rows": [
         {
@@ -71125,7 +71158,7 @@
     },
     {
       "chapter": "6.1 Anwendungsübersicht zur Kündigung des Messstellenbetriebs",
-      "communication": "MSBA an",
+      "communication": "MSBA an MSBN",
       "elements": [
         {
           "de": "0062",
@@ -71594,7 +71627,7 @@
           ]
         }
       ],
-      "name": "Ablehnung Kündigung MSB MSBN",
+      "name": "Ablehnung Kündigung MSB",
       "pid": 44041,
       "rows": [
         {
@@ -84220,12 +84253,15 @@
           "nr": "00062",
           "operands": [
             {
+              "code": "GABi-RLMNEV",
               "operand": "X"
             },
             {
+              "code": "GABi-RLMmT",
               "operand": "X"
             },
             {
+              "code": "GABi-RLMoT",
               "operand": "X"
             }
           ]
@@ -85247,12 +85283,15 @@
           "nr": "00062",
           "operands": [
             {
+              "code": "GABi-RLMNEV",
               "operand": "X"
             },
             {
+              "code": "GABi-RLMmT",
               "operand": "X"
             },
             {
+              "code": "GABi-RLMoT",
               "operand": "X"
             }
           ]

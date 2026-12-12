@@ -542,12 +542,7 @@ impl SyncEngine {
             // from a correct one.
             let mabis_zp = self.resolve_mabis_zp(gebiet).await?;
 
-            // The territory is a 16-character EIC of ENTSO-E object type `Y`
-            // (Area). A Bilanzkreis (`X`, Party) is the same length, so only the
-            // object type separates them, and `LOC+107` carries the value as
-            // free text — the BIKO would accept either. Refuse here, inside the
-            // submission window and naming the territory, rather than filing a
-            // series against an object that is not a Bilanzierungsgebiet.
+            // LOC+107 requires the metering grid area that owns this submission.
             let gebiet_id = BilanzierungsgebietId::new(gebiet).map_err(|e| {
                 anyhow::anyhow!(
                     "Bilanzierungsgebiet {gebiet} (from marktd master data) is not a \

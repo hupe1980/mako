@@ -138,6 +138,40 @@ CREATE TABLE rollenzuordnungen (
 
 CREATE INDEX rollenzuordnungen_malo_id
     ON rollenzuordnungen (malo_id);
+
+-- Immutable NBA 55691 changes and their exact signed completion evidence.
+CREATE TABLE paket_sources (
+    tenant TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    process_id UUID NOT NULL,
+    malo_id TEXT NOT NULL REFERENCES malo (malo_id),
+    nba TEXT NOT NULL,
+    receipt_ref TEXT NOT NULL,
+    receipt_digest TEXT NOT NULL CHECK (receipt_digest ~ '^[0-9a-f]{64}$'),
+    payload_digest BYTEA NOT NULL,
+    signed_bytes BYTEA NOT NULL,
+    signature_metadata JSONB NOT NULL,
+    verified_at TIMESTAMPTZ NOT NULL,
+    key_id TEXT NOT NULL,
+    origin JSONB NOT NULL,
+    PRIMARY KEY (tenant, source_id),
+    UNIQUE (tenant, source_id, malo_id),
+    UNIQUE (tenant, process_id),
+    UNIQUE (tenant, receipt_ref)
+);
+
+CREATE TABLE paket_changes (
+    tenant TEXT NOT NULL,
+    malo_id TEXT NOT NULL REFERENCES malo (malo_id),
+    effective_at TIMESTAMPTZ NOT NULL,
+    operation TEXT NOT NULL CHECK (operation IN ('assigned', 'withdrawn')),
+    paket_id TEXT,
+    source_id TEXT NOT NULL,
+    PRIMARY KEY (tenant, malo_id, effective_at),
+    FOREIGN KEY (tenant, source_id, malo_id) REFERENCES paket_sources (tenant, source_id, malo_id),
+    CHECK ((operation = 'assigned' AND paket_id IS NOT NULL)
+        OR (operation = 'withdrawn' AND paket_id IS NULL))
+);
 CREATE INDEX rollenzuordnungen_rollencodenummer
     ON rollenzuordnungen (rollencodenummer);
 

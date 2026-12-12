@@ -964,6 +964,7 @@
                   "status": "R"
                 }
               ],
+              "example": "AJT+28+G_0079'",
               "max": 1,
               "name": "Abweichungsgrund",
               "nr": "00017",
@@ -1392,6 +1393,7 @@
                       "status": "R"
                     }
                   ],
+                  "example": "AJT+A02+E_0406'",
                   "max": 1,
                   "name": "Abweichungsgrund auf Positionsebene",
                   "nr": "00023",

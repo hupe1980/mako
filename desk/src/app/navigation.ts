@@ -15,6 +15,7 @@ interface Destination {
     | "/assistent"
     | "/zustellungen"
     | "/schattenbetrieb"
+    | "/formatwechsel"
     | "/einrichtung"
     | "/dev/gallery";
   label: string;
@@ -53,6 +54,7 @@ export function navigation(
   if (hydrogenBalances) lookup.push({ to: "/wasserstoff", label: t.hydrogen.title, icon: "bars" });
   if (shadowReview && role === "netz")
     system.push({ to: "/schattenbetrieb", label: t.shadow.title, icon: "flow" });
+  system.push({ to: "/formatwechsel", label: t.formatImpact.title, icon: "flow" });
   system.push({ to: "/einrichtung", label: t.einrichtung.nav, icon: "tune" });
   if (import.meta.env.DEV)
     system.push({ to: "/dev/gallery", label: t.shell.gallery, icon: "grid" });

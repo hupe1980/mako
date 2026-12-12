@@ -19,6 +19,7 @@
           "nr": "00001",
           "operands": [
             {
+              "code": "REQOTE",
               "operand": "X"
             }
           ]
@@ -504,6 +505,7 @@
           "nr": "00001",
           "operands": [
             {
+              "code": "REQOTE",
               "operand": "X"
             }
           ]
@@ -1016,6 +1018,7 @@
           "nr": "00001",
           "operands": [
             {
+              "code": "REQOTE",
               "operand": "X"
             }
           ]
@@ -1766,6 +1769,7 @@
           "nr": "00001",
           "operands": [
             {
+              "code": "REQOTE",
               "operand": "X"
             }
           ]
@@ -2959,6 +2963,7 @@
           "nr": "00001",
           "operands": [
             {
+              "code": "REQOTE",
               "operand": "X"
             }
           ]
@@ -3729,10 +3734,16 @@
           ]
         },
         {
-          "before": "00026",
+          "before": "00025",
           "group": "SG14",
           "status": [
             "Muss"
+          ]
+        },
+        {
+          "nr": "00025",
+          "status": [
+            "Mus"
           ]
         },
         {
@@ -3806,12 +3817,6 @@
         },
         {
           "nr": "00052",
-          "status": [
-            "Muss"
-          ]
-        },
-        {
-          "nr": "00025",
           "status": [
             "Muss"
           ]

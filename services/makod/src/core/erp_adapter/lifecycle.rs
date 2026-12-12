@@ -310,6 +310,8 @@ pub(super) struct MasterDataOutcome {
     aenderungsdatum: String,
     stammdaten_patch: Option<MarketPatch>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    paket: Option<mako_markt::repository::PaketChange>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     accepted: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     outcome: Option<String>,

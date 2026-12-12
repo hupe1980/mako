@@ -67,7 +67,9 @@ pub fn check_release_coverage() {
         mako_fristen::heute()
     };
 
-    let profiles_root = Path::new("crates/edi-energy/profiles");
+    let (workspace, _) = crate::workspace_info();
+    let root = Path::new(&workspace);
+    let profiles_root = root.join("crates/edi-energy/profiles");
     if !profiles_root.exists() {
         eprintln!(
             "error: profiles directory not found: {}",
@@ -79,7 +81,7 @@ pub fn check_release_coverage() {
     // Collect all (message_type -> [ProfileSpan]) entries.
     let mut by_type: BTreeMap<String, Vec<ProfileSpan>> = BTreeMap::new();
 
-    for entry in std::fs::read_dir(profiles_root).expect("read profiles dir") {
+    for entry in std::fs::read_dir(&profiles_root).expect("read profiles dir") {
         let entry = entry.expect("read dir entry");
         let path = entry.path();
         if !path.is_dir() {
@@ -209,7 +211,7 @@ pub fn check_release_coverage() {
         println!("All message types are covered for {check_date}. ✓");
     }
 
-    check_published_span(profiles_root);
+    check_published_span(&profiles_root, &root.join("site/config.toml"));
 }
 
 /// The landing page and the site footer name the Formatversionen mako ships
@@ -220,7 +222,7 @@ pub fn check_release_coverage() {
 /// The claim is a **span**, not a list: mako keeps every imported Formatversion
 /// resolvable so a process started under an older one runs to completion under
 /// its rules.
-fn check_published_span(profiles_root: &Path) {
+fn check_published_span(profiles_root: &Path, config: &Path) {
     let mut versions: Vec<String> = Vec::new();
     for msg in std::fs::read_dir(profiles_root)
         .into_iter()
@@ -253,10 +255,10 @@ fn check_published_span(profiles_root: &Path) {
     let fmt = |d: &str| format!("FV{}-{}-{}", &d[..4], &d[4..6], &d[6..8]);
     let expected = format!("{} → {}", fmt(first), fmt(last));
 
-    let config = Path::new("site/config.toml");
-    let Ok(text) = std::fs::read_to_string(config) else {
-        return;
-    };
+    let text = std::fs::read_to_string(config).unwrap_or_else(|error| {
+        eprintln!("{}: {error}", config.display());
+        std::process::exit(1);
+    });
     let stated = text
         .lines()
         .find_map(|l| l.trim().strip_prefix("format_versions"))

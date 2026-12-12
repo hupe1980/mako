@@ -510,43 +510,50 @@ fn s51_regime_and_delivery_year_determine_the_threshold() {
 
     assert_eq!(
         R::fuer_inbetriebnahme(date!(2015 - 12 - 31))
-            .minimum_run_quarters(date!(2026 - 01 - 01).try_into().unwrap()),
+            .minimum_run_quarters(date!(2026 - 01 - 01).try_into().unwrap())
+            .unwrap(),
         None,
         "§100 Abs. 1 Satz 4 EEG 2017: §51 does not reach pre-2016 plants"
     );
     assert_eq!(
         R::fuer_inbetriebnahme(date!(2016 - 01 - 01))
-            .minimum_run_quarters(date!(2026 - 01 - 01).try_into().unwrap()),
+            .minimum_run_quarters(date!(2026 - 01 - 01).try_into().unwrap())
+            .unwrap(),
         Some(24),
         "EEG 2017: 6 consecutive hours"
     );
     assert_eq!(
         R::fuer_inbetriebnahme(date!(2021 - 06 - 01))
-            .minimum_run_quarters(date!(2026 - 01 - 01).try_into().unwrap()),
+            .minimum_run_quarters(date!(2026 - 01 - 01).try_into().unwrap())
+            .unwrap(),
         Some(16),
         "EEG 2021: 4 consecutive hours"
     );
     assert_eq!(
         R::fuer_inbetriebnahme(date!(2023 - 06 - 01))
-            .minimum_run_quarters(date!(2026 - 01 - 01).try_into().unwrap()),
+            .minimum_run_quarters(date!(2026 - 01 - 01).try_into().unwrap())
+            .unwrap(),
         Some(8),
         "two hours in delivery year 2026 for a 2023 plant"
     );
     assert_eq!(
         R::fuer_inbetriebnahme(date!(2024 - 06 - 01))
-            .minimum_run_quarters(date!(2026 - 01 - 01).try_into().unwrap()),
+            .minimum_run_quarters(date!(2026 - 01 - 01).try_into().unwrap())
+            .unwrap(),
         Some(8),
         "two hours in delivery year 2026 for a 2024 plant"
     );
     assert_eq!(
         R::fuer_inbetriebnahme(date!(2025 - 02 - 24))
-            .minimum_run_quarters(date!(2026 - 01 - 01).try_into().unwrap()),
+            .minimum_run_quarters(date!(2026 - 01 - 01).try_into().unwrap())
+            .unwrap(),
         Some(8),
         "the day before the Solarspitzengesetz: still the staged rule"
     );
     assert_eq!(
         R::fuer_inbetriebnahme(date!(2025 - 02 - 25))
-            .minimum_run_quarters(date!(2026 - 01 - 01).try_into().unwrap()),
+            .minimum_run_quarters(date!(2026 - 01 - 01).try_into().unwrap())
+            .unwrap(),
         Some(1),
         "Solarspitzengesetz: from the first negative quarter-hour"
     );
@@ -4720,6 +4727,38 @@ fn s51_abs2_satz2_aggregates_capacity_blocks_per_sect24() {
         HalfAwayFromZero.round(out.settlement_eur.unwrap(), 0),
         d("2160")
     );
+}
+
+#[test]
+fn eeg_2021_groups_linked_blocks_from_july_27() {
+    let mut input = SettleInput {
+        scheme: SettlementScheme::FeedInTariff {
+            verguetungssatz_ct: d("8"),
+        },
+        inbetriebnahme: Some(date!(2021 - 01 - 01)),
+        leistung_kwp: Some(d("300")),
+        einspeisemenge_kwh: Some(d("100")),
+        kwh_during_negative_epex: Some(d("20")),
+        capacity_blocks: vec![eeg_billing::CapacityBlock {
+            inbetriebnahme: date!(2021 - 02 - 01),
+            leistung_kwp: d("300"),
+            verguetungssatz_ct: d("8"),
+            foerderendedatum: date!(2041 - 12 - 31),
+        }],
+        ..SettleInput::default()
+    };
+    for (month, eligible) in [
+        (date!(2021 - 06 - 01), Some(d("100"))),
+        (date!(2021 - 07 - 01), None),
+        (date!(2021 - 08 - 01), Some(d("80"))),
+    ] {
+        input.billing_date = Some(month);
+        assert_eq!(
+            calculate_settlement(&input).eligible_kwh,
+            eligible,
+            "{month}"
+        );
+    }
 }
 
 /// §24 EEG 2023 — a multi-block plant on a scheme with no per-block rate is

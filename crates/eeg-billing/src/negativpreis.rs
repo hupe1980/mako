@@ -258,13 +258,13 @@ impl NegativpreisRegime {
     }
 
     /// Minimum qualifying quarter-hours for a run starting on this Berlin day.
-    #[must_use]
-    pub fn minimum_run_quarters(self, day: DeliveryDate) -> Option<usize> {
-        match self.price_rule().granularity_on(day) {
+    #[must_use = "Use the run length or handle the classification error"]
+    pub fn minimum_run_quarters(self, day: DeliveryDate) -> Result<Option<usize>, eeg::Error> {
+        Ok(match self.price_rule().granularity_on(day)? {
             eeg::Granularity::HourRuns { hours } => Some(usize::from(hours) * 4),
             eeg::Granularity::PerQuarterHour => Some(1),
             _ => None,
-        }
+        })
     }
 
     /// Installed capacity **below** which §51 does not apply.
@@ -515,10 +515,10 @@ pub fn derive_negativpreis_with_context(
                 std::cmp::Ordering::Greater => {}
             }
         }
-        for interval in intervals
-            .iter()
-            .filter(|iv| rule.zeroes(iv.start, iv.spot_price) == Some(true))
-        {
+        for interval in intervals {
+            if rule.zeroes(interval.start, interval.spot_price)? != Some(true) {
+                continue;
+            }
             result.kwh_during_negative = billing::exact::add(
                 result.kwh_during_negative,
                 interval.feed_in_kwh.max(Decimal::ZERO),
@@ -547,7 +547,7 @@ pub fn derive_negativpreis_with_context(
     let previous_hour =
         QuarterHour::from_unix_seconds(first.unix_seconds() - 3600).unwrap_or(first);
     let context = regime
-        .minimum_run_quarters(previous_hour.berlin_date())
+        .minimum_run_quarters(previous_hour.berlin_date())?
         .unwrap_or(0)
         .saturating_sub(4);
     let adjacent_price_ref = &adjacent_price;

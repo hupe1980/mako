@@ -494,10 +494,14 @@ fn lex(text: &str) -> Result<Vec<Tok>, ExprError> {
                     return Err(ExprError::Unterminated);
                 }
                 let id: String = chars[start..i].iter().collect();
-                if id.trim().is_empty() {
+                let id = id.trim();
+                if id.is_empty() {
                     return Err(ExprError::EmptyCondition);
                 }
-                out.push(Tok::Cond(id));
+                if let Some(stray) = id.chars().find(|c| c.is_whitespace() || *c == '[') {
+                    return Err(ExprError::Stray(stray));
+                }
+                out.push(Tok::Cond(id.to_owned()));
                 i += 1;
             }
             '∧' => {
@@ -969,13 +973,207 @@ fn first_group_segment(text: &str) -> Option<SegmentPattern> {
     None
 }
 
+/// The RFF family whose SG6 occurrences supply the cited DE1156 ordinal.
+pub(super) fn period_number(
+    message: &str,
+    rule: &super::model::ElementRule,
+    qualifier: &str,
+) -> Option<(&'static str, &'static [&'static str])> {
+    let (id, family): (_, &[_]) = match (message, qualifier) {
+        ("UTILTS", "Z49" | "Z53") => ("55", &["Z49", "Z53"]),
+        ("UTILMD", "Z49" | "Z53") => ("126", &["Z49", "Z53"]),
+        ("UTILMD", "Z48" | "Z55") => ("127", &["Z48", "Z55"]),
+        ("UTILMD", "Z47" | "Z54") => ("128", &["Z47", "Z54"]),
+        _ => return None,
+    };
+    (rule.de == "1156"
+        && rule.operands.iter().any(|op| {
+            Status::parse(&op.operand)
+                .and_then(|s| s.expr)
+                .is_some_and(|expr| expr.cited().contains(&id))
+        }))
+    .then_some((id, family))
+}
+
+/// The DTM+Z25 constraint selected by the SG6 period reference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeriodStart {
+    /// Period 1 starts at or before the midnight following the message date.
+    ByNextMidnight,
+    /// Period 1 starts at the midnight following the message date.
+    AtNextMidnight,
+    /// The start equals the preceding period's end in this reference family.
+    PreviousEnd(&'static [&'static str]),
+}
+
+/// A PRICAT interval is identified by the article in its own SG36.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PriceRange {
+    /// A six-part transport article.
+    PositionalArticle,
+    /// The first price zone.
+    FirstZone,
+    /// A subsequent price zone.
+    LaterZone,
+    /// A technology article with a quantity-dependent price.
+    VariablePrice,
+    /// Another line carries the next tier of the same article.
+    NextTier,
+    /// The lower technology tier boundary matches the linked upper boundary.
+    TechnologyBoundary,
+    /// A subsequent price zone starts at a related zone’s upper bound.
+    ZoneBoundary,
+}
+
+impl PriceRange {
+    fn parse(text: &str) -> Option<Self> {
+        match text {
+            "Wenn in dieser SG36 Wert von LIN DE7140 im Format n1-n2-n1-n8-n2-n1" => {
+                Some(Self::PositionalArticle)
+            }
+            "Wenn die zugehörige Artikel-ID in der letzten Stelle eine 1 ist" => {
+                Some(Self::FirstZone)
+            }
+            "Wenn die zugehörige Artikel-ID in der letzten Stelle > 1 ist" => {
+                Some(Self::LaterZone)
+            }
+            "wenn in dieser SG36 der Teil des Codes in LIN DE7140 nach dem \"-\" von \"01\" abweicht" => {
+                Some(Self::VariablePrice)
+            }
+            "wenn in dieser SG17 ein weiteres LIN vorhanden ist, in dem der Teil des Codes vor dem \"-\" des DE7140 mit dem des DE7140 des LIN dieser SG36 identisch ist und in dem der Wert nach dem \"-\" um eins größer ist, als der Wert nach dem \"-\" im DE7140 des LIN dieser SG36" => {
+                Some(Self::NextTier)
+            }
+            "wenn im DE7140 des LIN dieser SG36 der Teil des Codes nach dem \"-\" den Wert 02 hat, muss dieses DE = 0 sein und in allen anderen RNG zu Artikel-ID, bei denen der Teil des Codes vor dem \"-\" mit dem DE7140 des LIN dieser SG36 übereinstimmt, muss der Wert dieses DE mit dem Wert des DE6152 eines anderen RNG zu einer Artikel-ID bei dem der Teil des Codes vor dem \"-\" mit dem DE7140 des LIN dieser SG36 übereinstimmt, identisch sein" => {
+                Some(Self::TechnologyBoundary)
+            }
+            "Wenn in dieser SG36 die letzte Ziffer von LIN DE7140 >1 ist, dann muss es eine SG36 geben dessen Inhalt von LIN DE7140 sich von dem in dieser SG36 nur in der letzten Ziffer unterscheidet und in der der Wert von RNG DE6152 mit dem Wert dieses DE6162 übereinstimmt" => {
+                Some(Self::ZoneBoundary)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Operator families sharing a UTILTS Rechenschrittidentifikator and Zeitraum-ID.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum FormulaOperators {
+    /// Addition and subtraction can share a step.
+    Sum,
+    /// Positivwert is the only operand of the step.
+    Positive,
+    /// One divisor and one dividend share the step.
+    Division,
+    /// Every operand is a factor.
+    Product,
+}
+
+impl FormulaOperators {
+    fn parse(text: &str) -> Option<Self> {
+        match text {
+            "Wenn in SG8 SEQ+Z37 SG9 CCI+++Z86 CAV+Z69/Z70 (Addition / Subtraktion) vorhanden, darf es in dem Vorgang beliebig viele weitere SG8 SEQ+Z37 mit identischem Rechenschrittidentifikator mit derselben Zeitraum-ID geben, die jedoch ausschließlich die Operatoren Z69/Z70 enthalten dürfen" => {
+                Some(Self::Sum)
+            }
+            "Wenn in SG8 SEQ+Z37 SG9 CCI+++Z86 CAV+Z83 (Positivwert) vorhanden, darf es in dem Vorgang keine weitere SG8 SEQ+Z37 mit identischem Rechenschrittidentifikator und derselben Zeitraum-ID geben" => {
+                Some(Self::Positive)
+            }
+            "Wenn in SG8 SEQ+Z37 SG9 CCI+++Z86 CAV+Z80/Z81 (Divisor / Dividend) vorhanden, muss in diesem Vorgang genau eine zweite SG8 SEQ+Z37 mit identischen Rechenschrittidentifikator und derselben Zeitraum-ID vorhanden sein, sodass das eine SG8 SEQ+Z37 den Operator Z80 (Divisor) und das andere SG8 SEQ+Z37 den Operator Z81 (Dividend) enthält" => {
+                Some(Self::Division)
+            }
+            "Wenn in SG8 SEQ+Z37 SG9 CCI+++Z86 CAV+Z82 (Faktor) vorhanden, darf es in dem Vorgang beliebig viele weitere SG8 SEQ+Z37 mit identischem Rechenschrittidentifikator und derselben Zeitraum-ID geben, die jedoch ausschließlich CAV+Z82 enthalten" => {
+                Some(Self::Product)
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn from_code(code: &str) -> Option<Self> {
+        match code {
+            "Z69" | "Z70" => Some(Self::Sum),
+            "Z83" => Some(Self::Positive),
+            "Z80" | "Z81" => Some(Self::Division),
+            "Z82" => Some(Self::Product),
+            _ => None,
+        }
+    }
+}
+
+impl PeriodStart {
+    fn parse(text: &str) -> Option<Self> {
+        let clause = text.strip_prefix("Wenn dieses DTM+Z25 (Verwendung der Daten ab) ")?;
+        let (head, consequence) = clause.split_once(", muss das Datum ")?;
+        if head.starts_with("im SG6 RFF (Verwendungszeitraum der Daten) ") {
+            return match (head.split_once(") ")?.1, consequence) {
+                (
+                    "mit der Zeitraum ID \"1\" im DE1156 ist",
+                    "der darauffolgende oder ein älterer Tag 0:00 Uhr deutscher Zeit vom DTM+137 DE2380 (Nachrichtendatum) entsprechen",
+                )
+                | (
+                    "mit der Zeitraum ID \"1\" im DE1156 gekennzeichnet ist",
+                    "in diesem DE2380 der direkt auf DTM+137 DE2380 (Nachrichtendatum) folgende Tag 0:00 Uhr oder ein älterer Tag als dieser 0:00 Uhr deutscher Zeit sein",
+                ) => Some(Self::ByNextMidnight),
+                (
+                    "mit der Zeitraum ID \"1\" im DE1156 gekennzeichnet ist",
+                    "in diesem DE2380 der direkt auf DTM+137 DE2380 (Nachrichtendatum) folgende Tag 0:00 Uhr deutscher Zeit sein",
+                ) => Some(Self::AtNextMidnight),
+                _ => None,
+            };
+        }
+        let reference = head
+            .strip_prefix("nicht im SG6 ")?
+            .strip_suffix(" mit der Zeitraum ID \"1\" im DE1156 ist")?;
+        let preceding = consequence
+            .strip_prefix("dem DTM+Z26 (Verwendung der Daten bis) des SG6 ")?
+            .strip_suffix(" mit der nächst niedrigeren Zeitraum ID im DE1156 entsprechen")?;
+        if reference != preceding {
+            return None;
+        }
+        let qualifiers: &[_] = match reference.replace("/ ", "/").as_str() {
+            "RFF+Z49/Z53 (Verwendungszeitraum der Daten: Gültige Daten/Keine Daten)" => {
+                &["Z49", "Z53"]
+            }
+            "RFF+Z48/Z55 (Verwendungszeitraum der Daten: Erwartete Daten/Keine Daten erwartet)" => {
+                &["Z48", "Z55"]
+            }
+            "RFF+Z47/Z54 (Verwendungszeitraum der Daten: Im System vorhandene Daten/Im System keine Daten vorhanden)" => {
+                &["Z47", "Z54"]
+            }
+            _ => return None,
+        };
+        Some(Self::PreviousEnd(qualifiers))
+    }
+}
+
 /// A receiver-checkable Voraussetzung.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Voraussetzung {
+    /// UTILTS condition `[15]` counts steps referencing a Messlokation in the transaction and period.
+    SingleMeteringStep,
+    /// A step selects its own operator and the operands with the same keys.
+    FormulaOperators(FormulaOperators),
+    /// A price interval selected by its own line article.
+    PriceRange(PriceRange),
+    /// A time constraint applies to the selected first or subsequent SG6.
+    PeriodStart(PeriodStart),
     /// PRICAT `[43]` and `[47]` require both a Z32 price sheet and the stated LIN DE7140 shape.
     Z32ArticleShape {
         /// Modern four-group Artikel-ID, or a historic thirteen-digit Artikelnummer.
         modern: bool,
+    },
+    /// Another SG8 identifies the same bundle object under the specified keys.
+    MatchingBundleObject {
+        /// Permitted SEQ DE1229 codes, identical on both occurrences.
+        codes: &'static [&'static str],
+        /// Compare SEQ DE1050.
+        same_period: bool,
+        /// Compare RFF+Z33 DE1156.
+        same_position: bool,
+    },
+    /// Two distinct SG8 Z45 occurrences in one period carry the specified article pair.
+    PeriodArticlePair {
+        /// The article in the first occurrence.
+        first: &'static str,
+        /// One of the permitted counterparts in a different occurrence.
+        counterparts: &'static [&'static str],
     },
     /// The product and property select a row requiring Wertedetails in the configuration list.
     ProductValueRequired,
@@ -1802,6 +2000,51 @@ impl Voraussetzung {
         None
     }
 
+    fn joined_groups(t: &str) -> Option<Self> {
+        // UTILMD AHB Strom 2.2 ch. 9.1.10 pp. 393–394 and ch. 9.5 p. 938.
+        if let Some(tail) = t.strip_prefix("Wenn der Objektcode im RFF+Z33 (Referenz auf den Objektcode in der Lokationsbündelstruktur) im DE1154 derselben SG8 SEQ+") {
+            let tail = tail.replace("/ ", "/").replace(" /", "/");
+            let (own, tail) = tail.split_once(" (Zuordnung Lokation zum Objektcode des Lokationsbündels) in einem weiteren SG8 SEQ+")?;
+            let (other, keys) = tail.split_once(' ')?;
+            let keys = keys.strip_prefix("(Zuordnung Lokation zum Objektcode des Lokationsbündels) ").unwrap_or(keys);
+            if own != other { return None; }
+            let (codes, same_period, same_position): (&[_], _, _) = match (own, keys) {
+                ("Z58", "mit derselben fortlaufenden Nummer vorhanden ist") => (&["Z58"], false, true),
+                ("Z58/ZC9/ZD0", "mit derselben fortlaufenden Nummer im DE1156 des SG8 RFF, der selben Zeitraum-ID im DE1050 sowie identischen Codes im DE1229 des SG8 SEQ vorhanden ist") => (&["Z58","ZC9","ZD0"], true, true),
+                ("Z58/ZC9/ZD0/ZD6", "mit identischem Code im DE1229 vorhanden ist") => (&["Z58","ZC9","ZD0","ZD6"],false,false),
+                ("Z58/ZC9/ZD0/ZD6", "und identischer Zeitraum-ID im DE1050 sowie identischen Codes im DE1229 des SG8 SEQ vorhanden ist" | "mit der selben Zeitraum-ID sowie mit identischem Code im DE1229 vorhanden ist") => (&["Z58","ZC9","ZD0","ZD6"],true,false),
+                _ => return None,
+            };
+            return Some(Self::MatchingBundleObject { codes, same_period, same_position });
+        }
+        // UTILMD AHB Strom 2.2 ch. 8.12 pp. 195, 197: both articles name the same period.
+        if let Some(pair) = t.strip_prefix("Wenn zwei SG8 SEQ+Z45 (Netznutzungsabrechnungsdaten der Marktlokation), mit derselben Zeitraum-ID im DE1050, mit Artikel-ID im SG8 PIA+Z02 (Gruppenartikel-ID / Artikel-ID), eine SG8 mit ") {
+            let (first, counterparts): (_, &[_]) = match pair.replace("- ", "-").as_str() {
+                "1-02-0-017 und eine mit 1-02-0-018 vorhanden" => ("1-02-0-017", &["1-02-0-018"]),
+                "1-02-0-002 und eine mit 1-02-0-003/004 vorhanden" => ("1-02-0-002", &["1-02-0-003", "1-02-0-004"]),
+                _ => return None,
+            };
+            return Some(Self::PeriodArticlePair { first, counterparts });
+        }
+        None
+    }
+
+    fn domain_predicate(text: &str) -> Option<Self> {
+        if matches!(
+            text,
+            "Wenn in einem SG5 IDE+24 nur eine SEQ+Z37 mit einer SG8 RFF+Z19 (Messlokation) und derselben Zeitraum-ID vorhanden ist"
+                | "Wenn in einem SG5 IDE+24 nur eine SEQ+Z37 mit einer SG8 RFF+Z19 (Messlokation) und der selben Zeitraum-ID vorhanden ist"
+        ) {
+            return Some(Self::SingleMeteringStep);
+        }
+        PeriodStart::parse(text)
+            .map(Self::PeriodStart)
+            .or_else(|| PriceRange::parse(text).map(Self::PriceRange))
+            .or_else(|| FormulaOperators::parse(text).map(Self::FormulaOperators))
+            .or_else(|| Self::joined_groups(text))
+            .or_else(|| Self::code_list_predicate(text))
+    }
+
     /// Read the Voraussetzung shapes the AHBs use. `None` for anything else.
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
@@ -1816,7 +2059,7 @@ impl Voraussetzung {
         if let Some(tail) = t.strip_prefix("Wenn BGM DE1001 = Z32 und LIN DE7140 im Format ") {
             return Self::z32_article_shape(tail);
         }
-        if let Some(predicate) = Self::code_list_predicate(t) {
+        if let Some(predicate) = Self::domain_predicate(t) {
             return Some(predicate);
         }
         // „Wenn MP-ID in SG2 NAD+MS mit Rolle MSB nicht vorhanden" names the
@@ -2030,6 +2273,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn spacing_before_a_closing_bracket_preserves_the_reference() {
+        assert_eq!(
+            Expr::parse("[91] ⊻ [92 ]⊻ [105]").unwrap(),
+            Expr::parse("[91] ⊻ [92] ⊻ [105]").unwrap()
+        );
+    }
+
+    #[test]
     fn a_role_qualified_country_clause_keeps_its_qualifier_and_literal() {
         let Some(Voraussetzung::ElementValue {
             pattern,
@@ -2091,6 +2342,8 @@ mod tests {
         }
         assert_eq!(Expr::parse("[10] & [11]"), Err(ExprError::Stray('&')));
         assert_eq!(Expr::parse("[10"), Err(ExprError::Unterminated));
+        assert_eq!(Expr::parse("[9 2]"), Err(ExprError::Stray(' ')));
+        assert_eq!(Expr::parse("[91[92]"), Err(ExprError::Stray('[')));
         assert_eq!(Expr::parse("([10]"), Err(ExprError::Parentheses));
     }
 

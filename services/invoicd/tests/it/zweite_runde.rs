@@ -652,6 +652,26 @@ async fn comdis_uses_the_addressed_invoice_and_its_dispatched_first_round_family
     assert!(commands.lock().unwrap().is_empty());
 }
 
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn a_disputed_gas_invoice_never_dispatches_a_strom_refusal() {
+    let (pool, _pg) = pg_pool().await.expect("PostgreSQL must be available");
+    let (state, commands) = test_state(&pool).await;
+    let process = Uuid::new_v4();
+    let mut document = rechnung();
+    document.rechnungsnummer = Some(process.to_string());
+    document.gesamtnetto = betrag("50");
+    let invoice = serde_json::json!({"pid":31002, "invoice_ref":process.to_string(),
+        "sender_mp_id":"9800505300009", "receiver_gln":"9870000000006","rechnung":document});
+    for _ in 0..2 {
+        webhook(&state, process, invoice.clone()).await;
+    }
+    let (_, outcome, open) = receipt(&pool, process).await;
+    assert_eq!(outcome, "Offen");
+    assert_eq!(open[0]["code"], "invoice_refusal_evidence_required");
+    assert!(commands.lock().unwrap().is_empty());
+}
+
 /// PID overview 4.0, pp. 26, 28 (12100–12135, 12190–12220); EBD 4.3 ch. 11.2.1.1 p. 700 and ch. 11.3.1.1 p. 707.
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]

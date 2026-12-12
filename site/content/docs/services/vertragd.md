@@ -381,11 +381,11 @@ For a multi-point contract, `product.id` identifies the contract. A component ev
 
 Set `[konto].url` to the HTTPS kontod base URL and `[konto].token` to its creditor-scoped mako producer credential. Subscribe kontod to `de.mako.contract.suspension-order.changed`. Vertragd pulls orders once per minute and reports each `order@1` item through the webhook outbox.
 
-For a multi-point product, send `items[].site.component` as the contract component UUID. An optional `site.contract` names `mako:vertrag/<contract number or UUID>`. Vertragd verifies the creditor, account, product and active binding against kontod, then reads the MaLo from its contract. A single-component product can omit `site`.
+For a multi-point product, send `items[].site.component` as the contract component UUID. An optional `site.contract` names `mako:vertrag/<contract number or UUID>`. Vertragd verifies the creditor, account, product and active supply-site binding against kontod, then reads the MaLo from its contract. It rejects a feed-in site. A single-component product can omit `site`.
 
 Vertragd ignores additional fields in an `order@1` request. A replay must carry the same document, including those fields.
 
-A verified site stays `held` with `case_ownership_unverified` when its local dunning case cannot be established. A component with no kontod binding stays `held` with `binding_missing`.
+Vertragd reads the creditor-scoped `/v1/orders/claims` snapshot. A missing, incomplete, duplicate or untraced claim, or a mismatch with the order’s account, contract, decision date or evidence digest, leaves the item `held` with `case_ownership_unverified`. A complete matching snapshot stays held with `local_claim_match_required` pending independent local evidence. A component with no kontod binding stays `held` with `binding_missing`.
 
 Set `items[].lifts` on a resume to `{"client_reference":"konto:suspend/1","item":"first"}`, using the actual suspension order reference and item ID. Vertragd verifies the creditor, account, product and site against that item, including after binding revocation. A missing or unmatched target stays held with `original_suspension_unverified`. Submit a corrected request with a fresh order reference.
 

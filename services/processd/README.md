@@ -80,7 +80,7 @@ A `[shadow_review]` installation imports a hash-pinned local review file into Po
 - `[makod]`, `[marktd]` (`url`, `api_key`), `[webhook] inbound_secret` — the
   secret of processd's entry in marktd's `[[subscriptions.endpoints]]`, which
   is how marktd delivers to it — `[oidc]`.
-- Per role: `[nb]`, `[lf]` (`[[lf.bilanzkreise]]`), `[msb]`, `[esa]`, `[eog]`;
+- Per role: `[nb]`, `[lf]` (`[[lf.bilanzkreise]]`, with validated X- or Y-EICs for Strom), `[msb]`, `[esa]`, `[eog]`;
   `[obs]` and `[sperr]` for the outbound notices — `[sperr] erp_webhook_url` is
   the webhook endpoint `default`; `[subscriptions]` (`retention_days`,
   `allow_loopback`) governs the ones registered over the API.

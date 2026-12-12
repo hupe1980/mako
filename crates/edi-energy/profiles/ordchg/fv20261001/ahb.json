@@ -19,6 +19,7 @@
           "nr": "00001",
           "operands": [
             {
+              "code": "ORDCHG",
               "operand": "X"
             }
           ]
@@ -372,6 +373,7 @@
           "nr": "00001",
           "operands": [
             {
+              "code": "ORDCHG",
               "operand": "X"
             }
           ]
@@ -757,6 +759,7 @@
           "nr": "00001",
           "operands": [
             {
+              "code": "ORDCHG",
               "operand": "X"
             }
           ]

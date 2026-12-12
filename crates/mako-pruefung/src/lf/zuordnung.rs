@@ -132,10 +132,10 @@ impl ZuordnungsFall {
     #[must_use]
     pub fn from_ebd(ebd: &str) -> Option<Self> {
         match ebd {
-            "E_0603" => Some(Self::EegOhneDvPflicht),
-            "E_0604" => Some(Self::EegMitDvPflicht),
-            "E_0605" => Some(Self::KwkgNichtTranchiert),
-            "E_0606" => Some(Self::KwkgTranchiert),
+            crate::codes::E_0603 => Some(Self::EegOhneDvPflicht),
+            crate::codes::E_0604 => Some(Self::EegMitDvPflicht),
+            crate::codes::E_0605 => Some(Self::KwkgNichtTranchiert),
+            crate::codes::E_0606 => Some(Self::KwkgTranchiert),
             _ => None,
         }
     }
@@ -144,10 +144,10 @@ impl ZuordnungsFall {
     #[must_use]
     pub const fn ebd(self) -> &'static str {
         match self {
-            Self::EegOhneDvPflicht => "E_0603",
-            Self::EegMitDvPflicht => "E_0604",
-            Self::KwkgNichtTranchiert => "E_0605",
-            Self::KwkgTranchiert => "E_0606",
+            Self::EegOhneDvPflicht => crate::codes::E_0603,
+            Self::EegMitDvPflicht => crate::codes::E_0604,
+            Self::KwkgNichtTranchiert => crate::codes::E_0605,
+            Self::KwkgTranchiert => crate::codes::E_0606,
         }
     }
 

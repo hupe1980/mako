@@ -525,6 +525,16 @@
             }
           ]
         },
+        "paket": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PaketChange"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "accepted": {
           "type": [
             "boolean",
@@ -729,6 +739,160 @@
       "enum": [
         "MARKTTEILNEHMER"
       ]
+    },
+    "PaketChange": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "changes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DatedPaketOperation"
+          },
+          "description": "Dated operations in source order."
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PaketOrigin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Transport evidence available for this transaction."
+        }
+      },
+      "required": [
+        "changes",
+        "origin"
+      ],
+      "description": "Parsed operations and the transport binding attached before workflow execution."
+    },
+    "DatedPaketOperation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "effective_at": {
+          "type": "string",
+          "description": "Effective instant from the SG6 containing the operation."
+        },
+        "operation": {
+          "$ref": "#/$defs/PaketOperation",
+          "description": "Change effective at this instant."
+        }
+      },
+      "required": [
+        "effective_at",
+        "operation"
+      ],
+      "description": "One operation and its associated SG6 DTM+Z25 instant."
+    },
+    "PaketOperation": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "status": {
+              "type": "string",
+              "const": "assigned"
+            },
+            "paket_id": {
+              "type": "string",
+              "description": "Identifier issued for the assigned Paket."
+            }
+          },
+          "required": [
+            "status",
+            "paket_id"
+          ],
+          "description": "Z49 and its CCI+Z67 identifier."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "type": "string",
+              "const": "withdrawn"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "additionalProperties": false,
+          "description": "Z53, without a replacement identifier."
+        }
+      ],
+      "description": "Explicit assignment or withdrawal; omission cannot withdraw a Paket-ID."
+    },
+    "PaketOrigin": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "process_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Process that commits the received operation; attached by completion rendering.\nLocal workflow bound to the archived source message."
+        },
+        "tenant": {
+          "type": "string",
+          "description": "Tenant identifier — data-isolation key written to every database row.\nTypically the operator's BDEW- or DVGW-Codenummer, but any stable unique string is valid."
+        },
+        "malo_id": {
+          "type": "string",
+          "description": "Marktlokation named in the source transaction."
+        },
+        "nba": {
+          "type": "string",
+          "description": "Abgebender Netzbetreiber identified as the sender."
+        },
+        "receiver": {
+          "type": "string",
+          "description": "Market partner addressed by the transaction."
+        },
+        "pid": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Prüfidentifikator of the received message."
+        },
+        "fv": {
+          "type": "string",
+          "description": "Formatversion of the source interchange."
+        },
+        "receipt_ref": {
+          "type": "string",
+          "description": "Archive reference of the originating receipt."
+        },
+        "receipt_digest": {
+          "type": "string",
+          "description": "Content digest recorded for the originating receipt."
+        },
+        "wire_base64": {
+          "type": "string",
+          "description": "Exact archived interchange bytes, encoded as base64."
+        },
+        "audit": {
+          "description": "Existing AS4 audit export, including the signed signal and signer identity."
+        }
+      },
+      "required": [
+        "process_id",
+        "tenant",
+        "malo_id",
+        "nba",
+        "receiver",
+        "pid",
+        "fv",
+        "receipt_ref",
+        "receipt_digest",
+        "wire_base64",
+        "audit"
+      ],
+      "description": "Authenticated receipt binding carried unchanged by the pure workflow."
     },
     "ReadingDelivery": {
       "type": "object",

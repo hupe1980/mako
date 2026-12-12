@@ -30,9 +30,9 @@
 //! # Sources
 //!
 //! - BK6-24-174 Anlage 2a, WiM Strom Teil 1 Kap. 3.5
-//! - *Entscheidungsbaum-Diagramme und Codelisten* 4.3 Kap. 8.8.2
+//! - *Entscheidungsbaum-Diagramme und Codelisten* 4.3 (19.11.2026), Kap. 8.8.2, p. 545
 //! - §§ 5, 19 Abs. 5, 29 MsbG
-//! - Anwendungsübersicht der Prüfidentifikatoren 4.0, lfd. Nr. 30790–30890
+//! - Anwendungsübersicht der Prüfidentifikatoren 4.0, p. 58, lfd. Nr. 30790–30890
 
 use serde::{Deserialize, Serialize};
 
@@ -54,18 +54,22 @@ pub const ZUSTIMMUNG_PID: u32 = 21_030;
 /// IFTSTA 21031 „Bestandsschutz / Eigenausbau iMS" — the wMSB does not.
 pub const ABLEHNUNG_PID: u32 = 21_031;
 
-/// Whether the wMSB's answer to a Vorabinformation rides 21030 or 21031.
-///
-/// The cluster decides, as everywhere in this crate — never a boolean the
-/// caller passes beside the code. `A03` is the only Zustimmung `E_0233`
-/// publishes.
+/// The answer PID when the decision and its published Ersteinbau code agree.
 #[must_use]
 pub fn antwort_pid(entscheidung: &MsbEntscheidung) -> Option<u32> {
-    match entscheidung {
-        MsbEntscheidung::Accept(_) => Some(ZUSTIMMUNG_PID),
-        MsbEntscheidung::Reject(_) => Some(ABLEHNUNG_PID),
-        MsbEntscheidung::Escalate { .. } => None,
+    let tree = entscheidung.ebd()?;
+    if tree != EBD_ERSTEINBAU_IMS {
+        return None;
     }
+    let consent = lookup(tree, entscheidung.antwortcode()?)?.ist_zustimmung()?;
+    if entscheidung.ist_zustimmung()? != consent {
+        return None;
+    }
+    Some(if consent {
+        ZUSTIMMUNG_PID
+    } else {
+        ABLEHNUNG_PID
+    })
 }
 
 /// What the wettbewerblicher MSB knows about the Messlokation the gMSB wants to
@@ -199,6 +203,23 @@ pub fn pruefe_ersteinbau(info: &ErsteinbauVorabinformation) -> MsbEntscheidung {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_matching_ersteinbau_code_selects_an_answer_pid() {
+        let MsbEntscheidung::Accept(detail) = pruefe_ersteinbau(&info()) else {
+            panic!("fixture requires consent");
+        };
+        for (tree, code) in [
+            ("E_0201", "A03"),
+            (EBD_ERSTEINBAU_IMS, "A01"),
+            (EBD_ERSTEINBAU_IMS, "unknown"),
+        ] {
+            let mut answer = detail.clone();
+            answer.tree = tree.to_owned();
+            answer.antwortcode = code.to_owned();
+            assert_eq!(antwort_pid(&MsbEntscheidung::Accept(answer)), None);
+        }
+    }
 
     fn info() -> ErsteinbauVorabinformation {
         ErsteinbauVorabinformation {

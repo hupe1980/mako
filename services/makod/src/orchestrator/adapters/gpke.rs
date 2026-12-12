@@ -2642,11 +2642,15 @@ pub fn gpke_stammdaten_registry(
             // `SG4 DTM+157` „Änderung zum" — the Stammdatenänderung's own date,
             // and what makod's renderer writes for this PID family. `163` is an
             // MSCONS qualifier and appears in no UTILMD Anwendungsfall.
-            let aenderungsdatum = super::prozesstag(
-                super::sg4_dtm(first_tx, edi_energy::utilmd_codes::dtm::AENDERUNG_ZUM),
-                super::utilmd_sparte(u),
-            )?
-            .unwrap_or_default();
+            let aenderungsdatum = if pid.as_u32() == 55_691 {
+                String::new()
+            } else {
+                super::prozesstag(
+                    super::sg4_dtm(first_tx, edi_energy::utilmd_codes::dtm::AENDERUNG_ZUM),
+                    super::utilmd_sparte(u),
+                )?
+                .unwrap_or_default()
+            };
 
             let pid_u32 = pid.as_u32();
             if mako_gpke::is_rueckmeldung_pid(pid_u32) {
@@ -2753,6 +2757,16 @@ pub fn gpke_stammdaten_registry(
                     EngineError::Deserialization("the Änderung requires its SG4 IDE+24".into())
                 })?
                 .to_owned();
+            let paket = if pid_u32 == 55_691 {
+                patch.clear();
+                Some(Box::new(mako_markt::repository::PaketChange {
+                    changes: mako_markt::paket_assignment::decode_paket_changes(u)
+                        .map_err(|e| EngineError::Deserialization(e.to_string()))?,
+                    origin: None,
+                }))
+            } else {
+                None
+            };
             Ok(mako_gpke::StammdatenCommand::ReceiveAenderung {
                 vorgangsnummer,
                 pid,
@@ -2761,6 +2775,7 @@ pub fn gpke_stammdaten_registry(
                 location_id,
                 aenderungsdatum,
                 patch: serde_json::Value::Object(patch),
+                paket,
                 message_ref: MessageRef::new(msg.message_ref()),
                 validation_passed,
                 validation_errors,

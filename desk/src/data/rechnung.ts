@@ -78,14 +78,13 @@ export interface OffenerSchritt {
   detail: string;
 }
 
-export function needsMmmEvidence(open: unknown[]): boolean {
-  return open.some(
-    (entry) =>
-      typeof entry === "object" &&
-      entry !== null &&
-      "code" in entry &&
-      entry.code === "mmm_evidence_required",
-  );
+export function invoiceReviewReason(open: unknown[]): "mmmEvidence" | "refusalEvidence" | null {
+  for (const entry of open) {
+    if (typeof entry !== "object" || entry === null || !("code" in entry)) continue;
+    if (entry.code === "mmm_evidence_required") return "mmmEvidence";
+    if (entry.code === "invoice_refusal_evidence_required") return "refusalEvidence";
+  }
+  return null;
 }
 
 /**

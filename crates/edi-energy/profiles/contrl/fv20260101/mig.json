@@ -3,7 +3,6 @@
   "envelope": [],
   "message_type": "CONTRL",
   "pid_exempt": true,
-  "pid_source": "bgm_de1004",
   "release": "2.0b",
   "schema_version": 2,
   "source": {

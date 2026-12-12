@@ -3,7 +3,7 @@
   "anwendungsfaelle": [
     {
       "chapter": "5.1 Übermittlung der Kommunikationsdaten des LF, NB und MSB",
-      "communication": "LF an",
+      "communication": "LF an LF/NB/MSB/ÜNB",
       "elements": [
         {
           "de": "0062",
@@ -1926,7 +1926,7 @@
           ]
         }
       ],
-      "name": "Kommunikat ionsdaten des LF Strom LF/NB/MSB/ ÜNB",
+      "name": "Kommunikat ionsdaten des LF Strom",
       "pid": 37000,
       "rows": [
         {
@@ -2500,7 +2500,7 @@
     },
     {
       "chapter": "5.1 Übermittlung der Kommunikationsdaten des LF, NB und MSB",
-      "communication": "NB an",
+      "communication": "NB an LF/MSB/NB/BKV/BIKO/ÜNB",
       "elements": [
         {
           "de": "0062",
@@ -4382,7 +4382,7 @@
           ]
         }
       ],
-      "name": "Kommunikat ionsdaten des NB Strom LF/MSB/NB/ BKV/BIKO/Ü NB",
+      "name": "Kommunikat ionsdaten des NB Strom",
       "pid": 37001,
       "rows": [
         {
@@ -4937,7 +4937,7 @@
     },
     {
       "chapter": "5.1 Übermittlung der Kommunikationsdaten des LF, NB und MSB",
-      "communication": "MSB an",
+      "communication": "MSB an NB/LF/ÜNB/MSB/ESA",
       "elements": [
         {
           "de": "0062",
@@ -6477,7 +6477,7 @@
           ]
         }
       ],
-      "name": "Kommunikat ionsdaten des MSB Strom NB/LF/ÜNB/ MSB/ESA",
+      "name": "Kommunikat ionsdaten des MSB Strom",
       "pid": 37002,
       "rows": [
         {
@@ -6936,7 +6936,7 @@
     },
     {
       "chapter": "5.2 Übermittlung der Kommunikationsdaten des BKV, BIKO und ÜNB",
-      "communication": "BKV an",
+      "communication": "BKV an NB/BIKO/ÜNB",
       "elements": [
         {
           "de": "0062",
@@ -7906,7 +7906,7 @@
           ]
         }
       ],
-      "name": "Kommunikat ionsdaten des BKV Strom NB/BIKO/ÜN B",
+      "name": "Kommunikat ionsdaten des BKV Strom",
       "pid": 37003,
       "rows": [
         {
@@ -8205,7 +8205,7 @@
     },
     {
       "chapter": "5.2 Übermittlung der Kommunikationsdaten des BKV, BIKO und ÜNB",
-      "communication": "BIKO an",
+      "communication": "BIKO an NB/BKV/ÜNB",
       "elements": [
         {
           "de": "0062",
@@ -9061,7 +9061,7 @@
           ]
         }
       ],
-      "name": "Kommunikat ionsdaten des BIKO Strom NB/BKV/ÜN B",
+      "name": "Kommunikat ionsdaten des BIKO Strom",
       "pid": 37004,
       "rows": [
         {
@@ -9328,7 +9328,7 @@
     },
     {
       "chapter": "5.2 Übermittlung der Kommunikationsdaten des BKV, BIKO und ÜNB",
-      "communication": "ÜNB an",
+      "communication": "ÜNB an NB/LF/BKV/BIKO/MSB",
       "elements": [
         {
           "de": "0062",
@@ -10754,7 +10754,7 @@
           ]
         }
       ],
-      "name": "Kommunikat ionsdaten des ÜNB Strom NB/LF/BKV/ BIKO/MSB",
+      "name": "Kommunikat ionsdaten des ÜNB Strom",
       "pid": 37005,
       "rows": [
         {
@@ -12596,7 +12596,7 @@
     },
     {
       "chapter": "6.1 Übermittlung der Kommunikationsdaten des LF, NB und MSB",
-      "communication": "LF an",
+      "communication": "LF an NB/MSB/LF",
       "elements": [
         {
           "de": "0062",
@@ -14364,7 +14364,7 @@
           ]
         }
       ],
-      "name": "Kommunikat ionsdaten des LF Gas NB/MSB/LF",
+      "name": "Kommunikat ionsdaten des LF Gas",
       "pid": 37008,
       "rows": [
         {
@@ -14887,7 +14887,7 @@
     },
     {
       "chapter": "6.1 Übermittlung der Kommunikationsdaten des LF, NB und MSB",
-      "communication": "NB an",
+      "communication": "NB an NB/MSB/MGV/LF",
       "elements": [
         {
           "de": "0062",
@@ -16655,7 +16655,7 @@
           ]
         }
       ],
-      "name": "Kommunikat ionsdaten des NB Gas NB/MSB/ MGV/LF",
+      "name": "Kommunikat ionsdaten des NB Gas",
       "pid": 37009,
       "rows": [
         {
@@ -17178,7 +17178,7 @@
     },
     {
       "chapter": "6.1 Übermittlung der Kommunikationsdaten des LF, NB und MSB",
-      "communication": "MSB an",
+      "communication": "MSB an NB/MSB/LF",
       "elements": [
         {
           "de": "0062",
@@ -18832,7 +18832,7 @@
           ]
         }
       ],
-      "name": "Kommunikat ionsdaten des MSB Gas NB/MSB/LF",
+      "name": "Kommunikat ionsdaten des MSB Gas",
       "pid": 37010,
       "rows": [
         {
@@ -21030,7 +21030,7 @@
     },
     {
       "chapter": "7.1 Übermittlung der Kommunikationsdaten des NB Gas, MSB Gas und MSB Strom",
-      "communication": "NB Gas an",
+      "communication": "NB Gas an MSB Strom",
       "elements": [
         {
           "de": "0062",
@@ -21886,7 +21886,7 @@
           ]
         }
       ],
-      "name": "Spartenüb. Kommunikat ionsdaten des NB Gas MSB Strom",
+      "name": "Spartenüb. Kommunikat ionsdaten des NB Gas",
       "pid": 37012,
       "rows": [
         {
@@ -22153,7 +22153,7 @@
     },
     {
       "chapter": "7.1 Übermittlung der Kommunikationsdaten des NB Gas, MSB Gas und MSB Strom",
-      "communication": "MSB Gas an",
+      "communication": "MSB Gas an MSB Strom",
       "elements": [
         {
           "de": "0062",
@@ -23009,7 +23009,7 @@
           ]
         }
       ],
-      "name": "Spartenüb. Kommunikat ionsdaten des MSB Gas MSB Strom",
+      "name": "Spartenüb. Kommunikat ionsdaten des MSB Gas",
       "pid": 37013,
       "rows": [
         {
@@ -23276,7 +23276,7 @@
     },
     {
       "chapter": "7.1 Übermittlung der Kommunikationsdaten des NB Gas, MSB Gas und MSB Strom",
-      "communication": "MSB Strom",
+      "communication": "MSB Strom an NB Gas/MSB Gas",
       "elements": [
         {
           "de": "0062",
@@ -24132,7 +24132,7 @@
           ]
         }
       ],
-      "name": "Spartenüb. Kommunikat ionsdaten des MSB Strom an NB Gas/MSB Gas",
+      "name": "Spartenüb. Kommunikat ionsdaten des MSB Strom",
       "pid": 37014,
       "rows": [
         {

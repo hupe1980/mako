@@ -48,51 +48,43 @@ fn the_hand_authored_layouts_agree_with_every_mig() {
     for profile in ReleaseRegistry::global().all_profiles() {
         for (tag, def) in hand_authored() {
             for layout in profile.structure.layouts.iter().filter(|l| l.tag == tag) {
-                let mut seen_elements: Vec<&str> = Vec::new();
+                let origin = format!(
+                    "{} {} {tag} (Nr {})",
+                    profile.message_type(),
+                    profile.release(),
+                    layout.nr
+                );
                 for (ei, el) in layout.elements.iter().enumerate() {
-                    // A composite repeated within one segment (`STS` C556 four
-                    // times, `PIA` C212 three times) is addressed at its
-                    // first occurrence.
-                    if seen_elements.contains(&el.id.as_str()) {
+                    let slot = def
+                        .elements
+                        .iter()
+                        .find(|candidate| usize::from(candidate.position()) == ei + 1);
+                    let Some(slot) = slot.filter(|slot| slot.data_element() == el.id) else {
+                        conflicts.push(format!(
+                            "{origin}: expected {} at element {}",
+                            el.id,
+                            ei + 1
+                        ));
                         continue;
-                    }
-                    seen_elements.push(&el.id);
-                    if def.code_positions(&el.id) == 1 {
-                        checked += 1;
-                        let slot = def.element_slot(&el.id);
-                        if slot != ei {
+                    };
+                    checked += 1;
+                    let components = slot.components();
+                    for (ci, comp) in el.components.iter().enumerate() {
+                        let found = components.iter().any(|candidate| {
+                            let start = usize::from(candidate.position()) - 1;
+                            candidate.data_element() == comp.id
+                                && (start..start + usize::from(candidate.repeat_count()))
+                                    .contains(&ci)
+                        });
+                        if !found {
                             conflicts.push(format!(
-                                "  {} {} {tag} (Nr {}): {} is element {ei} in the MIG, {slot} in messages::layouts",
-                                profile.message_type(),
-                                profile.release(),
-                                layout.nr,
-                                el.id
+                                "{origin}: expected {} at {} component {}",
+                                comp.id,
+                                el.id,
+                                ci + 1
                             ));
                         }
-                    }
-                    let mut seen: Vec<&str> = Vec::new();
-                    for (ci, comp) in el.components.iter().enumerate() {
-                        // A component repeated inside one composite (`C080`
-                        // carries 3036 five times) is addressed at its first
-                        // occurrence.
-                        if seen.contains(&comp.id.as_str()) {
-                            continue;
-                        }
-                        seen.push(&comp.id);
-                        if def.code_positions(&comp.id) == 1 {
-                            checked += 1;
-                            let slot = def.component_slot(&comp.id);
-                            if slot != ci {
-                                conflicts.push(format!(
-                                    "  {} {} {tag} (Nr {}): {} is component {ci} of {} in the MIG, {slot} in messages::layouts",
-                                    profile.message_type(),
-                                    profile.release(),
-                                    layout.nr,
-                                    comp.id,
-                                    el.id
-                                ));
-                            }
-                        }
+                        checked += 1;
                     }
                 }
             }

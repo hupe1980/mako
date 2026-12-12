@@ -40,7 +40,7 @@ Run `just test-einsd-db` with Docker. Each database-backed settlement test conne
 | `GET /api/v1/anlagen/ohne-mastr` · `/anlagen/unabgerechnet/{year}/{month}` · `/settlements/{year}/{month}/erklaerung` | the reads the Anlage page needs, each also an MCP tool answering the same type |
 | `GET /api/v1/openapi.json` | the OpenAPI 3.1 document of every `/api/v1` route, committed as `openapi.json` |
 
-Feed-in charges identify the registered `feed_in_contract`, or the plant’s TR-ID for statutory settlement. Corrections retain the original month’s reference.
+Feed-in charges identify the registered `feed_in_contract`, or the plant’s TR-ID for statutory settlement. Corrections retain the original month’s reference. In a konto-connected deployment, konto pays the credit and accountingd uses `[eeg] payout_mode = "konto"`.
 
 The full list with each Cedar action is the guide's
 [Endpoints](https://hupe1980.github.io/mako/docs/services/einsd/#endpoints).
@@ -63,3 +63,14 @@ and [`sect52_aufrechnung`](https://hupe1980.github.io/mako/docs/services/einsd/#
 The [operator guide](https://hupe1980.github.io/mako/docs/services/einsd/)
 carries every statutory rule with its Fundstelle, the settlement formulas and
 the full configuration reference.
+
+## Verify the konto payout handoff
+
+With Docker running and a local konto checkout, export the PostgreSQL settlement
+and pass its unchanged charges to a disposable kontod. The check verifies the
+payee, amount and number of transfers in the generated pain.001 file.
+
+```sh
+MAKO_TEST_FEED_IN_CHARGES=/tmp/einsd-charges.json cargo test -p einsd --test it feed_in_rated_charges_preserve_vat_and_never_repeat_a_credit -- --ignored
+python3 services/einsd/tests/konto_payout.py /path/to/kontod /tmp/einsd-charges.json ../konto/deploy/demo/compose.yaml
+```

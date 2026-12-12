@@ -593,7 +593,7 @@ fn malo_sender(store: &SlateDbStore) -> makod::malo_ident_sender::MaloIdentSende
     )
 }
 
-/// An APERAK 29002 from makod (NB) to the partner (LF), stamped as the
+/// An APERAK acknowledgement from makod (NB) to the partner (LF), stamped as the
 /// outbox worker stamps it.
 fn aperak() -> mako_engine::outbox::OutboxMessage {
     let pending = mako_engine::outbox::PendingOutbox::aperak_anerkennung(OWN, PARTNER, "ORIGREF1");

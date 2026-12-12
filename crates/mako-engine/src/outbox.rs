@@ -212,7 +212,7 @@ impl PendingOutbox {
         )
     }
 
-    /// APERAK **29002 Anerkennungsmeldung** (`BGM+312`) for a message that
+    /// APERAK **Anerkennungsmeldung** (`BGM+312`) for a message that
     /// parsed and was accepted for processing.
     ///
     /// `from` is this deployment's MP-ID, `to` the Marktpartner that sent the
@@ -227,7 +227,7 @@ impl PendingOutbox {
         )
     }
 
-    /// APERAK **29001 Verarbeitbarkeitsfehlermeldung** (`BGM+313`) for a
+    /// APERAK **Verarbeitbarkeitsfehlermeldung** (`BGM+313`) for a
     /// message that could not be processed.
     ///
     /// `error_code` is an `ERC` DE 9321 code from [`crate::erc::codes`];
@@ -248,8 +248,6 @@ impl PendingOutbox {
         )
     }
 }
-
-pub use crate::payload::{APERAK_PID_ANERKENNUNG, APERAK_PID_FEHLER};
 
 // ── OutboxMessage ─────────────────────────────────────────────────────────────
 

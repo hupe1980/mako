@@ -2,11 +2,6 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
-    "pid": {
-      "type": "integer",
-      "format": "uint32",
-      "minimum": 0
-    },
     "message_ref": {
       "type": "string"
     },
@@ -36,7 +31,6 @@
     }
   },
   "required": [
-    "pid",
     "message_ref",
     "bezug_message_ref",
     "error_code",

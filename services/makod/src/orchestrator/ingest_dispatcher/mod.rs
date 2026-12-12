@@ -409,7 +409,7 @@ fn ftx_text(text: &str) -> String {
         .collect()
 }
 
-/// The Anerkennungsmeldung (`BGM+312`, APERAK 29002) a processable Strom
+/// The Anerkennungsmeldung (`BGM+312`, APERAK acknowledgement) a processable Strom
 /// message is owed.
 ///
 /// APERAK AHB 1.1 Kap. 2.4, S. 23: „Ist der Geschäftsvorfall verarbeitbar, so wird

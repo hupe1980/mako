@@ -34,7 +34,7 @@ use crate::models::electricity::{
     IdentificationParameter, MaloIdentResultNegative, MaloIdentResultPositive, ReferenceId,
 };
 
-use p256::ecdsa::SigningKey;
+use crate::transport::content_security::ContentSigningKey as SigningKey;
 
 use crate::transport::content_security::SignedInputs;
 

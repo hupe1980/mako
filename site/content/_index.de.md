@@ -5,11 +5,11 @@ template = "home.html"
 
 [extra]
 translated_from = "templates/index.html"
-source_sha256 = "b2cd4360ebe432d8107685d44b924b41cd328e64692a790cc3efe7e28025de06"
+source_sha256 = "54d94aaea584b4b04eea48ef046274b8f33dceb7a2cad11d2e8c9f8767d6c5a7"
 
 eyebrow = "Rust · MIT oder Apache-2.0 · BDEW EDI@Energy"
 hero_title = "Marktkommunikation und Abrechnung<br>für Strom und Gas."
-hero_sub = """Mit mako prüfst du EDIFACT gegen BDEW-Profile, automatisierst Lieferantenwechsel und rechnest Ausfallarbeit im Redispatch 2.0 ab. Du kannst die Antwort bis zur ursprünglichen Nachricht zurückverfolgen. Braucht ein Wechsel deine Entscheidung, zeigt dir der Desk den Befund und die Regel."""
+hero_sub = """Mit mako prüfst du EDI@Energy-Nachrichten gegen BDEW-Profile, automatisierst Lieferantenwechsel und rechnest die Ausfallarbeit im Redispatch 2.0 ab. Im mako Desk verfolgst du einen Wechsel von der Anfrage bis zur Antwort und siehst, welche Regel zu einem Befund führt."""
 
 scope_label = "Umfang"
 scope_note = """Welche Prüfidentifikatoren ein Workflow verarbeitet, zeigt dir die [PID-Referenz](@/docs/regulatory/pid-reference.md). Die aktuellen Zahlen findest du auf der [englischen Startseite](@/_index.md)."""
@@ -143,7 +143,7 @@ title = "Betrieb und Aufsicht"
 text = """Im [Desk](@/docs/guide/desk/index.de.md) arbeitest du als Lieferant Anmeldungen in \
 Fristreihenfolge ab. Für die Übergabe teilst du den Link zum einzelnen Prozess. Vorschläge \
 zu Freigaben, strittigen Rechnungen und geparkten Buchungen prüfst du direkt am Vorgang. \
-Hinzu kommen BNetzA-Kennzahlen, ein Kundenportal und beratende Assistenten. Kein aktives Manifest gewährt ein schreibendes Werkzeug."""
+Hinzu kommen BNetzA-Kennzahlen, ein Kundenportal und beratende Assistenten. Die Assistenten lesen über die MCP-Werkzeuge, für die sie freigeschaltet sind."""
 path = "@/docs/guide/desk/index.md"
 lang = "de"
 link = "Der Desk →"

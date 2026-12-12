@@ -100,7 +100,8 @@ impl EdifactIngestDispatcher {
                 });
             }
         }
-        let cmd = adapters::wim_rechnungsabwicklung_registry().dispatch(msg, &fv)?;
+        let cmd =
+            adapters::wim_rechnungsabwicklung_registry(inbound.received_at).dispatch(msg, &fv)?;
         if matches!(
             cmd,
             mako_wim::RechnungsabwicklungCommand::ReceiveOrders {
@@ -391,7 +392,19 @@ impl EdifactIngestDispatcher {
                         });
                     };
                     let role = self.rolle_des_empfaengers(msg);
-                    let Some(detail) = adapters::device_status(status, p, role) else {
+                    use crate::party_registry::RoleSparte;
+                    let sector = match self
+                        .mp_id_registry
+                        .as_ref()
+                        .and_then(|r| r.sparte_of(receiver))
+                    {
+                        Some(RoleSparte::Strom) => Some(mako_engine::types::Sparte::Strom),
+                        Some(RoleSparte::Gas) => Some(mako_engine::types::Sparte::Gas),
+                        Some(RoleSparte::Both) | None => None,
+                    };
+                    let Some(detail) =
+                        adapters::device_status(status, p, role, received_at, sector)
+                    else {
                         return Ok(IngestOutcome::Skipped {
                             workflow_name,
                             reason: "invalid_status_transaction",
@@ -1093,7 +1106,8 @@ impl EdifactIngestDispatcher {
                 if matches!(pid, 17005 | 21032) {
                     self.billing_offer_decision(inbound, msg, pid).await
                 } else if pid == 17006 {
-                    let cmd = adapters::wim_rechnungsabwicklung_registry().dispatch(raw, &fv)?;
+                    let cmd = adapters::wim_rechnungsabwicklung_registry(inbound.received_at)
+                        .dispatch(raw, &fv)?;
                     let malo_id = extract_malo_from_msg(msg);
                     let deadlines = [(
                         mako_wim::RECHNUNGSABWICKLUNG_DEADLINE_LABEL,
@@ -1121,7 +1135,8 @@ impl EdifactIngestDispatcher {
                             reason: "invalid_billing_end_reply",
                         });
                     };
-                    let cmd = adapters::wim_rechnungsabwicklung_registry().dispatch(raw, &fv)?;
+                    let cmd = adapters::wim_rechnungsabwicklung_registry(inbound.received_at)
+                        .dispatch(raw, &fv)?;
                     self.resume_wim_document::<mako_wim::WimRechnungsabwicklungWorkflow>(
                         inbound, msg, &key, workflow, cmd, None,
                     )

@@ -483,9 +483,84 @@ pub struct IftstaReferenz {
     pub vorgangsnummer: String,
 }
 
+/// The expected removal reading and its last permissible Berlin receipt day.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct RemovalReadingDeadline {
+    /// MSCONS Prüfidentifikator for the addressed sector.
+    pub pid: u32,
+    /// Cutoff for receipt of the reading.
+    pub due_on: time::Date,
+}
+
+/// Dated evidence for an IFTSTA 21036 received by the MSBA.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct RemovalNotice {
+    /// SG15 DTM+293.
+    #[serde(with = "time::serde::rfc3339")]
+    pub removed_at: OffsetDateTime,
+    /// Original interchange receipt.
+    #[serde(with = "time::serde::rfc3339")]
+    pub received_at: OffsetDateTime,
+    /// Last permissible Berlin receipt day.
+    pub due_on: time::Date,
+    /// Whether the original Berlin receipt day exceeds the cutoff.
+    pub overdue: bool,
+    /// Reading cutoff when the receiving party identifies a sector.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading: Option<RemovalReadingDeadline>,
+}
+
+impl RemovalNotice {
+    /// Resolve the notice deadline using the removal instant and original receipt.
+    #[must_use]
+    pub fn from_receipt(
+        removed_at: OffsetDateTime,
+        received_at: OffsetDateTime,
+        sector: Option<Sparte>,
+    ) -> Option<Self> {
+        let rule = mako_fristen::vorlauf::vorlauf("wim.meter-removal-notice")?;
+        let removal_day = mako_fristen::checked_in_berlin(removed_at)?.date();
+        let cutoff = |row: &mako_fristen::vorlauf::VorlaufObligation| {
+            row.shape
+                .latest_report_date(removal_day, HolidayCalendar::BdewMaKo)
+        };
+        let due_on = cutoff(rule)?;
+        let reading = match sector {
+            Some(sector) => {
+                let (rule, pid) = match sector {
+                    Sparte::Strom => {
+                        let row =
+                            mako_fristen::vorlauf::vorlauf("wim.meter-removal-reading-strom")?;
+                        (row, row.pid?)
+                    }
+                    Sparte::Gas => {
+                        let row = mako_fristen::vorlauf::vorlauf("wim.meter-removal-reading-gas")?;
+                        (row, row.pid_gas?)
+                    }
+                };
+                Some(RemovalReadingDeadline {
+                    pid,
+                    due_on: cutoff(rule)?,
+                })
+            }
+            None => None,
+        };
+        Some(Self {
+            reading,
+            removed_at,
+            received_at,
+            due_on,
+            overdue: mako_fristen::checked_in_berlin(received_at)?.date() > due_on,
+        })
+    }
+}
+
 /// SG14 business identity and the SG15 reference on an independently received status copy.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct StatusNotice {
+    /// The reported removal and its receipt deadline on PID 21036.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removal: Option<RemovalNotice>,
     /// SG14 Messlokation.
     pub location: MeLo,
     /// This BGM and CNI.
@@ -838,7 +913,10 @@ pub enum DeviceChangeEvent {
         grid_operator: MarktpartnerCode,
         /// Physical device identifier.
         device_id: DeviceId,
-        /// EDIFACT document date (YYYYMMDD).
+        /// Equipment category from the API-Webdienste order.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device_category: Option<String>,
+        /// Document date from UTILMD or the API order.
         document_date: String,
         /// EDIFACT message reference (UNH/BGM).
         message_ref: MessageRef,
@@ -1163,7 +1241,10 @@ pub struct DeviceChangeData {
     pub grid_operator: MarktpartnerCode,
     /// Device identifier.
     pub device_id: DeviceId,
-    /// EDIFACT document date string from the UTILMD.
+    /// Equipment category from the API-Webdienste order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_category: Option<String>,
+    /// Document date from UTILMD or the API order.
     pub document_date: String,
     /// BDEW Prüfidentifikator.
     pub pruefidentifikator: Pruefidentifikator,
@@ -1240,6 +1321,8 @@ pub enum DeviceChangeState {
     New,
     /// One independent market notice, filed under its addressed document number.
     NoticeRecorded,
+    /// The addressed 21036 records when the meter was removed.
+    RemovalRecorded(RemovalNotice),
     /// Outbound MSB-Wechsel order dispatched; awaiting the counterparty's answer.
     AuftragGesendet(DeviceChangeData),
     /// Counterparty confirmed our outbound order; awaiting the physical device swap.
@@ -1298,6 +1381,7 @@ impl mako_engine::workflow::OccupiesBusinessKey for DeviceChangeState {
             // Terminal. A meter can be changed more than once, so a completed
             // Gerätewechsel must not retire the MeLo.
             Self::NoticeRecorded
+            | Self::RemovalRecorded(_)
             | Self::New
             | Self::GmsbCommissioning(_)
             | Self::Completed(_)
@@ -1347,6 +1431,7 @@ impl DeviceChangeState {
         match self {
             Self::New => "New",
             Self::NoticeRecorded => "NoticeRecorded",
+            Self::RemovalRecorded(_) => "RemovalRecorded",
             Self::AuftragGesendet(_) => "AuftragGesendet",
             Self::AuftragBestaetigt(_) => "AuftragBestaetigt",
             Self::Initiated(_) => "Initiated",
@@ -1504,8 +1589,8 @@ pub enum DeviceChangeCommand {
         melo_id: MeLo,
         /// Requested device category (e.g. `"iMSys"`, `"mME"`, `"mME+KME"`).
         device_category: String,
-        /// Requested installation / process date (ISO 8601 date string).
-        process_date: String,
+        /// Requested installation date.
+        process_date: time::Date,
     },
     /// Dispatch the APERAK — the technical acknowledgement, on its own clock.
     ///
@@ -1771,6 +1856,7 @@ impl Workflow for WimDeviceChangeWorkflow {
                 incoming_msb: sender.clone(),
                 grid_operator: receiver.clone(),
                 device_id: DeviceId::new(""),
+                device_category: None,
                 document_date: process_date.clone(),
                 pruefidentifikator: *pruefidentifikator,
                 message_ref: message_ref.clone(),
@@ -1812,6 +1898,7 @@ impl Workflow for WimDeviceChangeWorkflow {
                 incoming_msb,
                 grid_operator,
                 device_id,
+                device_category,
                 document_date,
                 message_ref,
                 pruefidentifikator,
@@ -1825,6 +1912,7 @@ impl Workflow for WimDeviceChangeWorkflow {
                 incoming_msb: incoming_msb.clone(),
                 grid_operator: grid_operator.clone(),
                 device_id: device_id.clone(),
+                device_category: device_category.clone(),
                 document_date: document_date.clone(),
                 pruefidentifikator: *pruefidentifikator,
                 message_ref: message_ref.clone(),
@@ -1955,7 +2043,15 @@ impl Workflow for WimDeviceChangeWorkflow {
                 },
             },
 
-            // Informational WiM IFTSTA status messages do not change state.
+            DeviceChangeEvent::InformationEmpfangen {
+                pid,
+                status:
+                    Some(StatusNotice {
+                        removal: Some(notice),
+                        ..
+                    }),
+                ..
+            } if pid.as_u32() == 21_036 => DeviceChangeState::RemovalRecorded(notice.clone()),
             DeviceChangeEvent::InformationEmpfangen { .. } => DeviceChangeState::NoticeRecorded,
         }
     }
@@ -2117,14 +2213,10 @@ impl Workflow for WimDeviceChangeWorkflow {
                     DeviceChangeEvent::Initiated {
                         melo_id,
                         incoming_msb: sender_mp_id,
-                        // REST orders target the MSB (self) and the grid
-                        // operator is not known at this point. The command
-                        // carries no field for the Gerätekategorie, so it rides
-                        // `document_date` under a `|category=` suffix that the
-                        // reader splits off; `process_date` holds the date.
                         grid_operator: MarktpartnerCode::new(""),
                         device_id,
-                        document_date: format!("{process_date}|category={device_category}"),
+                        device_category: Some(device_category),
+                        document_date: process_date.to_string(),
                         message_ref: message_ref.clone(),
                         pruefidentifikator: pid,
                         // Nor a Transaktionsgrund: the API-Webdienste payload
@@ -2135,7 +2227,7 @@ impl Workflow for WimDeviceChangeWorkflow {
                         // The REST channel carries no EDIFACT Vorgangsnummer;
                         // the transaction id is what the counterparty echoes.
                         vorgangsnummer: Some(tx_id.clone()),
-                        process_date: Some(process_date.clone()),
+                        process_date: Some(process_date.to_string()),
                     },
                     // REST-sourced orders are structurally valid by definition
                     // (the HTTP layer validated the JSON payload); emit
@@ -2226,6 +2318,7 @@ impl Workflow for WimDeviceChangeWorkflow {
                     incoming_msb: sender,
                     grid_operator: receiver,
                     device_id,
+                    device_category: None,
                     document_date,
                     message_ref: message_ref.clone(),
                     pruefidentifikator: pid,
@@ -2901,6 +2994,15 @@ pub enum DeviceChangeRecord {
         /// Total events applied so far (should be 0).
         event_count: usize,
     },
+    /// Independently addressed notice from a market participant.
+    Notice {
+        /// PID of the received notice.
+        pid: Pruefidentifikator,
+        /// Location, references and removal evidence from the original message.
+        detail: Option<StatusNotice>,
+        /// Total events applied.
+        event_count: usize,
+    },
     /// `Initiated` event applied; process fields now available.
     Active {
         /// Current lifecycle stage.
@@ -2926,6 +3028,14 @@ impl DeviceChangeRecord {
     pub fn status(&self) -> &'static str {
         match self {
             Self::New { .. } => "New",
+            Self::Notice {
+                detail:
+                    Some(StatusNotice {
+                        removal: Some(_), ..
+                    }),
+                ..
+            } => "RemovalRecorded",
+            Self::Notice { .. } => "NoticeRecorded",
             Self::Active { status, .. } => status,
         }
     }
@@ -2934,7 +3044,9 @@ impl DeviceChangeRecord {
     #[must_use]
     pub fn event_count(&self) -> usize {
         match self {
-            Self::New { event_count } | Self::Active { event_count, .. } => *event_count,
+            Self::New { event_count }
+            | Self::Notice { event_count, .. }
+            | Self::Active { event_count, .. } => *event_count,
         }
     }
 
@@ -2942,7 +3054,7 @@ impl DeviceChangeRecord {
     #[must_use]
     pub fn active_data(&self) -> Option<DeviceChangeRecordData<'_>> {
         match self {
-            Self::New { .. } => None,
+            Self::New { .. } | Self::Notice { .. } => None,
             Self::Active {
                 melo_id,
                 incoming_msb,
@@ -3005,13 +3117,18 @@ impl Projection for DeviceChangeProjection {
             .entry(envelope.stream_id.as_str().to_owned())
             .or_default();
 
-        let Ok(event) = envelope.decode::<DeviceChangeEvent>() else {
+        let Ok(event) = WimDeviceChangeWorkflow::decode_event(
+            &envelope.event_type,
+            envelope.schema_version,
+            envelope.payload.clone(),
+        ) else {
             return;
         };
 
         // Increment event count on every decoded event.
         match record {
-            DeviceChangeRecord::New { event_count } => *event_count += 1,
+            DeviceChangeRecord::New { event_count }
+            | DeviceChangeRecord::Notice { event_count, .. } => *event_count += 1,
             DeviceChangeRecord::Active { event_count, .. } => *event_count += 1,
         }
 
@@ -3126,8 +3243,14 @@ impl Projection for DeviceChangeProjection {
                     *status = "FristAbgelaufen";
                 }
             }
-            DeviceChangeEvent::InformationEmpfangen { .. }
-            | DeviceChangeEvent::InformationsempfaengerErmittelt { .. } => {
+            DeviceChangeEvent::InformationEmpfangen { pid, status, .. } => {
+                *record = DeviceChangeRecord::Notice {
+                    pid,
+                    detail: status,
+                    event_count: record.event_count(),
+                };
+            }
+            DeviceChangeEvent::InformationsempfaengerErmittelt { .. } => {
                 // Informational — does not change the status label.
             }
         }
@@ -3160,6 +3283,66 @@ mod tests {
             },
             received_at: time::OffsetDateTime::now_utc(),
         }
+    }
+
+    #[test]
+    fn removal_notice_accepts_the_last_berlin_day_of_the_window() {
+        let removed = time::macros::datetime!(2026-12-18 07:00 UTC);
+        let on_time = RemovalNotice::from_receipt(
+            removed,
+            time::macros::datetime!(2026-12-23 22:59 UTC),
+            Some(Sparte::Strom),
+        )
+        .unwrap();
+        let late = RemovalNotice::from_receipt(
+            removed,
+            time::macros::datetime!(2026-12-23 23:00 UTC),
+            Some(Sparte::Gas),
+        )
+        .unwrap();
+        assert_eq!(on_time.due_on, time::macros::date!(2026 - 12 - 23));
+        let electricity = on_time.reading.as_ref().unwrap();
+        let gas = late.reading.as_ref().unwrap();
+        assert_eq!(
+            (electricity.pid, electricity.due_on),
+            (13017, time::macros::date!(2027 - 01 - 12))
+        );
+        assert_eq!(
+            (gas.pid, gas.due_on),
+            (13002, time::macros::date!(2027 - 01 - 04))
+        );
+        assert!(
+            RemovalNotice::from_receipt(removed, removed, None)
+                .unwrap()
+                .reading
+                .is_none()
+        );
+        assert!(!on_time.overdue);
+        assert!(late.overdue);
+    }
+
+    #[test]
+    fn rest_order_keeps_the_category_and_date_separate() {
+        let requested_date = time::macros::date!(2026 - 12 - 14);
+        let events = WimDeviceChangeWorkflow::handle(
+            &DeviceChangeState::New,
+            DeviceChangeCommand::ReceiveRestOrder {
+                tx_id: "order-1".into(),
+                sender_mp_id: MarktpartnerCode::new("9900357000004"),
+                melo_id: MeLo::new("DE0000000001234567890000000000001"),
+                device_category: "mME+KME".into(),
+                process_date: requested_date,
+            },
+        )
+        .unwrap();
+        let state = events
+            .iter()
+            .fold(DeviceChangeState::New, WimDeviceChangeWorkflow::apply);
+        let DeviceChangeState::ValidationPassed(data) = state else {
+            panic!("expected a validated order")
+        };
+        assert_eq!(data.device_category.as_deref(), Some("mME+KME"));
+        assert_eq!(data.document_date, requested_date.to_string());
     }
 
     #[test]

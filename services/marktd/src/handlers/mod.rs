@@ -30,6 +30,7 @@ pub mod nb_contract;
 pub mod nb_energiemix;
 pub mod nelo;
 pub mod netzzugang;
+pub mod paket_assignment;
 pub mod partner;
 pub mod preisblatt;
 pub mod pricat;

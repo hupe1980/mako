@@ -26,8 +26,7 @@ a workflow by PID.
 
 A blank **Reaktion** cell can still describe a reply. For example, 44008 and 44009 both require the 44007 transaction in SG6 RFF+TN. [UTILMD Gas AHB 1.2, ch. 5.4, p. 38](https://www.bdew-mako.de/api/downloadFile/12302#page=38)
 
-Reading the **Crate / Workflow** column: `—` means no workflow registers the PID,
-and the cell says why. Several entries separated by ` · ` mean more than one crate
+The **Crate / Workflow** column names each receiver. For an unrouted PID, it explains which receiver is missing. Several entries separated by ` · ` mean more than one crate
 registers the PID; makod loads the crates its `[deployment] rollen` name, and
 when two loaded crates claim one PID, one module owns it and the engine
 build logs a warning — unless the PID is registered per Sparte, in which case
@@ -224,9 +223,9 @@ opened the process.
 | 55071 | Aktivierung der Zuordnungsermächtigung | MaBiS | BKV → NB | — | ✅ | — | ✅ | ✅ | `mako-mabis` `mabis-zp-lifecycle` |
 | 55072 | Deaktivierung der Zuordnungsermächtigung | MaBiS | BKV → NB | — | ✅ | — | ✅ | ✅ | `mako-mabis` `mabis-zp-lifecycle` |
 | 55073 | Übermittlung der Profildefinitionen | MaBiS | NB → MSB · NB → LF | — | ✅ | — | ✅ | ✅ | `mako-mabis` `mabis-clearingliste` |
-| 55074 | Stammdaten auf eine ORDERS | HKN-R (NB↔UBA) | NB → HKN-R | — | ✅ | — | ✅ | ✅ | — |
-| 55075 | Stammdaten aufgrund einer Änderung | HKN-R (NB↔UBA) | NB → HKN-R | — | ✅ | — | ✅ | ✅ | — |
-| 55076 | Antwort auf Stammdatenänderung | HKN-R (NB↔UBA) | HKN-R → NB | — | ✅ | — | ✅ | ✅ | — |
+| 55074 | Stammdaten auf eine ORDERS | HKN-R (NB↔UBA) | NB → HKN-R | — | ✅ | — | ✅ | ✅ | No HKN-R receiver for the requested Stammdaten. |
+| 55075 | Stammdaten aufgrund einer Änderung | HKN-R (NB↔UBA) | NB → HKN-R | — | ✅ | — | ✅ | ✅ | No HKN-R receiver for the changed Stammdaten. |
+| 55076 | Antwort auf Stammdatenänderung | HKN-R (NB↔UBA) | HKN-R → NB | — | ✅ | — | ✅ | ✅ | No NB workflow matches the HKN-R answer to its Stammdaten change. |
 | 55077 | Anmeldung erz. MaLo | GPKE Teil 2 | LFN → NB | — | ✅ | — | ✅ | ✅ | `mako-gpke` `gpke-supplier-change` |
 | 55078 | Bestätigung Anmeldung erz. MaLo | GPKE Teil 2 | NB → LFN | 55077 | ✅ | — | ✅ | ✅ | `mako-gpke` `gpke-lf-anmeldung` |
 | 55080 | Ablehnung Anmeldung erz. MaLo | GPKE Teil 2 | NB → LFN | 55077 | ✅ | — | ✅ | ✅ | `mako-gpke` `gpke-lf-anmeldung` |
@@ -362,7 +361,7 @@ opened the process.
 | 55687 | Rückmeldung/Anfrage Daten der Tranche | GPKE Teil 4 | ÜNB → MSB | 55686 | ✅ | — | ✅ | ✅ | `mako-gpke` / `gpke-stammdatenaenderung` |
 | 55688 | Änderung Daten der MaLo | GPKE Teil 4 | NB → ÜNB | — | ✅ | — | ✅ | ✅ | `mako-gpke` / `gpke-stammdatenaenderung` |
 | 55689 | Rückmeldung/Anfrage Daten der MaLo | GPKE Teil 4 | ÜNB → NB | — | ✅ | — | ✅ | ✅ | `mako-gpke` / `gpke-stammdatenaenderung` |
-| 55690 | Lokationsbündelstruktur und DB | AWH NBW | NBA → NBN | — | — | — | ✅ | ✅ | — (AWH NBW; makod registers no NBW module — mako-nbw is a domain crate with no PID family of its own) |
+| 55690 | Lokationsbündelstruktur und DB | AWH NBW | NBA → NBN | — | — | — | ✅ | ✅ | — (makod has no receiver for the NBN; UTILMD AHB Strom 2.2, ch. 9.1.10, pp. 371, 381) |
 | 55691 | Änderung Paket-ID der MaLo | GPKE Teil 4 / AWH NBW | NB → LF · NB → MSB · NB → ÜNB · NBA → NBN | — | ✅ | — | ✅ | ✅ | `mako-gpke` / `gpke-stammdatenaenderung` |
 | 55692 | Rückmeldung/Anfrage Paket-ID der MaLo | GPKE Teil 4 | LF → NB · MSB → NB · ÜNB → NB | 55691 | ✅ | — | ✅ | ✅ | `mako-gpke` / `gpke-stammdatenaenderung` |
 | 55693 | Änderung Daten der TR | GPKE Teil 4 | LF → NB | — | — | ✅ | ⚠️ | ✅ | `mako-gpke` / `gpke-stammdatenaenderung` |
@@ -420,11 +419,11 @@ opened the process.
 | 44052 | Bestätigung Ende MSB | WiM Gas | NB → MSBA | — | — | ✅ | ✅ | ✅ | `mako-wim` `wim-device-change` |
 | 44053 | Ablehnung Ende MSB | WiM Gas | NB → MSBA | — | — | ✅ | ✅ | ✅ | `mako-wim` `wim-device-change` |
 | 44060 | Antwort auf die Geschäftsdatenanfrage | GeLi Gas 2.0 | NB → MSB | — | — | ✅ | ✅ | ✅ | `mako-geli-gas` `geli-gas-geschaeftsdatenanfrage` |
-| 44101 | Stammdaten zur Messlokation | NBW Leitfaden | NBN → MSB | — | — | ✅ | ✅ | ✅ | — |
-| 44102 | Aktualisierte Stammdaten zur Messlokation | NBW Leitfaden | NBN → MSB | — | — | ✅ | ✅ | ✅ | — |
-| 44103 | Stammdaten zur verbrauchenden Marktlokation | NBW Leitfaden | NBN → LF | — | — | ✅ | ✅ | ✅ | — |
-| 44104 | Aktualisierte Stammdaten zur verbrauchenden Marktlokation | NBW Leitfaden | NBN → LF | — | — | ✅ | ✅ | ✅ | — |
-| 44105 | Ablehnung auf Stammdaten zur verbrauchenden Marktlokation | NBW Leitfaden | LF → NBN | — | — | ✅ | ✅ | ✅ | — |
+| 44101 | Stammdaten zur Messlokation | NBW Leitfaden | NBN → MSB | — | — | ✅ | ✅ | ✅ | No MSB workflow imports the NBN’s NBW Messlokation. |
+| 44102 | Aktualisierte Stammdaten zur Messlokation | NBW Leitfaden | NBN → MSB | — | — | ✅ | ✅ | ✅ | No MSB workflow applies the NBW update to the Messlokation. |
+| 44103 | Stammdaten zur verbrauchenden Marktlokation | NBW Leitfaden | NBN → LF | — | — | ✅ | ✅ | ✅ | No LF workflow imports the NBN’s NBW Marktlokation. |
+| 44104 | Aktualisierte Stammdaten zur verbrauchenden Marktlokation | NBW Leitfaden | NBN → LF | — | — | ✅ | ✅ | ✅ | No LF workflow applies the NBW update to the Marktlokation. |
+| 44105 | Ablehnung auf Stammdaten zur verbrauchenden Marktlokation | NBW Leitfaden | LF → NBN | — | — | ✅ | ✅ | ✅ | No NBN workflow matches this refusal to its NBW Stammdaten. |
 | 44109 | Nicht bila.rel Änderung vom LF | GeLi Gas 2.0 | LF → NB | — | — | ✅ | ✅ | ✅ | `mako-geli-gas` / `geli-gas-stammdatenaenderung` |
 | 44111 | Antwort auf Änderung vom LF | GeLi Gas 2.0 | NB → LF | 44109 | — | ✅ | ✅ | ✅ | `mako-geli-gas` / `geli-gas-stammdatenaenderung` |
 | 44112 | Nicht bila.rel. Änderung vom NB | Marktraumumstellung / WiM Gas / GeLi Gas 2.0 | NB → LF | — | — | ✅ | ✅ | ✅ | `mako-geli-gas` / `geli-gas-stammdatenaenderung` |
@@ -462,7 +461,7 @@ opened the process.
 | 44165 | Nicht bila. rel Anfrage an MSB ohne Abhängigkeiten | GeLi Gas 2.0 | NB → MSB | — | — | ✅ | ✅ | ✅ | `mako-geli-gas` / `geli-gas-stammdatenaenderung` |
 | 44166 | Nicht bila. rel Anfrage an MSB ohne Abhängigkeiten | GeLi Gas 2.0 | NB → MSB | — | — | ✅ | ✅ | ✅ | `mako-geli-gas` / `geli-gas-stammdatenaenderung` |
 | 44167 | Antwort auf Anfrage | GeLi Gas 2.0 | MSB → NB | 44165, 44166 | — | ✅ | ✅ | ✅ | `mako-geli-gas` / `geli-gas-stammdatenaenderung` |
-| 44183 | Ende MSB von NB (Information über Stilllegung) | WiM Gas | NB → MSB | — | — | ✅ | ✅ | ✅ | `mako-wim` `wim-device-change` |
+| 44183 | Ende MSB von NB (Information über Stilllegung) | AWH WiM Gas 2.0 | NB → MSB | — | — | ✅ | ⚠️ | ✅ | `mako-wim` / `wim-device-change` |
 | 44168 | Verpflichtungsanfrage / Aufforderung | WiM Gas | NB → gMSB | — | — | ✅ | ✅ | ✅ | `mako-wim` `wim-device-change` |
 | 44169 | Bestätigung Verpflichtungsanfrage | WiM Gas | gMSB → NB | — | — | ✅ | ✅ | ✅ | `mako-wim` `wim-device-change` |
 | 44170 | Ablehnung Verpflichtungsanfrage | WiM Gas | gMSB → NB | — | — | ✅ | ✅ | ✅ | `mako-wim` `wim-device-change` |
@@ -471,7 +470,6 @@ opened the process.
 | 44180 | Anfrage der Marktlokationsstruktur | GeLi Gas 2.0 | LF → NB | — | — | ✅ | ✅ | ✅ | `mako-geli-gas` / `geli-gas-stammdatenaenderung` |
 | 44181 | Antwort auf Anfrage der Marktlokationsstruktur | GeLi Gas 2.0 | NB → LF | 44180 | — | ✅ | ✅ | ✅ | `mako-geli-gas` / `geli-gas-stammdatenaenderung` |
 | 44182 | Ablehnung der Anfrage der Marktlokationsstruktur | GeLi Gas 2.0 | NB → LF | 44180 | — | ✅ | ✅ | ✅ | `mako-geli-gas` / `geli-gas-stammdatenaenderung` |
-| 44183 | Ende MSB von NB | AWH WiM Gas 2.0 | NB → MSB | — | — | — | ⚠️ | ✅ | — |
 
 ## ORDERS AHB
 
@@ -521,7 +519,7 @@ opened the process.
 | 17209 | Anforderung Ausfallarbeit | Redispatch 2.0 | aNB → ANB | — | ✅ | — | ✅ | ✅ | `mako-redispatch` `redispatch-aktivierung` |
 | 17210 | Anforderung Lieferantenausfallarbeitsclearingliste | MaBiS | LF → ANB | — | ✅ | — | ✅ | ✅ | `mako-mabis` `mabis-anforderung` |
 | 17211 | Reklamation Profile bzw. Profilscharen | MABIS | LF → NB | `E_0100` | ✅ | — | ✅ | ✅ | `mako-mabis` `mabis-profile` |
-| 17301 | Anforderung von Stammdaten bzw. Messwerten | HKN-R (NB↔UBA) | HKN-R → NB | — | ✅ | — | ✅ | ✅ | — |
+| 17301 | Anforderung von Stammdaten bzw. Messwerten | HKN-R (NB↔UBA) | HKN-R → NB | — | ✅ | — | ✅ | ✅ | No NB workflow receives the HKN-R request. |
 
 ## ORDRSP AHB
 
@@ -609,7 +607,7 @@ opened the process.
 | 21037 | Ansicht NB | Redispatch 2.0 | NB → BTR | — | ✅ | — | ✅ | ✅ | `mako-redispatch` `redispatch-aktivierung` |
 | 21038 | Ansicht BTR | Redispatch 2.0 | BTR → NB | — | ✅ | — | ✅ | ✅ | `mako-redispatch` `redispatch-aktivierung` |
 | 21039 | Auftragsstatus (Sperren) | AWH Sperrprozesse Gas / GPKE Teil 2 | NB → LF · NB → MSB · NB → ÜNB | — | ✅ | ✅ | ✅ | ✅ | `mako-gpke` `gpke-sperrung-lf` |
-| 21040 | Info Entsperrauftrag | AWH Sperrprozesse Gas / GPKE Teil 2 | NB → MSB | — | ✅ | ✅ | ✅ | ✅ | — |
+| 21040 | Info Entsperrauftrag | AWH Sperrprozesse Gas / GPKE Teil 2 | NB → MSB | — | ✅ | ✅ | ✅ | ✅ | No MSB workflow receives the Entsperrauftrag notification. |
 | 21042 | Umsetzungsstatus (Bestellung WiM) — UC 4.4 Beendigung durch MSB | WiM Strom Teil 2 | MSB → ESA | — | ✅ | — | ✅ | ✅ | `mako-wim` `esa-wertebestellung` |
 | 21043 | Bestellungsantwort / -mitteilung | GPKE Teil 3 | NB → LF · MSB → MSB · MSB → NB · MSB → LF | — | ✅ | — | ✅ | ✅ | `mako-gpke` `gpke-konfiguration-aenderung` |
 | 21044 | Bestellungsbeendigung | GPKE Teil 3 | MSB → NB · MSB → LF | — | ✅ | — | ✅ | ✅ | `mako-gpke` `gpke-konfiguration-aenderung` |
@@ -642,9 +640,9 @@ opened the process.
 | 13022 | Redispatch 2.0 Einzelzeitreihe Ausfallarbeit | Redispatch 2.0 / MaBiS | NB → BTR · BTR → NB · aNB → ANB · ANB → LF · ANB → aNB | — | ✅ | — | ✅ | ✅ | `mako-redispatch` `redispatch-aktivierung` |
 | 13023 | Redispatch 2.0 Ausfallarbeitssummenzeitreihe | MaBiS | ANB → LF | — | ✅ | — | ✅ | ✅ | `mako-mabis` `mabis-billing` |
 | 13025 | Lastgang Marktlokation, Tranche | HKN-R (NB↔UBA) / GPKE Teil 4 / WiM Strom Teil 2 | NB → HKN-R · MSB → LF · MSB → NB · MSB → ÜNB | — | ✅ | — | ✅ | ✅ | `mako-gpke` `gpke-messwerte` |
-| 13026 | EEG-Überf.-ZR Aufgrund Ausfallarbeit | EEG-Überf.-ZR | BIKO → BKV · BIKO → NB | — | ✅ | — | ✅ | ✅ | — (Geschäftsprozesse für EEG-Überführungszeitreihen, not implemented) |
+| 13026 | EEG-Überf.-ZR Aufgrund Ausfallarbeit | EEG-Überf.-ZR | BIKO → BKV · BIKO → NB | — | ✅ | — | ✅ | ✅ | No receiver for the BIKO’s transfer between balancing groups and balancing area (MSCONS AHB 3.2 ch. 8.4.2, p. 99). |
 | 13027 | Werte nach Typ 2 | WiM Strom Teil 2 | MSB → NB · MSB → LF · MSB → ESA | — | ✅ | — | ✅ | ✅ | `mako-gpke` `gpke-messwerte` |
-| 13028 | Grundlage POG-Ermittlung | GPKE Teil 4 | NB → MSB | — | ✅ | — | ✅ | ✅ | — |
+| 13028 | Grundlage POG-Ermittlung | GPKE Teil 4 | NB → MSB | — | ✅ | — | ✅ | ✅ | No MSB workflow consumes the period quantity (Z47) for POG determination (MSCONS AHB 3.2 ch. 6.3.5, p. 23 and ch. 6.3.8, p. 47). |
 
 ## INVOIC AHB
 
@@ -749,7 +747,7 @@ opened the process.
 | PID | Beschreibung | Prozess | Von → An | Reaktion | ⚡ | 🔥 | 3.3 | 4.0 | Crate / Workflow |
 |-----|--------------|---------|----------|----------|---|---|-----|-----|------------------|
 | 29001 | Ablehnung REMADV | AWH Sperrprozesse Gas / GPKE Teil 2 / GPKE Teil 3 / WiM Strom Teil 1 / WiM Strom Teil 2 / AWH Änd. Technik / GeLi Gas 2.0 | NB → LF · MSB → NB · MSB → LF · MSB → ESA | — | ✅ | ✅ | ✅ | ✅ | `mako-gpke` `gpke-abrechnung` · `mako-wim` `wim-invoic` · `mako-geli-gas` `geli-gas-sperrprozesse-invoic` |
-| 29002 | Ablehnung IFTSTA | GPKE Teil 2 | NB → LF | — | ✅ | — | ✅ | ✅ | — |
+| 29002 | Ablehnung IFTSTA | GPKE Teil 2 | NB → LF | — | ✅ | — | ✅ | ✅ | No LF workflow matches this COMDIS to its IFTSTA. |
 
 ## SSQNOT AHB
 

@@ -64,8 +64,11 @@ async fn service(own: &str, role: &str) -> (ContrlAckService, SlateDbStore, Tena
 async fn a_gas_aperak_receipt_echoes_the_original_unb_and_qualifiers() {
     let own = "9807317000007";
     let (svc, store, _) = service(own, "GMSB").await;
-    let input = include_str!("../../../../crates/edi-energy/tests/fixtures/aperak/valid/beispiel_29002_anerkennungsmeldung.edi")
-        .replace("9907317000007", own).replace(&format!("{own}:500"), &format!("{own}:14"));
+    let input = include_str!(
+        "../../../../crates/edi-energy/tests/fixtures/aperak/valid/anerkennungsmeldung.edi"
+    )
+    .replace("9907317000007", own)
+    .replace(&format!("{own}:500"), &format!("{own}:14"));
     let platform = edi_energy::Platform::with_all_profiles();
     let received = platform.parse_interchange_full(input.as_bytes()).unwrap();
     let refs: Vec<_> = received

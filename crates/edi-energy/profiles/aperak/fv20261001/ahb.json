@@ -538,7 +538,6 @@
         }
       ],
       "name": "Fehlermeldung",
-      "pid": 29001,
       "rows": [
         {
           "nr": "00001",
@@ -992,7 +991,6 @@
         }
       ],
       "name": "Anerkennungsmeldung",
-      "pid": 29002,
       "rows": [
         {
           "nr": "00001",

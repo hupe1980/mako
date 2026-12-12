@@ -34,6 +34,51 @@ use utoipa::ToSchema;
 use crate::handlers::mdm_error;
 use crate::pg::{PgLokationsbuendelRepository, PgVersorgungsStatusRepository};
 
+pub use mako_markt::paket_assignment::PaketIdAt;
+use mako_markt::paket_assignment::PaketStatus;
+
+/// Resolve the greatest effective instant at or before `at`, within the deployment tenant.
+#[must_use = "a refused operator read must be handled"]
+pub async fn paket_id_at(pool: &PgPool, tenant: &str, raw: &str, at: &str) -> ApiResult<PaketIdAt> {
+    let id: MaloId = raw.parse().map_err(|e| {
+        ApiError::unprocessable(format!("invalid MaLo: {e}")).with_code("invalid_malo_id")
+    })?;
+    let at = time::OffsetDateTime::parse(at, &Rfc3339)
+        .map_err(|_| {
+            ApiError::unprocessable("at requires an RFC3339 instant").with_code("invalid_instant")
+        })?
+        .to_offset(time::UtcOffset::UTC);
+    let row = crate::pg::paket_assignment::at(pool, tenant, id.as_ref(), at).await?;
+    let (status, paket_id, effective_at, source) = match row {
+        Some((status, paket, effective_at, source)) => (
+            match status.as_str() {
+                "assigned" => PaketStatus::Assigned,
+                "withdrawn" => PaketStatus::Withdrawn,
+                _ => {
+                    return Err(ApiError::internal(anyhow::anyhow!(
+                        "invalid stored Paket status"
+                    )));
+                }
+            },
+            paket,
+            Some(effective_at),
+            Some(serde_json::from_value(source).map_err(ApiError::internal)?),
+        ),
+        None => (PaketStatus::Unrecorded, None, None, None),
+    };
+    Ok(PaketIdAt {
+        malo_id: id,
+        at,
+        status,
+        paket_id: paket_id
+            .map(|id| id.parse())
+            .transpose()
+            .map_err(ApiError::internal)?,
+        effective_at,
+        source,
+    })
+}
+
 // ── Versorgung ────────────────────────────────────────────────────────────────
 
 /// The Lieferstatus of a Marktlokation.

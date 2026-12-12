@@ -387,7 +387,7 @@
     },
     {
       "chapter": "4.1.3 Ablehnung der Anfrage zur Übermittlung von Werten",
-      "communication": "MSB an LF (Strom),",
+      "communication": "MSB an LF (Strom), NB an LF (Gas)",
       "elements": [
         {
           "de": "0062",
@@ -687,7 +687,7 @@
           ]
         }
       ],
-      "name": "Ablehnung der Anfrage Werte NB an LF (Gas)",
+      "name": "Ablehnung der Anfrage Werte",
       "pid": 19102,
       "rows": [
         {
@@ -2008,6 +2008,7 @@
           "nr": "00001",
           "operands": [
             {
+              "code": "ORDRSP",
               "operand": "X"
             }
           ]
@@ -2535,6 +2536,7 @@
           "nr": "00001",
           "operands": [
             {
+              "code": "ORDRSP",
               "operand": "X"
             }
           ]
@@ -2931,7 +2933,7 @@
     },
     {
       "chapter": "4.3.1 Bestätigung bzw. Ablehnung des Auftrags bzw. der Anfrage",
-      "communication": "MSB an",
+      "communication": "MSB an NB",
       "elements": [
         {
           "de": "0062",
@@ -2947,6 +2949,7 @@
           "nr": "00001",
           "operands": [
             {
+              "code": "ORDRSP",
               "operand": "X"
             }
           ]
@@ -3306,7 +3309,7 @@
     },
     {
       "chapter": "4.3.1 Bestätigung bzw. Ablehnung des Auftrags bzw. der Anfrage",
-      "communication": "NB MSB an NB",
+      "communication": "MSB an NB",
       "elements": [
         {
           "de": "0062",
@@ -3322,6 +3325,7 @@
           "nr": "00001",
           "operands": [
             {
+              "code": "ORDRSP",
               "operand": "X"
             }
           ]
@@ -6431,7 +6435,7 @@
     },
     {
       "chapter": "4.5 Ablehnung der Reklamation einer Definition",
-      "communication": "NB an LF, MSB",
+      "communication": "NB an LF, MSB LF an MSB, NB",
       "elements": [
         {
           "de": "0062",
@@ -6778,7 +6782,7 @@
           ]
         }
       ],
-      "name": "Ablehnung Reklamation einer Definition LF an MSB, NB",
+      "name": "Ablehnung Reklamation einer Definition",
       "pid": 19123,
       "rows": [
         {
@@ -7741,7 +7745,7 @@
     },
     {
       "chapter": "4.8 Ablehnung der Reklamation von Werten",
-      "communication": "MSB an LF, NB, ÜNB, MSB",
+      "communication": "MSB an LF, NB, ÜNB, MSB (Strom)",
       "elements": [
         {
           "de": "0062",
@@ -8087,7 +8091,7 @@
           ]
         }
       ],
-      "name": "Ablehnung Reklamation (Strom)",
+      "name": "Ablehnung Reklamation",
       "pid": 19114,
       "rows": [
         {
@@ -12133,7 +12137,7 @@
     },
     {
       "chapter": "4.13 Ablehnung Anforderung von Werten",
-      "communication": "MSB an LF, NB, MSB",
+      "communication": "MSB an LF, NB, MSB (Strom), MSB an NB (Gas)",
       "elements": [
         {
           "de": "0062",
@@ -12425,7 +12429,7 @@
           ]
         }
       ],
-      "name": "Ablehnung Anforderung Werte (Strom), MSB an NB (Gas)",
+      "name": "Ablehnung Anforderung Werte",
       "pid": 19007,
       "rows": [
         {
@@ -12533,7 +12537,7 @@
     },
     {
       "chapter": "4.14 Antwort auf Beendigung Rechnungsabwicklung des Messstellenbetriebs über den LF",
-      "communication": "LF an MSB",
+      "communication": "LF an MSB MSB an LF",
       "elements": [
         {
           "de": "0062",
@@ -12838,7 +12842,7 @@
           ]
         }
       ],
-      "name": "Bestätigung Beendigung Rechnungsabwicklung MSB MSB an LF",
+      "name": "Bestätigung Beendigung Rechnungsabwicklung MSB",
       "pid": 19009,
       "rows": [
         {
@@ -12952,7 +12956,7 @@
     },
     {
       "chapter": "4.14 Antwort auf Beendigung Rechnungsabwicklung des Messstellenbetriebs über den LF",
-      "communication": "LF an MSB",
+      "communication": "LF an MSB MSB an LF",
       "elements": [
         {
           "de": "0062",
@@ -13257,7 +13261,7 @@
           ]
         }
       ],
-      "name": "Ablehnung Beendigung Rechnungsabwicklung MSB MSB an LF",
+      "name": "Ablehnung Beendigung Rechnungsabwicklung MSB",
       "pid": 19010,
       "rows": [
         {
@@ -13371,7 +13375,7 @@
     },
     {
       "chapter": "4.15 Bestätigung und Ablehnung einer Bestellung/Abbestellung bzw. Stornierung ESA",
-      "communication": "MSB an",
+      "communication": "MSB an ESA",
       "elements": [
         {
           "de": "0062",
@@ -13387,6 +13391,7 @@
           "nr": "00001",
           "operands": [
             {
+              "code": "ORDRSP",
               "operand": "X"
             }
           ]
@@ -13711,7 +13716,7 @@
           ]
         }
       ],
-      "name": "Bestätigung der Ab- /Bestellung von Werten ESA",
+      "name": "Bestätigung der Ab- /Bestellung von Werten",
       "pid": 19011,
       "rows": [
         {
@@ -13844,7 +13849,7 @@
     },
     {
       "chapter": "4.15 Bestätigung und Ablehnung einer Bestellung/Abbestellung bzw. Stornierung ESA",
-      "communication": "MSB an",
+      "communication": "MSB an ESA",
       "elements": [
         {
           "de": "0062",
@@ -13860,6 +13865,7 @@
           "nr": "00001",
           "operands": [
             {
+              "code": "ORDRSP",
               "operand": "X"
             }
           ]
@@ -14127,7 +14133,7 @@
           ]
         }
       ],
-      "name": "Ablehnung der Ab- /Bestellung von Werten ESA",
+      "name": "Ablehnung der Ab- /Bestellung von Werten",
       "pid": 19012,
       "rows": [
         {
@@ -14235,7 +14241,7 @@
     },
     {
       "chapter": "4.15 Bestätigung und Ablehnung einer Bestellung/Abbestellung bzw. Stornierung ESA",
-      "communication": "MSB an",
+      "communication": "MSB an ESA",
       "elements": [
         {
           "de": "0062",
@@ -14251,6 +14257,7 @@
           "nr": "00001",
           "operands": [
             {
+              "code": "ORDRSP",
               "operand": "X"
             }
           ]
@@ -14496,7 +14503,7 @@
           ]
         }
       ],
-      "name": "Bestätigung der Stornierung einer Bestellung ESA",
+      "name": "Bestätigung der Stornierung einer Bestellung",
       "pid": 19013,
       "rows": [
         {
@@ -14598,7 +14605,7 @@
     },
     {
       "chapter": "4.15 Bestätigung und Ablehnung einer Bestellung/Abbestellung bzw. Stornierung ESA",
-      "communication": "MSB an",
+      "communication": "MSB an ESA",
       "elements": [
         {
           "de": "0062",
@@ -14614,6 +14621,7 @@
           "nr": "00001",
           "operands": [
             {
+              "code": "ORDRSP",
               "operand": "X"
             }
           ]
@@ -14859,7 +14867,7 @@
           ]
         }
       ],
-      "name": "Ablehnung der Stornierung einer Bestellung ESA",
+      "name": "Ablehnung der Stornierung einer Bestellung",
       "pid": 19014,
       "rows": [
         {

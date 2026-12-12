@@ -9,7 +9,7 @@
 //!     Ok(parse(wire)?.validate_on_date(on)?.is_sendable())
 //! }
 //! # #[cfg(feature = "aperak")] {
-//! # let receipt = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/aperak/valid/beispiel_29002_anerkennungsmeldung.edi"));
+//! # let receipt = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/aperak/valid/anerkennungsmeldung.edi"));
 //! # assert!(can_send(receipt, time::macros::date!(2026-10-01))?);
 //! # }
 //! # Ok::<(), edi_energy::Error>(())

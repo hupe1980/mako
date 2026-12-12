@@ -1,11 +1,9 @@
 +++
-title = "Annual Release Workflow"
-description = "The engineering playbook for a new BDEW release: mirror the documents, import and validate the profiles, check PID coverage, roll out, migrate."
+title = "Verify a BDEW format release"
+description = "Verify a BDEW EDIFACT format release against its MIG and AHB, compare Word and PDF readings, and check which message types change at cutover."
 weight = 12
 +++
-The steps for bringing a new BDEW release into the workspace, in order. Cutovers
-are staggered per message type — 1 January, 1 April and 1 October all carry
-format versions — so this runs once per message type that moves.
+Apply the release to each message type named in the BNetzA notice. Import its MIG and AHB, check the affected PIDs, and verify messages against the profile that applies on the cutover date.
 
 A cutover starts from the BNetzA Mitteilung that publishes it, and a Mitteilung
 can publish nothing for EDIFACT. [Mitteilung Nr. 58](https://www.bundesnetzagentur.de/DE/Beschlusskammern/BK06/BK6_83_Zug_Mess/835_mitteilungen_datenformate/Mitteilung_58/Mitteilung_Nr_58.html) (01.10.2026) is
@@ -29,6 +27,8 @@ MaBiS-Hub Anwendungsfälle in EDIFACT.
   the repository.
 
 ---
+
+To cross-check the decision-tree references, run `cargo xtask check-oracle /path/to/FV2610` on a local edition directory from [the independent decision-tree index](https://github.com/Hochfrequenz/machine-readable_entscheidungsbaumdiagramme). It compares each binding PID and decision tree with the independent index. For Modell 2, iMS-Ersteinbau, generating LF assignment and the four MaBiS list corrections, it also checks the trees the runtime can select.
 
 ## Step 0 — See what changed upstream
 
@@ -164,6 +164,32 @@ Vorgangs-Identifikation / STS Transaktionsgrund`), since the MIG renumbers its
 segments between versions. Put it in the PR summary.
 
 ---
+
+### Cross-check a Word reading
+
+Run the independent reader on the matching MIG and AHB from the local mirror. For example:
+
+```bash
+mirror=regulatories/bdew-mako
+cargo xtask import-profiles --from-docx --profile aperak/fv20261001 \
+  --mig-docx "$mirror/APERAK_MIG_2.2_-_informatorische_Lesefassung.docx" \
+  --ahb-docx "$mirror/APERAK_AHB_1.1_-_informatorische_Lesefassung.docx" \
+  --output "$(mktemp -d)/aperak"
+```
+
+For a numbered case, the MIG must identify an RFF segment and the AHB must admit both Z13 and the case’s PID at that position. A missing match stops the import. The comparison includes package prerequisites and the interchange envelope.
+
+Check differing condition cells against their PDF page. For REMADV 33003, AJT 00017 DE4465 must retain both [91] and [92] in its XOR (AHB 1.0a ch. 3.1.2, p. 17).
+
+The report keeps case names and communication roles separate, including wrapped role lists. It reads nested tables, positioned tab columns and condition definitions continued across a repeated page header. The chapter on each case comes from its heading and linked contents entry. An unmatched heading leaves the chapter empty. The reader verifies both file digests against the mirror manifest. A nonzero exit with a `diff.json` means the extracted fields differ. Check the named fields against the binding PDF. An unsupported layout stops extraction before it writes a report.
+
+Read an AHB status or operand list in its printed order. Each alternative has its own predicate, including when several alternatives share a code. An incomplete predicate or ambiguous boundary reports the Word XML row for inspection. A group predicate can continue below a page header.
+
+To inspect an element operand, open `word-origins.json` in the scratch output. Its zero-based case, element and operand indices address the Word `ahb.json`. Each field lists its first operand, operand count and ordered byte ranges in the named AHB archive’s `word/document.xml`. Each text node carries its decoded text and a half-open XML byte range including its tags. For each alternative, `operand_spans` lists triples of node index, first character and exclusive end in Unicode scalar values. Coded operands also carry the source nodes of their printed code.
+
+In `diff.json`, `case_verdicts` records whether each reading lets the same generated message be sent and identifies that message by SHA-256. Start with `verdict_differences` for conflicting decisions and `incomplete_cases` for unmatched columns. For an AHB blocker, `ahb_segment_pages` lists pages of the binding PDF that print the PID and segment number. An empty list means the page needs manual lookup. Equal verdicts cover only the generated messages tested.
+
+With the mirror present, run `cargo test -p xtask mirrored_word_inputs -- --ignored` to check the reviewed APERAK FV2610 and COMDIS FV2604 differences. A changed value or path requires a fresh comparison with the cited PDF page.
 
 ## Step 3 — Prove it
 
@@ -432,6 +458,8 @@ profiles were binding, and their figure would be the repository's age. A
 shallow clone is refused: it has no first commit to find.
 
 ## Read the candidate preview
+
+In the Desk, open **Formatwechsel prüfen**, enter the configured candidate edition (for example `fv20270401`), and select **Vergleichen**. Findings are grouped by message. The report lists unread inputs separately. An empty sample leaves the impact unknown.
 
 Request `GET /api/v1/format-candidates/{fv}/impact` with the deployment’s
 `ReadFormatImpact` grant. Read the window and three counts together. Of

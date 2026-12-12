@@ -798,6 +798,8 @@ pub enum KonfigurationAenderungCommand {
         antwortcode: String,
         /// `SG2 FTX+AAP` — Muss beside `A99`.
         freitext: Option<String>,
+        /// Planned correction instant for 19130 A06 (DTM+292).
+        planned_correction_at: Option<time::OffsetDateTime>,
         /// Reference of the outbound ORDRSP.
         message_ref: MessageRef,
     },
@@ -1057,6 +1059,7 @@ impl Workflow for GpkeKonfigurationAenderungWorkflow {
                 codeliste,
                 antwortcode,
                 freitext,
+                planned_correction_at,
                 message_ref,
             } => {
                 let KonfigurationAenderungState::AuftragEingegangen { pid, auftrag } = state else {
@@ -1089,15 +1092,39 @@ impl Workflow for GpkeKonfigurationAenderungWorkflow {
                             "{antwortcode:?} is not published in {codeliste}"
                         ))
                     })?;
-                // `A06` „konnte nicht sofort korrigiert werden" carries the
-                // geplanter Behebungszeitpunkt `DTM+292` (ORDRSP AHB 1.1b Kap.
-                // 4.7, S. 38, `[46]`–`[48]`), which the answer does not carry.
-                if ordrsp == 19_130 && antwortcode == "A06" {
+                // ORDRSP AHB 1.1b ch. 4.7 p. 37, [46]–[48], DTM 303 has minute precision.
+                if (ordrsp == 19_130 && antwortcode == "A06") != planned_correction_at.is_some() {
                     return Err(WorkflowError::validation(
-                        "A06 on 19130 requires the geplanter Behebungszeitpunkt DTM+292 \
-                         (ORDRSP AHB 1.1b Kap. 4.7, [46]–[48]), which this answer does not carry",
+                        "planned_correction_at is required exclusively for A06 on 19130",
                     ));
                 }
+                let behebungszeitpunkt = if let Some(instant) = planned_correction_at {
+                    let utc = instant
+                        .checked_to_offset(time::UtcOffset::UTC)
+                        .ok_or_else(|| {
+                            WorkflowError::validation(
+                                "planned_correction_at exceeds the UTC date range",
+                            )
+                        })?;
+                    if utc.second() != 0
+                        || utc.nanosecond() != 0
+                        || !(1..=9999).contains(&utc.year())
+                    {
+                        return Err(WorkflowError::validation(
+                            "planned_correction_at must fit a four-digit UTC year and an exact minute",
+                        ));
+                    }
+                    Some(format!(
+                        "{:04}{:02}{:02}{:02}{:02}",
+                        utc.year(),
+                        u8::from(utc.month()),
+                        utc.day(),
+                        utc.hour(),
+                        utc.minute(),
+                    ))
+                } else {
+                    None
+                };
                 if code.braucht_bemerkung && freitext.as_deref().is_none_or(|t| t.trim().is_empty())
                 {
                     return Err(WorkflowError::validation(format!(
@@ -1121,6 +1148,7 @@ impl Workflow for GpkeKonfigurationAenderungWorkflow {
                             antwort_code: Some(antwortcode.clone()),
                             antwort_codeliste: Some(codeliste.clone()),
                             antwort_freitext: freitext,
+                            behebungszeitpunkt,
                             ..Default::default()
                         },
                     )
@@ -1542,6 +1570,7 @@ mod tests {
             codeliste: tree.to_owned(),
             antwortcode: code.to_owned(),
             freitext: None,
+            planned_correction_at: None,
             message_ref: MessageRef::new("ORDRSP-1"),
         };
         let out =
@@ -1595,6 +1624,7 @@ mod tests {
                 codeliste: tree.to_owned(),
                 antwortcode: code.to_owned(),
                 freitext: freitext.map(str::to_owned),
+                planned_correction_at: None,
                 message_ref: MessageRef::new("ORDRSP-2"),
             }
         };

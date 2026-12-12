@@ -393,6 +393,28 @@ impl Workflow for GpkeMesswerteLieferungWorkflow {
 mod tests {
     use super::*;
 
+    #[test]
+    fn recorded_readings_fold_with_additional_fields() {
+        let wire = serde_json::json!({
+            "type": "MsconsDatenErhalten",
+            "data": {
+                "pruefidentifikator": 13025, "sender": "9900357000004",
+                "location_id": "51238696012", "document_date": "20261212", "message_ref": "R1",
+                "reads": [{"dtm_from":"2026-12-11T23:00:00Z","dtm_to":"2026-12-11T23:15:00Z",
+                           "quantity":"0.25","qualifier":"220","extra_field":true}],
+                "zaehlerstaende": [{"at":"2026-12-11T23:00:00Z","value":"120.5",
+                                    "qualifier":"220","extra_field":true}]
+            }
+        });
+        let event = serde_json::from_value(wire).unwrap();
+        let state = GpkeMesswerteLieferungWorkflow::apply(MesswerteLieferungState::New, &event);
+        let MesswerteLieferungState::DatenErhalten(data) = state else {
+            panic!("recorded MSCONS must fold to DatenErhalten");
+        };
+        assert_eq!(data.reads[0].quantity, "0.25");
+        assert_eq!(data.zaehlerstaende[0].value, "120.5");
+    }
+
     /// The `edmd` payload of a 13025 carries the version its Versions-Tupel
     /// names (the `DTM+137` Nachrichtendatum) and the origin each value
     /// states; a 13017 Zählerstand is not versioned and carries none.

@@ -95,7 +95,7 @@ impl UtilmdParty {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct UtilmdSequence {
-    /// `SEQ` — DE 1245 (`Z79` Produktpaket, `ZH0` Priorisierung, …) and the
+    /// `SEQ` — DE 1229 (`Z79` Produktpaket, `ZH0` Priorisierung, …) and the
     /// Folgenummer.
     pub seq: Seq,
     /// SG8 `PIA+5` — the products of this Produktpaket, each with the `SG10`

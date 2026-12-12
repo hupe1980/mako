@@ -712,3 +712,30 @@ fn the_contact_address_must_fit_its_own_com_channel() {
         }
     }
 }
+
+#[cfg(feature = "utilmd")]
+#[test]
+fn the_completed_period_uses_the_supplied_message_date_across_the_clock_change() {
+    let profile = edi_energy::ReleaseRegistry::global()
+        .all_profiles()
+        .iter()
+        .find(|p| p.anwendungsfall(55613).is_some())
+        .unwrap();
+    let af = profile.anwendungsfall(55613).unwrap();
+    let parties = SkeletonParties::default();
+    for (sent, expected) in [
+        ("202610242130+00", "202610242200+00"),
+        ("202610251230+00", "202610252300+00"),
+    ] {
+        let mut seed = profile.skeleton(af, &parties);
+        seed.iter_mut()
+            .find(|s| s.tag == "DTM" && s.component_str(0, 0) == Some("137"))
+            .unwrap()
+            .elements[0] = edifact::Element::of(&["137", sent, "303"]).into_owned();
+        seed.retain(|s| s.tag != "DTM" || s.component_str(0, 0) != Some("Z25"));
+        let completed = profile.complete(&seed, af, &parties);
+        assert!(completed.iter().any(|s| s.tag == "DTM"
+            && s.component_str(0, 0) == Some("Z25")
+            && s.component_str(0, 1) == Some(expected)));
+    }
+}

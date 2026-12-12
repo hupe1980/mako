@@ -22,7 +22,7 @@ Each profile's `valid_from` / `valid_until` bound when it is acceptable, and
 the leading edge is hard; see [Transition Window Handling](#transition-window-handling)
 for the trailing edge. A running instance normally holds several format versions
 at once — the rollout steps are in the
-[Annual Release Workflow](@/docs/compliance/annual-release-workflow.md).
+[Verify a BDEW format release](@/docs/compliance/annual-release-workflow.md).
 
 ---
 
@@ -49,7 +49,7 @@ The importer generates both JSON files from the published PDFs. See [Profile Fil
 ## Adding a Release
 
 Register the successor and close its predecessor in `sources.json`. Follow the
-[Annual Release Workflow](@/docs/compliance/annual-release-workflow.md) to mirror the PDFs,
+[Verify a BDEW format release](@/docs/compliance/annual-release-workflow.md) to mirror the PDFs,
 import the profile and test the cutover.
 
 To verify the October 2026 UTILMD Strom import against the mirrored PDFs and

@@ -97,6 +97,7 @@ fn an_unreadable_status_or_package_is_attributed_to_the_profile() {
     profile.ahb.packages.insert("92P".into(), "[5]".into());
     for (status, kind, id) in [
         ("Muss [", "unreadable", ""),
+        ("Mus", "unreadable", ""),
         ("Muss [90P]", "unreadable", "90P"),
         ("Muss [91P]", "unreadable", "91P"),
         ("Muss [93P]", "unreadable", "93P"),

@@ -612,6 +612,7 @@ test-marktd-db:
         overlap_is_a_client_error:: konfigurationsprodukte_body:: \
         utilmd_stammdaten_integration:: lokationsbuendel_integration:: \
         write_and_event_commit_together:: referenzreihen_integration:: \
+        paket_assignment:: \
         grundzustaendiger_msb::
 
 # invoicd's receipt store — the § 147 AO / GoBD audit trail, its per-tenant

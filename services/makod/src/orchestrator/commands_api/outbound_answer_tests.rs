@@ -2846,7 +2846,7 @@ async fn assert_modell_2_redelivery(
         acknowledgments
             .iter()
             .filter(|ack| ack.process_id == process
-                && ack.payload["pid"] == 29002
+                && ack.payload.get("error_code").is_none()
                 && ack.payload["orig_message_ref"] == reference)
             .count(),
         1
@@ -3733,16 +3733,69 @@ async fn verify_billing_offer_decision(
 #[tokio::test]
 async fn termination_replies_match_the_issued_order_without_a_location() {
     use mako_engine::event_store::EventStore as _;
-    for (cmd, code, pid) in [
-        ("wim.rechnungsabwicklung.zustimmen", "A02", 19009),
-        ("wim.rechnungsabwicklung.ablehnen", "A01", 19010),
+    for (sender, receiver, date, wire_date, tree, cmd, code, pid) in [
+        (
+            "MSB",
+            "LF",
+            "2027-01-01",
+            "202612312300",
+            "E_0206",
+            "wim.rechnungsabwicklung.zustimmen",
+            "A02",
+            19009,
+        ),
+        (
+            "MSB",
+            "LF",
+            "2027-01-01",
+            "202612312300",
+            "E_0206",
+            "wim.rechnungsabwicklung.ablehnen",
+            "A01",
+            19010,
+        ),
+        (
+            "LF",
+            "MSB",
+            "2026-09-09",
+            "202609082200",
+            "E_0209",
+            "wim.rechnungsabwicklung.ablehnen",
+            "A04",
+            19010,
+        ),
     ] {
-        let issuer = ersteinbau_party(OWN_MP_ID, "MSB").await;
-        let respondent = ersteinbau_party(PARTNER_MP_ID, "LF").await;
+        let issuer = ersteinbau_party(OWN_MP_ID, sender).await;
+        let respondent = ersteinbau_party(PARTNER_MP_ID, receiver).await;
         let location = "51238696012";
         let workflow = mako_wim::RECHNUNGSABWICKLUNG_WORKFLOW_NAME;
         let at = time::macros::datetime!(2026-10-28 09:00 UTC);
-        let DispatchOutcome::Spawned { process_id } = dispatch_command(&issuer, Akteur::System, "wim.rechnungsabwicklung.beenden",&serde_json::json!({"malo_id":location,"rolle":"MSB","counterparty_mp_id":PARTNER_MP_ID,"ausfuehrungsdatum":"2027-01-01","grund":"Z61"})).await.unwrap() else { panic!("issued order") };
+        let mut request = serde_json::json!({"malo_id":location,"rolle":sender,"counterparty_mp_id":PARTNER_MP_ID,"ausfuehrungsdatum":date});
+        if sender == "MSB" {
+            request["grund"] = "Z61".into();
+        }
+        let mut malformed = request.clone();
+        malformed["ausfuehrungsdatum"] = format!("invalid{date}").into();
+        assert!(
+            dispatch_command(
+                &issuer,
+                Akteur::System,
+                "wim.rechnungsabwicklung.beenden",
+                &malformed
+            )
+            .await
+            .is_err()
+        );
+        let DispatchOutcome::Spawned { process_id } = dispatch_command(
+            &issuer,
+            Akteur::System,
+            "wim.rechnungsabwicklung.beenden",
+            &request,
+        )
+        .await
+        .unwrap() else {
+            panic!("issued order")
+        };
         let order = issuer
             .store
             .pending_now(20)
@@ -3760,11 +3813,20 @@ async fn termination_replies_match_the_issued_order_without_a_location() {
                 .unwrap(),
             IngestOutcome::Spawned { .. }
         ));
+        let wrong_role = serde_json::json!({"rolle":sender,"malo_id":location,"antwort_code":code});
+        assert!(
+            super::in_rolle(
+                receiver,
+                dispatch_command(&respondent, Akteur::System, cmd, &wrong_role)
+            )
+            .await
+            .is_err()
+        );
         dispatch_command(
             &respondent,
             Akteur::System,
             cmd,
-            &serde_json::json!({"rolle":"LF","malo_id":location,"antwort_code":code}),
+            &serde_json::json!({"malo_id":location,"antwort_code":code}),
         )
         .await
         .unwrap();
@@ -3795,8 +3857,8 @@ async fn termination_replies_match_the_issued_order_without_a_location() {
             wire.replace(&reference, &format!("{reference}{reference}")),
             wire.replace(OWN_MP_ID, "9907317000007"),
             wire.replace(PARTNER_MP_ID, "9907317000007"),
-            wire.replace("E_0206", "E_0209"),
-            wire.replace("202612312300", "202612302300"),
+            wire.replace(tree, if tree == "E_0206" { "E_0209" } else { "E_0206" }),
+            wire.replace(wire_date, "202612302300"),
         ] {
             assert_ne!(wire, wrong);
             assert!(matches!(

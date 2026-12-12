@@ -2,14 +2,17 @@
 
 [![Crates.io](https://img.shields.io/crates/v/mako-nbw?label=mako-nbw&color=f59e0b&logo=rust)](https://crates.io/crates/mako-nbw)
 
-Netzbetreiberwechsel — the § 46 EnWG handover of every Lokation in a grid area
-from the outgoing Netzbetreiber (NBA) to the incoming one (NBN), for Strom and
-Gas. This crate is the migration's domain model: the Paket-ID, the
-Änderungszeitpunkt and the ordered calendar of what must have been sent by
-when. No I/O, no clock, no workflow: a NB-Wechsel has no Prüfidentifikator, AHB
-or EDIFACT message of its own — the Anwendungshilfen sequence existing GPKE,
-MaBiS and WiM Use-Cases plus two non-EDIFACT exchanges — so `makod` registers no
-NBW module.
+Plan a Strom or Gas Netzbetreiberwechsel from the handover date. The calendar
+returns dated milestones and identifies each responsible party. It rejects a
+handover when its minimum lead or a quantified deadline exceeds the date range.
+
+Strom uses UTILMD 55690 to send the Lokationsbündelstruktur and DB from NBA to
+NBN. GPKE 55691 and 55692 carry Paket-ID changes and replies. `PaketId::new` checks the issued P9 identifier
+including its check digit (BDEW Identifikatoren V1.2, ch. 7, pp. 13–14).
+The message assignments are in UTILMD AHB Strom
+2.2, ch. 9.1.10, pp. 371, 381 and ch. 9.1.4, pp. 307–311.
+
+File a Strom application with `PaketAntrag::nbn_bekannt` when you know the incoming operator or `PaketAntrag::nbn_unbekannt` when you only have a planned handover date.
 
 ## Example
 

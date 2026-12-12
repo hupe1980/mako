@@ -10,7 +10,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.54.0"
+    "version": "0.55.0"
   },
   "paths": {
     "/api/v1/accounts/{malo_id}": {
@@ -2738,7 +2738,7 @@
           "eeg"
         ],
         "summary": "`POST /api/v1/eeg/payouts/run`",
-        "description": "Pay every receipt chain of one billing month — Vergütung and Marktprämie —\nwhat it has outstanding — the chain's current receipt less what was already paid or\nordered for it (`crate::eeg_auszahlung`). Each order carries the plant and\nbilling month of the receipt it pays, so the EnFG ledger can attribute it;\na chain already paid gets nothing, so a re-run is safe, and a chain whose\norder the bank rejected is paid again.\n\nThis is the operator-triggered path; under `[eeg].auto_payout = true` each\nreceipt is paid as it arrives, by the same rule.\n\nReturns `generated`, `skipped_no_iban`, `nothing_outstanding` and\n`errors`, the last naming each chain whose order could not be built.",
+        "description": "Order outstanding local feed-in payments for a billing month. Konto-owned chains are excluded.",
         "operationId": "post_run_eeg_payouts",
         "requestBody": {
           "content": {
@@ -2761,6 +2761,16 @@
           },
           "403": {
             "description": "Cedar `run-payout` refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Konto owns EEG payouts",
             "content": {
               "application/json": {
                 "schema": {

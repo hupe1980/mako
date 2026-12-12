@@ -23,8 +23,7 @@
 //!    the fully-folded state.
 //! 4. **Migrate** the state via [`StateMigration::migrate`].
 //! 5. **Snapshot** the migrated state under `target_workflow_id`'s schema version so
-//!    the process can continue executing under the new workflow definition without
-//!    replaying old incompatible events.
+//!    the process can resume. Refuse a migration whose target replay differs.
 //!
 //! # Deployment sequence
 //!
@@ -158,7 +157,7 @@ pub trait StateMigration: Send + Sync + 'static {
     /// The `WorkflowId` (name + old BDEW FV) that identifies streams to migrate.
     fn source_workflow_id(&self) -> &WorkflowId;
 
-    /// The `WorkflowId` (name + new BDEW FV) stamped into the migrated snapshot.
+    /// The target workflow identity used to rebind the process registry.
     fn target_workflow_id(&self) -> &WorkflowId;
 
     /// Map the fully-replayed old state to the new state type.
@@ -231,8 +230,7 @@ impl std::fmt::Display for MigrationReport {
 ///
 /// Use this when the FV transition only added new optional AHB rules, segment
 /// cardinality changes, or code-list entries — no field was renamed, removed,
-/// or made mandatory. The migrated snapshot repoints `workflow_id` to the new
-/// FV while keeping the state value identical.
+/// or made mandatory. The state value stays identical across the two editions.
 ///
 /// # Example
 ///
@@ -511,18 +509,24 @@ where
         let mut state = <M::FromWorkflow as Workflow>::State::default();
         let last_seq = events.last().map_or(0, |e| e.sequence_number);
 
+        let mut replayed = <M::ToWorkflow as Workflow>::State::default();
         for env in events {
-            let payload = M::FromWorkflow::upcast(&env.event_type, env.schema_version, env.payload)
-                .map_err(|e| MigrationError {
-                    stream_id: stream_id.clone(),
-                    message: format!("upcast failed on seq {}: {e}", env.sequence_number),
-                })?;
-            let event: <M::FromWorkflow as Workflow>::Event = serde_json::from_value(payload)
-                .map_err(|e| MigrationError {
-                    stream_id: stream_id.clone(),
-                    message: format!("event deserialize failed: {e}"),
-                })?;
-            state = M::FromWorkflow::apply(state, &event);
+            let decode_error = |error: String| MigrationError {
+                stream_id: stream_id.clone(),
+                message: format!("replay failed on seq {}: {error}", env.sequence_number),
+            };
+            let target = M::ToWorkflow::decode_event(
+                &env.event_type,
+                env.schema_version,
+                env.payload.clone(),
+            )
+            .map_err(|e| decode_error(e.to_string()))?;
+            replayed = M::ToWorkflow::apply(replayed, &target);
+
+            let source =
+                M::FromWorkflow::decode_event(&env.event_type, env.schema_version, env.payload)
+                    .map_err(|e| decode_error(e.to_string()))?;
+            state = M::FromWorkflow::apply(state, &source);
         }
 
         // Apply the user-supplied migration function.
@@ -540,9 +544,17 @@ where
             message: format!("state serialization failed: {e}"),
         })?;
 
-        // Save a snapshot under the new workflow's schema version. Future
-        // Process::<ToWorkflow>::state_with_snapshot() calls will load this
-        // snapshot and skip the old (incompatible) events entirely.
+        // A subsequent command rebuilds its state from the events, even if a snapshot exists.
+        let replayed = serde_json::to_value(replayed).map_err(|e| MigrationError {
+            stream_id: stream_id.clone(),
+            message: format!("target state serialization failed: {e}"),
+        })?;
+        if replayed != payload {
+            return Err(MigrationError {
+                stream_id: stream_id.clone(),
+                message: "target workflow replay disagrees with the migrated state".into(),
+            });
+        }
         let snap = Snapshot::new(
             stream_id.clone(),
             last_seq,
@@ -640,7 +652,9 @@ mod tests {
     }
 
     #[derive(Clone)]
-    enum CounterCommandV2 {}
+    enum CounterCommandV2 {
+        Increment,
+    }
 
     impl CommandPayload for CounterCommandV2 {}
 
@@ -651,16 +665,20 @@ mod tests {
         type Command = CounterCommandV2;
 
         fn handle(
-            _state: &Self::State,
+            state: &Self::State,
             _cmd: Self::Command,
         ) -> Result<crate::workflow::WorkflowOutput<Self::Event>, crate::error::WorkflowError>
         {
-            unreachable!("not used in migration tests")
+            assert_eq!(state.label, "migrated");
+            Ok(vec![CounterEventV2::Incremented].into())
         }
 
         fn apply(mut state: Self::State, event: &Self::Event) -> Self::State {
             match event {
-                CounterEventV2::Incremented => state.count += 1,
+                CounterEventV2::Incremented => {
+                    state.count += 1;
+                    state.label = "migrated".into();
+                }
             }
             state
         }
@@ -744,7 +762,7 @@ mod tests {
             .await
             .unwrap();
 
-        let runner = MigrationRunner::new(V1ToV2, store, snaps.clone());
+        let runner = MigrationRunner::new(V1ToV2, store.clone(), snaps.clone());
         let report = runner.run().await;
 
         assert!(report.is_ok(), "errors: {:?}", report.errors);
@@ -757,6 +775,26 @@ mod tests {
         let state: CounterStateV2 = serde_json::from_value(snap.state).unwrap();
         assert_eq!(state.count, 3);
         assert_eq!(state.label, "migrated");
+        let process = crate::process::Process::<CounterWorkflowV2, _>::from_stream(
+            store,
+            sid,
+            ProcessId::new(),
+            TenantId::new(),
+            V1ToV2.target_workflow_id().clone(),
+        );
+        process
+            .run(
+                CounterCommandV2::Increment,
+                crate::process::RunOptions::system(),
+            )
+            .await
+            .unwrap();
+        let recovered = process.state().await.unwrap();
+        assert_eq!(recovered.count, 4);
+        assert_eq!(
+            process.state_with_snapshot(&snaps).await.unwrap(),
+            recovered
+        );
     }
 
     #[tokio::test]
@@ -797,8 +835,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn migration_fn_error_is_recorded_not_fatal() {
-        struct FailingMigration;
+    async fn failed_and_divergent_migrations_leave_the_snapshot_absent() {
+        struct FailingMigration {
+            divergent: bool,
+        }
 
         impl StateMigration for FailingMigration {
             type FromWorkflow = CounterWorkflowV1;
@@ -814,12 +854,16 @@ mod tests {
             }
 
             fn migrate(&self, _state: CounterStateV1) -> Result<CounterStateV2, String> {
-                Err("intentional test failure".into())
+                if self.divergent {
+                    Ok(CounterStateV2::default())
+                } else {
+                    Err("intentional test failure".into())
+                }
             }
         }
 
         let store = InMemoryEventStore::default();
-        let snaps = NoopSnapshotStore;
+        let snaps = crate::snapshot::InMemorySnapshotStore::new();
         let sid = StreamId::new("process/failing");
         let wid_v1 = WorkflowId::new("counter", "FV2024-10-01");
 
@@ -832,16 +876,17 @@ mod tests {
             .await
             .unwrap();
 
-        let runner = MigrationRunner::new(FailingMigration, store, snaps);
-        let report = runner.run().await;
-
-        assert!(!report.is_ok());
-        assert_eq!(report.errors.len(), 1);
-        assert_eq!(report.migrated, 0);
-        assert!(
-            report.errors[0]
-                .message
-                .contains("intentional test failure")
-        );
+        for (divergent, reason) in [
+            (false, "intentional test failure"),
+            (true, "target workflow replay disagrees"),
+        ] {
+            let runner =
+                MigrationRunner::new(FailingMigration { divergent }, store.clone(), snaps.clone());
+            let report = runner.run().await;
+            assert_eq!(report.migrated, 0);
+            assert_eq!(report.errors.len(), 1);
+            assert!(report.errors[0].message.contains(reason));
+            assert!(snaps.load(&sid).await.unwrap().is_none());
+        }
     }
 }

@@ -130,29 +130,38 @@ pub(super) fn render_remadv(
     // position-level one, its Positionsnummer; `SG10` is Muss on 33004 and is
     // repeated „bis alle Fehler der Positionsebene genannt sind".
     let ebd = text(&p.antwort_codeliste);
-    let positionsfehler = position_level_befunde(&p.antwort_befunde, ebd);
-    if !positionsfehler.is_empty() {
-        builder = builder.positionsfehler(positionsfehler);
-    }
-    // `SG7 AJT` — the Abweichungsgrund. An Abweisung without one gives the
-    // invoice sender nothing to correct; `invoicd` computes the reason and it
-    // must reach the wire.
-    if let Some(code) = text(&p.antwort_code) {
-        let grund = match ebd {
-            Some(ebd) => builders::Abweichungsgrund::new(code, ebd),
-            None => builders::Abweichungsgrund {
-                code: code.to_owned(),
-                ebd: None,
-                erlaeuterung: None,
-            },
-        };
-        // `SG7 FTX+ABO` — the explanation the EBD asks for (`[548]`); invoicd
-        // states it in German and within `an..512`.
-        let grund = match text(&p.ablehnungsgrund) {
-            Some(text) if !text.trim().is_empty() => grund.mit_erlaeuterung(text),
-            _ => grund,
-        };
-        builder = builder.abweichungsgrund(grund);
+    if p.pid == Some(33_004) {
+        if p.antwort_befunde.is_empty()
+            || p.antwort_befunde
+                .iter()
+                .any(|b| b.positionsnummer.is_none_or(|n| n == 0))
+        {
+            return Err(RenderError::MissingField {
+                message_type: mt.into(),
+                field: "antwort_befunde.positionsnummer".into(),
+            });
+        }
+        builder = builder.positionsfehler(position_level_befunde(&p.antwort_befunde, ebd));
+    } else if p.pid == Some(33_003) && !p.antwort_befunde.is_empty() {
+        for b in &p.antwort_befunde {
+            if b.positionsnummer.is_some() {
+                return Err(RenderError::InsufficientPayload {
+                    message_type: mt.into(),
+                    detail: "position findings require REMADV 33004".into(),
+                });
+            }
+            builder = builder.abweichungsgrund(builders::Abweichungsgrund {
+                code: b.code.clone(),
+                ebd: ebd.map(str::to_owned),
+                erlaeuterung: b.detail.clone().or_else(|| p.ablehnungsgrund.clone()),
+            });
+        }
+    } else if let Some(code) = text(&p.antwort_code) {
+        builder = builder.abweichungsgrund(builders::Abweichungsgrund {
+            code: code.to_owned(),
+            ebd: ebd.map(str::to_owned),
+            erlaeuterung: text(&p.ablehnungsgrund).map(str::to_owned),
+        });
     }
     finish_interchange(builder.serialize(), sender, receiver, msg)
 }
@@ -161,7 +170,7 @@ pub(super) fn render_remadv(
 /// Positionsnummer, in wire order.
 ///
 /// Kopf- and Summen-level Befunde are deliberately skipped: they ride `SG7`,
-/// which the caller emits once. Only a Befund that names a Positionsnummer
+/// in the head and total column. Only a Befund that names a Positionsnummer
 /// belongs in `SG10`/`SG12`.
 fn position_level_befunde(
     befunde: &[mako_engine::payload::RemadvBefund],

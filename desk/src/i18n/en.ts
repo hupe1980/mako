@@ -5,6 +5,40 @@
 import type { Katalog } from "./de";
 
 export const en: Katalog = {
+  formatImpact: {
+    example: "fv20270401",
+    title: "Review format change",
+    candidate: "Candidate edition",
+    compare: "Compare",
+    loading: "Comparing …",
+    denied: "You need permission to read this comparison.",
+    unconfigured:
+      "The candidates and message archive for this comparison have not been configured.",
+    unavailable: "Comparison unavailable. Check the edition and try again.",
+    noCoverage: "No messages assessed. The impact remains unknown.",
+    assessed: "Messages assessed",
+    affected: "Affected messages",
+    findings: "New rule findings",
+    source: "Source",
+    builder: "Message builder",
+    position: "Position",
+    pidChanges: "Changed Prüfidentifikatoren",
+    added: "Added",
+    removed: "Removed",
+    unchanged: "Unchanged PID · messages",
+    outside: "Outside the candidate · interchanges",
+    unread: "Unread inputs",
+    compressed: "Compressed files",
+    unnamed: "Files without a usable name",
+    unparseable: "Unreadable files",
+    outside_deployment: "Files outside the deployment",
+    no_binding_profile: "Messages without a binding profile",
+    baseline_mismatch: "Messages with a different baseline",
+    details: "Details",
+    period: "Period",
+    inbound: "Inbound",
+    outbound: "Outbound",
+  },
   hydrogen: {
     zeroCauser:
       "A zero cumulative balance requires Helper. Ask the sender to check the designation.",
@@ -820,6 +854,8 @@ export const en: Katalog = {
     gehaltenVerweigert: "The invoice receipt does not let you state anything here",
     offeneSchritte: "Open Prüfschritte",
     nichtFeststellbar: "Not stated here — a record is missing, not a judgement",
+    refusalEvidence:
+      "Review the findings and the applicable refusal code. The invoice stays open until the refusal can be substantiated.",
     mmmEvidence:
       "Check the contract period, grid-use quantity, allocated quantity and settlement price against the source records. The MMM invoice is on hold.",
     gehaltenText:
@@ -1917,6 +1953,7 @@ export const en: Katalog = {
     eeg_source_mismatch: "The EEG settlement came from an unexpected sender for this tenant.",
     eeg_nb_not_configured:
       "The EEG payout is owed by the Netzbetreiber, and its Marktpartner-ID is not set — set `[eeg] nb_mp_id` in accountingd's configuration.",
+    eeg_payout_owned_by_konto: "Konto handles EEG payouts.",
     eeg_debtor_not_configured:
       "The EEG payout needs the Netzbetreiber's account and name — set `[eeg] debtor_iban` and `[eeg] debtor_name` in accountingd's configuration.",
     foreign_catalogue: "This catalogue belongs to a different Lieferant than this service.",

@@ -19,8 +19,8 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use rubo4e::identifiers::{
-    BilanzierungsgebietId, BilanzkreisId, CrId, EicCode, MaloId, MarktpartnerId, MeloId, NebeId,
-    NeloId, PaketId, SgId, SrId, TrId,
+    BilanzierungsgebietId, CrId, EicCode, MaloId, MarktpartnerId, MeloId, NebeId, NeloId, PaketId,
+    SgId, SrId, TrId,
 };
 
 fn value_err(e: impl std::fmt::Display) -> PyErr {
@@ -194,31 +194,22 @@ pub fn eic_type_char(value: &str) -> PyResult<String> {
         .to_string())
 }
 
-/// Complete a 15-character prefix into a **Bilanzkreis**-ID (`11X…`).
-///
-/// A Bilanzkreis is held by a Bilanzkreisverantwortlicher, so ENTSO-E types it
-/// as a **Party** — object type `X` at position 3.
+/// Complete a German balance-group EIC prefix (object type X or Y).
 #[pyfunction]
 pub fn bilanzkreis_from_prefix(prefix: &str) -> PyResult<String> {
-    BilanzkreisId::from_prefix(prefix)
-        .map(|c| c.as_ref().to_owned())
+    EicCode::new_from_prefix(prefix)
+        .and_then(edi_energy::utilmd_codes::StromBilanzkreis::try_from)
+        .map(|code| code.as_ref().to_owned())
         .map_err(value_err)
 }
 
-/// `True` when `value` is a valid Bilanzkreis-ID (EIC object type `X`).
+/// Verify the object type and check character of a German balance-group EIC.
 #[pyfunction]
 pub fn bilanzkreis_is_valid(value: &str) -> bool {
-    BilanzkreisId::new(value).is_ok()
+    edi_energy::utilmd_codes::StromBilanzkreis::new(value).is_ok()
 }
 
-/// Complete a 15-character prefix into a **Bilanzierungsgebiet**-ID (`11Y…`).
-///
-/// A Bilanzierungsgebiet is a grid area, so ENTSO-E types it as an **Area** —
-/// object type `Y`. Nothing but that character separates it from a Bilanzkreis:
-/// both are 16 characters, both carry a valid check character, and MSCONS SG6
-/// carries both as free text under different `LOC` qualifiers. A series filed
-/// against the wrong one is a misfiling the BIKO cannot tell from a correct
-/// submission, which is why the two have separate constructors here.
+/// Complete a metering grid area EIC prefix (object type Y).
 #[pyfunction]
 pub fn bilanzierungsgebiet_from_prefix(prefix: &str) -> PyResult<String> {
     BilanzierungsgebietId::from_prefix(prefix)
@@ -375,14 +366,12 @@ mod tests {
         assert!(mp_id_check_digit_schemes("9900357000004").is_empty());
     }
 
-    /// The object type is the only thing separating the two EIC families, so
-    /// each constructor must refuse the other's code.
     #[test]
-    fn bilanzkreis_and_bilanzierungsgebiet_do_not_accept_each_other() {
+    fn balance_groups_can_use_both_object_types() {
         let bk = bilanzkreis_from_prefix("11XSWKIEL------").unwrap();
         let bg = bilanzierungsgebiet_from_prefix("11YSWKIEL------").unwrap();
         assert!(bilanzkreis_is_valid(&bk) && !bilanzierungsgebiet_is_valid(&bk));
-        assert!(bilanzierungsgebiet_is_valid(&bg) && !bilanzkreis_is_valid(&bg));
+        assert!(bilanzierungsgebiet_is_valid(&bg) && bilanzkreis_is_valid(&bg));
         assert_eq!(eic_type_char(&bk).unwrap(), "X");
         assert_eq!(eic_type_char(&bg).unwrap(), "Y");
     }

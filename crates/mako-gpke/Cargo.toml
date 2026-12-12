@@ -12,6 +12,7 @@ keywords     = ["gpke", "edifact", "energy", "mako", "bdew"]
 categories   = ["data-structures"]
 
 [dependencies]
+mako-markt = { workspace = true }
 hex.workspace = true
 sha2 = "0.11"
 mako-fristen = { workspace = true }

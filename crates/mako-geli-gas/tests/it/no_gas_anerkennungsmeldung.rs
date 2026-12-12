@@ -5,18 +5,18 @@
 //! Ergebnisse der mit diesem Geschäftsvorfall durchgeführten
 //! Verarbeitbarkeitsprüfung via APERAK mitgeteilt: Das Ergebnis, dass der
 //! geprüfte Geschäftsvorfall einen Verarbeitbarkeitsfehler enthält." A Gas
-//! APERAK is therefore `BGM+313` (29001) only; 29002 `BGM+312` is Strom-only.
+//! APERAK is therefore `BGM+313` only; `BGM+312` is Strom-only.
 //!
 //! The pin reads the source of every crate whose workflows are Gas-only —
 //! `mako-geli-gas` and `mako-gabi-gas` — and refuses the constructor of the
-//! Anerkennungsmeldung, its PID constant and a bare `29002` outside a comment.
+//! Anerkennungsmeldung constructor outside a comment.
 //! A behavioural test per workflow covers only the paths it drives; this covers
 //! the path somebody adds next.
 
 use std::path::{Path, PathBuf};
 
-/// What enqueues an APERAK 29002.
-const FORBIDDEN: &[&str] = &["aperak_anerkennung", "APERAK_PID_ANERKENNUNG", "29002"];
+/// What enqueues an an APERAK acknowledgement.
+const FORBIDDEN: &[&str] = &["aperak_anerkennung"];
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
@@ -64,7 +64,7 @@ fn no_gas_workflow_enqueues_an_anerkennungsmeldung() {
         .collect();
     assert!(
         offences.is_empty(),
-        "a Gas-Sparte workflow enqueues APERAK 29002 (BGM+312), which APERAK AHB 1.1 \
+        "a Gas-Sparte workflow enqueues an APERAK acknowledgement (BGM+312), which APERAK AHB 1.1 \
          Kap. 2.3 does not allow:\n{}",
         offences.join("\n")
     );
@@ -81,7 +81,7 @@ fn the_scan_refuses_a_planted_anerkennungsmeldung() {
     std::fs::create_dir_all(&dir).expect("temp dir");
     std::fs::write(
         dir.join("planted.rs"),
-        "// 29002 in a comment is fine\nlet o = PendingOutbox::aperak_anerkennung(a, b, c);\n",
+        "// aperak_anerkennung in a comment is fine\nlet o = PendingOutbox::aperak_anerkennung(a, b, c);\n",
     )
     .expect("write fixture");
     let offences = offences_in(&dir);

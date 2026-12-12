@@ -2,7 +2,72 @@
 
 Versioned changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.55.0] — 2026-12-12
+
+- Word profile comparisons locate each element operand and code in its original XML. Wrapped condition definitions retain their continuation across page headers.
+- CONTRL message-error acknowledgements accept MSCONS, ORDCHG, QUOTES and REMADV as referenced message types.
+- The decision-tree inventory includes ESA order and cancellation replies 19011–19014.
+
+- Vertragd verifies the full kontod reviewed-claim snapshot before reporting a suspension for local review. A truncated snapshot or a claim from another contract keeps the case unverified.
+
+- REMADV 33003 checks the full rejection-code condition in AJT DE4465, including references 91 and 92. Its profile includes the published AJT examples for header and position rejections. Word comparison follows the SG7 predicate across its page break and reports incomplete predicates with their XML row.
+
+- **Breaking:** `energy-api` Control Measures callbacks receive typed attempt metadata. Use `verified_router` with content trust anchors and `ControlMeasuresClient` for signed orders. Content signing uses brainpoolP256r1. HTTP clients require HTTPS and disable redirects and environment proxies. Configured TLS trust anchors replace platform roots.
+
+- Release qualification compares send decisions for each binding-generated message under the PDF and Word profiles. The Word reader keeps separate status and operand alternatives within one case cell. The importers preserve wrapped Gas balancing codes, and the Word reader assigns inset prerequisite definitions to the labelled condition column. The PDF reader retains long single-column group conditions and the printed trigger of a group with a blank segment status.
+
+- The PDF importer keeps wrapped party roles, message type codes and AHB chapter headings in their fields. REQOTE 35005 retains the unreadable status on its SG14 CTA segment.
+- Both profile importers verify the PID at its qualified RFF segment for each numbered case. The Word reader extracts package prerequisites, interchange envelopes and condition definitions continued after page breaks. It follows chapter bookmarks, positioned case columns, repeated elements and tables split across pages.
+- The generated EDIFACT corpus checks the rejection of a missing mandatory segment group.
+- The edition oracle checks the decision trees for generating LF assignment replies (55608 and 55609), all four MaBiS list corrections and all six IFTSTA 21033 price-request refusal trees against the binding AHB.
+
+- A WiM removal notice records the reading cutoff for its addressed sector separately from the notice deadline.
+
+- **Breaking:** Construct a Strom Paket application through `PaketAntrag::nbn_bekannt` or `nbn_unbekannt`. Both constructors validate the application. Confirming the incoming operator with a Gas date leaves the Strom application intact.
+
+- iMS-Ersteinbau selects an answer PID only when its code and decision agree under E_0233. The edition oracle checks both answer PIDs.
+- Generated UTILMD messages use a checked Paket-ID in CCI+Z67.
+
+- The Desk compares a candidate format with archived messages and shows the affected messages, rule findings and unread inputs.
+
+- `check-specs` verifies open roadmap entries and resolves milestone references against active and archived specifications. Standalone release checks resolve the profile and site paths from the workspace.
+
+- **Breaking.** `mako-nbw::PaketId` uses the BDEW P9 format and check digit. Parse issued identifiers with `PaketId::new`.
+
+- `marktd` refuses master-data writes carried by a Paket-ID clearing reply (55692).
+
+- **Breaking.** `mako-nbw` rejects out-of-range handover and milestone dates. `Aenderungszeitpunkt::months_before` returns `None` if the lead exceeds the calendar. `mako-fristen::add_months` also returns an optional date. Payment plans refuse an unrepresentable final instalment before creating the account.
+
+- WiM records the meter removal instant and original receipt on IFTSTA 21036. Its deadline catalogue distinguishes the notice from the Strom and Gas closing readings.
+
+- **Breaking.** WiM device orders expose `device_category` separately and reject invalid installation dates before claiming the transaction ID.
+
+- GPKE configuration replies accept `planned_correction_at` for ORDRSP 19130 A06 and preserve the UTC minute in DTM+292.
+
+- **Breaking.** GPKE supplier rejection events carry ordered validation findings. Replay preserves each stored v1 rejection as one finding. The default workflow reader rejects unrecognized schema versions. UTILTS 25001 counts Messlokation steps within their transaction and period when checking addition.
+
+
+- **Breaking.** EEG billing uses `eeg` 0.4. The run-length lookup returns a result. Historical multi-block settlements apply the EEG 2021 grouping change on 27 July and hold ambiguous monthly quantities.
+
+- **Breaking.** APERAK acknowledgements carry their own document number. `AperakBuilder::document_id` sets it. BGM 312 and 313 select the AHB column, and APERAK events omit `pid`. COMDIS owns PIDs 29001 and 29002.
+
+- **Breaking.** The E_0209 lookback constants move to `mako_fristen::vorlauf`. WiM uses the original Berlin receipt date to check an LF termination under E_0209. The answering MP-ID must match the order recipient, and its licensed market role selects the answer tree.
+- **Breaking.** Invoice tree lookup now takes the sector. Gas and unknown-sector 31001–31003 invoices cannot select a Strom tree. Invoicd holds unresolved refusals. Header findings precede position findings on Netznutzungsrechnungen, and position refusals retain each original line number on REMADV 33004. Time-based invoice positions require a representable product of quantity and duration.
+- Vertragd requires a konto supply-site binding for a suspension and rejects generator bindings.
+- **Breaking.** Accountingd replaces `[eeg] auto_payout` with `payout_mode` (`manual`, `automatic` or `konto`). The first recorded plant-month receipt fixes its payout owner.
+- **Breaking.** UTILMD Produktpaket builders require a validated `StromBilanzkreis`. Electricity balance groups accept X- and Y-EICs across contract, MaBiS and makotest inputs. Gas uses its MGV code.
+- The EDI@Energy segment layouts cover every published MIG slot, including repeated status reasons and SEQ action code DE 1229.
+- Deadline registration and cancellation retry concurrent counter updates. Rescheduling retains a single scheduler entry.
+- Workflow migrations refuse to save a snapshot that the target workflow cannot reconstruct from its events. Concurrent appends keep the snapshot sequence aligned with its contents.
+- Gas supplier applications and Strom meter readings retain their recorded values when replay encounters additional fields.
+- The EDI@Energy corpus checks position-specific violations and compares the decision trees permitted for each answer PID with an independent index. The source mirror includes the editable Word documents.
+- PRICAT validates measurement, configuration and technical products against the configuration list for the applicable edition. PRICAT checks consecutive price periods and UTILTS matches the operator and period in the same group.
+
 ## [0.54.0] — 2026-12-11
+
+- `import-profiles --from-docx` independently reads BDEW Word tables into scratch profiles and reports raw structural differences, including missing fields distinct from explicit nulls. Output must be a new directory outside the workspace; incomplete field coverage is listed in the scratch report. Missing or duplicate input options are refused before reading inputs.
+
+- **Breaking.** GPKE 55691 commands and persisted events carry explicit dated Paket-ID operations and authenticated receipt provenance. `marktd` records assignments and withdrawals atomically with signed evidence and notification; authorised REST and MCP reads resolve the state at a required RFC3339 instant. Clearing replies cannot change this timeline.
 
 ### Market communication
 

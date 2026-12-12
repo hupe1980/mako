@@ -318,8 +318,8 @@ fn strip_test_modules(src: &str) -> String {
 pub fn run(workspace_root: &Path) -> bool {
     let crates_dir = workspace_root.join("crates");
     let Ok(entries) = std::fs::read_dir(&crates_dir) else {
-        println!("check-event-payloads: SKIP — crates/ is not readable");
-        return true;
+        eprintln!("check-event-payloads: crates/ is not readable");
+        return false;
     };
 
     let mut findings: Vec<String> = Vec::new();
@@ -333,14 +333,18 @@ pub fn run(workspace_root: &Path) -> bool {
         let Some(name) = dir.file_name().and_then(|s| s.to_str()) else {
             continue;
         };
-        if !name.starts_with(CRATE_PREFIX) || NOT_WORKFLOW_CRATES.contains(&name) {
+        if !name.starts_with(CRATE_PREFIX)
+            || (name != "mako-engine" && NOT_WORKFLOW_CRATES.contains(&name))
+        {
             continue;
         }
         let src = dir.join("src");
         if !src.is_dir() {
             continue;
         }
-        scanned_crates += 1;
+        if name != "mako-engine" {
+            scanned_crates += 1;
+        }
 
         let mut stack = vec![src];
         while let Some(d) = stack.pop() {
@@ -354,6 +358,13 @@ pub fn run(workspace_root: &Path) -> bool {
                     continue;
                 }
                 if p.extension().and_then(|s| s.to_str()) != Some("rs") {
+                    continue;
+                }
+                if name == "mako-engine"
+                    && !["lf_vorgang.rs", "types.rs"]
+                        .iter()
+                        .any(|file| p == dir.join("src").join(file))
+                {
                     continue;
                 }
                 let Ok(text) = std::fs::read_to_string(&p) else {
@@ -645,6 +656,19 @@ mod tests {
         )
         .unwrap();
         assert!(run(&dir), "a tolerant tree must pass");
+        for name in ["types.rs", "lf_vorgang.rs"] {
+            let file = dir.join("crates/mako-engine/src").join(name);
+            std::fs::write(
+                &file,
+                "#[serde(deny_unknown_fields)]\npub struct Recorded {}\n",
+            )
+            .unwrap();
+            assert!(
+                !run(&dir),
+                "nested replay data in {name} must remain readable"
+            );
+            std::fs::remove_file(file).unwrap();
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

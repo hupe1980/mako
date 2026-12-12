@@ -10,12 +10,11 @@
 //! and the ordered calendar of what must have been sent by when
 //! ([`Fristenkalender`]).
 //!
-//! # NB-Wechsel has no message family of its own
+//! # Messages and milestones
 //!
-//! This is the thing to know before reading anything else. There is **no NBW
-//! Prüfidentifikator, no NBW AHB and no NBW EDIFACT message**. The BDEW
-//! Anwendungshilfe sequences Use-Cases that already exist in GPKE, MaBiS and
-//! WiM, and adds two exchanges that are explicitly *not* standardised:
+//! UTILMD 55690 carries the Strom handover’s Lokationsbündelstruktur and DB from
+//! NBA to NBN (UTILMD AHB Strom 2.2, ch. 9.1.10, pp. 371, 381). GPKE uses 55691 and 55692
+//! for changes and replies concerning the MaLo’s Paket-ID (ch. 9.1.4, pp. 307–311).
 //!
 //! | Kapitel | What actually goes on the wire |
 //! |---|---|
@@ -126,7 +125,7 @@ pub use meilenstein::{
     Beteiligte, Lokationsebene, Meilenstein, Rolle, Uebertragung, Vorbedingung, VorbedingungArt,
     Vorlauf,
 };
-pub use paket::{Paket, PaketAntrag, PaketAntragFehler, PaketId, PaketIdFehler, PaketStatus};
+pub use paket::{Paket, PaketAntrag, PaketAntragFehler, PaketId, PaketStatus};
 pub use zeitpunkt::{Aenderungszeitpunkt, AenderungszeitpunktFehler};
 
 use serde::{Deserialize, Serialize};
@@ -185,34 +184,9 @@ impl std::fmt::Display for Sparte {
     }
 }
 
-/// Shift a date `n` calendar months, clamping to the target month's last day.
-///
-/// § 188 Abs. 3 BGB: a Frist stated in months that would land on a day the
-/// target month does not have ends on its last day. An Änderungszeitpunkt is
-/// always a Monatserster so the clamp never bites there, but the earliest
-/// admissible Änderungszeitpunkt is computed from an arbitrary `heute`.
-pub(crate) fn monate_verschieben(datum: time::Date, delta: i32) -> time::Date {
-    let total = i32::from(u8::from(datum.month())) - 1 + delta;
-    let jahr = datum.year() + total.div_euclid(12);
-    let monat = time::Month::try_from(u8::try_from(total.rem_euclid(12) + 1).unwrap_or(1))
-        .unwrap_or(time::Month::January);
-    let letzter = time::util::days_in_month(monat, jahr);
-    time::Date::from_calendar_date(jahr, monat, datum.day().min(letzter)).unwrap_or(datum)
-}
-
-/// Shift a date `n` calendar months back.
-pub(crate) fn monate_zurueck(datum: time::Date, n: u32) -> time::Date {
-    monate_verschieben(datum, -i32::try_from(n).unwrap_or(i32::MAX))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use time::{Date, Month};
-
-    fn d(y: i32, m: Month, day: u8) -> Date {
-        Date::from_calendar_date(y, m, day).expect("valid date")
-    }
 
     /// Kap. 3 (Strom) creates a Paket-ID; the Gas Anwendungshilfe has no such
     /// concept, and treating it as if it did would gate every Gas milestone on
@@ -221,24 +195,6 @@ mod tests {
     fn only_strom_has_a_paket_id() {
         assert!(Sparte::Strom.hat_paket_id());
         assert!(!Sparte::Gas.hat_paket_id());
-    }
-
-    /// § 188 Abs. 3 BGB — a month shift onto a day the target month lacks ends
-    /// on its last day.
-    #[test]
-    fn month_arithmetic_clamps_to_the_last_day() {
-        assert_eq!(
-            monate_zurueck(d(2026, Month::March, 31), 1),
-            d(2026, Month::February, 28)
-        );
-        assert_eq!(
-            monate_zurueck(d(2027, Month::January, 1), 6),
-            d(2026, Month::July, 1)
-        );
-        assert_eq!(
-            monate_verschieben(d(2026, Month::November, 15), 4),
-            d(2027, Month::March, 15)
-        );
     }
 
     #[test]

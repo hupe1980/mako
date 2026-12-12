@@ -27,6 +27,12 @@ cargo xtask check-pid-coverage             # the shipped columns against the pub
 
 Use the Poppler version in `xtask/pdftotext-version`. Every parser change must keep `cargo test -p edi-energy --all-features --test it -- skeletons::` at 100 %: the skeleton of every Anwendungsfall validates against its own Prüfschablone, which is the witness that extraction and validator agree.
 
+## Word oracle
+
+`cargo xtask import-profiles --from-docx --profile <message>/<fv> --mig-docx <MIG.docx> --ahb-docx <AHB.docx> --output <new-directory-outside-workspace>` reads Word tables independently and writes typed scratch profiles plus `diff.json`. Input digests must match a unique mirrored Word reading of the selected PDF edition. A structural difference, conflicting send decision or unmatched case returns failure after writing the evidence. The two profiles validate the same binding-generated message for each case. The report lists omitted fields and extraction limits; it does not adjudicate differences or establish rule-set equivalence.
+
+`cargo test -p xtask docx_profiles -- --include-ignored --nocapture` also exercises the local APERAK and IFTSTA Word mirror; ordinary tests require no mirrored documents.
+
 ## Release tooling
 
 ```bash

@@ -760,18 +760,11 @@ mod identifier_tests {
         assert!(MabisZaehlpunktId::new("11YMAKO-TEST-01U").is_err());
     }
 
-    /// A Bilanzkreis is not a Bilanzierungsgebiet, and the EIC says so.
-    ///
-    /// ENTSO-E types a Bilanzkreis as a **Party** (`X`) — it is held by a
-    /// Bilanzkreisverantwortlicher — and a Bilanzierungsgebiet as an **Area**
-    /// (`Y`). Both are 16 characters, so length cannot separate them; the
-    /// object type can, and it is the only thing that can.
     #[test]
-    fn a_bilanzkreis_is_refused_where_a_territory_belongs() {
-        // A published Bilanzkreis code (Party).
+    fn grid_areas_require_y_and_balance_groups_accept_x_or_y() {
         assert!(BilanzierungsgebietId::new("11XSUEDWESTSTRO8").is_err());
-        // …and the mirror: an area is not a balance group.
-        assert!(BilanzkreisId::new("11YMAKO-TEST-01U").is_err());
+        assert!(BilanzkreisId::new("11XSUEDWESTSTRO8").is_ok());
+        assert!(BilanzkreisId::new("11YMAKO-TEST-01U").is_ok());
     }
 
     /// A proper Zählpunktbezeichnung against its own territory builds.

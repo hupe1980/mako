@@ -811,7 +811,7 @@ fn aperak_missing_ref_triggers_sem_rule() {
         .parse(APERAK_MISSING_REF)
         .unwrap();
     let report = msg.validate().unwrap();
-    assert_has_rule(&report, "AHB-29001-SG5-00012-MISSING");
+    assert_has_rule(&report, "AHB-col1-SG5-00012-MISSING");
 }
 
 #[cfg(feature = "aperak")]
@@ -821,19 +821,7 @@ fn aperak_wrong_rff_qualifier_triggers_sem_rule() {
         .parse(APERAK_WRONG_RFF_QUALIFIER)
         .unwrap();
     let report = msg.validate().unwrap();
-    assert_has_rule(&report, "AHB-29001-SG5-00012-MISSING");
-}
-
-/// Smoke-test: APERAK PID fixtures must parse.
-#[cfg(feature = "aperak")]
-#[test]
-fn aperak_pid_fixtures_parse() {
-    {
-        let (pid, bytes) = (29001_u32, APERAK_VALID_WITH_REF as &[u8]);
-        Platform::with_all_profiles()
-            .parse(bytes)
-            .unwrap_or_else(|e| panic!("APERAK PID {pid} fixture failed to parse: {e}"));
-    }
+    assert_has_rule(&report, "AHB-col1-SG5-00012-MISSING");
 }
 
 // ── CONTRL (MIG 2.0b / AHB fv20251001) ──────────────────────────────────────

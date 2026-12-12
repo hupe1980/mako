@@ -175,6 +175,16 @@ pub struct GetVersorgungsStatusHistoryParams {
     pub size: Option<u32>,
 }
 
+/// `get_paket_id_at` requires an exact instant.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GetPaketIdAtParams {
+    /// Validated 11-digit MaLo ID.
+    pub malo_id: String,
+    /// Required RFC3339 instant.
+    pub at: String,
+}
+
 /// `get_lokationsbuendel`'s arguments.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct GetLokationsbuendelParams {
@@ -977,6 +987,23 @@ Use after a tariff change to verify the new PRICAT was dispatched to all LF coun
         )
     }
 
+    /// The shared authoritative Paket-ID read.
+    #[tool(
+        description = "Read the authoritative Paket-ID assignment, withdrawal or unrecorded state at a required RFC3339 instant, including its accepted signed source.",
+        annotations(read_only_hint = true, open_world_hint = false),
+        output_schema = rmcp::handler::server::tool::schema_for_output::<crate::reads::PaketIdAt>()
+    )]
+    #[must_use = "a refused operator read must be handled"]
+    async fn get_paket_id_at(
+        &self,
+        Parameters(p): Parameters<GetPaketIdAtParams>,
+    ) -> Result<CallToolResult, McpError> {
+        mako_service::mcp::answer(
+            crate::reads::paket_id_at(&self.state.pool, &self.state.tenant, &p.malo_id, &p.at)
+                .await,
+        )
+    }
+
     /// The shared read behind `GET /api/v1/malos/{id}/lokationsbuendel`.
     #[tool(
         description = "The Lokationsbündel of a MaLo on a Stichtag (YYYY-MM-DD): every object (MaLo, MeLo, NeLo, Technische/Steuerbare Ressource) with its lokationsbuendelObjektcode, the edges valid that day, the lokationsbuendelcode(s), the Zähler of its MeLos and the NB's Angaben (ÜNB, Netznutzungsabrechnungspositionen, OBIS Verwendungszwecke, Wertegranularität). A code's Bezeichnung is in GET /api/v1/lokationsbuendelstrukturen.",
@@ -1514,7 +1541,7 @@ fn tool_action(body: &[u8]) -> Option<&'static str> {
     }
     match v.get("params")?.get("name")?.as_str()? {
         "get_versorgung_at" | "get_versorgungsstatus_history" => Some("read-versorgungsstatus"),
-        "get_lokationsbuendel" => Some("read-utilmd-stammdaten"),
+        "get_lokationsbuendel" | "get_paket_id_at" => Some("read-utilmd-stammdaten"),
         "list_webhook_endpoints" | "list_webhook_deliveries" => {
             Some(mako_service::subscriptions::MANAGE)
         }
@@ -1761,6 +1788,31 @@ mod contract_tests {
         );
     }
 
+    #[tokio::test]
+    async fn get_paket_id_at_is_typed_and_shared_with_rest() {
+        use mako_service::mcp::conformance::{assert_rest_twin, assert_structured_output};
+        let tools = tools();
+        let sample = crate::reads::PaketIdAt {
+            malo_id: "51238696012".parse().unwrap(),
+            at: time::macros::datetime!(2027-01-01 00:00 UTC),
+            status: mako_markt::paket_assignment::PaketStatus::Unrecorded,
+            paket_id: None,
+            effective_at: None,
+            source: None,
+        };
+        assert_structured_output(
+            &tools,
+            "get_paket_id_at",
+            &serde_json::to_value(sample).unwrap(),
+        );
+        assert_rest_twin(
+            &tools,
+            "get_paket_id_at",
+            &crate::openapi::document(),
+            "/api/v1/malos/{id}/paket-id",
+        );
+    }
+
     /// A shared read authorizes as its REST twin; every other tool needs only
     /// `use-mcp`.
     #[test]
@@ -1782,6 +1834,10 @@ mod contract_tests {
         );
         assert_eq!(
             tool_action(&call("get_lokationsbuendel")),
+            Some("read-utilmd-stammdaten")
+        );
+        assert_eq!(
+            tool_action(&call("get_paket_id_at")),
             Some("read-utilmd-stammdaten")
         );
         for tool in ["list_webhook_endpoints", "list_webhook_deliveries"] {

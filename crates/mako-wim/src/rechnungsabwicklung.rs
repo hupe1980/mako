@@ -177,6 +177,9 @@ pub enum RechnungsabwicklungEvent {
     },
     /// ORDERS 17006 received — the counterparty wants the arrangement ended.
     BeendigungErhalten {
+        /// Berlin date of the original transport receipt.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        received_on: Option<time::Date>,
         /// GLN of the initiating side (MSB *or* LF — 17006 flows both ways).
         sender: MarktpartnerCode,
         /// GLN of the receiving side, which owes the ORDRSP.
@@ -290,9 +293,12 @@ impl EventPayload for RechnungsabwicklungEvent {
 /// Parties of the exchange, captured at first receipt/send.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct RechnungsabwicklungData {
-    /// GLN of the initiating side.
+    /// Berlin date of the inbound 17006 receipt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub received_on: Option<time::Date>,
+    /// MP-ID of the initiating side.
     pub sender: MarktpartnerCode,
-    /// GLN of the receiving side.
+    /// MP-ID of the receiving side.
     pub receiver: MarktpartnerCode,
     /// Message reference of the message that opened the process — for a
     /// received Beendigung this is what the ORDRSP echoes in `RFF+ON`, so the
@@ -410,6 +416,8 @@ impl RechnungsabwicklungState {
 pub enum RechnungsabwicklungCommand {
     /// Inbound ORDERS 17005 or 17006.
     ReceiveOrders {
+        /// Berlin date of the inbound transport receipt.
+        received_on: time::Date,
         /// 17005 (Bestellung) or 17006 (Beendigung).
         pid: Pruefidentifikator,
         /// GLN of the sender.
@@ -473,6 +481,8 @@ pub enum RechnungsabwicklungCommand {
     /// EBD `E_0206`/`E_0209` is the counterparty's check, the decision here
     /// is the operator's).
     SendAntwort {
+        /// MP-ID licensed to answer the order.
+        answering_party: MarktpartnerCode,
         /// `true` → ORDRSP 19009 (Bestätigung), `false` → 19010 (Ablehnung).
         zustimmung: bool,
         /// `SG2 AJT` DE 4465 — a code of [`BeendigungDurch::ebd`] in the
@@ -549,6 +559,7 @@ impl Workflow for WimRechnungsabwicklungWorkflow {
                 receiver,
                 message_ref,
             } => RechnungsabwicklungState::Bestellt(RechnungsabwicklungData {
+                received_on: None,
                 sender: sender.clone(),
                 receiver: receiver.clone(),
                 message_ref: message_ref.clone(),
@@ -562,12 +573,14 @@ impl Workflow for WimRechnungsabwicklungWorkflow {
                 antwort_code: antwort_code.clone(),
             },
             RechnungsabwicklungEvent::BeendigungErhalten {
+                received_on,
                 sender,
                 receiver,
                 message_ref,
                 dokumentennummer,
                 ausfuehrungsdatum,
             } => RechnungsabwicklungState::BeendigungEingegangen(RechnungsabwicklungData {
+                received_on: *received_on,
                 sender: sender.clone(),
                 receiver: receiver.clone(),
                 message_ref: message_ref.clone(),
@@ -620,6 +633,7 @@ impl Workflow for WimRechnungsabwicklungWorkflow {
         let state = state.offen();
         match command {
             RechnungsabwicklungCommand::ReceiveOrders {
+                received_on,
                 pid,
                 sender,
                 receiver,
@@ -651,6 +665,7 @@ impl Workflow for WimRechnungsabwicklungWorkflow {
                     }
                 } else {
                     RechnungsabwicklungEvent::BeendigungErhalten {
+                        received_on: Some(received_on),
                         sender,
                         receiver,
                         message_ref,
@@ -760,6 +775,7 @@ impl Workflow for WimRechnungsabwicklungWorkflow {
             }
 
             RechnungsabwicklungCommand::SendAntwort {
+                answering_party,
                 zustimmung,
                 antwort_code,
                 beendet_durch,
@@ -771,6 +787,11 @@ impl Workflow for WimRechnungsabwicklungWorkflow {
                         state.label(),
                     ));
                 };
+                if data.receiver != answering_party {
+                    return Err(WorkflowError::rejected(
+                        "only the party addressed by the ORDERS can issue its answer",
+                    ));
+                }
                 // `SG2 AJT` is Muss: a code of the tree the ending side picks,
                 // in the cluster of the answer (`[17]`/`[18]`).
                 let tree = beendet_durch.ebd();
@@ -804,6 +825,29 @@ impl Workflow for WimRechnungsabwicklungWorkflow {
                 };
                 let response_pid = Pruefidentifikator::new(antwort_pid(zustimmung))
                     .map_err(|e| WorkflowError::rejected(e.clone()))?;
+                if beendet_durch == BeendigungDurch::Lf && code.code != "A01" {
+                    let cutoff = data
+                        .received_on
+                        .and_then(mako_fristen::vorlauf::billing_arrangement_end_cutoff)
+                        .ok_or_else(|| {
+                            WorkflowError::rejected(
+                                "E_0209 step 2 requires the original receipt date",
+                            )
+                        })?;
+                    let end = time::Date::parse(
+                        &ausfuehrungsdatum,
+                        time::macros::format_description!("[year][month][day]"),
+                    )
+                    .map_err(|_| {
+                        WorkflowError::rejected("E_0209 step 2 requires a valid DTM+203 date")
+                    })?;
+                    let required = if end > cutoff { "A02" } else { "A04" };
+                    if code.code != required {
+                        return Err(WorkflowError::rejected(format!(
+                            "E_0209 step 2 requires {required} for {end} with exclusive cutoff {cutoff}"
+                        )));
+                    }
+                }
                 // ORDRSP AHB 1.1b Kap. 4.14 (S. 57–59): `BGM+Z29`, `DTM+203`,
                 // `IMD++Z02` Ende Abo, `SG1 RFF+ON`, `SG2 AJT` with the EBD.
                 // A Strom-only exchange (`[30]`), so the day begins in Strom.
@@ -888,6 +932,7 @@ mod tests {
 
     fn receive(pid_code: u32, ok: bool) -> RechnungsabwicklungCommand {
         RechnungsabwicklungCommand::ReceiveOrders {
+            received_on: time::macros::date!(2026 - 10 - 28),
             pid: pid(pid_code),
             sender: mcod("9900000000004"),
             receiver: mcod("9900357000004"),
@@ -951,6 +996,7 @@ mod tests {
             WimRechnungsabwicklungWorkflow::handle(
                 &state,
                 RechnungsabwicklungCommand::SendAntwort {
+                    answering_party: mcod("9900357000004"),
                     zustimmung: true,
                     antwort_code: "A02".to_owned(),
                     beendet_durch: BeendigungDurch::Msb,
@@ -980,9 +1026,23 @@ mod tests {
                 RechnungsabwicklungState::BeendigungEingegangen(_)
             ));
 
+            assert!(
+                WimRechnungsabwicklungWorkflow::handle(
+                    &state,
+                    RechnungsabwicklungCommand::SendAntwort {
+                        answering_party: mcod("9900000000004"),
+                        zustimmung,
+                        antwort_code: code.to_owned(),
+                        beendet_durch: BeendigungDurch::Msb,
+                        message_ref: mref("ORDRSP-1"),
+                    },
+                )
+                .is_err()
+            );
             let out = WimRechnungsabwicklungWorkflow::handle(
                 &state,
                 RechnungsabwicklungCommand::SendAntwort {
+                    answering_party: mcod("9900357000004"),
                     zustimmung,
                     antwort_code: code.to_owned(),
                     beendet_durch: BeendigungDurch::Msb,
@@ -1000,6 +1060,7 @@ mod tests {
                     WimRechnungsabwicklungWorkflow::handle(
                         &state,
                         RechnungsabwicklungCommand::SendAntwort {
+                            answering_party: mcod("9900357000004"),
                             zustimmung,
                             antwort_code: wrong.to_owned(),
                             beendet_durch: durch,
@@ -1019,6 +1080,48 @@ mod tests {
             assert!(
                 matches!(state, RechnungsabwicklungState::Beendet { zugestimmt } if zugestimmt == want_ended),
             );
+        }
+    }
+
+    #[test]
+    fn lf_termination_must_fall_after_the_receipt_based_cutoff() {
+        for (day, expected) in [
+            ("20260908", "A04"),
+            ("20260909", "A04"),
+            ("20260910", "A02"),
+        ] {
+            let mut receipt = receive(17006, true);
+            let RechnungsabwicklungCommand::ReceiveOrders {
+                ausfuehrungsdatum, ..
+            } = &mut receipt
+            else {
+                unreachable!()
+            };
+            *ausfuehrungsdatum = Some(day.into());
+            let start = WimRechnungsabwicklungWorkflow::handle(
+                &RechnungsabwicklungState::default(),
+                receipt,
+            )
+            .unwrap();
+            let state = apply_all(RechnungsabwicklungState::default(), &start.events);
+            for code in ["A01", "A02", "A04"] {
+                let out = WimRechnungsabwicklungWorkflow::handle(
+                    &state,
+                    RechnungsabwicklungCommand::SendAntwort {
+                        answering_party: mcod("9900357000004"),
+                        zustimmung: code == "A02",
+                        antwort_code: code.to_owned(),
+                        beendet_durch: BeendigungDurch::Lf,
+                        message_ref: mref("ORDRSP-1"),
+                    },
+                );
+                if code == expected || code == "A01" {
+                    let out = out.unwrap();
+                    assert_eq!(out.outbox[0].payload["antwort_code"], code);
+                } else {
+                    assert!(out.unwrap_err().to_string().contains(expected));
+                }
+            }
         }
     }
 
@@ -1102,6 +1205,7 @@ mod tests {
     fn timeout_on_settled_states_is_noop() {
         for state in [
             RechnungsabwicklungState::Bestellt(RechnungsabwicklungData {
+                received_on: None,
                 sender: mcod("9900000000004"),
                 receiver: mcod("9900357000004"),
                 message_ref: mref("ORDERS-1"),
@@ -1233,6 +1337,7 @@ mod verlauf_tests {
             Some(stated(Richtung::Ausgang, Some(19_009), Some("RSP-1")))
         );
         let beendigung = RechnungsabwicklungEvent::BeendigungErhalten {
+            received_on: None,
             sender: MarktpartnerCode::new("9900000000001"),
             receiver: MarktpartnerCode::new("9900000000002"),
             message_ref: MessageRef::new("ORD-1"),

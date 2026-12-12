@@ -728,7 +728,12 @@ impl AtomicAppend for InMemoryEventStore {
             .extend_from_slice(&envelopes);
         inner.global.extend_from_slice(&envelopes);
         inner.outbox.extend_from_slice(&messages);
-        inner.deadlines.extend_from_slice(deadlines);
+        for deadline in deadlines {
+            inner
+                .deadlines
+                .retain(|d| d.deadline_id() != deadline.deadline_id());
+            inner.deadlines.push(deadline.clone());
+        }
         inner.correlations.extend_from_slice(correlations);
 
         Ok(AppendResult {

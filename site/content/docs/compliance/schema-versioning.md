@@ -14,7 +14,7 @@ A profile is one MIG and one AHB of one format version, as two files under
 |---|---|
 | `message_type`, `release`, `track` | `UTILMD`, the `UNH` DE 0057 wire code, `Strom`/`Gas` where one message type has two MIGs |
 | `valid_from`, `valid_until`, `publikationsdatum`, `ahb_version` | the Anwendungszeitpunkt window and the AHB the MIG pairs with |
-| `pid_source`, `pid_exempt` | preferred location for scanning (`rff_z13` or `bgm_de1004`). Validation selects APERAK's named columns by BGM DE 1001. CONTRL has `pid_exempt` and selects by best fit. |
+| `pid_source`, `pid_exempt` | A numbered column names its PID source. APERAK and CONTRL carry no PID. BGM DE 1001 selects the APERAK column. CONTRL uses the column with the fewest AHB errors. |
 | `source` | the PDF filename, title, SHA-256 of the bytes read and normalized `pdftotext` version |
 | `structure` | the Nachrichtenstruktur as a tree of groups (`group`, `status`, `max`, `children`) and segments (`nr`, `tag`, `status`, `max`, `elements`) |
 | `envelope` | the `UNB`/`UNZ` layouts, outside the message |
@@ -38,8 +38,7 @@ A Prüfschablone has `pid`, `name`, `communication`, `chapter`, `rows` (the
 status of each segment `nr` or group — `Muss`, `Muss [10]`, `Soll [3] ∧ [4]`)
 and `elements` (per `nr` and data element, the operands on its codes or on the
 value — `X`, `X [UB1]`, `M [7]`). CONTRL stores its three columns without a `pid` and selects them by best fit.
-For APERAK, `29001` and `29002` are local selectors for Fehlermeldung and
-Anerkennungsmeldung. The wire selector is BGM DE 1001 (APERAK AHB 1.1, ch. 3, pp. 26–27).
+APERAK selects Fehlermeldung or Anerkennungsmeldung by BGM DE 1001 (APERAK AHB 1.1, ch. 3, pp. 26–27).
 
 ## What the runtime does with them
 

@@ -150,7 +150,9 @@ fn utilmd_anmeldung(
             transaktionsgrund::EIN_AUSZUG,
         ))
         .marktlokation("51238696012")
-        .produktpaket(Produktpaket::bilanzkreis("11XBK-STD------Y"))
+        .produktpaket(Produktpaket::bilanzkreis(
+            &edi_energy::utilmd_codes::StromBilanzkreis::new("11XBK-STD------Y").unwrap(),
+        ))
         .stammdaten(utilmd_codes::SEQ_DATEN_DER_MARKTLOKATION)
         .cci("", "Z15")
         .done()
@@ -195,7 +197,7 @@ fn aperak_fehler(
     answering: &str,
 ) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     Ok(AperakBuilder::new(releases::aperak_fv20251001().clone())
-        .pruefidentifikator(Pruefidentifikator::new(29001)?)
+        .document_id("ACK-1")
         .sender(LF)
         .receiver(NB)
         .message_ref(message_ref)

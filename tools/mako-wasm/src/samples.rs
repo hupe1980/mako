@@ -42,9 +42,9 @@ const SAMPLES: &[(&str, &str, &[u8])] = &[
         fixture!("mscons/invalid/bad_melo.edi"),
     ),
     (
-        "aperak-29001",
-        "APERAK 29001 Verarbeitbarkeitsfehler — fehlerfrei",
-        fixture!("aperak/valid/beispiel_29001_verarbeitbarkeitsfehler.edi"),
+        "aperak-fehlermeldung",
+        "APERAK Verarbeitbarkeitsfehler — fehlerfrei",
+        fixture!("aperak/valid/verarbeitbarkeitsfehler.edi"),
     ),
     (
         "aperak-ohne-referenz",

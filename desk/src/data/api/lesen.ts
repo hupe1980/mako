@@ -70,6 +70,7 @@ export async function lesen<P extends GetPfad>(
   }
   if (res.ok) return (await res.json()) as Antwort<P>;
   const pr = await problem(res);
-  if (res.status >= 500) throw new ServiceUnavailable(service, new Error(sentence(pr)));
+  if (res.status >= 500)
+    throw new ServiceUnavailable(service, new RestAbgelehnt(res.status, pr.code, sentence(pr)));
   throw new RestAbgelehnt(res.status, pr.code, sentence(pr));
 }

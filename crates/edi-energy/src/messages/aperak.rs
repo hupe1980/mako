@@ -71,7 +71,6 @@ impl AperakMessage {
         segments: Vec<OwnedSegment>,
         message_ref: impl Into<Box<str>>,
         assoc_code: impl Into<Box<str>>,
-        pruefidentifikator: Option<u32>,
     ) -> Self {
         let (bgm, dtm, sender, receiver, ref_acw, errors) = (
             find_bgm(&segments),
@@ -82,13 +81,7 @@ impl AperakMessage {
             parse_errors(&segments),
         );
         Self {
-            core: MessageCore::new(
-                segments,
-                message_ref,
-                assoc_code,
-                pruefidentifikator,
-                MessageType::Aperak,
-            ),
+            core: MessageCore::new(segments, message_ref, assoc_code, None, MessageType::Aperak),
             bgm,
             dtm,
             sender,
@@ -154,13 +147,12 @@ impl EdifactDeserialize for AperakMessage {
         segments: &[edifact::Segment<'_>],
     ) -> Result<Self, edifact::EdifactError> {
         let (message_ref, assoc_code) = MessageCore::extract_unh_fields(segments)?;
-        let pid = MessageCore::extract_bgm_pid(segments);
         let owned: Vec<OwnedSegment> = segments
             .iter()
             .cloned()
             .map(edifact::Segment::into_owned)
             .collect();
-        Ok(Self::from_parts(owned, message_ref, assoc_code, pid))
+        Ok(Self::from_parts(owned, message_ref, assoc_code))
     }
 }
 

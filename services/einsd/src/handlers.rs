@@ -267,6 +267,7 @@ fn adjacent_price_window(
         .ok()?;
     let quarters = regime
         .minimum_run_quarters(day)
+        .ok()?
         .unwrap_or(0)
         .saturating_sub(4);
     Some(time::Duration::minutes(15 * i64::try_from(quarters).ok()?))

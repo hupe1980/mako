@@ -633,7 +633,7 @@ pub struct WebdiensteConfig {
     #[serde(default)]
     pub allow_unauthenticated_client: bool,
 
-    /// Paths to additional root CA certificates to trust when calling out.
+    /// Server trust anchors for outbound API calls. Configured anchors replace platform roots.
     ///
     /// The SM-PKI roots. Needed when they are not in the host trust store,
     /// which they usually are not.

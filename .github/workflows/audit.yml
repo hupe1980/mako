@@ -1,7 +1,7 @@
-name: Fuzz
+name: Audit
 
 # A time-boxed run of the fuzz targets that guard the untrusted-input boundary,
-# started by hand (Actions → Fuzz → Run workflow). ci.yml compiles every target
+# started by hand (Actions → Audit → Run workflow). ci.yml compiles every target
 # and checks advisories on every push and pull request; only a *run* can find a
 # panic, and a run worth anything costs minutes per target, so it is not a gate.
 #
@@ -16,6 +16,8 @@ name: Fuzz
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: "0 7 * * 1"
 
 permissions:
   contents: read
@@ -24,7 +26,15 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  corpus:
+    name: Paired EDIFACT corpus
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: cargo test --locked -p edi-energy --all-features --test it generated_corpus::all_binding_columns -- --ignored --exact --nocapture
+
   fuzz:
+    if: github.event_name == 'workflow_dispatch'
     name: Fuzz the untrusted-input boundary
     runs-on: ubuntu-latest
     timeout-minutes: 40

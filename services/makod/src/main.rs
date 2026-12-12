@@ -511,7 +511,7 @@ struct Cli {
     #[arg(long, env = "MAKOD_WEBDIENSTE_SIGNING_CERT_PEM")]
     webdienste_signing_cert_pem: Option<String>,
 
-    /// Additional root CA certificate (PEM) to trust when calling out.
+    /// Server trust anchor (PEM) for outbound API calls. Configured anchors replace platform roots.
     ///
     /// The SM-PKI roots, which are usually not in the host trust store.
     /// Repeatable.
@@ -1783,20 +1783,8 @@ fn read_cedar_policy_dir(dir: &Option<std::path::PathBuf>) -> anyhow::Result<Opt
     Ok(Some(buf))
 }
 
-/// The engine roles of [`MpIdRegistry::deployment_role_strings`] as a
-/// [`DeploymentRoles`] value.
-///
-/// Accepts uppercase BDEW role codes: `NB`, `LF`, `MSB`, `NMSB`, `AMSB`, `BKV`, `UENB`, `BIKO`.
-/// An empty list returns [`DeploymentRoles::all()`]; the configuration findings
-/// refuse a `[[party]]` table that would give one.
-///
-/// Unknown role strings are logged as warnings and ignored.
-///
-/// [`MpIdRegistry::deployment_role_strings`]: party_registry::MpIdRegistry::deployment_role_strings
+/// Register role-specific routes only for roles present in the party registry.
 fn parse_deployment_roles(roles: &[String]) -> DeploymentRoles {
-    if roles.is_empty() {
-        return DeploymentRoles::all();
-    }
     let parsed: Vec<Marktrolle> = roles
         .iter()
         .filter_map(|s| match s.to_uppercase().as_str() {
@@ -2611,6 +2599,13 @@ async fn wait_for_shutdown(store: &SlateDbStore) -> ShutdownCause {
 
 #[cfg(test)]
 mod config_surface_tests {
+    #[test]
+    fn an_empty_party_registry_grants_no_routing_role() {
+        let roles = super::parse_deployment_roles(&[]);
+        assert!(!roles.is_all());
+        assert!(!roles.contains(super::Marktrolle::Bkv));
+    }
+
     /// Every `makod.toml` field must actually be read.
     ///
     /// The companion test below guards the other direction — that no flag is

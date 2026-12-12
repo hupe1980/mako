@@ -979,10 +979,9 @@ fn attach_to_process(
 /// sent it, and its CONTRL whether our interchange passed its syntax check;
 /// the ERP worker turns each notice into its CloudEvent.
 ///
-/// - An APERAK is a Fehlermeldung when `BGM` DE 1001 is `313`, or when it
-///   names an `ERC` (APERAK AHB 1.1 Kap. 3: Anwendungsfall 29001
-///   „Fehlermeldung", 29002 „Anerkennungsmeldung"). The first `ERC` code rides
-///   as `error_code`, which the worker promotes into the CloudEvent's `makoerc`.
+/// - BGM DE 1001 identifies the APERAK column. An acknowledgement with an ERC
+///   or an unrecognised document code cannot establish an outcome (APERAK AHB
+///   1.1 ch. 3 pp. 26–27).
 /// - A CONTRL is a rejection unless `UCI` DE 0083 is `7` „Übertragung
 ///   bestätigt" (CONTRL AHB 1.0 Kap. 2).
 ///
@@ -994,7 +993,11 @@ fn quittung_notice(msg: &AnyMessage, tenant_id: TenantId) -> Option<(OutboxMessa
     let (message_type, recipient, payload, refs) = match msg {
         AnyMessage::Aperak(a) => {
             let error_code = a.errors().first().map(|e| e.erc.error_code.clone());
-            let fehler = a.bgm().is_some_and(|b| b.document_code == "313") || error_code.is_some();
+            let fehler = match a.bgm()?.document_code.as_str() {
+                "313" if error_code.is_some() => true,
+                "312" if error_code.is_none() => false,
+                _ => return None,
+            };
             // `RFF+ACE` names the acknowledged message; `RFF+ACW` the Vorgang
             // inside it, which is the fallback.
             let rff = |qualifier: &str| {
@@ -1016,11 +1019,6 @@ fn quittung_notice(msg: &AnyMessage, tenant_id: TenantId) -> Option<(OutboxMessa
             refs.dedup();
             let sender = msg.nad_sender().unwrap_or_default().to_owned();
             let payload = serde_json::json!({
-                "pid": if fehler {
-                    mako_engine::payload::APERAK_PID_FEHLER
-                } else {
-                    mako_engine::payload::APERAK_PID_ANERKENNUNG
-                },
                 "message_ref": msg.message_ref(),
                 "bezug_message_ref": bezug,
                 "error_code": error_code,
@@ -1306,7 +1304,7 @@ mod quittung_tests {
             ),
         );
         let msg = parse(include_bytes!(
-            "../../../../crates/edi-energy/tests/fixtures/aperak/valid/beispiel_29001_verarbeitbarkeitsfehler.edi"
+            "../../../../crates/edi-energy/tests/fixtures/aperak/valid/verarbeitbarkeitsfehler.edi"
         ));
         service
             .notify_quittungen(&[&msg], time::OffsetDateTime::now_utc(), "test")
@@ -1347,7 +1345,7 @@ mod quittung_tests {
             ),
         );
         let msg = parse(include_bytes!(
-            "../../../../crates/edi-energy/tests/fixtures/aperak/valid/beispiel_29002_anerkennungsmeldung.edi"
+            "../../../../crates/edi-energy/tests/fixtures/aperak/valid/anerkennungsmeldung.edi"
         ));
         service
             .notify_quittungen(&[&msg], time::OffsetDateTime::now_utc(), "test")
@@ -1360,6 +1358,20 @@ mod quittung_tests {
 
     fn parse(raw: &[u8]) -> AnyMessage {
         Platform::with_all_profiles().parse(raw).expect("parses")
+    }
+
+    #[test]
+    fn inconsistent_aperak_evidence_never_decides_an_outcome() {
+        let acknowledgement = include_str!(
+            "../../../../crates/edi-energy/tests/fixtures/aperak/valid/anerkennungsmeldung.edi"
+        );
+        for raw in [
+            acknowledgement.replace("BGM+312", "BGM+999"),
+            acknowledgement.replace("BGM+312", "BGM+313"),
+            acknowledgement.replace("UNT+", "ERC+Z29'UNT+"),
+        ] {
+            assert!(super::quittung_notice(&parse(raw.as_bytes()), TenantId::new()).is_none());
+        }
     }
 
     fn notice(raw: &[u8]) -> mako_engine::outbox::OutboxMessage {
@@ -1385,11 +1397,11 @@ mod quittung_tests {
     #[test]
     fn a_fehlermeldung_is_an_aperak_rejected() {
         let n = notice(include_bytes!(
-            "../../../../crates/edi-energy/tests/fixtures/aperak/valid/beispiel_29001_verarbeitbarkeitsfehler.edi"
+            "../../../../crates/edi-energy/tests/fixtures/aperak/valid/verarbeitbarkeitsfehler.edi"
         ));
         assert_eq!(&*n.message_type, "AperakRejected");
         assert_eq!(n.payload["error_code"], "Z10");
-        assert_eq!(n.payload["pid"], 29001);
+        assert!(n.payload.get("pid").is_none());
         assert_eq!(n.payload["bezug_message_ref"], "00055001");
         assert_eq!(n.payload["sender"], "4012345000023");
         assert!(crate::core::erp_adapter::is_erp_notification(
@@ -1401,10 +1413,10 @@ mod quittung_tests {
     #[test]
     fn an_anerkennungsmeldung_is_an_aperak_accepted() {
         let n = notice(include_bytes!(
-            "../../../../crates/edi-energy/tests/fixtures/aperak/valid/beispiel_29002_anerkennungsmeldung.edi"
+            "../../../../crates/edi-energy/tests/fixtures/aperak/valid/anerkennungsmeldung.edi"
         ));
         assert_eq!(&*n.message_type, "AperakAccepted");
-        assert_eq!(n.payload["pid"], 29002);
+        assert!(n.payload.get("pid").is_none());
         assert!(n.payload["error_code"].is_null());
         assert!(crate::core::erp_adapter::is_erp_notification(
             &n.message_type

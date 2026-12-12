@@ -12,6 +12,8 @@ keywords         = ["energy", "mako", "bdew", "market-data", "bo4e"]
 categories       = ["data-structures"]
 
 [features]
+openapi = ["dep:utoipa"]
+paket-input = ["dep:edi-energy"]
 ## JSON Schema for market-data records and embedded BO4E documents.
 json-schema = ["dep:schemars"]
 ## Enables `MakodClient` — the typed HTTP client for the `makod` admin and
@@ -24,6 +26,9 @@ makod-client = ["dep:reqwest", "dep:schemars"]
 marktd-client = ["dep:reqwest"]
 
 [dependencies]
+utoipa = { workspace = true, optional = true }
+mako-engine = { workspace = true }
+edi-energy = { workspace = true, optional = true, features = ["utilmd"] }
 mako-fristen = { workspace = true }
 
 rubo4e      = { workspace = true }

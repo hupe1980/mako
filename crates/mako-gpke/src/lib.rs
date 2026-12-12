@@ -633,7 +633,10 @@ impl mako_engine::builder::EngineModule for GpkeModule {
         // Kap. 2.5.2.2 Nr. 2). Only the NB sends a 55007, so only the NB takes
         // the answer back.
         if roles.contains(Marktrolle::Nb) {
-            for pid in [55_608, 55_609] {
+            for pid in [
+                mako_fristen::antwort::GENERATION_ASSIGNMENT_CONFIRMATION_PID,
+                mako_fristen::antwort::GENERATION_ASSIGNMENT_REFUSAL_PID,
+            ] {
                 router.register(pid, generation_assignment::WORKFLOW_NAME);
             }
             for &pid in nb_lieferende::ANTWORT_PIDS {

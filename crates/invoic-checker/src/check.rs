@@ -1289,22 +1289,26 @@ impl InvoicCheckEngine {
         for pos in rechnung.rechnungspositionen.iter().flatten() {
             // A charge priced per unit of time is the count at `QTY+47` times
             // the time at `QTY+136` (INVOIC MIG 2.8e 00035/00036, S. 42 f.).
-            let qty = pos.positions_menge.wert_decimal().map(|q| {
-                pos.zeitbezogene_menge
-                    .wert_decimal()
-                    .map_or(q, |zeit| q * zeit)
-            });
+            let quantity = pos.positions_menge.wert_decimal();
             let price = pos.einzelpreis.wert_decimal().and_then(euro_from_decimal);
             let stated_net = pos.gesamtpreis.wert_decimal().and_then(euro_from_decimal);
 
-            if let (Some(qty), Some(price), Some(stated_net)) = (qty, price, stated_net) {
+            if let (Some(quantity), Some(price), Some(stated_net)) = (quantity, price, stated_net) {
                 let (line_no, malo) = pos_ident(pos);
-                // The quantity comes off the wire and nothing has range-checked
-                // it — the price has been through `euro_from_decimal`, the
-                // quantity has not. A counterparty document stating
-                // `menge = 1e15` must not take down the request that validates
-                // it: an unrepresentable product is a finding about the
-                // document, not a fault in the checker.
+                let qty = if let Some(duration) = &pos.zeitbezogene_menge {
+                    let Some(product) = duration.wert.and_then(|time| quantity.checked_mul(time))
+                    else {
+                        findings.push(Finding::dispute(
+                            FindingKind::ArithmeticError,
+                            format!("Position {line_no} ({malo}): Das Produkt aus Menge und Zeitmenge lässt sich nicht bestimmen."),
+                            Some(line_no), None, Some(stated_net),
+                        ));
+                        continue;
+                    };
+                    product
+                } else {
+                    quantity
+                };
                 let Some(computed) = reduce_product(price, qty) else {
                     findings.push(Finding {
                         kind: FindingKind::ArithmeticError,
@@ -2723,6 +2727,36 @@ mod tests {
                 .iter()
                 .any(|f| f.kind == FindingKind::ArithmeticError)
         );
+    }
+
+    #[test]
+    fn a_time_based_position_requires_a_representable_time_quantity() {
+        for duration in [None, Some(Decimal::MAX)] {
+            let mut pos = make_pos(
+                7,
+                "DE001",
+                Some("2"),
+                Some(EuroAmount::from_raw(100_000)),
+                Some(EuroAmount::from_raw(200_000)),
+            );
+            pos.zeitbezogene_menge = Some(Menge {
+                wert: duration,
+                einheit: Some(Mengeneinheit::Monat),
+                ..Default::default()
+            });
+            let invoice = make_rechnung(vec![pos], None);
+            let mut findings = Vec::new();
+            InvoicCheckEngine::check_arithmetic(&invoice, &CheckConfig::default(), &mut findings);
+            assert!(matches!(
+                findings.as_slice(),
+                [Finding {
+                    kind: FindingKind::ArithmeticError,
+                    is_dispute: true,
+                    line_number: Some(7),
+                    ..
+                }]
+            ));
+        }
     }
 
     /// A net is stated in cents (`MOA+203` `[930]`, INVOIC AHB 1.0b S. 20), so

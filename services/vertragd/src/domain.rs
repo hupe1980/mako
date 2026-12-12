@@ -539,11 +539,8 @@ pub struct Laufzeitverstoss {
 
 /// Whether `bilanzkreis` can name the Bilanzkreis of a `sparte` component.
 ///
-/// Only a supply runs in a Bilanzkreis, so only `STROM` and `GAS` carry one. A
-/// Strom Bilanzkreis is an EIC with a valid check character and object type `X`
-/// (Party) — a `Y` code is a Bilanzierungsgebiet, not a Bilanzkreis. A Gas
-/// Bilanzkreis is the code its Marktgebietsverantwortlicher issues and is not
-/// an EIC, so it is only required to be present.
+/// Check the component's balance-group identifier. Electricity uses an X- or Y-EIC,
+/// gas the code assigned by its Marktgebietsverantwortlicher.
 ///
 /// # Errors
 ///
@@ -559,16 +556,9 @@ pub fn pruefe_bilanzkreis(sparte: &str, bilanzkreis: &str) -> Result<(), String>
             ));
         }
     }
-    let eic = rubo4e::identifiers::EicCode::new(bilanzkreis)
-        .map_err(|e| format!("bilanzkreis `{bilanzkreis}` is not an EIC: {e}"))?;
-    if eic.eic_type() == rubo4e::identifiers::EicType::Party {
-        Ok(())
-    } else {
-        Err(format!(
-            "bilanzkreis `{bilanzkreis}` is an EIC of type `{}`; a Bilanzkreis is type `X`",
-            eic.type_char()
-        ))
-    }
+    edi_energy::utilmd_codes::StromBilanzkreis::new(bilanzkreis)
+        .map(|_| ())
+        .map_err(|error| format!("invalid Strom bilanzkreis `{bilanzkreis}`: {error}"))
 }
 
 /// Check a proposed contract term against the statutory caps.
@@ -922,12 +912,15 @@ mod tests {
     /// A Bilanzkreis is an X-type EIC with its check character; a
     /// Bilanzierungsgebiet (`Y`) or a code one character short is refused.
     #[test]
-    fn a_bilanzkreis_is_an_x_type_eic() {
+    fn a_strom_bilanzkreis_requires_a_valid_x_or_y_eic() {
         assert!(pruefe_bilanzkreis("STROM", "11XBK-STANDARD-4").is_ok());
         let wrong_check = pruefe_bilanzkreis("STROM", "11XBK-STANDARD-5").unwrap_err();
-        assert!(wrong_check.contains("not an EIC"), "{wrong_check}");
-        let area = pruefe_bilanzkreis("STROM", "11YN-BG-EON----A").unwrap_err();
-        assert!(area.contains("type `Y`"), "{area}");
+        assert!(
+            wrong_check.contains("invalid Strom bilanzkreis"),
+            "{wrong_check}"
+        );
+        assert!(pruefe_bilanzkreis("STROM", "11YN-BG-EON----A").is_ok());
+        assert!(pruefe_bilanzkreis("STROM", "11WD8JAEN1L---D7").is_err());
         assert!(pruefe_bilanzkreis("STROM", "11XRWENET----1E").is_err());
     }
 

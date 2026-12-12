@@ -2600,6 +2600,21 @@ mod tests {
         Pruefidentifikator::new(n).expect("test PID")
     }
 
+    #[test]
+    fn recorded_application_facts_fold_with_additional_fields() {
+        let wire = serde_json::json!({
+            "type":"Initiated",
+            "data":{
+                "variant":"LieferbeginnGas","sender":"9800000000001","receiver":"9800000000002",
+                "malo_id":"51238696012","document_date":"20261212","message_ref":"R1",
+                "pruefidentifikator":44001, "vorgang":{"extra_field":true}
+            }
+        });
+        let event = serde_json::from_value(wire).unwrap();
+        let state = GeliGasSupplierChangeWorkflow::apply(GasSupplierChangeState::New, &event);
+        assert!(matches!(state, GasSupplierChangeState::Initiated(_)));
+    }
+
     /// The answers a GNB receives are exactly the answers to the Anfragen it
     /// sends, and the PID's acceptance agrees with `response_pid_for`. A pair
     /// missing here leaves that answer built as an Anfrage, which the workflow

@@ -3,7 +3,7 @@
   "anwendungsfaelle": [
     {
       "chapter": "9 Übersicht der COMDIS AHB Tabellen",
-      "communication": "NB an LF",
+      "communication": "NB an LF MSB an LF, NB, ESA",
       "elements": [
         {
           "de": "0062",
@@ -19,6 +19,7 @@
           "nr": "00001",
           "operands": [
             {
+              "code": "COMDIS",
               "operand": "X"
             }
           ]
@@ -503,7 +504,7 @@
           ]
         }
       ],
-      "name": "Ablehnung REMADV MSB an LF, NB, ESA",
+      "name": "Ablehnung REMADV",
       "pid": 29001,
       "rows": [
         {
@@ -644,6 +645,7 @@
           "nr": "00001",
           "operands": [
             {
+              "code": "COMDIS",
               "operand": "X"
             }
           ]

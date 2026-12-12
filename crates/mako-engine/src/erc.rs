@@ -130,8 +130,8 @@ pub enum ErcAction {
 /// Prüfschablone.
 ///
 /// Which of them a given Anwendungsfall admits is narrower still and is
-/// decided by the profile, not here — APERAK AHB 1.0 admits 27 for 29001
-/// and none for 29002 (an Anerkennungsmeldung opens no `SG4`).
+/// decided by the profile, not here — APERAK AHB 1.0 admits 27 for a Fehlermeldung
+/// and none for an acknowledgement (an Anerkennungsmeldung opens no `SG4`).
 ///
 /// These are `&'static str` values so they can be used directly inside
 /// `serde_json::json!` macro expressions:

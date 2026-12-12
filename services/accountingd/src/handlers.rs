@@ -959,7 +959,7 @@ pub async fn ingest_webhook(
         // ── EEG settlement receipts (einsd) ──────────────────────────────────
         // de.mako.eeg.verguetung.berechnet   → EEG_GUTSCHRIFT
         // de.mako.eeg.marktpraemie.berechnet → EEG_MARKTPRAEMIE
-        // Each is paid out when [eeg] auto_payout = true.
+        // Automatic mode orders the outstanding payment.
         // Both book what the receipt changes its chain by, never a correction's
         // whole amount again — see `crate::eeg_auszahlung`.
         mako_events::eeg::VERGUETUNG_BERECHNET => {
@@ -1152,7 +1152,7 @@ fn sect52_aufgerechnet_ct(data: &serde_json::Value) -> Result<i64, String> {
 
 /// `de.mako.eeg.verguetung.berechnet` / `de.mako.eeg.marktpraemie.berechnet`: record the
 /// receipt in its chain, book what it changes the chain by, and — under
-/// `[eeg] auto_payout` — pay what the chain has outstanding.
+/// `payout_mode = "automatic"` — pay what the chain has outstanding.
 ///
 /// Every failure answers an error so the sender redelivers: a refused payload
 /// — a second receipt at a taken chain position among them — `422` (einsd
@@ -1192,9 +1192,16 @@ async fn ingest_eeg_beleg(
     // The receipt and its staged booking commit together.
     let erfasst = async {
         let mut tx = pool.begin().await?;
-        let e =
-            crate::eeg_auszahlung::erfasse(&mut tx, ledger, &cfg.tenant, nb_mp_id, &beleg, today)
-                .await?;
+        let e = crate::eeg_auszahlung::erfasse(
+            &mut tx,
+            ledger,
+            &cfg.tenant,
+            nb_mp_id,
+            cfg.eeg.payout_mode,
+            &beleg,
+            today,
+        )
+        .await?;
         tx.commit().await?;
         Ok::<_, crate::eeg_auszahlung::ErfassFehler>(e)
     }
@@ -1227,7 +1234,7 @@ async fn ingest_eeg_beleg(
         }
     }
 
-    if cfg.eeg.auto_payout {
+    if cfg.eeg.payout_mode == crate::config::EegPayoutMode::Automatic {
         match zahle_eeg_kette(
             pool,
             cfg,
@@ -5908,7 +5915,7 @@ pub async fn post_discard(
 // (`ingest_eeg_beleg`, rules in `crate::eeg_auszahlung`):
 //  1. the receipt is recorded in its chain (`eeg_belege`) and the ledger books
 //     what it changes the chain by (`EEG_GUTSCHRIFT`);
-//  2. if cfg.eeg.auto_payout = true: the chain's outstanding difference is
+//  2. if cfg.eeg.payout_mode == crate::config::EegPayoutMode::Automatic = true: the chain's outstanding difference is
 //     ordered as a pain.001 in eeg_payout_orders, and optionally submitted to
 //     the bank adapter.
 //
@@ -6123,18 +6130,7 @@ pub struct RunEegPayoutsRequest {
 
 /// `POST /api/v1/eeg/payouts/run`
 ///
-/// Pay every receipt chain of one billing month — Vergütung and Marktprämie —
-/// what it has outstanding — the chain's current receipt less what was already paid or
-/// ordered for it (`crate::eeg_auszahlung`). Each order carries the plant and
-/// billing month of the receipt it pays, so the EnFG ledger can attribute it;
-/// a chain already paid gets nothing, so a re-run is safe, and a chain whose
-/// order the bank rejected is paid again.
-///
-/// This is the operator-triggered path; under `[eeg].auto_payout = true` each
-/// receipt is paid as it arrives, by the same rule.
-///
-/// Returns `generated`, `skipped_no_iban`, `nothing_outstanding` and
-/// `errors`, the last naming each chain whose order could not be built.
+/// Order outstanding local feed-in payments for a billing month. Konto-owned chains are excluded.
 #[utoipa::path(
     post,
     path = "/api/v1/eeg/payouts/run",
@@ -6142,6 +6138,7 @@ pub struct RunEegPayoutsRequest {
     request_body = RunEegPayoutsRequest,
     responses(
         (status = 200, description = "Done", body = serde_json::Value),
+        (status = 409, description = "Konto owns EEG payouts", body = ApiError),
         (status = 403, description = "Cedar `run-payout` refused", body = ApiError),
         (status = 422, description = "A refusal naming the rule that decided", body = ApiError),
         (status = 503, description = "`eeg_debtor_not_configured` — `[eeg] debtor_iban` or `debtor_name` is not set", body = ApiError),
@@ -6156,6 +6153,11 @@ pub async fn post_run_eeg_payouts(
 ) -> impl IntoResponse {
     if let Err(e) = cedar.check(&claims.principal(), "run-payout", &cfg.tenant) {
         return ApiError::forbidden(e.to_string()).into_response();
+    }
+    if cfg.eeg.payout_mode == crate::config::EegPayoutMode::Konto {
+        return ApiError::conflict("Konto owns EEG payouts for this deployment")
+            .with_code("eeg_payout_owned_by_konto")
+            .into_response();
     }
     if cfg.eeg.debtor_iban.is_none() || cfg.eeg.debtor_name().is_none() {
         return eeg_debtor_fehlt().into_response();

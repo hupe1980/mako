@@ -52,7 +52,6 @@ struct MessageReceived(WireMessage<Received>);
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct AperakNotice {
-    pid: u32,
     message_ref: String,
     bezug_message_ref: Option<String>,
     error_code: Option<String>,

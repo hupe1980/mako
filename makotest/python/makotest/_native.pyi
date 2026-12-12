@@ -199,7 +199,7 @@ def build_aperak(
     *,
     on: str | None = None,
     release: str | None = None,
-    pruefidentifikator: int | None = None,
+    document_id: str | None = None,
     acw_ref: str | None = None,
     error_code: str | None = None,
     error_text: str | None = None,
@@ -226,7 +226,7 @@ def build_aperak_for(
     release: str | None = None,
     error_code: str | None = None,
     error_text: str | None = None,
-    pruefidentifikator: int | None = None,
+    document_id: str | None = None,
     message_ref: str = "1",
     message_index: int = 0,
     findings: list[tuple[str, str, str]] | None = None,
@@ -423,7 +423,7 @@ def eic_from_prefix(prefix: str) -> str: ...
 def eic_is_valid(value: str) -> bool: ...
 def eic_type_char(value: str) -> str: ...
 def bilanzkreis_from_prefix(prefix: str) -> str:
-    """A Bilanzkreis is an EIC **Party** — object type `X`."""
+    """A German Strom Bilanzkreis accepts an X- or Y-EIC."""
 
 def bilanzkreis_is_valid(value: str) -> bool: ...
 def bilanzierungsgebiet_from_prefix(prefix: str) -> str:
@@ -527,7 +527,7 @@ def pid_has_ahb_rules(
     message_type: str, pid: int, on: str | None = None, sparte: str | None = None
 ) -> bool: ...
 def message_types_of(pid: int) -> list[str]:
-    """A list: APERAK and COMDIS both declare 29001 and 29002."""
+    """Return the message types whose profile declares this PID."""
 
 def pid_carrying_message_types() -> list[str]:
     """Every EDIFACT type the BDEW assigns Prüfidentifikatoren to, sorted."""

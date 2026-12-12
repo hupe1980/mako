@@ -1586,16 +1586,13 @@ fn remadv_outbox(
                 .to_string(),
             rechnungsdatum: r
                 .rechnungsdatum
-                .map(|d| d.date().to_string())
+                .map(|d| mako_fristen::berlin_date(d).to_string())
                 .unwrap_or_default(),
         });
     }
     payload.ablehnungsgrund = reason.map(str::to_owned);
     if let Some(a) = antwort {
-        // `SG7 AJT` DE 4465 / DE 1082. The head code renders as the single
-        // `AJT` every REMADV carries; the full set travels alongside it for the
-        // itemised 33003/33004 rendering and for the audit trail, which has to
-        // show every Prüfschritt that refused.
+        // The summary names the first finding; the wire groups all findings by their invoice level.
         payload.antwort_code = a.erster_code().map(str::to_owned);
         payload.antwort_codeliste = Some(a.ebd.clone());
         payload.antwort_befunde = a

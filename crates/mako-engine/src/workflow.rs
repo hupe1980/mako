@@ -446,11 +446,32 @@ pub trait Workflow: Send + Sync + 'static {
     /// Return [`EngineError::Deserialization`] when the payload cannot be
     /// migrated to the current schema.
     fn upcast(
-        _event_type: &str,
-        _from_version: u32,
+        event_type: &str,
+        from_version: u32,
         payload: serde_json::Value,
     ) -> Result<serde_json::Value, EngineError> {
+        if from_version != 1 {
+            return Err(EngineError::Deserialization(format!(
+                "unsupported {event_type} schema version {from_version}"
+            )));
+        }
         Ok(payload)
+    }
+
+    /// Decode a stored event through the workflow's versioned reader.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the stored version is unsupported or its payload cannot be decoded.
+    #[must_use = "handle the stored event or report its decoding error"]
+    fn decode_event(
+        event_type: &str,
+        version: u32,
+        payload: serde_json::Value,
+    ) -> Result<Self::Event, EngineError> {
+        let payload = Self::upcast(event_type, version, payload)?;
+        serde_json::from_value(payload)
+            .map_err(|error| EngineError::Deserialization(error.to_string()))
     }
 
     /// Map a fired deadline to a compensating command.
@@ -791,9 +812,7 @@ where
             |(acc, _, eingriff), env| {
                 let seq = env.sequence_number;
                 let eingriff = eingriff.max(env.akteur.klasse());
-                let payload = W::upcast(&env.event_type, env.schema_version, env.payload)?;
-                let event: W::Event = serde_json::from_value(payload)
-                    .map_err(|e| EngineError::Deserialization(e.to_string()))?;
+                let event = W::decode_event(&env.event_type, env.schema_version, env.payload)?;
                 Ok((W::apply(acc, &event), seq, eingriff))
             },
         )

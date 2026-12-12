@@ -239,6 +239,7 @@ pub fn documented(
         .routes(routes!(versorgung::get_versorgungsstatus_history))
         .routes(routes!(handlers::formula::get_obligation))
         .routes(routes!(lokationsbuendel::get_lokationsbuendel))
+        .routes(routes!(handlers::paket_assignment::get_paket_id_at))
         .routes(routes!(lokationsbuendel::list_lokationsbuendelstrukturen))
         .merge(subs.router())
         .split_for_parts()

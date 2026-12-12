@@ -9,6 +9,8 @@ correlation keys in one atomic write. The engine routes inbound messages by
 Prüfidentifikator and schedules deadlines. It parses no EDIFACT (that is
 `edi-energy`) and holds no process rule — those live in the domain crates.
 
+A format migration checks that the target workflow can reconstruct the migrated state from the event stream before saving a snapshot.
+
 ## Example
 
 ```rust
@@ -86,6 +88,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Contracts
 
+- **Stored events.** `Workflow::decode_event` applies the workflow’s versioned reader. The default accepts version 1.
 - **One write.** An outbox entry or deadline without an event is refused
   (`EngineError::UnrecordedEffect`).
 - **Owned deadlines.** A label outside the workflow's `DEADLINE_LABELS` is

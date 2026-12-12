@@ -1,7 +1,7 @@
 //! Axum server for the Control Measures API v1.
 //!
 //! Implement [`ControlMeasuresHandler`] on your service state and call
-//! [`router`] to get an [`axum::Router`].
+//! [`verified_router`] to get an [`axum::Router`].
 //!
 //! ## Endpoint ownership
 //!
@@ -11,14 +11,21 @@
 //!
 //! Unimplemented methods default to returning `501 Not Implemented`.
 
+mod verified;
+pub use verified::verified_router;
+
 use std::future::Future;
 use std::sync::Arc;
 
-use axum::extract::{Query, State};
+use axum::extract::{FromRequestParts, Query, Request, State};
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::{Router, routing};
 use serde::Deserialize;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use uuid::Uuid;
 
 use crate::error::Error;
 use crate::models::electricity::{
@@ -40,8 +47,7 @@ pub trait ControlMeasuresHandler: Send + Sync + 'static {
     /// control command.
     fn on_konfiguration(
         &self,
-        _tx_id: String,
-        _creation_dt: String,
+        _meta: RequestMeta,
         _location_id: LocationId,
         _command: CommandControl,
     ) -> impl Future<Output = Result<(), Error>> + Send {
@@ -56,8 +62,7 @@ pub trait ControlMeasuresHandler: Send + Sync + 'static {
     /// `POST /[Post]/steuerbefehl/initialZustand/` — MSB receives a reset command.
     fn on_initial_zustand(
         &self,
-        _tx_id: String,
-        _creation_dt: String,
+        _meta: RequestMeta,
         _location_id: LocationId,
         _command: CommandRegular,
     ) -> impl Future<Output = Result<(), Error>> + Send {
@@ -74,8 +79,7 @@ pub trait ControlMeasuresHandler: Send + Sync + 'static {
     /// `POST /[Post]/steuerbefehl/vorlaeufigePositiveAntwort/`
     fn on_vorlaeufigepositiveantwort(
         &self,
-        _tx_id: String,
-        _creation_dt: String,
+        _meta: RequestMeta,
         _reference_id: String,
         _location_id: LocationId,
         _state: PreliminaryStatePositive,
@@ -91,8 +95,7 @@ pub trait ControlMeasuresHandler: Send + Sync + 'static {
     /// `POST /[Post]/steuerbefehl/vorlaeufigeNegativeAntwort/`
     fn on_vorlaeufige_negative_antwort(
         &self,
-        _tx_id: String,
-        _creation_dt: String,
+        _meta: RequestMeta,
         _reference_id: String,
         _location_id: LocationId,
         _state: StateNegative,
@@ -109,8 +112,7 @@ pub trait ControlMeasuresHandler: Send + Sync + 'static {
     /// `POST /[Post]/steuerbefehl/positiveAntwort/`
     fn on_positive_antwort(
         &self,
-        _tx_id: String,
-        _creation_dt: String,
+        _meta: RequestMeta,
         _reference_id: String,
         _location_id: LocationId,
         _state: StatePositive,
@@ -126,8 +128,7 @@ pub trait ControlMeasuresHandler: Send + Sync + 'static {
     /// `POST /[Post]/steuerbefehl/negativeAntwort/`
     fn on_negative_antwort(
         &self,
-        _tx_id: String,
-        _creation_dt: String,
+        _meta: RequestMeta,
         _reference_id: String,
         _location_id: LocationId,
         _state: StateNegative,
@@ -144,8 +145,7 @@ pub trait ControlMeasuresHandler: Send + Sync + 'static {
     /// `POST /[Post]/steuerbefehl/informationAnweisung/`
     fn on_information_anweisung(
         &self,
-        _tx_id: String,
-        _creation_dt: String,
+        _meta: RequestMeta,
         _reference_id: String,
         _location_id: LocationId,
         _state: StateUnknown,
@@ -161,8 +161,7 @@ pub trait ControlMeasuresHandler: Send + Sync + 'static {
     /// `POST /[Post]/steuerbefehl/information/`
     fn on_information(
         &self,
-        _tx_id: String,
-        _creation_dt: String,
+        _meta: RequestMeta,
         _location_id: LocationId,
         _partner_id: i64,
         _command_control: Option<CommandControl>,
@@ -179,11 +178,15 @@ pub trait ControlMeasuresHandler: Send + Sync + 'static {
 
 // ── Router ────────────────────────────────────────────────────────────────────
 
-/// Build an [`axum::Router`] for the Control Measures API v1.
-pub fn router<S>(state: Arc<S>) -> Router
+/// Mount the routes behind an existing content-signature verifier. For a standalone receiver use [`verified_router`].
+pub fn router_behind_verifier<S>(state: Arc<S>) -> Router
 where
-    S: ControlMeasuresHandler + Clone,
+    S: ControlMeasuresHandler,
 {
+    routes(state).route_layer(middleware::from_fn(empty_body))
+}
+
+fn routes<S: ControlMeasuresHandler>(state: Arc<S>) -> Router {
     Router::new()
         .route(
             "/[Post]/steuerbefehl/konfiguration/",
@@ -292,11 +295,54 @@ struct InformationQuery {
 
 // ── Handlers ──────────────────────────────────────────────────────────────────
 
-fn str_header(h: &HeaderMap, name: &str) -> String {
-    h.get(name)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_owned()
+pub use crate::models::electricity::RequestMeta;
+
+fn one_header<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, StatusCode> {
+    let mut values = headers.get_all(name).iter();
+    let value = values
+        .next()
+        .map(|v| v.to_str())
+        .transpose()
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    if values.next().is_some() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    Ok(value)
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for RequestMeta {
+    type Rejection = StatusCode;
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
+        let id = |name| {
+            one_header(&parts.headers, name)?
+                .map(Uuid::parse_str)
+                .transpose()
+                .map_err(|_| StatusCode::BAD_REQUEST)
+        };
+        Ok(Self {
+            transaction_id: id("transactionId")?.ok_or(StatusCode::BAD_REQUEST)?,
+            initial_transaction_id: id("initialTransactionId")?,
+            creation_date_time: OffsetDateTime::parse(
+                one_header(&parts.headers, "creationDateTime")?.ok_or(StatusCode::BAD_REQUEST)?,
+                &Rfc3339,
+            )
+            .map_err(|_| StatusCode::BAD_REQUEST)?,
+        })
+    }
+}
+
+async fn empty_body(request: Request, next: Next) -> Response {
+    let (parts, body) = request.into_parts();
+    if parts
+        .headers
+        .get(axum::http::header::CONTENT_LENGTH)
+        .is_some_and(|v| v.as_bytes() != b"0")
+        || axum::body::to_bytes(body, 0).await.is_err()
+    {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    }
+    next.run(Request::from_parts(parts, axum::body::Body::empty()))
+        .await
 }
 
 /// Parse a path segment into a [`LocationId`].
@@ -319,7 +365,7 @@ fn parse_location(s: &str) -> Result<LocationId, crate::Error> {
 
 async fn handle_konfiguration<S: ControlMeasuresHandler>(
     State(svc): State<Arc<S>>,
-    headers: HeaderMap,
+    meta: RequestMeta,
     Query(q): Query<KonfigurationQuery>,
 ) -> Response {
     let command: CommandControl = match serde_json::from_str(&q.command_control) {
@@ -330,15 +376,7 @@ async fn handle_konfiguration<S: ControlMeasuresHandler>(
         Ok(l) => l,
         Err(e) => return handler_error(e),
     };
-    match svc
-        .on_konfiguration(
-            str_header(&headers, "transactionId"),
-            str_header(&headers, "creationDateTime"),
-            location,
-            command,
-        )
-        .await
-    {
+    match svc.on_konfiguration(meta, location, command).await {
         Ok(()) => StatusCode::ACCEPTED.into_response(),
         Err(e) => handler_error(e),
     }
@@ -346,7 +384,7 @@ async fn handle_konfiguration<S: ControlMeasuresHandler>(
 
 async fn handle_initial_zustand<S: ControlMeasuresHandler>(
     State(svc): State<Arc<S>>,
-    headers: HeaderMap,
+    meta: RequestMeta,
     Query(q): Query<InitialZustandQuery>,
 ) -> Response {
     let command: CommandRegular = match serde_json::from_str(&q.command_regular) {
@@ -357,15 +395,7 @@ async fn handle_initial_zustand<S: ControlMeasuresHandler>(
         Ok(l) => l,
         Err(e) => return handler_error(e),
     };
-    match svc
-        .on_initial_zustand(
-            str_header(&headers, "transactionId"),
-            str_header(&headers, "creationDateTime"),
-            location,
-            command,
-        )
-        .await
-    {
+    match svc.on_initial_zustand(meta, location, command).await {
         Ok(()) => StatusCode::ACCEPTED.into_response(),
         Err(e) => handler_error(e),
     }
@@ -373,7 +403,7 @@ async fn handle_initial_zustand<S: ControlMeasuresHandler>(
 
 async fn handle_vorlaeufigepositiveantwort<S: ControlMeasuresHandler>(
     State(svc): State<Arc<S>>,
-    headers: HeaderMap,
+    meta: RequestMeta,
     Query(q): Query<PreliminaryPositiveQuery>,
 ) -> Response {
     #[derive(Deserialize)]
@@ -391,8 +421,7 @@ async fn handle_vorlaeufigepositiveantwort<S: ControlMeasuresHandler>(
     };
     match svc
         .on_vorlaeufigepositiveantwort(
-            str_header(&headers, "transactionId"),
-            str_header(&headers, "creationDateTime"),
+            meta,
             q.reference_id,
             location,
             body.preliminary_state_positive,
@@ -406,7 +435,7 @@ async fn handle_vorlaeufigepositiveantwort<S: ControlMeasuresHandler>(
 
 async fn handle_vorlaeufige_negative_antwort<S: ControlMeasuresHandler>(
     State(svc): State<Arc<S>>,
-    headers: HeaderMap,
+    meta: RequestMeta,
     Query(q): Query<NegativeResponseQuery>,
 ) -> Response {
     #[derive(Deserialize)]
@@ -425,8 +454,7 @@ async fn handle_vorlaeufige_negative_antwort<S: ControlMeasuresHandler>(
     };
     match svc
         .on_vorlaeufige_negative_antwort(
-            str_header(&headers, "transactionId"),
-            str_header(&headers, "creationDateTime"),
+            meta,
             q.reference_id,
             location,
             body.state_negative,
@@ -441,7 +469,7 @@ async fn handle_vorlaeufige_negative_antwort<S: ControlMeasuresHandler>(
 
 async fn handle_positive_antwort<S: ControlMeasuresHandler>(
     State(svc): State<Arc<S>>,
-    headers: HeaderMap,
+    meta: RequestMeta,
     Query(q): Query<PositiveResponseQuery>,
 ) -> Response {
     #[derive(Deserialize)]
@@ -458,13 +486,7 @@ async fn handle_positive_antwort<S: ControlMeasuresHandler>(
         Err(e) => return handler_error(e),
     };
     match svc
-        .on_positive_antwort(
-            str_header(&headers, "transactionId"),
-            str_header(&headers, "creationDateTime"),
-            q.reference_id,
-            location,
-            body.state_positive,
-        )
+        .on_positive_antwort(meta, q.reference_id, location, body.state_positive)
         .await
     {
         Ok(()) => StatusCode::ACCEPTED.into_response(),
@@ -474,7 +496,7 @@ async fn handle_positive_antwort<S: ControlMeasuresHandler>(
 
 async fn handle_negative_antwort<S: ControlMeasuresHandler>(
     State(svc): State<Arc<S>>,
-    headers: HeaderMap,
+    meta: RequestMeta,
     Query(q): Query<NegativeResponseQuery>,
 ) -> Response {
     #[derive(Deserialize)]
@@ -493,8 +515,7 @@ async fn handle_negative_antwort<S: ControlMeasuresHandler>(
     };
     match svc
         .on_negative_antwort(
-            str_header(&headers, "transactionId"),
-            str_header(&headers, "creationDateTime"),
+            meta,
             q.reference_id,
             location,
             body.state_negative,
@@ -509,7 +530,7 @@ async fn handle_negative_antwort<S: ControlMeasuresHandler>(
 
 async fn handle_information_anweisung<S: ControlMeasuresHandler>(
     State(svc): State<Arc<S>>,
-    headers: HeaderMap,
+    meta: RequestMeta,
     Query(q): Query<InformationAnweisungQuery>,
 ) -> Response {
     #[derive(Deserialize)]
@@ -526,13 +547,7 @@ async fn handle_information_anweisung<S: ControlMeasuresHandler>(
         Err(e) => return handler_error(e),
     };
     match svc
-        .on_information_anweisung(
-            str_header(&headers, "transactionId"),
-            str_header(&headers, "creationDateTime"),
-            q.reference_id,
-            location,
-            body.state_unknown,
-        )
+        .on_information_anweisung(meta, q.reference_id, location, body.state_unknown)
         .await
     {
         Ok(()) => StatusCode::ACCEPTED.into_response(),
@@ -542,7 +557,7 @@ async fn handle_information_anweisung<S: ControlMeasuresHandler>(
 
 async fn handle_information<S: ControlMeasuresHandler>(
     State(svc): State<Arc<S>>,
-    headers: HeaderMap,
+    meta: RequestMeta,
     Query(q): Query<InformationQuery>,
 ) -> Response {
     let command_control: Option<CommandControl> = match q
@@ -569,8 +584,7 @@ async fn handle_information<S: ControlMeasuresHandler>(
     };
     match svc
         .on_information(
-            str_header(&headers, "transactionId"),
-            str_header(&headers, "creationDateTime"),
+            meta,
             location,
             q.partner_id,
             command_control,

@@ -119,7 +119,12 @@ fn startup_refuses_an_abrechnungsintervall_the_mig_does_not_admit() {
 #[test]
 fn startup_refuses_an_ambiguous_bilanzkreis_table() {
     let row = |sparte: &str, bg: Option<&str>, regime: &str| {
-        let mut r = serde_json::json!({ "sparte": sparte, regime: ["BK1"] });
+        let id = if sparte.eq_ignore_ascii_case("strom") {
+            "11XBK-STD------Y"
+        } else {
+            "BK1"
+        };
+        let mut r = serde_json::json!({ "sparte": sparte, regime: [id] });
         if let Some(bg) = bg {
             r["bilanzierungsgebiet"] = bg.into();
         }
@@ -155,6 +160,25 @@ fn startup_refuses_an_ambiguous_bilanzkreis_table() {
         let err = lf_befunde(&with(vec![row("gas", bg, regime)]))
             .expect_err("an EEG/KWKG list on a Gas row");
         assert!(err.to_string().contains("sparte GAS"), "{regime}: {err}");
+    }
+}
+
+#[test]
+fn strom_bilanzkreis_findings_name_each_invalid_entry() {
+    let cfg = config(serde_json::json!({ "lf": { "bilanzkreise": [{
+        "sparte": "strom",
+        "standard": ["11YN-0000-0001-Q", "invalid"],
+        "eeg": [&"11XBK-STD------Y"[..15]]
+    }] } }));
+    let findings = cfg.lf.validate();
+    for path in [
+        "lf.bilanzkreise[0].standard[1]",
+        "lf.bilanzkreise[0].eeg[0]",
+    ] {
+        assert!(
+            findings.iter().any(|finding| finding.pfad == path),
+            "{findings:?}"
+        );
     }
 }
 

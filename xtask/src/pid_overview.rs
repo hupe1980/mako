@@ -860,7 +860,7 @@ pub fn check(workspace_root: &Path) -> bool {
 /// Published Prüfidentifikatoren with no row in the reference table.
 ///
 /// `None` when the document is absent, which is not this check's business.
-fn published_pids_absent_from_reference(
+pub(super) fn published_pids_absent_from_reference(
     workspace_root: &Path,
     published: &BTreeSet<&String>,
 ) -> Option<Vec<String>> {

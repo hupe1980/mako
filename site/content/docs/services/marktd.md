@@ -1047,7 +1047,33 @@ SQLSTATE.
 **Concurrency.** Writes are `WHERE … AND version = $n`; a conflict is
 `412 Precondition Failed`.
 
+### Look up a Paket-ID
+
+Paket-ID changes take the dedicated 55691 timeline path. Z49 assigns a validated
+identifier and Z53 explicitly withdraws it at the associated SG6 DTM+Z25 instant
+(UTILMD AHB Strom 2.2, consolidated 19.11.2026, ch. 9.1.4, pp. 309–310).
+`makod` binds the authenticated AS4 sender and originating archive to the
+operation. `marktd` verifies the signed completion, message bindings and the
+tenant's dated NBA network contract before committing the change, evidence,
+delivery marker and notification together. A conflicting source or change at
+an occupied instant returns `409`.
+
+`GET /api/v1/malos/{id}/paket-id?at=<RFC3339 instant>` and MCP `get_paket_id_at`
+require `read-utilmd-stammdaten`. They select the latest effective instant at or
+before `at` and return `assigned`, `withdrawn` or `unrecorded`. Recorded state
+includes the exact effective instant, retained signed completion bytes and
+headers, verification key identity and immutable originating archive with its
+digest. Evidence reads use the same tenant and permission. An unknown MaLo in
+the deployment tenant returns `404`; an invalid instant is refused.
+
+Subscribers receive the dated changes. The signed interchange and audit record are available through the authorized evidence read.
+
+A Paket-ID clearing reply (55692) can report the counterparty’s expected or recorded data.
+A completion event carrying a master-data patch for that reply returns HTTP 422
+(`clearing_reply_has_patch`). See UTILMD AHB Strom 2.2, ch. 9.1.4, pp. 309–310.
+
 ### `patch_stammdaten`
+
 
 `data.objekt` selects the typed-column patch; each present field overwrites its
 column, the JSONB and `version` are untouched, and an object not held locally is
@@ -1494,7 +1520,7 @@ Within a tenant, marktd deduplicates on the authenticated makod peer, CloudEvent
 credential layer, `[mcp]` (API key or OIDC), independent of the REST `[oidc]`;
 the principal is then checked against the single Cedar action `use-mcp`.
 
-**Tools (24)**, every one a read:
+**Tools (25)**, every one a read:
 
 | Tool | Description |
 |---|---|
@@ -1507,6 +1533,7 @@ the principal is then checked against the single Cedar action `use-mcp`.
 | `list_pricat_versions` | PRICAT history; dispatch stays REST-only, because `use-mcp` cannot tell a read from a write |
 | `get_versorgungsstatus` | Supply state now |
 | `get_versorgungsstatus_history` / `get_versorgung_at` | Supply-state history (paged) and point-in-time; shared reads of the REST `GET`s, typed, Cedar `read-versorgungsstatus` |
+| `get_paket_id_at` | Read the Paket-ID assignment or withdrawal for a MaLo at a given instant |
 | `get_lokationsbuendel` | The [Lokationsbündel](#lokationsbuendel) on a Stichtag; shared read, typed, Cedar `read-utilmd-stammdaten` |
 | `get_rollenzuordnung` | Dated NB/MSB/LF roles |
 | `get_nb_contract` | NB contract for a MaLo |

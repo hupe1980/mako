@@ -243,8 +243,8 @@ const KNOWN_UNCARRIED: &[(&str, &str, &str)] = &[
     (
         "E_0406",
         "*",
-        "the Netznutzungsabrechnung tree has 211 Prüfschritte (EBD 4.3 Kap. 6.10.1) and \
-         mako answers with three codes — a deliberate partial walk, not an oversight",
+        "the Netznutzungsabrechnung check covers specific header, position and total findings \
+         from EBD 4.3 ch. 6.10.1, pp. 99 ff.",
     ),
 ];
 

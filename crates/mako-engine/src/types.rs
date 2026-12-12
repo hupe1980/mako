@@ -305,7 +305,6 @@ impl ReadingOrder {
 /// value stays representable so a message carrying an unexpected qualifier can
 /// still be recorded and refused, rather than being coerced at the boundary.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct MeteredInterval {
     /// `SG9 PIA` DE 7140 — the OBIS register the value belongs to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -373,7 +372,6 @@ impl MeteredInterval {
 /// prozessuale Verarbeitung des Wertes ist ausschließlich der
 /// Nutzungszeitpunkt relevant." (S. 34, S. 36).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct MeteredZaehlerstand {
     /// `SG9 PIA` DE 7140 — the OBIS register.
     #[serde(default, skip_serializing_if = "Option::is_none")]

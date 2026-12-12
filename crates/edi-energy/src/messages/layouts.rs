@@ -12,14 +12,13 @@
 //!   benutzt*, but it cannot renumber the ones after it — `C502` is unused in
 //!   `CCI` and still occupies element 2, which is why the Merkmal sits at
 //!   element 3 (`CCI+15++BI1'`).
-//! - **A composite may be restricted.** `C240` carries only DE 7037 and `C901`
-//!   only DE 9321 in the BDEW profile; the directory defines more.
+//! - **A composite may be restricted.** The BDEW profiles use only DE 9321 in `C901`.
 //! - **`STS` is polymorphic in its Statuskategorie.** DE 9015 selects whether
 //!   `C555` or `C556` carries the value, and the MIG marks the other unused in
 //!   each case. Each data element still resolves to exactly one slot, so one
 //!   definition addresses all three — but *which* is populated is a runtime
 //!   question. See [`crate::messages::segments::Sts::code`].
-//! - **A composite may repeat.** `C556` occurs up to three times in `STS`
+//! - **A composite may repeat.** `C556` occurs up to five times in `STS`
 //!   (`STS+7++E01+ZW4+E03'`), so DE 9013 addresses the *first* occurrence and
 //!   the later ones are read positionally.
 //!
@@ -59,7 +58,6 @@ const C082: &[ComponentRef] = &[
 /// C058 — Name und Anschrift (`NAD`). Five interchangeable free-text lines.
 const C058: &[ComponentRef] = &[ComponentRef::repeated(1, "3124", C, 5)];
 
-/// C080 — Name des Beteiligten (`NAD`).
 /// C080 — Name des Beteiligten (`NAD`). Five interchangeable name components
 /// and, after them, the **Namensformat** DE 3045 at component 6: `Z01` Struktur
 /// von Personennamen, `Z02` Struktur der Firmenbezeichnung. It is what says
@@ -99,7 +97,10 @@ const C517: &[ComponentRef] = &[
 const C901: &[ComponentRef] = &[ComponentRef::new(1, "9321", M)];
 
 /// C107 — Textreferenz (`FTX`).
-const C107: &[ComponentRef] = &[ComponentRef::new(1, "4441", M)];
+const C107: &[ComponentRef] = &[
+    ComponentRef::new(1, "4441", M),
+    ComponentRef::new(2, "1131", C),
+];
 
 /// C108 — Text (`FTX`). Five interchangeable lines; the first carries the text.
 const C108: &[ComponentRef] = &[ComponentRef::repeated(1, "4440", M, 5)];
@@ -137,14 +138,17 @@ const C240: &[ComponentRef] = &[
     ComponentRef::new(1, "7037", M),
     ComponentRef::new(2, "1131", C),
     ComponentRef::new(3, "3055", C),
-    ComponentRef::new(4, "7036", C),
+    ComponentRef::repeated(4, "7036", C, 2),
 ];
 
 /// C601 — Statuskategorie (`STS`).
 const C601: &[ComponentRef] = &[ComponentRef::new(1, "9015", M)];
 
 /// C555 — Status (`STS`). Carries the value for Statuskategorie `Z18` / `10`.
-const C555: &[ComponentRef] = &[ComponentRef::new(1, "4405", M)];
+const C555: &[ComponentRef] = &[
+    ComponentRef::new(1, "4405", M),
+    ComponentRef::new(2, "1131", C),
+];
 
 /// C556 — Statusanlass (`STS`). Carries the value for Statuskategorie `7` / `Z33`
 /// and, on a Bestätigung or Ablehnung, the EBD Antwortcode of Statuskategorie
@@ -153,6 +157,8 @@ const C555: &[ComponentRef] = &[ComponentRef::new(1, "4405", M)];
 const C556: &[ComponentRef] = &[
     ComponentRef::new(1, "9013", M),
     ComponentRef::new(2, "1131", C),
+    ComponentRef::new(3, "3055", C),
+    ComponentRef::new(4, "9012", C),
 ];
 
 /// C056 — Abteilung oder Bearbeiter (`CTA`).
@@ -173,6 +179,8 @@ const BGM_ELEMENTS: &[ElementRef] = &[
     ElementRef::composite(1, "C002", C, 1, C002),
     ElementRef::composite(2, "C106", C, 1, C106),
     ElementRef::new(3, "1225", C, 1),
+    ElementRef::new(4, "4343", C, 1),
+    ElementRef::new(5, "1373", C, 1),
 ];
 /// `BGM` — Beginn der Nachricht.
 pub const BGM: SegmentDefinition =
@@ -230,6 +238,7 @@ pub const IDE: SegmentDefinition = SegmentDefinition::new("IDE", "Identifikation
 const LOC_ELEMENTS: &[ElementRef] = &[
     ElementRef::new(1, "3227", M, 1),
     ElementRef::composite(2, "C517", C, 1, C517),
+    ElementRef::composite(3, "C519", C, 1, &[ComponentRef::new(1, "3223", C)]),
 ];
 /// `LOC` — Ortsangabe.
 pub const LOC: SegmentDefinition = SegmentDefinition::new("LOC", "Ortsangabe", LOC_ELEMENTS);
@@ -328,7 +337,7 @@ pub const CAV: SegmentDefinition = SegmentDefinition::new("CAV", "Merkmalswert",
 const C286: &[ComponentRef] = &[ComponentRef::new(1, "1050", M)];
 
 const SEQ_ELEMENTS: &[ElementRef] = &[
-    ElementRef::new(1, "1245", C, 1),
+    ElementRef::new(1, "1229", C, 1),
     ElementRef::composite(2, "C286", C, 1, C286),
 ];
 /// `SEQ` — Folgeangaben. Opens a `SG8`: `SEQ+Z79+1`.
@@ -337,20 +346,12 @@ pub const SEQ: SegmentDefinition = SegmentDefinition::new("SEQ", "Folgeangaben",
 const STS_ELEMENTS: &[ElementRef] = &[
     ElementRef::composite(1, "C601", C, 1, C601),
     ElementRef::composite(2, "C555", C, 1, C555),
-    // `C556` occupies three consecutive *element positions* under
-    // Statuskategorie `7`: Transaktionsgrund, Ergänzung and Transaktionsgrund
-    // für das Lieferende einer befristeten Anmeldung — `STS+7++E01+ZW4+E03'`,
-    // the MIG's own example.
-    //
-    // All three are declared. Only the first is addressable *by code* — a data
-    // element at two positions cannot be resolved by its id — so elements 4 and
-    // 5 are read positionally by `UtilmdTransaction::transaktionsgrund`. That is
-    // a limit on how they are read, not a reason to leave them out of the shape:
-    // undeclared, a `STS+7++E01+ZW6` reads as carrying an element the segment
-    // does not have.
+    // UTILMD and IFTSTA address repeated status reasons by position.
     ElementRef::composite(3, "C556", C, 1, C556),
     ElementRef::composite(4, "C556", C, 1, C556),
     ElementRef::composite(5, "C556", C, 1, C556),
+    ElementRef::composite(6, "C556", C, 1, C556),
+    ElementRef::composite(7, "C556", C, 1, C556),
 ];
 /// `STS` — Status. Polymorphic in DE 9015; see the module docs.
 pub const STS: SegmentDefinition = SegmentDefinition::new("STS", "Status", STS_ELEMENTS);

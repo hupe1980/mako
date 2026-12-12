@@ -554,6 +554,10 @@ impl Dec {
     }
 }
 
+pub(super) fn same_number(a: &str, b: &str, mark: char) -> Option<bool> {
+    Some(Dec::read(a, mark)? == Dec::read(b, mark)?)
+}
+
 impl Ord for Dec {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         use std::cmp::Ordering;
@@ -752,7 +756,7 @@ fn max_length(value: &str, len: usize) -> FormatVerdict {
 /// than transcribed because the published table stops at 2032, and a table
 /// that runs out would answer „Winterzeit" for every later Zeitpunkt instead
 /// of saying it does not know.
-fn is_mesz(value: &str) -> Option<bool> {
+pub(super) fn is_mesz(value: &str) -> Option<bool> {
     let year: i32 = value.get(..4)?.parse().ok()?;
     let month: u8 = value.get(4..6)?.parse().ok()?;
     let day: u8 = value.get(6..8)?.parse().ok()?;
@@ -771,6 +775,29 @@ fn is_mesz(value: &str) -> Option<bool> {
     let from = switch(time::Month::March, 31)?;
     let until = switch(time::Month::October, 31)?;
     Some(at >= from && at < until)
+}
+
+pub(super) fn berlin_time(value: &str) -> Option<time::PrimitiveDateTime> {
+    let utc = time::PrimitiveDateTime::parse(
+        value,
+        time::macros::format_description!("[year][month][day][hour][minute]+00"),
+    )
+    .ok()?;
+    let hours = if is_mesz(value)? { 2 } else { 1 };
+    utc.checked_add(time::Duration::hours(hours))
+}
+
+/// German midnight immediately following a UTC message timestamp (DTM format 303).
+pub(super) fn following_midnight(value: &str) -> Option<String> {
+    let date = berlin_time(value)?.date();
+    let wire = time::macros::format_description!("[year][month][day][hour][minute]+00");
+    // The offset at 22:00 UTC remains in force through the following midnight.
+    let summer = date.with_hms(22, 0, 0).ok()?.format(wire).ok()?;
+    if is_mesz(&summer)? {
+        Some(summer)
+    } else {
+        date.with_hms(23, 0, 0).ok()?.format(wire).ok()
+    }
 }
 
 /// `[UB1]`/`[UB2]`/`[UB3]` — a Zeitpunkt on a day boundary in gesetzliche

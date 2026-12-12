@@ -28,9 +28,9 @@
 //! [`Sparte::mindestvorlauf_monate`] carries them.
 
 use serde::Serialize;
-use time::{Date, Month, Time};
+use time::{Date, Time};
 
-use crate::{Sparte, monate_verschieben, monate_zurueck};
+use crate::Sparte;
 
 /// Months before the planned Änderungszeitpunkt by which the NBA must apply for
 /// the Paket-ID at the Energie Codes & Services GmbH (Strom Kap. 3).
@@ -138,7 +138,8 @@ impl Aenderungszeitpunkt {
             return Err(AenderungszeitpunktFehler::NichtInDerZukunft { datum, heute });
         }
         let monate = sparte.mindestvorlauf_monate();
-        let fruehestmoeglich = fruehester_monatserster(heute, monate);
+        let fruehestmoeglich = earliest_month_start(heute, monate)
+            .ok_or(AenderungszeitpunktFehler::LeadOutOfRange { heute, sparte })?;
         if datum < fruehestmoeglich {
             return Err(AenderungszeitpunktFehler::VorlaufUnterschritten {
                 datum,
@@ -169,8 +170,8 @@ impl Aenderungszeitpunkt {
     /// Änderungszeitpunkt", so this is the arithmetic the whole calendar rests
     /// on.
     #[must_use]
-    pub fn monate_vorher(self, n: u32) -> Date {
-        monate_zurueck(self.datum, n)
+    pub fn months_before(self, months: u32) -> Option<Date> {
+        mako_fristen::subtract_months(self.datum, months)
     }
 
     /// The latest date the NBA may apply for the Paket-ID (Strom Kap. 3).
@@ -180,7 +181,8 @@ impl Aenderungszeitpunkt {
     pub fn spaetester_paket_id_antrag(self) -> Option<Date> {
         self.sparte
             .hat_paket_id()
-            .then(|| self.monate_vorher(PAKET_ID_VORLAUF_MONATE))
+            .then(|| self.months_before(PAKET_ID_VORLAUF_MONATE))
+            .flatten()
     }
 
     /// The latest date the NBN must be reported to the Energie Codes & Services
@@ -192,7 +194,8 @@ impl Aenderungszeitpunkt {
     pub fn spaeteste_nbn_meldung(self) -> Option<Date> {
         self.sparte
             .hat_paket_id()
-            .then(|| self.monate_vorher(NBN_MELDUNG_VORLAUF_MONATE))
+            .then(|| self.months_before(NBN_MELDUNG_VORLAUF_MONATE))
+            .flatten()
     }
 
     /// The clock time on the Änderungszeitpunkt until which a delivery is still
@@ -221,25 +224,11 @@ impl std::fmt::Display for Aenderungszeitpunkt {
     }
 }
 
-/// The first Monatserster that is at least `monate` calendar months after
-/// `heute`.
-fn fruehester_monatserster(heute: Date, monate: u32) -> Date {
-    let verschoben = monate_verschieben(heute, i32::try_from(monate).unwrap_or(i32::MAX));
-    if verschoben.day() == 1 {
-        verschoben
-    } else {
-        naechster_monatserster(verschoben)
-    }
-}
-
-/// The Monatserster strictly after `datum`.
-fn naechster_monatserster(datum: Date) -> Date {
-    let (jahr, monat) = if datum.month() == Month::December {
-        (datum.year() + 1, Month::January)
-    } else {
-        (datum.year(), datum.month().next())
-    };
-    Date::from_calendar_date(jahr, monat, 1).unwrap_or(datum)
+/// First month start at least `months` calendar months after `today`.
+fn earliest_month_start(today: Date, months: u32) -> Option<Date> {
+    let first = today.replace_day(1).ok()?;
+    let lead = months.checked_add(u32::from(today.day() != 1))?;
+    mako_fristen::add_months(first, lead)
 }
 
 /// Why a proposed Änderungszeitpunkt is not admissible.
@@ -248,6 +237,14 @@ fn naechster_monatserster(datum: Date) -> Date {
 /// that order so the message names the first thing wrong rather than the last.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum AenderungszeitpunktFehler {
+    /// The earliest admissible handover exceeds the supported date range.
+    #[error("Der Mindestvorlauf für {sparte} ab {heute} überschreitet den Datumsbereich")]
+    LeadOutOfRange {
+        /// Business date of the decision.
+        heute: Date,
+        /// Sector whose minimum lead applies.
+        sparte: Sparte,
+    },
     /// „nur … zum Monatsersten" (Strom Kap. 2.2, Gas Kap. 2.2 / 3.1 Nr. 5).
     #[error(
         "{datum} ist kein Monatserster — der Änderungszeitpunkt ist „nur in die Zukunft zum \
@@ -418,18 +415,37 @@ mod tests {
     #[test]
     fn the_lead_clamps_short_months_before_rounding_up() {
         assert_eq!(
-            fruehester_monatserster(d(2025, Month::August, 31), 6),
-            d(2026, Month::March, 1)
+            earliest_month_start(d(2025, Month::August, 31), 6),
+            Some(d(2026, Month::March, 1))
         );
         assert_eq!(
-            fruehester_monatserster(d(2026, Month::August, 1), 4),
-            d(2026, Month::December, 1)
+            earliest_month_start(d(2026, Month::August, 1), 4),
+            Some(d(2026, Month::December, 1))
         );
         // Year rollover out of December.
         assert_eq!(
-            fruehester_monatserster(d(2026, Month::June, 15), 6),
-            d(2027, Month::January, 1)
+            earliest_month_start(d(2026, Month::June, 15), 6),
+            Some(d(2027, Month::January, 1))
         );
+    }
+
+    #[test]
+    fn a_handover_cannot_outlive_the_calendar() {
+        let year = Date::MAX.year();
+        let change = d(year, Month::December, 1);
+        for (sector, month) in [(Sparte::Strom, Month::June), (Sparte::Gas, Month::August)] {
+            let last = d(year, month, 1);
+            let accepted = Aenderungszeitpunkt::neu(change, last, sector).unwrap();
+            assert_eq!(accepted.months_before(u32::MAX), None);
+            assert!(matches!(
+                Aenderungszeitpunkt::neu(change, last.next_day().unwrap(), sector),
+                Err(AenderungszeitpunktFehler::LeadOutOfRange { .. })
+            ));
+            assert!(matches!(
+                Aenderungszeitpunkt::neu(change, d(year, Month::November, 1), sector),
+                Err(AenderungszeitpunktFehler::LeadOutOfRange { .. })
+            ));
+        }
     }
 
     /// Kap. 3 states the § 46 Abs. 3 EnWG figure but not what it anchors, so the
@@ -437,5 +453,18 @@ mod tests {
     #[test]
     fn the_paragraph_46_figure_is_published_without_a_derived_date() {
         assert_eq!(KONZESSION_BEKANNTGABE_MONATE, 18);
+        let change = d(2028, Month::January, 1);
+        let concession_date =
+            mako_fristen::subtract_months(change, KONZESSION_BEKANNTGABE_MONATE).unwrap();
+        for (sector, calendar) in [
+            (Sparte::Strom, crate::Fristenkalender::strom()),
+            (Sparte::Gas, crate::Fristenkalender::gas()),
+        ] {
+            let start =
+                Aenderungszeitpunkt::neu(change, d(2026, Month::January, 1), sector).unwrap();
+            for milestone in calendar.plan(start).unwrap() {
+                assert_ne!(milestone.faellig, Some(concession_date), "{milestone:?}");
+            }
+        }
     }
 }

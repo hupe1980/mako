@@ -327,9 +327,7 @@ impl As4Evidence {
         }) else {
             return Ok(false);
         };
-        let event = answer
-            .decode::<mako_gpke::SupplierChangeEvent>()
-            .map_err(|e| EngineError::Deserialization(e.to_string()))?;
+        let event = <mako_gpke::wechselprozesse::GpkeSupplierChangeWorkflow as mako_engine::workflow::Workflow>::decode_event(&answer.event_type, answer.schema_version, answer.payload.clone())?;
         Ok(matches!(event,
             mako_gpke::SupplierChangeEvent::AntwortGesendet { accepted: true, displacements: Some(ref roster), .. } if !roster.assignments.is_empty()))
     }

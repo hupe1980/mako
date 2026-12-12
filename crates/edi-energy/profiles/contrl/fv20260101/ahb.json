@@ -615,11 +615,11 @@
               "operand": "X"
             },
             {
-              "code": "INVOIC",
+              "code": "MSCONS",
               "operand": "X"
             },
             {
-              "code": "INVOIC",
+              "code": "ORDCHG",
               "operand": "X"
             },
             {
@@ -639,11 +639,11 @@
               "operand": "X"
             },
             {
-              "code": "PRICAT",
+              "code": "QUOTES",
               "operand": "X"
             },
             {
-              "code": "PRICAT",
+              "code": "REMADV",
               "operand": "X"
             },
             {

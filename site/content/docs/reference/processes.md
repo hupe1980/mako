@@ -570,6 +570,8 @@ The MSBA tracks each order by its sender, recipient and BGM document number.
 17009 names the Messlokation in `LOC+172` and the devices in `RFF+Z09`
 (ORDERS AHB 1.1b, ch. 4.9.2, pp. 75–76 and ch. 4.10, pp. 79–80).
 
+The WiM deadline catalogue uses the actual meter removal date. The 21036 notice is due by the third Werktag after removal. Its process records the reported removal instant, the original receipt, the Berlin cutoff date and whether the notice arrived late. The Strom 13017 reading is due three Werktage before the end of day 28. The Gas 13002 reading is due three Werktage before the end of the tenth Werktag after removal. [WiM Strom Teil 1, ch. 3.1.2, steps 5–6, pp. 47–48](https://www.bundesnetzagentur.de/DE/Beschlusskammern/1_GZ/BK6-GZ/2024/BK6-24-174/Beschluss/BK6-24-174_WiM_Teil1_Lesefassung_korr.pdf?__blob=publicationFile&v=4#page=47) · [AWH WiM Gas 2.0, ch. 4.1.2, steps 5–6, p. 50](https://www.bdew.de/media/documents/AWH-WiM-Gas_Version_2.0_20250804_final_1_dh7KDjj.pdf#page=50)
+
 The answer to a Gerätewechselabsicht is chosen by its code, not its
 Codeliste: `ZB4` („Eigenausbau wird erfolgen") and `ZB5` („Kein Eigenausbau
 des MSBA") both let the Gerätewechsel go ahead and ride 19015; the refusals
@@ -1304,7 +1306,7 @@ Sparte-neutral AHBs carrying both, and the Sparte comes from the recipient MP-ID
 | Mitteilung über Gesamtvorgang | MSBN ↔ NB | IFTSTA 21009/21010 → 21011/21012, 21013 | 10./11. WT · 1 WT | `E_2003` | ✅ |
 | Weiterverpflichtung des MSB | NB → MSBA | ORDERS 17002 → ORDRSP 19003/19004 | 1 WT | `E_2004` | ✅ |
 | Geräteübernahme | MSBN → MSBA | REQOTE 35001 → QUOTES 15001 → ORDERS 17001 → ORDRSP 19001/19002 | 4 / 3 / 2 WT | `E_2011` | ✅ |
-| Gerätewechsel | MSBN → MSBA | ORDERS 17009 → ORDRSP 19015/19016; IFTSTA 21036 Zeitpunkt des Geräteausbaus | 2 WT **vor** dem Wechseltermin | `E_2007` | ✅ |
+| Gerätewechsel | MSBN → MSBA | ORDERS 17009 → ORDRSP 19015/19016; IFTSTA 21036 Zeitpunkt des Geräteausbaus | Answer by the second WT before the change · 21036 by the third WT after removal | `E_2007` | ✅ |
 | Stornierung ² | orig. → orig. | UTILMD G **44022–44024** | — | `G_0003`/`G_0004` | ✅ |
 
 > ¹ 44170 is the Ablehnung of the Gas Verpflichtungsanfrage, answered out of
@@ -1597,8 +1599,8 @@ full Anwendungsfall table.
 
 The APERAK states whether a message could be processed — not whether the
 process is accepted, which is the substantive answer's job (e.g. UTILMD
-55002/55003). Two Anwendungsfälle exist: **29002 Anerkennungsmeldung**
-(`BGM+312`, Strom only) and **29001 Fehlermeldung** (`BGM+313`, with an `ERC`
+55002/55003). Two Anwendungsfälle exist: **Anerkennungsmeldung**
+(`BGM+312`, Strom only) and **Fehlermeldung** (`BGM+313`, with an `ERC`
 error code); Gas sends only the Fehlermeldung (APERAK AHB 1.1 Kap. 2.3).
 
 ### CONTRL — Syntaxprüfung und Empfangsbestätigung

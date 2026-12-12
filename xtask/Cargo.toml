@@ -12,13 +12,14 @@ mako-fristen = { workspace = true }
 # and the readers cannot disagree about what a series is.
 mako-events = { workspace = true }
 mako-markt = { workspace = true }
-mako-pruefung = { workspace = true, features = ["role-mabis", "role-emob"] }
+mako-pruefung = { workspace = true, features = ["role-mabis", "role-emob", "role-msb", "role-lf"] }
 # `setup` folds the daemons' `--check-config --json` reports with the very
 # checklist makod serves, so the terminal and the Desk cannot disagree.
 mako-service = { workspace = true }
 # The profile gate reads AHB Bedingung expressions with the very parser the
 # validator runs, so a status the gate accepts is one the validator can read.
 edi-energy = { workspace = true }
+edifact.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = { workspace = true }
 # `check-clippy-bans` reads the workspace `clippy.toml`.

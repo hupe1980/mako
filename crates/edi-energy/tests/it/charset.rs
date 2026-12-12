@@ -16,8 +16,7 @@ use edi_energy::EdiEnergyMessage as _;
 /// Stored as **ISO 8859-1**, which is what its own `UNB+UNOC:3` declares — so
 /// these are the bytes a conformant counterparty actually sends. Read as bytes
 /// rather than `include_str!`: the file is deliberately not UTF-8.
-const FIXTURE: &[u8] =
-    include_bytes!("../fixtures/aperak/valid/beispiel_29001_verarbeitbarkeitsfehler.edi");
+const FIXTURE: &[u8] = include_bytes!("../fixtures/aperak/valid/verarbeitbarkeitsfehler.edi");
 
 /// A conformant `UNOC` interchange — umlauts as single Latin-1 bytes — must
 /// parse, with the text arriving as correct Rust `String` content.

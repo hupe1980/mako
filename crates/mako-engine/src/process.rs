@@ -287,12 +287,18 @@ impl<W: Workflow, S: EventStore> Process<W, S> {
         ))
     )]
     pub async fn state(&self) -> Result<W::State, EngineError> {
+        Ok(self.fold_state(W::State::default(), 0).await?.0)
+    }
+
+    async fn fold_state(
+        &self,
+        state: W::State,
+        after: u64,
+    ) -> Result<(W::State, u64), EngineError> {
         self.store
-            .fold_stream(&self.stream_id, 0, W::State::default(), |acc, env| {
-                let payload = W::upcast(&env.event_type, env.schema_version, env.payload)?;
-                let event: W::Event = serde_json::from_value(payload)
-                    .map_err(|e| EngineError::Deserialization(e.to_string()))?;
-                Ok(W::apply(acc, &event))
+            .fold_stream(&self.stream_id, after, (state, after), |(state, _), env| {
+                let event = W::decode_event(&env.event_type, env.schema_version, env.payload)?;
+                Ok((W::apply(state, &event), env.sequence_number))
             })
             .await
     }
@@ -363,16 +369,7 @@ impl<W: Workflow, S: EventStore> Process<W, S> {
             None => (W::State::default(), 0),
         };
 
-        let tail = self
-            .store
-            .fold_stream(&self.stream_id, from_sequence, initial_state, |acc, env| {
-                let payload = W::upcast(&env.event_type, env.schema_version, env.payload)?;
-                let event: W::Event = serde_json::from_value(payload)
-                    .map_err(|e| EngineError::Deserialization(e.to_string()))?;
-                Ok(W::apply(acc, &event))
-            })
-            .await?;
-        Ok(tail)
+        Ok(self.fold_state(initial_state, from_sequence).await?.0)
     }
 
     /// Reconstruct current state and save a snapshot if the event-count
@@ -421,12 +418,13 @@ impl<W: Workflow, S: EventStore> Process<W, S> {
         if !Snapshot::should_take(count, last_snap_seq, interval) {
             return Ok(false);
         }
-        let state = self.state().await?;
+        // A concurrent append can land between the interval check and the fold.
+        let (state, through) = self.fold_state(W::State::default(), 0).await?;
         let payload =
             serde_json::to_value(&state).map_err(|e| EngineError::Serialization(e.to_string()))?;
         let snap = Snapshot::new(
             self.stream_id.clone(),
-            count,
+            through,
             W::state_schema_version(),
             payload,
         );
@@ -1000,6 +998,18 @@ mod tests {
 
     struct CounterWorkflow;
 
+    #[test]
+    fn the_default_event_reader_requires_version_one() {
+        let wire = serde_json::to_value(CounterEvent::Incremented { by: 3 }).unwrap();
+        assert_eq!(
+            CounterWorkflow::decode_event("Incremented", 1, wire.clone()).unwrap(),
+            CounterEvent::Incremented { by: 3 }
+        );
+        for version in [0, 2] {
+            assert!(CounterWorkflow::decode_event("Incremented", version, wire.clone()).is_err());
+        }
+    }
+
     impl Workflow for CounterWorkflow {
         type State = CounterState;
         type Event = CounterEvent;
@@ -1100,6 +1110,45 @@ mod tests {
     }
 
     // ── snapshot-accelerated state reconstruction ─────────────────────────────
+
+    #[tokio::test]
+    async fn snapshot_sequence_tracks_the_last_event_folded_during_a_concurrent_append() {
+        struct AppendOnLookup<'a> {
+            process: &'a Process<CounterWorkflow, InMemoryEventStore>,
+            saved: InMemorySnapshotStore,
+        }
+        impl SnapshotStore for AppendOnLookup<'_> {
+            async fn load(&self, _: &StreamId) -> Result<Option<Snapshot>, EngineError> {
+                self.process
+                    .run(CounterCommand::Increment { by: 2 }, RunOptions::system())
+                    .await?;
+                Ok(None)
+            }
+
+            async fn save(&self, snapshot: &Snapshot) -> Result<(), EngineError> {
+                self.saved.save(snapshot).await
+            }
+        }
+
+        let process = make_process();
+        process
+            .run(CounterCommand::Increment { by: 1 }, RunOptions::system())
+            .await
+            .unwrap();
+        let snapshots = AppendOnLookup {
+            process: &process,
+            saved: InMemorySnapshotStore::new(),
+        };
+        assert!(process.take_snapshot(&snapshots, 1).await.unwrap());
+        assert_eq!(
+            process
+                .state_with_snapshot(&snapshots.saved)
+                .await
+                .unwrap()
+                .value,
+            3
+        );
+    }
 
     #[tokio::test]
     async fn take_snapshot_and_state_with_snapshot() {
@@ -1602,6 +1651,8 @@ mod tests {
             "missing v1 label must default to empty string"
         );
 
+        let snapshots = crate::snapshot::InMemorySnapshotStore::new();
+        assert!(p.take_snapshot(&snapshots, 1).await.unwrap());
         // Also verify that a normally-run v2 event round-trips correctly.
         p.run(
             TagCommand {
@@ -1615,6 +1666,7 @@ mod tests {
         let state2 = p.state().await.unwrap();
         assert_eq!(state2.total, 10);
         assert_eq!(state2.last_label, "hello");
+        assert_eq!(p.state_with_snapshot(&snapshots).await.unwrap(), state2);
     }
 
     // ── One timeout guard ─────────────────────────────────────────────────────

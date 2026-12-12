@@ -248,6 +248,7 @@ pub async fn erfasse(
     ledger: &crate::ledger::PgLedger,
     tenant: &str,
     nb_mp_id: &str,
+    payout_mode: crate::config::EegPayoutMode,
     beleg: &Beleg,
     heute: Date,
 ) -> Result<Erfasst, ErfassFehler> {
@@ -334,9 +335,11 @@ pub async fn erfasse(
               billing_year, billing_month, anspruch_ct, gutschrift_delta_ct, ketten_folge,
               bank_iban, zahlungsempfaenger,
               creditor_town, creditor_country, creditor_street, creditor_building_number,
-              creditor_post_code, creditor_country_subdivision, receipt_digest, vat_ct, vat_delta_ct)
+              creditor_post_code, creditor_country_subdivision, receipt_digest, vat_ct, vat_delta_ct, konto_pays)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
-                 $16, $17, $18, $19, $20, $21, $22, $23, $24)
+                 $16, $17, $18, $19, $20, $21, $22, $23, $24,
+                 COALESCE((SELECT konto_pays FROM eeg_belege WHERE tenant=$1 AND tr_id=$6
+                     AND billing_year=$9 AND billing_month=$10 LIMIT 1), $25))
          ON CONFLICT (tenant, source_ce_id) DO NOTHING",
     )
     .bind(tenant)
@@ -363,6 +366,7 @@ pub async fn erfasse(
     .bind(beleg.receipt_digest.as_slice())
     .bind(beleg.vat_ct)
     .bind(vat_delta)
+    .bind(payout_mode == crate::config::EegPayoutMode::Konto)
     .execute(&mut *conn)
     .await?;
     // The period lock serializes matching receipts. Only another period can win this ID.
@@ -532,7 +536,7 @@ pub async fn ketten_im_monat(
                 creditor_town, creditor_country, creditor_street, creditor_building_number,
                 creditor_post_code, creditor_country_subdivision
            FROM eeg_ketten
-          WHERE tenant = $1 AND billing_year = $2 AND billing_month = $3
+          WHERE tenant = $1 AND billing_year = $2 AND billing_month = $3 AND NOT konto_pays
             AND ($4::text IS NULL OR malo_id = $4)
           ORDER BY tr_id",
     )
@@ -628,6 +632,11 @@ pub async fn zahle(
     instant: bool,
     heute: Date,
 ) -> Result<Zahlung, AuszahlungFehler> {
+    if cfg.eeg.payout_mode == crate::config::EegPayoutMode::Konto {
+        return Err(AuszahlungFehler::Konfiguration(
+            "Konto owns EEG payouts for this deployment".into(),
+        ));
+    }
     let tenant = cfg.tenant.as_str();
     sperre_kette(conn, tenant, tr_id, year, month).await?;
     let Some(row) = sqlx::query(
@@ -636,7 +645,7 @@ pub async fn zahle(
                 creditor_town, creditor_country, creditor_street, creditor_building_number,
                 creditor_post_code, creditor_country_subdivision
            FROM eeg_ketten
-          WHERE tenant = $1 AND tr_id = $2 AND billing_year = $3 AND billing_month = $4",
+          WHERE tenant = $1 AND tr_id = $2 AND billing_year = $3 AND billing_month = $4 AND NOT konto_pays",
     )
     .bind(tenant)
     .bind(tr_id)

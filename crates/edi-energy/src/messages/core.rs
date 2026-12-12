@@ -315,7 +315,7 @@ impl MessageCore {
     /// Uses the shared scanner, so this path resolves the same code the parser
     /// does. The profile registry is not consulted here (`EdifactDeserialize`
     /// has no release context), so `BGM` is tried first and `RFF+Z13` second.
-    #[cfg(any(feature = "aperak", feature = "mscons", feature = "utilmd",))]
+    #[cfg(any(feature = "mscons", feature = "utilmd"))]
     pub(crate) fn extract_bgm_pid(segments: &[edifact::Segment<'_>]) -> Option<u32> {
         crate::pid_scan::detect(segments, crate::registry::PidSource::BgmDe1004)
     }

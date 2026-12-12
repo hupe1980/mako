@@ -1,0 +1,68 @@
+{
+  "fv": "fv20270401",
+  "candidates": [
+    {
+      "message_type": "UTILMD",
+      "status": "Konsultationsfassung",
+      "against": "fv20261001",
+      "sources": [
+        {
+          "file": "UTILMD_AHB_Konsultation.pdf",
+          "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      ]
+    }
+  ],
+  "window": {
+    "from": "2026-10-18",
+    "to": "2026-11-17"
+  },
+  "revalidated": 1,
+  "affected_messages": 1,
+  "refusals": [
+    {
+      "message_type": "UTILMD",
+      "pid": 55001,
+      "richtung": "ausgang",
+      "counterparty": "9900000000003",
+      "date": "2026-11-10",
+      "file": "UTILMD_9900357000004_9900000000003_261110_0700_1.txt",
+      "message_ref": "1",
+      "builder": "makod edifact_renderer (UTILMD)",
+      "rule_id": "AHB-55001-00008-NAD-3055-CODE",
+      "segment": "NAD",
+      "segment_position": 4,
+      "message": "NAD (Nr 00008): DE 3055 „Verantwortliche Stelle für die Codepflege, Code“ is \"9\"; the Prüfschablone of 55001 admits 293",
+      "rule_status": ["Muss", "Muss", "X", "X", "X"],
+      "bedingungen": {}
+    },
+    {
+      "message_type": "UTILMD",
+      "pid": 55001,
+      "richtung": "ausgang",
+      "counterparty": "9900000000003",
+      "date": "2026-11-10",
+      "file": "UTILMD_9900357000004_9900000000003_261110_0700_1.txt",
+      "message_ref": "1",
+      "builder": "makod edifact_renderer (UTILMD)",
+      "rule_id": "AHB-55001-00009-NAD-3055-CODE",
+      "segment": "NAD",
+      "segment_position": 5,
+      "message": "NAD (Nr 00009): DE 3055 „Verantwortliche Stelle für die Codepflege, Code“ is \"9\"; the Prüfschablone of 55001 admits 293",
+      "rule_status": ["Muss", "Muss", "X", "X", "X"],
+      "bedingungen": {}
+    }
+  ],
+  "pid_changes": [],
+  "not_revalidated": {
+    "55002": 1
+  },
+  "message_types_not_covered": {
+    "MSCONS": 1
+  },
+  "not_read": {
+    "compressed": 1,
+    "unnamed": 1,
+    "unparseable": 1
+  }
+}

@@ -17,18 +17,28 @@ use crate::error::Error;
 // ── TLS configuration ─────────────────────────────────────────────────────────
 
 /// TLS configuration for the `reqwest::Client`.
-#[derive(Debug, Default, Clone)]
+#[derive(Default, Clone)]
 pub struct TlsConfig {
     /// PEM-encoded PKCS#8 private key for the client (mTLS identity).
     pub client_key_pem: Option<String>,
     /// PEM-encoded X.509 certificate chain for the client (mTLS identity).
     pub client_cert_pem: Option<String>,
-    /// Additional PEM-encoded root CA certificates to trust (e.g. SM-PKI CA).
+    /// Exclusive PEM-encoded server trust anchors. An empty list selects the platform roots.
     pub root_ca_pems: Vec<String>,
     /// When `true`, accept any server certificate regardless of validity.
     ///
     /// **Testing only.** Setting this in production is a security vulnerability.
     pub accept_invalid_certs: bool,
+}
+
+impl std::fmt::Debug for TlsConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TlsConfig")
+            .field("has_client_identity", &self.client_cert_pem.is_some())
+            .field("root_ca_count", &self.root_ca_pems.len())
+            .field("accept_invalid_certs", &self.accept_invalid_certs)
+            .finish_non_exhaustive()
+    }
 }
 
 impl TlsConfig {
@@ -96,17 +106,31 @@ impl Default for RetryPolicy {
 /// - The `reqwest` builder fails to initialise.
 #[cfg(feature = "client")]
 pub fn build_client(config: &TlsConfig) -> Result<Client, Error> {
+    if config.client_cert_pem.is_some() != config.client_key_pem.is_some() {
+        return Err(Error::Transport(
+            "mTLS requires both certificate and private key".into(),
+        ));
+    }
     let mut builder = Client::builder()
         .use_rustls_tls()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .no_proxy()
         .danger_accept_invalid_certs(config.accept_invalid_certs)
         // Respect the 10 s service-response timeout mandated by the spec.
         .timeout(std::time::Duration::from_secs(10));
 
-    // Add custom root CAs (SM-PKI trust anchors).
-    for pem in &config.root_ca_pems {
-        let cert = reqwest::Certificate::from_pem(pem.as_bytes())
-            .map_err(|e| Error::Transport(format!("root CA PEM: {e}")))?;
-        builder = builder.add_root_certificate(cert);
+    if !config.root_ca_pems.is_empty() {
+        let roots = config
+            .root_ca_pems
+            .iter()
+            .map(|pem| {
+                reqwest::Certificate::from_pem(pem.as_bytes())
+                    .map_err(|e| Error::Transport(format!("root CA PEM: {e}")))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        builder = builder.tls_certs_only(roots);
     }
 
     // Attach mTLS client identity.
@@ -120,4 +144,28 @@ pub fn build_client(config: &TlsConfig) -> Result<Client, Error> {
     }
 
     builder.build().map_err(|e| Error::Transport(e.to_string()))
+}
+
+#[cfg(all(test, feature = "client"))]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn refuses_plain_http_and_incomplete_identity() {
+        let config = TlsConfig::default();
+        assert!(
+            build_client(&config)
+                .unwrap()
+                .get("http://localhost/")
+                .send()
+                .await
+                .unwrap_err()
+                .is_builder()
+        );
+        let partial = TlsConfig {
+            client_cert_pem: Some(String::new()),
+            ..config
+        };
+        assert!(build_client(&partial).is_err());
+    }
 }

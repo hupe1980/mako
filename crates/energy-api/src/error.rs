@@ -26,7 +26,7 @@ pub enum Error {
     #[error("URL error: {0}")]
     Url(#[from] url::ParseError),
 
-    /// JWS signature creation or verification failed.
+    /// Content or JWS signature creation or verification failed.
     #[error("signature error: {0}")]
     Signature(String),
 

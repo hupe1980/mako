@@ -132,6 +132,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "MSCONS",
               "operand": "X"
             }
           ]
@@ -1237,6 +1238,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "MSCONS",
               "operand": "X"
             }
           ]
@@ -2322,6 +2324,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "MSCONS",
               "operand": "X"
             }
           ]
@@ -3375,6 +3378,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "MSCONS",
               "operand": "X"
             }
           ]
@@ -4150,6 +4154,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "MSCONS",
               "operand": "X"
             }
           ]
@@ -4816,6 +4821,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "MSCONS",
               "operand": "X"
             }
           ]
@@ -6065,6 +6071,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "MSCONS",
               "operand": "X"
             }
           ]
@@ -7189,6 +7196,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "MSCONS",
               "operand": "X"
             }
           ]
@@ -8261,6 +8269,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "MSCONS",
               "operand": "X"
             }
           ]
@@ -9333,6 +9342,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "MSCONS",
               "operand": "X"
             }
           ]
@@ -10491,6 +10501,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "MSCONS",
               "operand": "X"
             }
           ]
@@ -11192,6 +11203,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "MSCONS",
               "operand": "X"
             }
           ]
@@ -11862,6 +11874,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "MSCONS",
               "operand": "X"
             }
           ]
@@ -12563,6 +12576,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "MSCONS",
               "operand": "X"
             }
           ]
@@ -13319,6 +13333,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "MSCONS",
               "operand": "X"
             }
           ]
@@ -14065,6 +14080,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "MSCONS",
               "operand": "X"
             }
           ]
@@ -14909,6 +14925,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "MSCONS",
               "operand": "X"
             }
           ]
@@ -15763,6 +15780,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "MSCONS",
               "operand": "X"
             }
           ]
@@ -16583,6 +16601,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "MSCONS",
               "operand": "X"
             }
           ]
@@ -17400,6 +17419,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "MSCONS",
               "operand": "X"
             }
           ]
@@ -18185,6 +18205,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "MSCONS",
               "operand": "X"
             }
           ]
@@ -19276,6 +19297,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "MSCONS",
               "operand": "X"
             }
           ]
@@ -20049,6 +20071,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "MSCONS",
               "operand": "X"
             }
           ]
@@ -20723,6 +20746,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "MSCONS",
               "operand": "X"
             }
           ]
@@ -21476,6 +21500,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "MSCONS",
               "operand": "X"
             }
           ]

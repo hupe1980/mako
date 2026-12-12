@@ -15,8 +15,8 @@
 //! - a spec without `plan.md` or `tasks.md` — the workflow is specify → plan →
 //!   tasks;
 //! - a spec `NNN` that does not cite its own milestone `M<NNN>`, or that cites
-//!   a milestone the roadmap does not define;
-//! - a spec the roadmap does not mention, and a `specs/…` link in the roadmap
+//!   a milestone with no specification;
+//! - an open spec the roadmap does not mention, and a `specs/…` link in the roadmap
 //!   that names no spec;
 //! - a milestone row whose **State** cell (the cell after the spec link) is
 //!   not the word the spec's `**Status**:` starts with — the roadmap is read
@@ -76,7 +76,6 @@ fn skipped(root: &Path) -> Option<String> {
 /// The problems between `specs/` and the roadmap.
 fn problems(root: &Path) -> std::io::Result<Vec<String>> {
     let roadmap = fs::read_to_string(root.join(ROADMAP))?;
-    let defined = milestones_defined(&roadmap);
     let parked = parked_list(&roadmap);
 
     let mut dirs = spec_dirs(&root.join(SPECS))?;
@@ -86,6 +85,10 @@ fn problems(root: &Path) -> std::io::Result<Vec<String>> {
     }
     dirs.sort();
 
+    let defined: BTreeSet<_> = dirs
+        .iter()
+        .filter_map(|dir| own_milestone(dir.file_name()?.to_str()?))
+        .collect();
     let mut problems = Vec::new();
     let mut names = BTreeSet::new();
     for dir in dirs {
@@ -103,6 +106,19 @@ fn problems(root: &Path) -> std::io::Result<Vec<String>> {
         };
         let body = fs::read_to_string(dir.join("spec.md"))?;
         let tasks = fs::read_to_string(dir.join("tasks.md")).unwrap_or_default();
+        let mut task_ids = BTreeSet::new();
+        for line in tasks.lines() {
+            if let Some(id) = line
+                .trim_start()
+                .strip_prefix("- [")
+                .and_then(|line| line.split_once("] "))
+                .filter(|(marker, _)| matches!(*marker, " " | "x" | "~" | "n/a"))
+                .and_then(|(_, rest)| task_id(rest))
+                && !task_ids.insert(id)
+            {
+                problems.push(format!("specs/{name}/tasks.md repeats {id}"));
+            }
+        }
         let stated = body
             .lines()
             .find_map(|l| l.strip_prefix("**Status**:"))
@@ -158,10 +174,14 @@ fn problems(root: &Path) -> std::io::Result<Vec<String>> {
         }
         for m in cited.iter().filter(|m| !defined.contains(*m)) {
             problems.push(format!(
-                "specs/{name}/spec.md cites milestone M{m}, which {ROADMAP} does not define"
+                "specs/{name}/spec.md cites milestone M{m}, which has no specification"
             ));
         }
-        if !roadmap.contains(&format!("specs/{name}/")) {
+        if archived {
+            if roadmap.contains(&format!("specs/{name}/")) {
+                problems.push(format!("{ROADMAP} lists completed specs/{name}"));
+            }
+        } else if !roadmap.contains(&format!("specs/{name}/")) {
             problems.push(format!("{ROADMAP} does not link specs/{name}"));
         } else if let Some(cell) = row_state(&roadmap, &name) {
             let word = STATES.iter().find(|w| stated.starts_with(**w));
@@ -205,7 +225,7 @@ fn row_state(roadmap: &str, name: &str) -> Option<String> {
     let link = format!("specs/{name}/");
     roadmap
         .lines()
-        .filter(|l| l.starts_with("| **M") && l.contains(&link))
+        .filter(|l| l.starts_with('|') && l.contains(&link))
         .find_map(|l| {
             let cells: Vec<&str> = l.split('|').map(str::trim).collect();
             let at = cells.iter().position(|c| c.contains(&link))?;
@@ -213,16 +233,15 @@ fn row_state(roadmap: &str, name: &str) -> Option<String> {
         })
 }
 
-fn starts_with_task_id(rest: &str) -> bool {
-    let Some(token) = rest.split_whitespace().next() else {
-        return false;
-    };
+fn task_id(rest: &str) -> Option<&str> {
+    let token = rest.split_whitespace().next()?;
     let id = token
         .strip_prefix("**")
         .and_then(|s| s.strip_suffix("**"))
         .unwrap_or(token);
     id.strip_prefix('T')
         .is_some_and(|digits| digits.len() >= 3 && digits.bytes().all(|b| b.is_ascii_digit()))
+        .then_some(id)
 }
 
 /// The task lines carrying `marker` — `- [x] **T001** …` — so a checkbox
@@ -238,7 +257,8 @@ fn task_count(tasks: &str, marker: &str) -> usize {
             block
                 .trim_start()
                 .strip_prefix(marker)
-                .is_some_and(starts_with_task_id)
+                .and_then(task_id)
+                .is_some()
         })
         .count()
 }
@@ -250,7 +270,7 @@ fn task_blocks(tasks: &str) -> Vec<String> {
         let t = l.trim_start();
         ["- [ ]", "- [x]", "- [~]"]
             .iter()
-            .any(|m| t.strip_prefix(m).is_some_and(starts_with_task_id))
+            .any(|m| t.strip_prefix(m).and_then(task_id).is_some())
     };
     let mut blocks: Vec<String> = Vec::new();
     let mut open = false;
@@ -294,16 +314,6 @@ fn derived_status(tasks: &str) -> Option<&'static str> {
         (_, waiting, _) if waiting > 0 => Some("Blocked"),
         _ => Some("Built"),
     }
-}
-
-/// The milestones the roadmap defines: a table row opening `| **M<n>**`.
-fn milestones_defined(roadmap: &str) -> BTreeSet<String> {
-    roadmap
-        .lines()
-        .filter_map(|l| l.strip_prefix("| **M"))
-        .filter_map(|rest| rest.split("**").next())
-        .map(|id| id.trim().to_owned())
-        .collect()
 }
 
 /// The milestone a spec directory owns: `017-retail-…` owns `M17`.
@@ -423,6 +433,27 @@ mod tests {
             "**Status**: Parked — returns later\n\n**Input**: M2\n",
             tasks,
         )
+    }
+
+    #[test]
+    fn one_task_id_cannot_identify_two_acceptance_checks() {
+        let (name, spec, _) = open_spec();
+        let root = tree(
+            "duplicate-task",
+            "",
+            &[(
+                name,
+                spec,
+                "- [x] **T011** historical replay\n- [ ] T011 workspace gate\n",
+            )],
+        );
+        assert!(
+            problems(&root)
+                .unwrap()
+                .iter()
+                .any(|issue| issue == "specs/001-open/tasks.md repeats T011")
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -666,7 +697,7 @@ mod tests {
             "{found:?}"
         );
 
-        let roadmap = roadmap.replace("specs/003-done/", "specs/archive/003-done/");
+        let roadmap = ROADMAP_OK.replace("| **M1** | [`001-open`]", "| [M1]");
         let archived = ("archive/003-done", built.1, built.2);
         let root = tree(
             "built-archived",
@@ -674,6 +705,16 @@ mod tests {
             &[open_spec(), parked_spec("- [~] **T001** w\n"), archived],
         );
         assert_eq!(problems(&root).unwrap(), Vec::<String>::new());
+
+        let stale =
+            format!("{roadmap}\n| [M3](../specs/archive/003-done/spec.md) | Built | done |\n");
+        fs::write(root.join(ROADMAP), stale).unwrap();
+        assert!(
+            problems(&root)
+                .unwrap()
+                .iter()
+                .any(|issue| issue.contains("lists completed specs/archive/003-done"))
+        );
 
         let (_, spec, tasks) = open_spec();
         let roadmap = ROADMAP_OK.replace("specs/001-open/", "specs/archive/001-open/");

@@ -102,11 +102,11 @@ fn the_hub_refusal_names_no_go_live_date() {
 /// (Area) from `X` (Party) — and `LOC+107` carries the value as free text. The
 /// BIKO would accept either, which is why this has to be caught here.
 #[test]
-fn a_bilanzkreis_is_not_a_bilanzierungsgebiet() {
+fn a_party_eic_cannot_identify_a_metering_grid_area() {
     let party = "11XSUEDWESTSTRO8";
     let err = config_with(serde_json::json!({ "bilanzierungsgebiet_id": party }))
         .check_mabis()
-        .expect_err("an X-type EIC is a Bilanzkreis, not a territory");
+        .expect_err("a grid area requires a Y-EIC");
     let msg = err.to_string();
     assert!(msg.contains("bilanzierungsgebiet_id"), "{msg}");
     assert!(

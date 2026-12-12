@@ -386,79 +386,46 @@ async fn process_invoic(
             storno_antwort.as_ref(),
         )
     };
+    let refusal = if verdict.dispute {
+        abweichungsgrund(
+            invoice_sector(&incoming.receiver_gln),
+            pid,
+            rechnung_empfaenger(state.marktrolle, markt_antwort.as_ref()),
+            rechnungsgegenstand(incoming.rechnungstyp.as_deref()),
+            markt_antwort.as_ref(),
+            storno_antwort.as_ref(),
+            &report.findings,
+        )
+    } else {
+        None
+    };
+    let needs_refusal_code = verdict.dispute && refusal.is_none();
+    let verdict = if needs_refusal_code {
+        Verdict::OFFEN
+    } else {
+        verdict
+    };
     info!(
-        %process_id, pid,
-        outcome = verdict.label,
-        findings = report.findings.len(),
-        lines = report.line_items_checked,
+        %process_id, pid, outcome = verdict.label,
+        findings = report.findings.len(), lines = report.line_items_checked,
         "invoicd: INVOIC check complete"
     );
-
     let answer = if verdict.label == Verdict::OFFEN.label
         || matches!(
             storno_antwort,
             Some(mako_pruefung::esa::StornoAntwort::KeineAntwort { .. })
         ) {
         None
-    } else if verdict.dispute {
-        let reason = dispute_reason(&report.findings);
-        let mut answer = serde_json::json!({
+    } else if let Some(grund) = refusal {
+        Some(serde_json::json!({
             "invoice_ref": incoming.invoice_ref,
             "process_id": process_id,
-            "ablehnungsgrund": reason,
-        });
-        let empfaenger = rechnung_empfaenger(state.marktrolle, markt_antwort.as_ref());
-        // `IMD+7081` = `TEC` marks a Leistung of the Preisblatt B; `MSB` (or
-        // nothing) the Messstellenbetrieb itself.
-        let gegenstand = rechnungsgegenstand(incoming.rechnungstyp.as_deref());
-        match abweichungsgrund(
-            pid,
-            empfaenger,
-            gegenstand,
-            markt_antwort.as_ref(),
-            storno_antwort.as_ref(),
-            &report.findings,
-        ) {
-            Some(grund) => {
-                warn!(
-                    %process_id, pid,
-                    tree = %grund.ebd, remadv_pid = grund.remadv_pid,
-                    codes = ?grund.befunde.iter().map(|b| &b.code).collect::<Vec<_>>(),
-                    %reason,
-                    "invoicd: disputing invoice"
-                );
-                if let Some(obj) = answer.as_object_mut() {
-                    // `SG7 AJT` — DE 4465 the code(s), DE 1082 the EBD they come
-                    // from — plus the Prüfidentifikator the answer's own shape
-                    // requires (33002 for one code, 33003/33004 for a set).
-                    obj.insert("antwort_codeliste".to_owned(), serde_json::json!(grund.ebd));
-                    obj.insert(
-                        "antwort_code".to_owned(),
-                        serde_json::json!(grund.befunde.first().map(|b| &b.code)),
-                    );
-                    obj.insert(
-                        "antwort_befunde".to_owned(),
-                        serde_json::to_value(&grund.befunde).unwrap_or_default(),
-                    );
-                    obj.insert("remadv_pid".to_owned(), serde_json::json!(grund.remadv_pid));
-                }
-            }
-            None => {
-                // No tree this service can resolve a code in. `SG7 AJT` is Muss
-                // on every Nicht-Zahlungsavis, and a code the named tree does
-                // not publish is a non-conformant answer rather than an
-                // approximate one — `A70` is `E_0406` Prüfschritt 900 and means
-                // nothing in `E_0210`. So the refusal goes out without one and
-                // says so, for an operator to complete.
-                warn!(
-                    %process_id, pid, %reason,
-                    "invoicd: disputing invoice without an Antwortcode — no walked \
-                     Entscheidungsbaum for this PID and Empfänger; SG7 AJT must be \
-                     supplied by an operator before the REMADV is conformant"
-                );
-            }
-        }
-        Some(answer)
+            "ablehnungsgrund": dispute_reason(&report.findings),
+            "antwort_codeliste": grund.ebd,
+            "antwort_code": grund.erster_code(),
+            "antwort_befunde": grund.befunde,
+            "remadv_pid": grund.remadv_pid,
+        }))
     } else {
         Some(serde_json::json!({ "invoice_ref": incoming.invoice_ref, "process_id": process_id }))
     };
@@ -490,7 +457,9 @@ async fn process_invoic(
         tenant: state.tenant.clone(),
         bestellung_ref: incoming.bestellung_ref.clone(),
         rechnungstyp: incoming.rechnungstyp.clone(),
-        offen: if let Some(tree) = mmm_review {
+        offen: if needs_refusal_code {
+            serde_json::json!([{"code": "invoice_refusal_evidence_required", "pid": pid}])
+        } else if let Some(tree) = mmm_review {
             serde_json::json!([{
                 "code": "mmm_evidence_required",
                 "decision_tree": tree,
@@ -815,6 +784,13 @@ fn empfaenger_sparte(mp_id: &str) -> Option<invoic_checker::EmpfaengerSparte> {
     }
 }
 
+fn invoice_sector(recipient: &str) -> Option<mako_fristen::Sparte> {
+    empfaenger_sparte(recipient).map(|sector| match sector {
+        invoic_checker::EmpfaengerSparte::Gas => mako_fristen::Sparte::Gas,
+        invoic_checker::EmpfaengerSparte::Strom => mako_fristen::Sparte::Strom,
+    })
+}
+
 async fn run_check(
     state: &HandlerState,
     route: &PidRoute,
@@ -846,8 +822,13 @@ async fn run_check(
             // unresolvable family falls back to the ESA one rather than
             // skipping the check.
             storno_antwort: Some(invoic_checker::antwort_auf_stornorechnung(
-                familie_fuer(route.pid, state.marktrolle, inc.rechnungstyp.as_deref())
-                    .unwrap_or(mako_pruefung::rechnung::ESA),
+                familie_fuer(
+                    invoice_sector(&inc.receiver_gln),
+                    route.pid,
+                    state.marktrolle,
+                    inc.rechnungstyp.as_deref(),
+                )
+                .unwrap_or(mako_pruefung::rechnung::ESA),
                 &inc.rechnung,
                 &fakten,
             )),
@@ -942,9 +923,14 @@ async fn run_check(
         // toward an NB (AWH „Prozesse zur Änderung der Technik an Lokationen"
         // Kap. 9.3/9.4). The walk is the same one the ESA family runs; only the
         // alphabet and two Kopf-Prüfschritte differ.
-        if let Some(familie) = second
-            .or_else(|| familie_fuer(route.pid, state.marktrolle, inc.rechnungstyp.as_deref()))
-            && familie != mako_pruefung::rechnung::ESA
+        if let Some(familie) = second.or_else(|| {
+            familie_fuer(
+                invoice_sector(&inc.receiver_gln),
+                route.pid,
+                state.marktrolle,
+                inc.rechnungstyp.as_deref(),
+            )
+        }) && familie != mako_pruefung::rechnung::ESA
         {
             let mut fakten = preisblatt_b_fakten(state, inc, process_id).await?;
             feststellungen_einlesen(state, inc, process_id, &mut fakten).await?;
@@ -1704,19 +1690,15 @@ const fn rechnung_empfaenger(
 /// The [`RechnungsFamilie`](mako_pruefung::rechnung::RechnungsFamilie) whose
 /// walk answers this invoice, or `None` where no walk decides it.
 ///
-/// Both facts are required and neither is guessable: the recipient's Marktrolle
-/// (`[identity] marktrolle`) narrows PID 31009 to at most two Use-Cases and
-/// `IMD+7081` picks between them. `None` means the tree is *named* correctly by
-/// [`mako_pruefung::codes::rechnungspruefung`] — `E_0566` and `E_0210`, whose
-/// Codelisten are carried — but its Prüfschritte are its own rather than the
-/// family walk's, so the answer goes out without a code rather than with one
-/// borrowed from a tree that asks different questions.
+/// The recipient's role and IMD 7081 distinguish the PID 31009 use cases.
 fn familie_fuer(
+    sector: Option<mako_fristen::Sparte>,
     pid: u32,
     eigene_rolle: crate::config::EmpfaengerRolle,
     rechnungstyp: Option<&str>,
 ) -> Option<mako_pruefung::rechnung::RechnungsFamilie> {
     mako_pruefung::rechnung::familie_fuer(
+        sector,
         pid,
         eigene_rolle.rechnung_empfaenger(),
         rechnungsgegenstand(rechnungstyp),
@@ -1725,26 +1707,7 @@ fn familie_fuer(
 
 /// What an inbound INVOIC 31009 bills — the second half of the tree lookup.
 ///
-/// The recipient's Marktrolle narrows PID 31009 to at most two Use-Cases; this
-/// picks between them. The wire carries no flag: INVOIC AHB 1.0b has only
-/// `SG1 RFF+Z13` with the PID. What tells them apart is which Preisblatt the
-/// positions' Artikel-IDs come from — `SG26 LIN` DE 7140, Bedingung `[520]` —
-/// and a Leistung of the Preisblatt B is always billed against a **confirmed
-/// Bestellung** out of the AWH „Änderung der Technik an Lokationen" round.
-///
-/// The wire does say it, in one element: `IMD+7081` distinguishes `MSB`
-/// „Rechnung für Messstellenbetrieb" from **`TEC` „Abrechnung von Technik"**,
-/// which is the Preisblatt-B invoice (INVOIC AHB 1.0b, segment `IMD 7081`;
-/// `KON` is the ESA's, handled by the Empfänger arm).
-///
-/// Anything else — including an absent `IMD` — is read as the
-/// Messstellenbetrieb, and that direction is deliberate. `E_0270`/`E_0273`
-/// open with „Basiert die Rechnung auf einer Bestellung des
-/// Rechnungsempfängers?" and refuse with `A04` when there is none, so treating
-/// an unlabelled invoice as Preisblatt B would refuse every ordinary
-/// Messstellenbetriebsrechnung. Reading it the other way names a tree whose
-/// codes are not walked here, which answers without a code — a weaker
-/// statement, not a wrong one.
+/// IMD 7081 TEC identifies Preisblatt B (INVOIC AHB 1.0b).
 fn rechnungsgegenstand(rechnungstyp: Option<&str>) -> mako_pruefung::codes::MsbRechnungsgegenstand {
     use mako_pruefung::codes::MsbRechnungsgegenstand as G;
     if rechnungstyp == Some(RECHNUNGSTYP_TECHNIK) {
@@ -1757,20 +1720,9 @@ fn rechnungsgegenstand(rechnungstyp: Option<&str>) -> mako_pruefung::codes::MsbR
 /// The `SG7 AJT` a REMADV Abweisung carries — the code(s), the tree that
 /// publishes them, and the Prüfidentifikator their shape requires.
 ///
-/// # The tree is not a constant
-///
-/// Every invoice Use-Case has its own quartet, and PID 31009 alone has three
-/// of them ([`mako_pruefung::codes::rechnungspruefung`]). Stamping `E_0406` on
-/// all of them named the Netznutzungsabrechnung tree on an ESA's answer, whose
-/// codes mean something else entirely — `A70` is the `E_0406`
-/// Summenprüfung and is undefined in `E_0264`, whose own total check is `A24`.
-/// `E_0406` is not even admissible on REMADV 33002 (REMADV AHB 1.0a Kap. 3.1.1
-/// lists the trees DE 1082 accepts, and it is not among them).
-///
-/// Returns `None` when this service walks no tree for the Use-Case: the answer
-/// then goes out without an `AJT` and an operator completes it, which is
-/// incomplete rather than wrong.
+/// An unresolved refusal stays on the invoice for review.
 fn abweichungsgrund(
+    sector: Option<mako_fristen::Sparte>,
     pid: u32,
     empfaenger: mako_fristen::vorlauf::RechnungEmpfaenger,
     gegenstand: mako_pruefung::codes::MsbRechnungsgegenstand,
@@ -1855,88 +1807,67 @@ fn abweichungsgrund(
         });
     }
 
-    // Everything else: a tree named from the table, and a code only where this
-    // service actually carries that tree's Codeliste. Today that is the
-    // Netznutzungsabrechnung alone — `E_0210`, `E_0259` and `E_0566` are named
-    // correctly and answered without a code until their Codelisten are walked.
-    let trees = mako_pruefung::codes::rechnungspruefung(pid, empfaenger, gegenstand)?;
+    let trees = mako_pruefung::codes::rechnungspruefung(sector, pid, empfaenger, gegenstand)?;
     if trees.rechnung != mako_pruefung::codes::EBD_NETZNUTZUNGSRECHNUNG {
         return None;
     }
-    let code = netznutzung_antwortcode(findings);
-    Some(mako_invoic::RemadvAntwort {
-        ebd: trees.rechnung.to_owned(),
-        // A single code from an unwalked tree is a Summen-level statement, and
-        // 33003 is „Abweisung Kopf und Summe".
-        remadv_pid: 33_003,
-        befunde: vec![mako_invoic::RemadvBefund {
-            code: code.to_owned(),
-            ebene: if findings
-                .iter()
-                .any(|f| f.is_dispute && f.line_number.is_some())
-            {
-                "position".to_owned()
-            } else {
-                "summe".to_owned()
-            },
-            positionsnummer: None,
-            detail: Some(dispute_reason(findings)),
-        }],
-    })
+    netznutzung_refusal(findings)
 }
 
-/// The `E_0406` Antwortcode a Netznutzungsabrechnung Abweisung carries.
-///
-/// Three findings map to a code with an exact counterpart in the tree:
-/// [`FindingKind::ZahlungszielUnterschritten`] is Prüfschritt 31 („Ist die
-/// Frist der Fälligkeit unterschritten?", Kopfebene), which is `A10`;
-/// [`FindingKind::ZahlungszielUeberschritten`] is Prüfschritt 34 („Ist die
-/// Frist der Fälligkeit überschritten?", Kopfebene, the Rückerstattung branch
-/// of Prüfschritt 28), which is `A11`; and
-/// [`FindingKind::TotalMismatch`] is Prüfschritt 900 („Entspricht der
-/// Rechnungsbetrag der Summe aller Rechnungspositionen?"), which is `A70`.
-/// The Kopfebene comes first: a refusal there ends the walk.
-/// Everything else lands on the catch-alls, which the BDEW requires to carry a
-/// written Erläuterung — supplied here from the finding text.
-///
-/// The full tree — Kopf-, Positions- und Summenebene, answering with a *set* of
-/// (Positionsnummer, code) pairs — is not walked here; see
-/// `mako_pruefung::codes::E_0406_CODES`, which owns the tree and states its
-/// size. This comment carried a second count and the two disagreed. The ESA tree `E_0264` **is**
-/// walked, in `invoic_checker::rechnung`.
-fn netznutzung_antwortcode(findings: &[invoic_checker::Finding]) -> &'static str {
+/// EBD 4.3 ch. 6.10.1 p. 99 checks the header first, then all positions, then totals.
+fn netznutzung_refusal(findings: &[invoic_checker::Finding]) -> Option<mako_invoic::RemadvAntwort> {
     use invoic_checker::FindingKind;
-    if findings
-        .iter()
-        .any(|f| f.is_dispute && f.kind == FindingKind::ZahlungszielUnterschritten)
-    {
-        // Prüfschritt 31, Cluster: Ablehnung auf Kopfebene.
-        return "A10";
+    if !findings.iter().any(|f| f.is_dispute) {
+        return None;
     }
-    if findings
-        .iter()
-        .any(|f| f.is_dispute && f.kind == FindingKind::ZahlungszielUeberschritten)
-    {
-        // Prüfschritt 34, reached from Prüfschritt 28 for a Rückerstattung —
-        // the branch opposite 31. Cluster: Ablehnung auf Kopfebene.
-        return "A11";
-    }
-    let disputes = findings.iter().filter(|f| f.is_dispute);
-    for f in disputes {
-        if matches!(f.kind, FindingKind::TotalMismatch) {
-            // Prüfschritt 900, Cluster: Ablehnung auf Summenebene.
-            return "A70";
+    let answer = |remadv_pid, befunde| mako_invoic::RemadvAntwort {
+        ebd: mako_pruefung::codes::EBD_NETZNUTZUNGSRECHNUNG.to_owned(),
+        remadv_pid,
+        befunde,
+    };
+    let finding = |code: &str, level: &str, positionsnummer, detail| mako_invoic::RemadvBefund {
+        code: code.to_owned(),
+        ebene: level.to_owned(),
+        positionsnummer,
+        detail: Some(detail),
+    };
+    for (kind, code) in [
+        (FindingKind::ZahlungszielUnterschritten, "A10"),
+        (FindingKind::ZahlungszielUeberschritten, "A11"),
+    ] {
+        if let Some(f) = findings.iter().find(|f| f.is_dispute && f.kind == kind) {
+            return Some(answer(
+                33_003,
+                vec![finding(code, "kopf", None, f.message.clone())],
+            ));
         }
     }
-    // Positionsebene catch-all when a line was at fault, Summenebene otherwise.
-    if findings
+    let mut positions = std::collections::BTreeMap::<u16, Vec<invoic_checker::Finding>>::new();
+    for f in findings.iter().filter(|f| f.is_dispute) {
+        if let Some(n) = f.line_number {
+            let line = u16::try_from(n).ok().filter(|line| *line > 0)?;
+            positions.entry(line).or_default().push(f.clone());
+        }
+    }
+    if !positions.is_empty() {
+        let reasons = positions
+            .into_iter()
+            .map(|(line, issues)| finding("A99", "position", Some(line), dispute_reason(&issues)))
+            .collect();
+        return Some(answer(33_004, reasons));
+    }
+    let code = if findings
         .iter()
-        .any(|f| f.is_dispute && f.line_number.is_some())
+        .any(|f| f.is_dispute && f.kind == FindingKind::TotalMismatch)
     {
-        "A99"
+        "A70"
     } else {
         "A96"
-    }
+    };
+    Some(answer(
+        33_003,
+        vec![finding(code, "summe", None, dispute_reason(findings))],
+    ))
 }
 
 /// The most characters one REMADV Begründung element holds: `SG7 FTX+ABO`
@@ -2543,6 +2474,13 @@ mod tests {
     /// chosen by whether a line or the sum was at fault.
     #[test]
     fn a_dispute_states_a_machine_readable_code() {
+        let code = |findings: &[Finding]| {
+            netznutzung_refusal(findings)
+                .unwrap()
+                .befunde
+                .remove(0)
+                .code
+        };
         let total = Finding {
             kind: FindingKind::TotalMismatch,
             is_dispute: true,
@@ -2552,7 +2490,7 @@ mod tests {
             actual: None,
             deviation_pct: None,
         };
-        assert_eq!(netznutzung_antwortcode(std::slice::from_ref(&total)), "A70");
+        assert_eq!(code(std::slice::from_ref(&total)), "A70");
 
         // Prüfschritt 31 is on the Kopfebene, which the walk finishes first.
         let zu_kurz = Finding {
@@ -2564,7 +2502,7 @@ mod tests {
             actual: None,
             deviation_pct: None,
         };
-        assert_eq!(netznutzung_antwortcode(&[total.clone(), zu_kurz]), "A10");
+        assert_eq!(code(&[total.clone(), zu_kurz]), "A10");
 
         // Prüfschritt 34 — a Rückerstattung due too late — is Kopfebene too.
         let zu_lang = Finding {
@@ -2576,7 +2514,7 @@ mod tests {
             actual: None,
             deviation_pct: None,
         };
-        assert_eq!(netznutzung_antwortcode(&[total, zu_lang]), "A11");
+        assert_eq!(code(&[total, zu_lang]), "A11");
 
         let line = Finding {
             kind: FindingKind::ArithmeticError,
@@ -2587,17 +2525,28 @@ mod tests {
             actual: None,
             deviation_pct: None,
         };
+        let mut other = line.clone();
+        other.line_number = Some(8);
+        let refused = netznutzung_refusal(&[other, line.clone(), line.clone()]).unwrap();
+        assert_eq!(refused.remadv_pid, 33_004);
         assert_eq!(
-            netznutzung_antwortcode(&[line]),
+            refused
+                .befunde
+                .iter()
+                .map(|f| f.positionsnummer)
+                .collect::<Vec<_>>(),
+            [Some(3), Some(8)]
+        );
+        let mut unknown = line.clone();
+        unknown.line_number = Some(0);
+        assert!(netznutzung_refusal(&[unknown]).is_none());
+        assert_eq!(
+            code(&[line]),
             "A99",
             "a faulty line takes the Positionsebene catch-all"
         );
 
-        assert_eq!(
-            netznutzung_antwortcode(&[]),
-            "A96",
-            "a monetary escalation with no finding takes the Summenebene catch-all"
-        );
+        assert!(netznutzung_refusal(&[]).is_none());
     }
 
     /// INVOIC AHB `[493]` „Wenn MP-ID in NAD+MR (Nachrichtenempfänger) aus
@@ -2645,6 +2594,7 @@ mod tests {
             deviation_pct: None,
         };
         let nn = abweichungsgrund(
+            Some(mako_fristen::Sparte::Strom),
             31_002,
             R::LieferantOderMsb,
             G::Messstellenbetrieb,
@@ -2660,6 +2610,7 @@ mod tests {
         // carry — so it emits **no** code rather than one from another tree.
         assert!(
             abweichungsgrund(
+                Some(mako_fristen::Sparte::Strom),
                 31_009,
                 R::LieferantOderMsb,
                 G::Messstellenbetrieb,
@@ -2720,6 +2671,7 @@ mod tests {
         );
 
         let grund = abweichungsgrund(
+            Some(mako_fristen::Sparte::Strom),
             31_009,
             R::Esa,
             G::Messstellenbetrieb,
@@ -2824,6 +2776,7 @@ mod tests {
         const { assert!(!Verdict::OFFEN.dispute) };
         assert!(
             abweichungsgrund(
+                Some(mako_fristen::Sparte::Strom),
                 31_009,
                 R::Esa,
                 G::Messstellenbetrieb,
@@ -2855,6 +2808,7 @@ mod tests {
         assert!(clean.ist_zustimmung());
         assert!(
             abweichungsgrund(
+                Some(mako_fristen::Sparte::Strom),
                 31_009,
                 R::Esa,
                 G::Messstellenbetrieb,
@@ -2894,6 +2848,7 @@ mod tests {
         assert_eq!(zugestimmt.remadv_pid(), Some(33_001));
         assert!(
             abweichungsgrund(
+                Some(mako_fristen::Sparte::Strom),
                 31_004,
                 R::Esa,
                 G::Messstellenbetrieb,
@@ -2920,6 +2875,7 @@ mod tests {
             ..facts(UrsprungsAntwort::Zugestimmt)
         });
         let grund = abweichungsgrund(
+            Some(mako_fristen::Sparte::Strom),
             31_004,
             R::Esa,
             G::Messstellenbetrieb,
@@ -3131,9 +3087,14 @@ mod tests {
         }
 
         let tree = |empf, typ| {
-            rechnungspruefung(31_009, empf, rechnungsgegenstand(typ))
-                .expect("31009 is published for every Marktrolle")
-                .rechnung
+            rechnungspruefung(
+                Some(mako_fristen::Sparte::Strom),
+                31_009,
+                empf,
+                rechnungsgegenstand(typ),
+            )
+            .expect("31009 is published for every Marktrolle")
+            .rechnung
         };
         assert_eq!(tree(R::Netzbetreiber, Some("MSB")), "E_0566");
         assert_eq!(tree(R::Netzbetreiber, Some("TEC")), "E_0273");
@@ -3153,23 +3114,41 @@ mod tests {
         use mako_pruefung::rechnung::{ESA, PREISBLATT_B_LF, PREISBLATT_B_NB};
 
         assert_eq!(
-            familie_fuer(31_009, Rolle::Lieferant, Some("TEC")),
+            familie_fuer(
+                Some(mako_fristen::Sparte::Strom),
+                31_009,
+                Rolle::Lieferant,
+                Some("TEC")
+            ),
             Some(PREISBLATT_B_LF)
         );
         assert_eq!(
-            familie_fuer(31_009, Rolle::Netzbetreiber, Some("TEC")),
+            familie_fuer(
+                Some(mako_fristen::Sparte::Strom),
+                31_009,
+                Rolle::Netzbetreiber,
+                Some("TEC")
+            ),
             Some(PREISBLATT_B_NB)
         );
         // An ESA has no Preisblatt B — `TEC` does not move its family.
-        assert_eq!(familie_fuer(31_009, Rolle::Esa, Some("TEC")), Some(ESA));
+        assert_eq!(
+            familie_fuer(
+                Some(mako_fristen::Sparte::Strom),
+                31_009,
+                Rolle::Esa,
+                Some("TEC")
+            ),
+            Some(ESA)
+        );
 
         // `MSB` and an absent qualifier are the Messstellenbetrieb, whose
         // Codelisten this service does not carry: the tree is named correctly
-        // by `rechnungspruefung` and the answer goes out without a code.
+        // by `rechnungspruefung` and a refusal remains open for review.
         for typ in [Some("MSB"), None] {
             for rolle in [Rolle::Lieferant, Rolle::Netzbetreiber] {
                 assert_eq!(
-                    familie_fuer(31_009, rolle, typ),
+                    familie_fuer(Some(mako_fristen::Sparte::Strom), 31_009, rolle, typ),
                     None,
                     "rolle={rolle:?} typ={typ:?}"
                 );

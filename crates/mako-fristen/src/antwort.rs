@@ -255,6 +255,14 @@ pub struct AntwortObligation {
     pub source: &'static str,
 }
 
+/// UTILMD confirmation of the LF assignment to a generating MaLo or Tranche.
+pub const GENERATION_ASSIGNMENT_CONFIRMATION_PID: u32 = 55_608;
+/// UTILMD refusal of the LF assignment to a generating MaLo or Tranche.
+pub const GENERATION_ASSIGNMENT_REFUSAL_PID: u32 = 55_609;
+
+/// IFTSTA refusal of a price request (IFTSTA AHB 2.1, ch. 6.8, pp. 36–38).
+pub const PRICE_REQUEST_REFUSAL_PID: u32 = 21_033;
+
 /// IFTSTA 21029 — the gMSB's Vorabinformation zum Ersteinbau eines iMS.
 ///
 /// One Prüfidentifikator, four Prozessschritte, three recipients: the wMSB
@@ -478,7 +486,10 @@ pub const GPKE: &[AntwortObligation] = &[
         trigger_pid: 55_607,
         name: "Ankündigung der Zuordnung des LF zur Marktlokation bzw. Tranche",
         answered_by: "LFN",
-        antwort_pids: (55_608, 55_609),
+        antwort_pids: (
+            GENERATION_ASSIGNMENT_CONFIRMATION_PID,
+            GENERATION_ASSIGNMENT_REFUSAL_PID,
+        ),
         // Four Anwendungsfälle, four EBDs (`E_0603`–`E_0606`), one window. The
         // table names the first; `mako_pruefung::codes::EBD_ZUORDNUNG_LF` holds
         // all four, and the inbound message names the one it wants answered.
@@ -763,7 +774,7 @@ pub const GPKE: &[AntwortObligation] = &[
         trigger_pid: 35_004,
         name: "Anfrage einer Konfiguration (REQOTE)",
         answered_by: "MSB",
-        antwort_pids: (15_004, 21_033),
+        antwort_pids: (15_004, PRICE_REQUEST_REFUSAL_PID),
         // Two trees on one PID: `E_0524` when the NB asked, `E_0531` when the
         // LF did. The PID cannot pick between them, so none is named here.
         ebd: None,
@@ -1130,7 +1141,7 @@ pub const WIM: &[AntwortObligation] = &[
         trigger_pid: 35_002,
         name: "Anfrage Rechnungsabwicklung MSB über LF (REQOTE)",
         answered_by: "MSB",
-        antwort_pids: (15_002, 21_033),
+        antwort_pids: (15_002, PRICE_REQUEST_REFUSAL_PID),
         ebd: Some("E_0207"),
         frist: FristShape::EndOfWerktag(RECHNUNGSABWICKLUNG_ANFRAGE_WERKTAGE),
         family: Family::Wim,
@@ -1173,7 +1184,7 @@ pub const WIM: &[AntwortObligation] = &[
         name: "Anfrage Angebot Änderung Technik (REQOTE)",
         answered_by: "MSB",
         // IFTSTA AHB 2.1 ch. 6.8 pp. 36–38, E_0278 (NB) or E_0281 (LF).
-        antwort_pids: (15_005, 21_033),
+        antwort_pids: (15_005, PRICE_REQUEST_REFUSAL_PID),
         ebd: None,
         frist: FristShape::EndOfWerktag(TECHNIKAENDERUNG_ANGEBOT_WERKTAGE),
         family: Family::Wim,
@@ -1218,7 +1229,7 @@ pub const WIM: &[AntwortObligation] = &[
         name: "Anfrage von Werten (ESA)",
         answered_by: "MSB",
         // QUOTES AHB 1.1a ch. 4.3 pp. 15–19; IFTSTA AHB 2.1 ch. 6.8 pp. 36–38.
-        antwort_pids: (15_003, 21_033),
+        antwort_pids: (15_003, PRICE_REQUEST_REFUSAL_PID),
         ebd: Some("E_0252"),
         frist: FristShape::EndOfWerktag(ESA_ANGEBOT_WERKTAGE),
         family: Family::Wim,

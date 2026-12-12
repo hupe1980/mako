@@ -19,6 +19,36 @@ pub type TransactionId = Uuid;
 pub type InitialTransactionId = Uuid;
 /// External reference correlating a response to a prior request (UUID RFC 4122).
 pub type ReferenceId = Uuid;
+
+/// Signed metadata of one Control Measures request attempt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RequestMeta {
+    /// Unique identifier of this attempt.
+    pub transaction_id: Uuid,
+    /// Identifier of the original request on a retry.
+    pub initial_transaction_id: Option<Uuid>,
+    /// Creation time of this attempt.
+    pub creation_date_time: time::OffsetDateTime,
+}
+
+impl RequestMeta {
+    /// Start a new attempt, carrying the original request ID on a retry.
+    #[must_use]
+    pub fn new(initial_transaction_id: Option<Uuid>) -> Self {
+        Self {
+            transaction_id: Uuid::new_v4(),
+            initial_transaction_id,
+            creation_date_time: time::OffsetDateTime::now_utc(),
+        }
+    }
+
+    /// Idempotency key and asynchronous answer reference (API-Guideline 1.0b §3.4.1 pp. 11–12).
+    #[must_use]
+    pub fn reference_id(self) -> Uuid {
+        self.initial_transaction_id.unwrap_or(self.transaction_id)
+    }
+}
+
 /// 13-digit BDEW market partner identifier.
 ///
 /// A string, not an integer: BDEW codes may carry leading zeros, which an

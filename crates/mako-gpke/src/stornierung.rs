@@ -16,7 +16,7 @@
 //! Kap. 2.4 has the receiver of every Strom Geschäftsvorfall state the result of
 //! its Verarbeitbarkeitsprüfung by APERAK — Anerkennungsmeldung or
 //! Verarbeitbarkeitsfehlermeldung — so a processable 55022 is acknowledged with
-//! APERAK 29002 on receipt, and the 55023/55024 follows when the NB decides.
+//! APERAK acknowledgement on receipt, and the 55023/55024 follows when the NB decides.
 //!
 //! # The window is the original message's, not a window of its own
 //!
@@ -39,7 +39,7 @@
 //!
 //! ```text
 //! LF ──── 55022 Anfrage nach Stornierung ────►
-//!    ◄─── APERAK 29002 Anerkennungsmeldung   ── NB, within 45 Minuten
+//!    ◄─── APERAK Anerkennungsmeldung   ── NB, within 45 Minuten
 //!    ◄─── UTILMD 55023 Bestätigung            ── NB, before it answers the original
 //!     or ◄─ UTILMD 55024 Ablehnung            ──
 //! ```
@@ -197,7 +197,7 @@ pub enum GpkeStornierungEvent {
         /// Reference of the validated message.
         message_ref: MessageRef,
     },
-    /// AHB profile validation failed — answered with APERAK 29001.
+    /// AHB profile validation failed — answered with APERAK error notice.
     ValidationFailed {
         /// Human-readable list of validation issue strings.
         errors: Vec<String>,
@@ -594,7 +594,7 @@ impl Workflow for GpkeStornierungWorkflow {
                     events.push(GpkeStornierungEvent::ValidationPassed {
                         message_ref: message_ref.clone(),
                     });
-                    // APERAK 29002 Anerkennungsmeldung — in the Sparte Strom the
+                    // APERAK Anerkennungsmeldung — in the Sparte Strom the
                     // receiver states the result of its Verarbeitbarkeitsprüfung
                     // either way (APERAK AHB 1.1 Kap. 2.4), within 45 Minuten for a
                     // UTILMD (Kap. 2.4.1). The 55023/55024 is the separate business
@@ -761,11 +761,11 @@ mod tests {
             .fold(GpkeStornierungState::New, GpkeStornierungWorkflow::apply)
     }
 
-    /// A processable 55022 is acknowledged by APERAK 29002 on receipt — the
+    /// A processable 55022 is acknowledged by APERAK acknowledgement on receipt — the
     /// Sparte Strom states the Verarbeitbarkeitsprüfung either way (APERAK AHB
     /// 1.1 Kap. 2.4) — and nothing else goes out until the NB decides.
     #[test]
-    fn a_processable_55022_is_acknowledged_by_aperak_29002() {
+    fn a_processable_55022_is_acknowledged_by_aperak() {
         let out = GpkeStornierungWorkflow::handle(
             &GpkeStornierungState::New,
             stornierung_cmd(55022, true),
@@ -773,7 +773,7 @@ mod tests {
         .unwrap();
         assert_eq!(out.outbox.len(), 1, "exactly the Anerkennungsmeldung");
         assert_eq!(out.outbox[0].message_type.as_ref(), "APERAK");
-        assert_eq!(out.outbox[0].payload["pid"], 29002);
+        assert!(out.outbox[0].payload.get("error_code").is_none());
     }
 
     /// The Bestätigung is a UTILMD 55023, not an APERAK: UTILMD AHB Strom 2.2

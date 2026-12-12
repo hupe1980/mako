@@ -135,8 +135,8 @@ fn nachricht(
         .and_then(|(t, r)| ReleaseRegistry::global().profile(t, r).ok());
     let report = msg.validate();
     let pid = report.as_ref().ok().and_then(|r| r.pruefidentifikator());
-    let af = profile.zip(pid).and_then(|(p, pid)| p.anwendungsfall(pid));
     let segments = msg.segments();
+    let af = profile.and_then(|profile| profile.identified_column(segments, pid));
 
     let gueltig = report.as_ref().is_ok_and(|r| r.is_valid());
     let befunde: Vec<Value> = match &report {

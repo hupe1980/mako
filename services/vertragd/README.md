@@ -18,7 +18,7 @@ speaks no EDIFACT: Anmeldung and Kündigung reach the market through `processd`.
 
 Subscribe by `dataschema`. Completed `order@1` items give the supply start for each point. `product-lifecycle@1` identifies the terminating party or a withdrawal. `product-notice@1` gives the effective day of a price change, term end or renewal.
 
-With `[konto]` configured, vertragd verifies the account binding for each requested suspension site, reports each item through `order@1` and withdraws an uncommissioned suspension when the resume names its original order and item in `item.lifts` and matches the account and site.
+With `[konto]` configured, vertragd requires an active supply-site binding to the specified account for each requested suspension, checks the sealed claim count and contract sources, reports each item through `order@1` and withdraws an uncommissioned suspension when the resume names its original order and item in `item.lifts` and matches the account and site.
 
 The customer record holds verified electricity reseller documents under `electricity_reseller_evidence`. Billing receives them with the invoice recipient for the supply period.
 

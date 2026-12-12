@@ -80,13 +80,8 @@ class TestMessageTypesOf:
         assert message_types_of(pid) == expected
 
     @pytest.mark.parametrize("pid", [29001, 29002])
-    def test_29xxx_belongs_to_both_aperak_and_comdis(self, pid):
-        """A PID does not identify one message type.
-
-        Both AHBs declare 29001/29002, so any single-name answer is wrong for
-        one of them — which is why this returns a list.
-        """
-        assert message_types_of(pid) == ["APERAK", "COMDIS"]
+    def test_comdis_owns_the_invoice_rejection_pids(self, pid):
+        assert message_types_of(pid) == ["COMDIS"]
 
     def test_unknown_codes_resolve_to_nothing(self):
         assert message_types_of(99999) == []

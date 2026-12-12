@@ -59,6 +59,13 @@ pub enum VorlaufShape {
     /// „Spätester ÜT ist der `n`. WT **nach** dem …" — a reporting deadline
     /// anchored on a business date rather than on an arrival instant.
     LatestWerktageAfter(u32),
+    /// A reporting cutoff measured back from a calendar-day endpoint after the anchor.
+    LatestBeforeCalendarEndpoint {
+        /// Calendar days from the anchor to the endpoint.
+        days_after: u32,
+        /// Working days counted backwards from the endpoint.
+        werktage_before: u32,
+    },
     /// „… frühestens am `n`. auf diese Aktion folgenden WT" — a minimum
     /// notice period the *requested* date must respect.
     EarliestWerktageAfter(u32),
@@ -111,6 +118,8 @@ pub enum Anchor {
     Aenderungstermin,
     /// The Gerätewechseltermin announced in the Gerätewechselabsicht.
     Gerätewechseltermin,
+    /// Actual removal date of the meter.
+    Geräteausbau,
     /// The Zahlungsziel the Rechnung itself carries (`DTM+265`).
     Zahlungsziel,
     /// The day a Preisblatt takes effect.
@@ -148,6 +157,7 @@ impl Anchor {
             Self::BestaetigtesZuordnungsende => "bestätigtes Zuordnungsende",
             Self::Uebertragungstag => "Übertragungstag",
             Self::Aenderungstermin => "Änderungstermin",
+            Self::Geräteausbau => "Geräteausbau",
             Self::Gerätewechseltermin => "Gerätewechseltermin",
             Self::Zahlungsziel => "Zahlungsziel",
             Self::Inkrafttreten => "Inkrafttreten",
@@ -225,6 +235,22 @@ impl VorlaufVerdict {
 }
 
 impl VorlaufShape {
+    /// Last permissible reporting day for a deadline measured from an observed event.
+    #[must_use]
+    pub fn latest_report_date(self, anchor: Date, cal: HolidayCalendar) -> Option<Date> {
+        match self {
+            Self::LatestWerktageAfter(days) => crate::checked_add_werktage(anchor, days, cal),
+            Self::LatestBeforeCalendarEndpoint {
+                days_after,
+                werktage_before,
+            } => {
+                let endpoint = anchor.checked_add(time::Duration::days(i64::from(days_after)))?;
+                crate::checked_sub_werktage(endpoint, werktage_before, cal)
+            }
+            _ => None,
+        }
+    }
+
     /// Check an Übertragungstag against an anchor date.
     ///
     /// `uebertragungstag` is the day the message was transmitted;
@@ -254,6 +280,16 @@ impl VorlaufShape {
         use crate::{
             checked_add_werktage as forward, checked_shift_months as months,
             checked_sub_werktage as back,
+        };
+        let report_by = |latest_uet| {
+            if sent <= latest_uet {
+                VorlaufVerdict::Ok
+            } else {
+                VorlaufVerdict::ReportOverdue {
+                    latest_uet,
+                    overdue_wt: crate::werktage_between(latest_uet, sent, cal),
+                }
+            }
         };
         match self {
             Self::LatestWerktageBefore(n) => {
@@ -289,16 +325,8 @@ impl VorlaufShape {
                 }
                 Some(verdict)
             }
-            Self::LatestWerktageAfter(n) => {
-                let latest_uet = forward(anchor, n, cal)?;
-                Some(if sent <= latest_uet {
-                    VorlaufVerdict::Ok
-                } else {
-                    VorlaufVerdict::ReportOverdue {
-                        latest_uet,
-                        overdue_wt: crate::werktage_between(latest_uet, sent, cal),
-                    }
-                })
+            Self::LatestWerktageAfter(_) | Self::LatestBeforeCalendarEndpoint { .. } => {
+                self.latest_report_date(anchor, cal).map(report_by)
             }
             Self::EarliestWerktageAfter(n) => {
                 let earliest_possible = forward(sent, n, cal)?;
@@ -511,6 +539,23 @@ pub const ANTWORT_ESA_RECHNUNG_WT: u32 = 4;
 /// the invoice it refused was correct after all — the COMDIS 29001 of
 /// WiM Strom Teil 2 Kap. 4.5.2 Nr. 3 (`E_0265`).
 pub const MITTEILUNG_ESA_RECHNUNG_KORREKT_WT: u32 = 2;
+
+/// Calendar weeks in the E_0209 receipt lookback (EBD 4.3, ch. 8.12.1, p. 552).
+pub const BEENDIGUNG_RUECKWIRKUNG_WOCHEN: i64 = 6;
+/// Additional Werktage in the E_0209 receipt lookback.
+pub const BEENDIGUNG_RUECKWIRKUNG_WT: u32 = 5;
+
+/// Exclusive cutoff for an LF's end of MSB billing (EBD 4.3, ch. 8.12.1, E_0209 step 2, p. 552).
+#[must_use]
+pub fn billing_arrangement_end_cutoff(received_on: time::Date) -> Option<time::Date> {
+    let six_weeks_before =
+        received_on.checked_sub(time::Duration::weeks(BEENDIGUNG_RUECKWIRKUNG_WOCHEN))?;
+    crate::checked_sub_werktage(
+        six_weeks_before,
+        BEENDIGUNG_RUECKWIRKUNG_WT,
+        crate::HolidayCalendar::BdewMaKo,
+    )
+}
 
 /// Werktage the Zahlungsziel of an invoice may not fall short of, counted
 /// from the day the invoice is received: „Das Zahlungsziel darf 10 WT nach
@@ -807,6 +852,37 @@ pub const fn esa_zweite_antwort_spaetester_uet(zahlungsziel: Date) -> Date {
 /// the Anmeldung — has two windows selected by a payload flag rather than by
 /// its PID. A PID alone cannot pick the right row.
 pub const WIM: &[VorlaufObligation] = &[
+    VorlaufObligation {
+        key: "wim.meter-removal-notice",
+        pid: Some(21_036),
+        pid_gas: Some(21_036),
+        name: "Zeitpunkt des Geräteausbaus",
+        anchor: Anchor::Geräteausbau,
+        shape: VorlaufShape::LatestWerktageAfter(3),
+        source: "WiM Strom Teil 1 Kap. 3.1.2 Nr. 6 S. 48; AWH WiM Gas 2.0 Kap. 4.1.2 Nr. 6 S. 50",
+    },
+    VorlaufObligation {
+        key: "wim.meter-removal-reading-strom",
+        pid: Some(13_017),
+        pid_gas: None,
+        name: "Zählerstand bei Geräteausbau Strom",
+        anchor: Anchor::Geräteausbau,
+        shape: VorlaufShape::LatestBeforeCalendarEndpoint {
+            days_after: 28,
+            werktage_before: 3,
+        },
+        source: "WiM Strom Teil 1 Kap. 3.1.2 Nr. 5 S. 47–48",
+    },
+    VorlaufObligation {
+        key: "wim.meter-removal-reading-gas",
+        pid: None,
+        pid_gas: Some(13_002),
+        name: "Zählerstand bei Geräteausbau Gas",
+        anchor: Anchor::Geräteausbau,
+        // Three Werktage before the tenth Werktag after removal.
+        shape: VorlaufShape::LatestWerktageAfter(7),
+        source: "AWH WiM Gas 2.0 Kap. 4.1.2 Nr. 5 S. 50",
+    },
     VorlaufObligation {
         key: "wim.berechnungsformel",
         pid: Some(25_001),
@@ -1502,6 +1578,33 @@ mod widerrufsfrist_tests {
 mod tests {
     use super::*;
     use time::Month;
+
+    #[test]
+    fn christmas_meter_removal_has_three_distinct_cutoffs() {
+        let removal = time::macros::date!(2026 - 12 - 18);
+        for (key, latest) in [
+            (
+                "wim.meter-removal-notice",
+                time::macros::date!(2026 - 12 - 23),
+            ),
+            (
+                "wim.meter-removal-reading-strom",
+                time::macros::date!(2027 - 01 - 12),
+            ),
+            (
+                "wim.meter-removal-reading-gas",
+                time::macros::date!(2027 - 01 - 04),
+            ),
+        ] {
+            let rule = vorlauf(key).unwrap();
+            assert_eq!(rule.anchor, Anchor::Geräteausbau);
+            assert_eq!(rule.shape.check(latest, removal, CAL), VorlaufVerdict::Ok);
+            assert!(
+                matches!(rule.shape.check(latest.next_day().unwrap(), removal, CAL),
+                VorlaufVerdict::ReportOverdue { latest_uet, .. } if latest_uet == latest)
+            );
+        }
+    }
 
     /// GPKE Teil 2 Kap. 2.3.2.2 Nr. 1: a Zuordnungsbeginn in the future takes
     /// the window 00:00–13:00 Uhr of the letzter WT before it; one not in the

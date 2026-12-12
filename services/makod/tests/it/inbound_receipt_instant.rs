@@ -286,7 +286,7 @@ async fn one_anerkennung(msg: edi_energy::AnyMessage, pid: u32, workflow: &str) 
     assert_eq!(sent.len(), 1, "{workflow}: exactly one APERAK: {sent:?}");
     let (recipient, aperak) = &sent[0];
     assert_eq!(recipient, "4012345000023", "the APERAK answers the sender");
-    assert_eq!(aperak.pid, mako_engine::payload::APERAK_PID_ANERKENNUNG);
+    assert!(!aperak.is_fehler());
     assert_eq!(aperak.sender, OWN);
     assert_eq!(aperak.orig_message_ref, msg.message_ref());
     assert_eq!(

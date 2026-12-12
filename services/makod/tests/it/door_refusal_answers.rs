@@ -116,7 +116,7 @@ async fn an_unprocessed_pid_is_answered_z31() {
     let (store, body) = post_unrouted(skeleton(edi_energy::MessageType::Utilmd, 55001)).await;
     let sent = aperaks(&store).await;
     assert_eq!(sent.len(), 1, "{body}");
-    assert_eq!(sent[0].pid, mako_engine::payload::APERAK_PID_FEHLER);
+    assert!(sent[0].is_fehler());
     assert_eq!(sent[0].error_code.as_deref(), Some("Z31"));
     let outbox = store.pending_now(10).await.unwrap();
     let answer = outbox
@@ -183,7 +183,13 @@ async fn a_dead_lettered_message_yields_one_event() {
 /// An APERAK is never answered with an APERAK (Kap. 2, S. 9), routed or not.
 #[tokio::test]
 async fn an_unrouted_aperak_gets_no_aperak() {
-    let (store, _) = post_unrouted(skeleton(edi_energy::MessageType::Aperak, 29002)).await;
+    let (store, _) = post_unrouted(
+        include_str!(
+            "../../../../crates/edi-energy/tests/fixtures/aperak/valid/anerkennungsmeldung.edi"
+        )
+        .to_owned(),
+    )
+    .await;
     assert!(aperaks(&store).await.is_empty());
 }
 

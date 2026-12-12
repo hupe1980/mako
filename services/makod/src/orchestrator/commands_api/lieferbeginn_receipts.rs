@@ -26,8 +26,7 @@ pub(super) struct LieferbeginnReceipts {
 
 #[must_use = "use the decoded supplier change event"]
 fn event_payload(event: &EventEnvelope) -> Result<SupplierChangeEvent, EngineError> {
-    serde_json::from_value(event.payload.clone())
-        .map_err(|e| EngineError::Deserialization(e.to_string()))
+    <mako_gpke::wechselprozesse::GpkeSupplierChangeWorkflow as mako_engine::workflow::Workflow>::decode_event(&event.event_type, event.schema_version, event.payload.clone())
 }
 
 #[must_use = "inspect the correlated evidence"]

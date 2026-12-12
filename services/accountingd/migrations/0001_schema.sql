@@ -618,6 +618,7 @@ COMMENT ON TABLE auto_dunning_runs IS
 CREATE TABLE eeg_belege (
     tenant              TEXT        NOT NULL,
     source_ce_id        TEXT        NOT NULL,
+    konto_pays           BOOLEAN     NOT NULL,
     receipt_digest      BYTEA       NOT NULL CHECK (octet_length(receipt_digest) = 32),
     art                 TEXT        NOT NULL CHECK (art IN ('VERGUETUNG', 'MARKTPRAEMIE')),
     receipt_id          UUID        NOT NULL,
@@ -835,7 +836,7 @@ CREATE TABLE eeg_rueckzahlungen (
 -- `anspruch_ct − geleistet_ct` (`accountingd::eeg_auszahlung::ausgleich`).
 CREATE VIEW eeg_ketten AS
 SELECT b.tenant, b.tr_id, b.billing_year, b.billing_month, b.malo_id, b.account_id,
-       b.art, b.receipt_id, b.source_ce_id, b.anspruch_ct, b.ketten_folge,
+       b.art, b.receipt_id, b.source_ce_id, b.anspruch_ct, b.ketten_folge, b.konto_pays,
        b.bank_iban, b.zahlungsempfaenger,
        b.creditor_town, b.creditor_country, b.creditor_street, b.creditor_building_number,
        b.creditor_post_code, b.creditor_country_subdivision,

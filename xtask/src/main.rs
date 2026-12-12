@@ -24,6 +24,7 @@ Commands:
   sync-regulatories   Mirror and audit the BDEW document set behind the profiles
   index-sources       Cut the regulatories/ mirror into addressed passages for agentd's
                         quote_source / find_source (--download: fetch EnWG and MsbG first)
+  check-oracle <FV-dir> Compare binding AHB decision-tree references with an independent edition index
   validate-ebd-codes  Hold the mako-pruefung Antwortcode catalogue against the published EBD
   check-bo4e-coverage  Count distinct rubo4e::current types used across crates/ and services/ and
                         verify the count matches the claim in README.md exactly. A tolerance
@@ -175,6 +176,8 @@ Commands:
   dep-age             Report each direct dependency's pin against crates.io (network; a
                         report, never a failure; --recorded <file> reads a saved response)
   import-profiles     Regenerate the profiles from the mirrored BDEW documents
+                      --from-docx --profile DIR --mig-docx FILE --ahb-docx FILE --output SCRATCH
+                      Independent Word reading and JSON diff; output must be outside the workspace
                         ([--profile DIR | --candidate DIR], --check to compare without writing)
   profile-diff        Per Prüfidentifikator, what changed between two Formatversionen
                         (usage: profile-diff <type> <from-fv> <to-fv> [--candidate] [--json] [--pid <n>] | --interchange <file>)
@@ -227,6 +230,7 @@ mod check_malo_ids;
 mod check_mcp_surface;
 mod check_occupancy;
 mod check_openapi_routes;
+mod check_oracle;
 mod check_outbox_notify;
 mod check_policy_settings;
 mod check_process_verdict;
@@ -258,6 +262,7 @@ mod deadline_readers;
 #[cfg(test)]
 mod demo_configs;
 mod dep_age;
+mod docx_profiles;
 mod erstlauf;
 mod event_catalog;
 mod evidence_pack;
@@ -332,6 +337,20 @@ fn main() {
         Some("check-frist-literals") => check_frist_literals(),
         Some("check-controls-consulted") => check_controls_consulted(),
         Some("check-rounding") => check_rounding(),
+        Some("check-oracle") => {
+            let args = std::env::args_os().skip(2).collect::<Vec<_>>();
+            let [directory] = args.as_slice() else {
+                eprintln!("usage: cargo xtask check-oracle <FV-directory>");
+                std::process::exit(2);
+            };
+            if let Err(error) = check_oracle::run(
+                std::path::Path::new(&workspace_info().0),
+                std::path::Path::new(directory),
+            ) {
+                eprintln!("check-oracle: {error}");
+                std::process::exit(1);
+            }
+        }
         Some("check-pid-coverage") => check_pid_coverage(),
         Some("import-pid-overview") => import_pid_overview(),
         Some("lead-time") => {
@@ -978,16 +997,13 @@ fn validate_ebd_codes() {
 
 /// Returns `(workspace_root, path_to_root_Cargo.toml)`.
 fn workspace_info() -> (String, String) {
-    // CARGO_MANIFEST_DIR for the xtask crate itself is `<workspace>/xtask`.
-    // Walk one level up to reach the workspace root.
-    let xtask_dir = std::env::var("CARGO_MANIFEST_DIR")
-        .unwrap_or_else(|_| std::env::current_dir().unwrap().display().to_string());
-
-    let root = std::path::Path::new(&xtask_dir)
+    let member =
+        std::env::var_os("CARGO_MANIFEST_DIR").unwrap_or_else(|| env!("CARGO_MANIFEST_DIR").into());
+    let root = std::path::Path::new(&member)
         .parent()
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|| xtask_dir.clone());
-
+        .expect("xtask is a workspace member")
+        .display()
+        .to_string();
     let manifest = format!("{root}/Cargo.toml");
     (root, manifest)
 }

@@ -1,10 +1,10 @@
 # Validation verdict per fixture: <path>\t<severity>\t<rule id>.
 # Regenerate with BLESS_VALIDATION_SNAPSHOT=1; read the diff before committing.
-# 86 fixtures, 234 lines.
-aperak/invalid/missing_acw_ref.edi	error	AHB-29001-SG5-00012-MISSING
+# 86 fixtures, 227 lines.
+aperak/invalid/missing_acw_ref.edi	error	AHB-col1-SG5-00012-MISSING
 aperak/invalid/missing_acw_ref.edi	error	MIG-SG5-00012-REQUIRED
-aperak/valid/beispiel_29001_verarbeitbarkeitsfehler.edi	clean
-aperak/valid/beispiel_29002_anerkennungsmeldung.edi	clean
+aperak/valid/anerkennungsmeldung.edi	clean
+aperak/valid/verarbeitbarkeitsfehler.edi	clean
 comdis/valid/beispiel_29002_ablehnung_iftsta.edi	info	AHB-29002-00012-AJT-1082-CONDITION-UNKNOWN
 contrl/invalid/missing_uci.edi	error	AHB-col3-00002-UCI-MISSING
 contrl/invalid/missing_uci.edi	error	MIG-00002-UCI-REQUIRED
@@ -99,7 +99,6 @@ utilmd/valid/beispiel_55042_anmeldung_msb.edi	clean
 utilmd/valid/beispiel_55043_bestaetigung_anmeldung_msb.edi	info	AHB-55043-00071-DTM-CONDITION-UNKNOWN
 utilmd/valid/beispiel_55043_bestaetigung_anmeldung_msb.edi	info	AHB-55043-00076-RFF-1156-CONDITION-UNKNOWN
 utilmd/valid/beispiel_55043_bestaetigung_anmeldung_msb.edi	info	AHB-55043-00079-RFF-1156-CONDITION-UNKNOWN
-utilmd/valid/beispiel_55043_bestaetigung_anmeldung_msb.edi	info	AHB-55043-00080-RFF-CONDITION-UNKNOWN
 utilmd/valid/beispiel_55043_bestaetigung_anmeldung_msb.edi	info	AHB-55043-00124-CAV-CONDITION-UNKNOWN
 utilmd/valid/beispiel_55043_bestaetigung_anmeldung_msb.edi	info	AHB-55043-00142-CAV-CONDITION-UNKNOWN
 utilmd/valid/beispiel_55043_bestaetigung_anmeldung_msb.edi	info	AHB-55043-00191-CAV-7111-CONDITION-UNKNOWN
@@ -128,7 +127,6 @@ utilmd/valid/beispiel_55053_ablehnung_abmeldung_msb.edi	clean
 utilmd/valid/beispiel_55168_verpflichtungsanfrage.edi	info	AHB-55168-00071-DTM-CONDITION-UNKNOWN
 utilmd/valid/beispiel_55168_verpflichtungsanfrage.edi	info	AHB-55168-00076-RFF-1156-CONDITION-UNKNOWN
 utilmd/valid/beispiel_55168_verpflichtungsanfrage.edi	info	AHB-55168-00079-RFF-1156-CONDITION-UNKNOWN
-utilmd/valid/beispiel_55168_verpflichtungsanfrage.edi	info	AHB-55168-00080-RFF-CONDITION-UNKNOWN
 utilmd/valid/beispiel_55168_verpflichtungsanfrage.edi	info	AHB-55168-00124-CAV-CONDITION-UNKNOWN
 utilmd/valid/beispiel_55168_verpflichtungsanfrage.edi	info	AHB-55168-00142-CAV-CONDITION-UNKNOWN
 utilmd/valid/beispiel_55168_verpflichtungsanfrage.edi	info	AHB-55168-00191-CAV-7111-CONDITION-UNKNOWN
@@ -153,7 +151,6 @@ utilmd/valid/beispiel_55168_verpflichtungsanfrage.edi	info	AHB-55168-SG8-00373-C
 utilmd/valid/beispiel_55169_bestaetigung_verpflichtungsanfrage.edi	info	AHB-55169-00071-DTM-CONDITION-UNKNOWN
 utilmd/valid/beispiel_55169_bestaetigung_verpflichtungsanfrage.edi	info	AHB-55169-00076-RFF-1156-CONDITION-UNKNOWN
 utilmd/valid/beispiel_55169_bestaetigung_verpflichtungsanfrage.edi	info	AHB-55169-00079-RFF-1156-CONDITION-UNKNOWN
-utilmd/valid/beispiel_55169_bestaetigung_verpflichtungsanfrage.edi	info	AHB-55169-00080-RFF-CONDITION-UNKNOWN
 utilmd/valid/beispiel_55169_bestaetigung_verpflichtungsanfrage.edi	info	AHB-55169-00124-CAV-CONDITION-UNKNOWN
 utilmd/valid/beispiel_55169_bestaetigung_verpflichtungsanfrage.edi	info	AHB-55169-00142-CAV-CONDITION-UNKNOWN
 utilmd/valid/beispiel_55169_bestaetigung_verpflichtungsanfrage.edi	info	AHB-55169-00191-CAV-7111-CONDITION-UNKNOWN
@@ -181,7 +178,6 @@ utilmd/valid/gmsb_selbstuebernahme_g12.edi	info	AHB-44169-SG8-00117-CONDITION-UN
 utilmd/valid/gmsb_selbstuebernahme_s22.edi	info	AHB-55169-00068-DTM-CONDITION-UNKNOWN
 utilmd/valid/gmsb_selbstuebernahme_s22.edi	info	AHB-55169-00073-RFF-1156-CONDITION-UNKNOWN
 utilmd/valid/gmsb_selbstuebernahme_s22.edi	info	AHB-55169-00076-RFF-1156-CONDITION-UNKNOWN
-utilmd/valid/gmsb_selbstuebernahme_s22.edi	info	AHB-55169-00077-RFF-CONDITION-UNKNOWN
 utilmd/valid/gmsb_selbstuebernahme_s22.edi	info	AHB-55169-00118-CAV-CONDITION-UNKNOWN
 utilmd/valid/gmsb_selbstuebernahme_s22.edi	info	AHB-55169-00135-CAV-CONDITION-UNKNOWN
 utilmd/valid/gmsb_selbstuebernahme_s22.edi	info	AHB-55169-00267-RFF-CONDITION-UNKNOWN
@@ -198,7 +194,6 @@ utilmd/valid/gmsb_verpflichtungsanfrage_g12.edi	info	AHB-44168-SG8-00117-CONDITI
 utilmd/valid/gmsb_verpflichtungsanfrage_s22.edi	info	AHB-55168-00068-DTM-CONDITION-UNKNOWN
 utilmd/valid/gmsb_verpflichtungsanfrage_s22.edi	info	AHB-55168-00073-RFF-1156-CONDITION-UNKNOWN
 utilmd/valid/gmsb_verpflichtungsanfrage_s22.edi	info	AHB-55168-00076-RFF-1156-CONDITION-UNKNOWN
-utilmd/valid/gmsb_verpflichtungsanfrage_s22.edi	info	AHB-55168-00077-RFF-CONDITION-UNKNOWN
 utilmd/valid/gmsb_verpflichtungsanfrage_s22.edi	info	AHB-55168-00118-CAV-CONDITION-UNKNOWN
 utilmd/valid/gmsb_verpflichtungsanfrage_s22.edi	info	AHB-55168-00135-CAV-CONDITION-UNKNOWN
 utilmd/valid/gmsb_verpflichtungsanfrage_s22.edi	info	AHB-55168-00267-RFF-CONDITION-UNKNOWN
@@ -232,6 +227,4 @@ utilmd/valid/pid_44176_gas.edi	clean
 utilmd/valid/tranche_55077.edi	info	AHB-55077-00082-CAV-CONDITION-UNKNOWN
 utilmd/valid/tranche_55077.edi	info	AHB-55077-00086-CAV-CONDITION-UNKNOWN
 utilts/valid/beispiel_25001_berechnungsformel.edi	info	AHB-25001-00016-STS-4405-CONDITION-UNKNOWN
-utilts/valid/beispiel_25001_berechnungsformel.edi	info	AHB-25001-00023-DTM-2380-CONDITION-UNKNOWN
 utilts/valid/beispiel_25001_berechnungsformel.edi	info	AHB-25001-00024-DTM-CONDITION-UNKNOWN
-utilts/valid/beispiel_25001_berechnungsformel.edi	info	AHB-25001-00033-CAV-7111-CONDITION-UNKNOWN

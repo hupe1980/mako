@@ -209,7 +209,7 @@ fn bench_build(c: &mut Criterion) {
         use edi_energy::builders::AperakBuilder;
         b.iter(|| {
             AperakBuilder::new(Release::new(black_box("2.1i")))
-                .pruefidentifikator(Pruefidentifikator::new(black_box(29001)).unwrap())
+                .document_id(black_box("ACK-1"))
                 .sender(black_box("4012345000023"))
                 .receiver(black_box("9900357000004"))
                 .serialize()

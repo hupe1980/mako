@@ -4,6 +4,7 @@
 //! and can be passed to axum `State<Arc<AppState>>` without extra `Arc` wrapping.
 
 use mako_markt::error::MdmError;
+pub mod paket_assignment;
 use sqlx::{Row, postgres::PgRow};
 
 /// Read a TEXT identifier column into its typed form.

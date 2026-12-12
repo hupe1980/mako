@@ -246,9 +246,9 @@ impl EventPayload for Event {
             } => (
                 Richtung::Eingang,
                 if confirmation.is_some() {
-                    55_608
+                    mako_fristen::antwort::GENERATION_ASSIGNMENT_CONFIRMATION_PID
                 } else {
-                    55_609
+                    mako_fristen::antwort::GENERATION_ASSIGNMENT_REFUSAL_PID
                 },
                 Some(message_ref),
             ),

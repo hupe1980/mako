@@ -189,7 +189,8 @@ pub fn parse(lines: &[Line], mig: &MigDoc) -> Result<AhbDoc, String> {
 
     // `X[28]` is printed without the space now and then.
     let glued = Regex::new(r"\b(Muss|Soll|Kann|X|M|S|K)\[").unwrap();
-    for source in lines {
+    let spaced_reference = Regex::new(r"(\[[0-9]+)( {1,3})\]([⊻∨∧])").unwrap();
+    for (line_index, source) in lines.iter().enumerate() {
         // Ungluing shifts every offset right of the insertion, so the line's
         // measurements no longer describe its tokens; the reader falls back on
         // the character grid for those lines.
@@ -199,6 +200,23 @@ pub fn parse(lines: &[Line], mig: &MigDoc) -> Result<AhbDoc, String> {
             (&unglued, &[])
         } else {
             (&source.text, &source.metrics)
+        };
+        // REMADV AHB 1.0a ch. 3.1.2 p. 17 prints “[92 ]⊻” in the 33003 column.
+        // Moving the gap past the bracket keeps the next operator and column at their printed positions.
+        let mut repaired;
+        let (line, metrics) = if line.contains(" ]")
+            && let Some(tb) = table.as_ref().filter(|t| t.header_done)
+            && let Some(cells) = line.get(byte_end(line, tb.desc_x)..byte_end(line, tb.bedingung_x))
+            && spaced_reference.is_match(cells)
+        {
+            repaired = line.to_owned();
+            repaired.replace_range(
+                byte_end(line, tb.desc_x)..byte_end(line, tb.bedingung_x),
+                &spaced_reference.replace_all(cells, "$1]$2$3"),
+            );
+            (repaired.as_str(), &[][..])
+        } else {
+            (line, metrics)
         };
         let collapsed = collapse(line);
         let t = collapsed.as_str();
@@ -331,7 +349,33 @@ pub fn parse(lines: &[Line], mig: &MigDoc) -> Result<AhbDoc, String> {
                 .is_none_or(|t| line[..num.start()].chars().count() + 4 < t.desc_x)
         {
             if table.as_ref().is_none_or(|t| t.header_done) {
-                chapter = Some(format!("{} {}", num.as_str(), collapse(&c[3])));
+                let mut title = format!("{} {}", num.as_str(), collapse(&c[3]));
+                let margin = line[..num.start()].chars().count();
+                let title_x = line[..c.get(3).unwrap().start()].chars().count();
+                let following = &lines[line_index + 1..];
+                let indent = |line: &Line| line.chars().take_while(|c| c.is_whitespace()).count();
+                let wrapped = following
+                    .iter()
+                    .take_while(|line| {
+                        let x = indent(line);
+                        !line.trim().is_empty()
+                            && x > margin
+                            && x <= title_x
+                            && !line.split_whitespace().take(2).eq(["EDIFACT", "Struktur"])
+                    })
+                    .count();
+                // A long section number can extend past the title’s hanging indent.
+                // Left-margin prose or the table header closes the block.
+                if following.get(wrapped).is_some_and(|next| {
+                    let header = collapse(next);
+                    (header.starts_with("EDIFACT Struktur") && header.contains("Beschreibung"))
+                        || (!header.is_empty() && indent(next) == margin)
+                }) {
+                    for continuation in &following[..wrapped] {
+                        join_name(&mut title, &collapse(continuation));
+                    }
+                }
+                chapter = Some(title);
             }
             if table.as_ref().is_some_and(|t| t.header_done) {
                 // Prose between tables.
@@ -488,32 +532,35 @@ pub fn parse(lines: &[Line], mig: &MigDoc) -> Result<AhbDoc, String> {
                         .map_or(usize::MAX, |c| c.x + 2 * tb.tol + 6);
                 }
                 let pending = std::mem::take(&mut tb.pending);
+                let mut reading_parties = false;
                 for h in &pending {
-                    let hc = collapse(h);
-                    let ht = hc.as_str();
-                    if ht.starts_with("Kommunikation von") {
-                        let from = tokens(h)
+                    let header = collapse(h);
+                    let from = if header.starts_with("Kommunikation von") {
+                        reading_parties = true;
+                        tokens(h)
                             .iter()
                             .find(|k| k.text == "von")
-                            .map_or(0, |k| k.x + 3);
-                        assign_header_text(tb, h, from, |c, s| {
-                            if !c.communication.is_empty() {
-                                c.communication.push(' ');
-                            }
-                            c.communication.push_str(s);
-                        });
+                            .map_or(0, |k| k.x + 3)
+                    } else if header.starts_with("EDIFACT Struktur") {
+                        reading_parties = false;
+                        tb.desc_x + "Beschreibung".len()
                     } else {
-                        let from = if ht.starts_with("EDIFACT Struktur") {
-                            tb.desc_x + "Beschreibung".len()
-                        } else {
-                            tb.desc_x + 8
-                        };
-                        assign_header_text(tb, h, from, |c, s| {
-                            if s != "Bedingung" {
-                                join_name(&mut c.name, s);
-                            }
-                        });
+                        tb.desc_x + 8
+                    };
+                    if header.starts_with("Kommunikation von")
+                        && assign_complete_role_pairs(tb, h, from)
+                    {
+                        continue;
                     }
+                    assign_header_text(tb, h, from, |column, fragment| {
+                        if fragment != "Bedingung" {
+                            if reading_parties {
+                                join_roles(&mut column.communication, fragment);
+                            } else {
+                                join_name(&mut column.name, fragment);
+                            }
+                        }
+                    });
                 }
                 let n = tb.columns.len();
                 let previous = std::mem::take(&mut prev_targets);
@@ -592,6 +639,14 @@ pub fn parse(lines: &[Line], mig: &MigDoc) -> Result<AhbDoc, String> {
             for (ci, cell) in cells.into_iter().enumerate() {
                 let target = tb.targets[ci];
                 let af = &mut doc.anwendungsfaelle[target];
+                // INVOIC AHB 1.0a ch. 3.1.1 pp. 18–19 prints the SG27 trigger without a segment status.
+                if let Some(row) = af.rows.last_mut()
+                    && row.group.is_some()
+                    && row.group == cur_group
+                    && row.before.is_none()
+                {
+                    row.before = Some(nr.clone());
+                }
                 if let Some(status) = cell {
                     af.rows.push(Row {
                         nr: Some(nr.clone()),
@@ -624,7 +679,15 @@ pub fn parse(lines: &[Line], mig: &MigDoc) -> Result<AhbDoc, String> {
             cur_de = Some((de.clone(), occ));
             let rest_start = c.get(3).map_or(0, |m| m.end());
             let seg = by_nr.get(nr.as_str()).copied();
-            let (code, cell_start) = leading_code(line, rest_start, tb.desc_x, seg, &de, occ);
+            let (code, cell_start) = leading_code(
+                line,
+                rest_start,
+                tb.desc_x,
+                seg,
+                &de,
+                occ,
+                &lines[line_index + 1..],
+            );
             cur_code = code.clone();
             let (cells, expr_end) = column_cells(tb, line, metrics, cell_start);
             collect_condition(
@@ -709,9 +772,9 @@ pub fn parse(lines: &[Line], mig: &MigDoc) -> Result<AhbDoc, String> {
         let in_code_column = first.x + 8 >= tb.desc_x && first.x < tb.desc_x + 8;
         if let (true, Some(nr), Some((de, occ))) = (in_code_column, cur_nr.clone(), cur_de.clone())
             && let Some(seg) = by_nr.get(nr.as_str())
-            && admits_code(seg, &de, occ, first.text)
+            && let Some(code) = read_code(seg, &de, occ, *first, &lines[line_index + 1..])
         {
-            cur_code = Some(first.text.to_owned());
+            cur_code = Some(code.clone());
             let (cells, expr_end) = column_cells(
                 tb,
                 line,
@@ -732,7 +795,7 @@ pub fn parse(lines: &[Line], mig: &MigDoc) -> Result<AhbDoc, String> {
             // `E_0470` with `[492]` on the line before `E_0488`).
             if pending_status
                 .iter()
-                .any(|p| p.code.as_deref().is_some_and(|c| c != first.text))
+                .any(|p| p.code.as_deref().is_some_and(|c| c != code))
             {
                 flush_pending(&mut pending_status, &mut doc);
             }
@@ -743,7 +806,7 @@ pub fn parse(lines: &[Line], mig: &MigDoc) -> Result<AhbDoc, String> {
                 if let Some(op) = cell {
                     let idx = element_rule_index(af, &nr, &de, occ);
                     af.elements[idx].operands.push(Operand {
-                        code: Some(first.text.to_owned()),
+                        code: Some(code.clone()),
                         operand: op,
                     });
                     last_el[ci] = Some(idx);
@@ -770,6 +833,43 @@ pub fn parse(lines: &[Line], mig: &MigDoc) -> Result<AhbDoc, String> {
             .first()
             .map_or(0, |c| c.x.saturating_sub(tb.tol + 6))
             .max(tb.desc_x + 10);
+        if tb.columns.len() == 1
+            && first.x < region_x
+            && matches!(last, Last::Row)
+            && let Some(index) = last_row[0]
+            && let row = &mut doc.anwendungsfaelle[tb.targets[0]].rows[index]
+        {
+            let tail: Vec<_> = toks
+                .iter()
+                .take_while(|t| t.x + 1 < tb.bedingung_x)
+                .map(|t| t.text)
+                .collect();
+            // In a single-case table the publisher can left-align the second status at
+            // Beschreibung (INVOIC AHB 1.0b, PID 31004, p. 27).
+            let continued = row.group.is_some()
+                && row.status.last().is_some_and(|s| is_open(s))
+                && tail.iter().all(|t| !is_status_word(t));
+            let clause = tail.join(" ");
+            let alternative = first.x.abs_diff(tb.desc_x) <= 3
+                && matches!(first.text, "Muss" | "Soll" | "Kann")
+                && tail.len() > 1
+                && edi_energy::profile::conditions::Status::parse(&clause).is_some();
+            if !tail.is_empty()
+                && (continued || alternative)
+                && tail.iter().all(|t| is_status_token(t))
+            {
+                append_status(&mut row.status, &clause);
+                collect_condition(
+                    line,
+                    source.reaches_right_edge,
+                    tb.bedingung_x.saturating_sub(1),
+                    &cond_id,
+                    &mut cur_cond,
+                    &mut doc.conditions,
+                );
+                continue;
+            }
+        }
         let region: Vec<_> = toks
             .iter()
             .filter(|k| k.x + 1 >= region_x && k.x + 1 < tb.bedingung_x)
@@ -1490,6 +1590,42 @@ fn assign_header_text(
     }
 }
 
+/// Adjacent complete role pairs have an explicit separator even when the PDF
+/// centres individual words nearer the neighbouring PID.
+fn assign_complete_role_pairs(table: &mut Table, line: &str, from: usize) -> bool {
+    let words: Vec<_> = tokens(line)
+        .into_iter()
+        .filter(|t| t.x >= from && t.x < table.bedingung_x)
+        .collect();
+    if words.len() != 3 * table.columns.len()
+        || !words.chunks_exact(3).all(|p| {
+            p[1].text == "an"
+                && [p[0].text, p[2].text]
+                    .iter()
+                    .all(|role| role.chars().all(|c| c.is_alphabetic() && c.is_uppercase()))
+        })
+    {
+        return false;
+    }
+    for (column, pair) in table.columns.iter_mut().zip(words.chunks_exact(3)) {
+        column.communication = format!("{} an {}", pair[0].text, pair[2].text);
+    }
+    true
+}
+
+fn join_roles(roles: &mut String, fragment: &str) {
+    // PARTIN AHB 1.1 pp. 11 and 31 breaks role lists at a slash and inside ÜNB.
+    let first = fragment.split([' ', '/']).next().unwrap_or_default();
+    if (roles.ends_with('/') && !roles.ends_with(" /"))
+        || (roles.ends_with("/Ü") && first == "NB")
+        || (roles.ends_with("/ÜN") && first == "B")
+    {
+        roles.push_str(fragment);
+    } else {
+        join_name(roles, fragment);
+    }
+}
+
 /// Join a wrapped name fragment: `Abschlags-` + `rechnung` → `Abschlagsrechnung`.
 fn join_name(name: &mut String, frag: &str) {
     if name.is_empty() {
@@ -1618,7 +1754,9 @@ fn column_cells(
         } else {
             strip_stray_bracket(k.text).unwrap_or(k.text)
         };
-        if !is_status_token(text) {
+        // REQOTE AHB 1.1 p. 30 prints “Mus” for SG14 CTA 00025. Retain the
+        // unreadable status so the group keeps its trigger and review is possible.
+        if !is_status_token(text) && text != "Mus" {
             if x + 1 >= tb.bedingung_x {
                 break;
             }
@@ -1713,6 +1851,16 @@ fn column_cells(
             _ => raw.push((x, end, here, word.to_owned())),
         }
     }
+    // ORDERS AHB 1.1a ch. 4.4.3 pp. 40–44 prints long SG29 conditions to the left of the sole PID.
+    let sole_group_column = tb.columns.len() == 1
+        && line[..from]
+            .trim()
+            .strip_prefix("SG")
+            .is_some_and(|id| !id.is_empty() && id.bytes().all(|c| c.is_ascii_digit()))
+        && line[from..]
+            .split_whitespace()
+            .next()
+            .is_some_and(is_status_word);
     for (start, end, _, text) in raw {
         let centre = (start + end) / 2;
         // A cell is centred under its column; a `[n]` further off is the
@@ -1722,7 +1870,12 @@ fn column_cells(
             .iter()
             .enumerate()
             .min_by_key(|(_, c)| c.x.abs_diff(centre))
-            .filter(|(_, c)| c.x.abs_diff(centre) <= tb.tol + 6)
+            .filter(|(_, c)| {
+                c.x.abs_diff(centre) <= tb.tol + 6
+                    || (sole_group_column
+                        && start < c.x
+                        && text.split_whitespace().next().is_some_and(is_status_word))
+            })
         else {
             continue;
         };
@@ -1746,6 +1899,7 @@ fn leading_code(
     seg: Option<&SegmentNode>,
     de: &str,
     occ: u8,
+    following: &[Line],
 ) -> (Option<String>, usize) {
     let rest = &line[rest_start..];
     let base = line[..rest_start].chars().count();
@@ -1753,24 +1907,65 @@ fn leading_code(
         return (None, rest_start);
     };
     let x = base + first.x;
-    if x + 1 < desc_x + 12 && looks_like_code(first.text) {
+    if x + 1 < desc_x + 12 && (looks_like_code(first.text) || first.text.ends_with('-')) {
         let end = rest_start + byte_end(rest, first.x + first.text.chars().count());
-        if seg.is_some_and(|s| admits_code(s, de, occ, first.text)) {
-            return (Some(first.text.to_owned()), end);
-        }
-        if let Some(code) = seg.and_then(|s| wrapped_codeliste(s, de, occ, first.text)) {
+        let token = super::Tok {
+            x,
+            text: first.text,
+        };
+        if let Some(code) = seg.and_then(|s| read_code(s, de, occ, token, following)) {
             return (Some(code), end);
         }
     }
     (None, rest_start)
 }
 
-/// The Codeliste number a narrow code column wraps after its third digit —
-/// IFTSTA AHB 2.1 Kap. 6.2 prints `G_005` / `5` for `G_0055` — completed from
-/// the one MIG code of `de` it begins. Only the `X_nnn` shape of a Codeliste
-/// number is completed, and only when exactly one MIG code is that token plus
-/// one character; anything else stays unread rather than guessed.
-fn wrapped_codeliste(seg: &SegmentNode, de: &str, occ: u8, token: &str) -> Option<String> {
+/// A wrapped Codeliste keeps its code column on the next line. Its printed digit
+/// distinguishes MIG entries with the same prefix (UTILMD AHB Gas 1.2, ch. 6.4, p. 277).
+fn read_code(
+    seg: &SegmentNode,
+    de: &str,
+    occ: u8,
+    first: super::Tok<'_>,
+    following: &[Line],
+) -> Option<String> {
+    let token = first.text;
+    if admits_code(seg, de, occ, token) {
+        return Some(token.to_owned());
+    }
+    // UTILMD AHB Gas 1.2 ch. 5.1 p. 21 prints GABi-RLMNEV on three lines in one code column.
+    if token.ends_with('-') {
+        let codes = &element(seg, de, occ)?.codes;
+        let mut joined = token.to_owned();
+        for line in following {
+            let suffix = tokens(line).first().copied()?;
+            if suffix.x.abs_diff(first.x) > 1 {
+                return None;
+            }
+            joined.push_str(suffix.text);
+            if codes.iter().any(|entry| entry.code == joined) {
+                return Some(joined);
+            }
+            if !codes.iter().any(|entry| entry.code.starts_with(&joined)) {
+                return None;
+            }
+        }
+        return None;
+    }
+    let next_line = following.first().map(|line| line.text.as_str());
+    // COMDIS AHB 1.0h p. 6 (UNH) and CONTRL AHB 1.0 p. 26 (UCM) wrap DE0065.
+    // The aligned printed suffix and the full MIG code establish the message type.
+    if matches!(seg.tag.as_str(), "UNH" | "UCM")
+        && de == "0065"
+        && let Some(suffix) = next_line.and_then(|line| tokens(line).into_iter().next())
+        && suffix.x.abs_diff(first.x) <= 1
+        && suffix.text.bytes().all(|byte| byte.is_ascii_uppercase())
+    {
+        let joined = format!("{token}{}", suffix.text);
+        if admits_code(seg, de, occ, &joined) {
+            return Some(joined);
+        }
+    }
     let b = token.as_bytes();
     let shape = b.len() == 5
         && b[0].is_ascii_uppercase()
@@ -1778,6 +1973,14 @@ fn wrapped_codeliste(seg: &SegmentNode, de: &str, occ: u8, token: &str) -> Optio
         && b[2..].iter().all(u8::is_ascii_digit);
     if !shape {
         return None;
+    }
+    if let Some(suffix) = next_line.and_then(|line| tokens(line).into_iter().next())
+        && suffix.x.abs_diff(first.x) <= 1
+        && suffix.text.len() == 1
+        && suffix.text.as_bytes()[0].is_ascii_digit()
+    {
+        let joined = format!("{token}{}", suffix.text);
+        return admits_code(seg, de, occ, &joined).then_some(joined);
     }
     let el = element(seg, de, occ).or_else(|| element(seg, de, 0))?;
     let mut hits = el
@@ -2006,7 +2209,7 @@ fn resolve_group_before(af: &mut Anwendungsfall) {
     for row in af.rows.iter_mut().rev() {
         match (&row.nr, &row.group) {
             (Some(nr), _) => next_nr = Some(nr.clone()),
-            (None, Some(_)) => row.before = next_nr.clone(),
+            (None, Some(_)) if row.before.is_none() => row.before = next_nr.clone(),
             _ => {}
         }
     }
@@ -2043,12 +2246,91 @@ mod tests {
             }],
             example: None,
         };
+        let token = |text| super::super::Tok { x: 2, text };
         assert_eq!(
-            wrapped_codeliste(&seg, "1131", 0, "G_005").as_deref(),
+            read_code(&seg, "1131", 0, token("G_005"), &[]).as_deref(),
             Some("G_0055")
         );
-        assert_eq!(wrapped_codeliste(&seg, "1131", 0, "G_00"), None);
-        assert_eq!(wrapped_codeliste(&seg, "1131", 0, "X_005"), None);
+        assert_eq!(read_code(&seg, "1131", 0, token("G_00"), &[]), None);
+        assert_eq!(read_code(&seg, "1131", 0, token("X_005"), &[]), None);
+        let mut multiple = seg;
+        multiple.elements[0].codes.push(code("G_0057"));
+        assert_eq!(read_code(&multiple, "1131", 0, token("G_005"), &[]), None);
+        assert_eq!(
+            read_code(
+                &multiple,
+                "1131",
+                0,
+                token("G_005"),
+                &["  7     G_0057".into()]
+            )
+            .as_deref(),
+            Some("G_0057")
+        );
+        assert_eq!(
+            read_code(
+                &multiple,
+                "1131",
+                0,
+                token("G_005"),
+                &["  8     G_0058".into()]
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_split_gas_code_needs_every_printed_fragment_in_its_column() {
+        let mig = mig_with("00059", "CCI", &[("1131", &["GABi-RLMNEV", "GABi-RLMmT"])]);
+        let mig::Node::Segment(segment) = &mig.structure[0] else {
+            panic!("expected CCI")
+        };
+        let first = super::super::Tok {
+            x: 2,
+            text: "GABi-",
+        };
+        for (suffix, expected) in [
+            (vec!["  RLMNE  description", "  V"], Some("GABi-RLMNEV")),
+            (vec!["  RLMmT"], Some("GABi-RLMmT")),
+            (vec!["  RLMNE"], None),
+            (vec!["  RLMNE", "      V"], None),
+        ] {
+            let lines = suffix.into_iter().map(Line::from).collect::<Vec<_>>();
+            assert_eq!(
+                read_code(segment, "1131", 0, first, &lines).as_deref(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn a_wrapped_message_type_requires_the_printed_mig_suffix() {
+        let mig = mig_with("00001", "UNH", &[("0065", &["COMDIS"])]);
+        let mig::Node::Segment(segment) = &mig.structure[0] else {
+            panic!("expected UNH")
+        };
+        let first = super::super::Tok {
+            x: 2,
+            text: "COMDI",
+        };
+        for (next, expected) in [
+            (Some("  S"), Some("COMDIS")),
+            (Some("  X"), None),
+            (Some("          S"), None),
+            (None, None),
+        ] {
+            assert_eq!(
+                read_code(
+                    segment,
+                    "0065",
+                    0,
+                    first,
+                    &next.into_iter().map(Line::from).collect::<Vec<_>>()
+                )
+                .as_deref(),
+                expected
+            );
+        }
     }
 
     fn mig_with(nr: &str, tag: &str, des: &[(&str, &[&str])]) -> MigDoc {
@@ -2199,6 +2481,31 @@ mod tests {
             pid_line: None,
             page_break: false,
         }
+    }
+
+    #[test]
+    fn adjacent_role_pairs_and_wrapped_role_lists_keep_their_recipients() {
+        let mut table = table_of(&[10, 25], 100);
+        assert!(assign_complete_role_pairs(
+            &mut table,
+            "MSB an LF MSB an NB",
+            0
+        ));
+        assert_eq!(table.columns[0].communication, "MSB an LF");
+        assert_eq!(table.columns[1].communication, "MSB an NB");
+        assert!(!assign_complete_role_pairs(&mut table, "LF an NB an", 0));
+        let mut roles = "LF an NB/".to_owned();
+        join_roles(&mut roles, "BIKO/Ü");
+        join_roles(&mut roles, "NB");
+        assert_eq!(roles, "LF an NB/BIKO/ÜNB");
+    }
+
+    #[test]
+    fn an_unreadable_printed_status_keeps_the_segment_in_its_column() {
+        let line = measured(&[(64, 67, "Mus")]);
+        let mut table = table_of(&[65, 92], 115);
+        let (cells, _) = column_cells(&mut table, &line.text, &line.metrics, 0);
+        assert_eq!(cells, [Some("Mus".into()), None]);
     }
 
     #[test]
@@ -2472,6 +2779,39 @@ mod tests {
             ],
             example: None,
         }));
+        let split_parties = TABLE.replace(
+            "LF an NB   NB an LF   NB an LF",
+            "LF an NB   NB an LF   NB an LF\n                                                                      / ÜNB",
+        );
+        let wrapped: Vec<Line> = split_parties.lines().map(Line::from).collect();
+        let actual = parse(&wrapped, &m).unwrap();
+        assert_eq!(
+            actual.anwendungsfaelle[0].communication.as_deref(),
+            Some("LF an NB / ÜNB")
+        );
+        assert!(!actual.anwendungsfaelle[0].name.contains("ÜNB"));
+        let split_title = TABLE.replace(
+            "verbrauchenden Marktlokation",
+            "verbrauchenden\n    Marktlokation",
+        );
+        let wrapped: Vec<Line> = split_title.lines().map(Line::from).collect();
+        assert_eq!(
+            parse(&wrapped, &m).unwrap().anwendungsfaelle[0]
+                .chapter
+                .as_deref(),
+            Some("8.2 Anmeldung einer verbrauchenden Marktlokation")
+        );
+        let split_word = TABLE.replace(
+            "8.2 Anmeldung einer verbrauchenden Marktlokation",
+            "13.10 Anmeldung einer verbrauchenden Marktlo-\n    kation\nProse before the table.",
+        );
+        let wrapped: Vec<Line> = split_word.lines().map(Line::from).collect();
+        assert_eq!(
+            parse(&wrapped, &m).unwrap().anwendungsfaelle[0]
+                .chapter
+                .as_deref(),
+            Some("13.10 Anmeldung einer verbrauchenden Marktlokation"),
+        );
         let lines: Vec<Line> = TABLE.lines().map(Line::from).collect();
         let doc = parse(&lines, &m).unwrap();
         assert_eq!(doc.anwendungsfaelle.len(), 3);

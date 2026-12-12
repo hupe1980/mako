@@ -3,7 +3,7 @@
   "anwendungsfaelle": [
     {
       "chapter": "5 Anwendungsfall Übermittlung der Berechnungsformel",
-      "communication": "NB an MSB / LF",
+      "communication": "NB an MSB / LF NBA an NBN",
       "elements": [
         {
           "de": "0062",
@@ -706,7 +706,7 @@
           ]
         }
       ],
-      "name": "Berechnungsfor mel NBA an NBN",
+      "name": "Berechnungsfor mel",
       "pid": 25001,
       "rows": [
         {
@@ -1497,7 +1497,7 @@
     },
     {
       "chapter": "7 Anwendungsfall Übermittlung Übersicht Definitionen",
-      "communication": "NB an LF /",
+      "communication": "NB an LF / MSB LF an MSB",
       "elements": [
         {
           "de": "0062",
@@ -2074,7 +2074,7 @@
           ]
         }
       ],
-      "name": "Übermittlun g Übersicht Zählzeitdefin itionen MSB LF an MSB",
+      "name": "Übermittlun g Übersicht Zählzeitdefin itionen",
       "pid": 25004,
       "rows": [
         {
@@ -2289,7 +2289,7 @@
     },
     {
       "chapter": "7 Anwendungsfall Übermittlung Übersicht Definitionen",
-      "communication": "NB an LF /",
+      "communication": "NB an LF / MSB LF an NB, MSB",
       "elements": [
         {
           "de": "0062",
@@ -2700,7 +2700,7 @@
           ]
         }
       ],
-      "name": "Übermittlun g Übersicht Schaltzeitdef initionen MSB LF an NB, MSB",
+      "name": "Übermittlun g Übersicht Schaltzeitdef initionen",
       "pid": 25006,
       "rows": [
         {
@@ -2852,7 +2852,7 @@
     },
     {
       "chapter": "7 Anwendungsfall Übermittlung Übersicht Definitionen",
-      "communication": "NB an LF /",
+      "communication": "NB an LF / MSB LF an NB, MSB",
       "elements": [
         {
           "de": "0062",
@@ -3263,7 +3263,7 @@
           ]
         }
       ],
-      "name": "Übermittlun g Übersicht Leistungskur vendefinitio nen MSB LF an NB, MSB",
+      "name": "Übermittlun g Übersicht Leistungskur vendefinitio nen",
       "pid": 25007,
       "rows": [
         {
@@ -3415,7 +3415,7 @@
     },
     {
       "chapter": "9 Anwendungsfall Übermittlung der ausgerollten Definitionen",
-      "communication": "NB an LF /",
+      "communication": "NB an LF / MSB LF an MSB",
       "elements": [
         {
           "de": "0062",
@@ -3835,7 +3835,7 @@
           ]
         }
       ],
-      "name": "Übermittlun g einer ausgerollten Zählzeitdefin ition MSB LF an MSB",
+      "name": "Übermittlun g einer ausgerollten Zählzeitdefin ition",
       "pid": 25005,
       "rows": [
         {
@@ -3981,7 +3981,7 @@
     },
     {
       "chapter": "9 Anwendungsfall Übermittlung der ausgerollten Definitionen",
-      "communication": "NB an LF /",
+      "communication": "NB an LF / MSB LF an NB, MSB",
       "elements": [
         {
           "de": "0062",
@@ -4406,7 +4406,7 @@
           ]
         }
       ],
-      "name": "Übermittlun g einer ausgerollten Schaltzeitdef inition MSB LF an NB, MSB",
+      "name": "Übermittlun g einer ausgerollten Schaltzeitdef inition",
       "pid": 25008,
       "rows": [
         {
@@ -4559,7 +4559,7 @@
     },
     {
       "chapter": "9 Anwendungsfall Übermittlung der ausgerollten Definitionen",
-      "communication": "NB an LF /",
+      "communication": "NB an LF / MSB LF an NB, MSB",
       "elements": [
         {
           "de": "0062",
@@ -4989,7 +4989,7 @@
           ]
         }
       ],
-      "name": "Übermittlun g einer ausgerollten Leistungskur vendefinitio n MSB LF an NB, MSB",
+      "name": "Übermittlun g einer ausgerollten Leistungskur vendefinitio n",
       "pid": 25009,
       "rows": [
         {

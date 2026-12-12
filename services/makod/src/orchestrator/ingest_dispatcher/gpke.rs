@@ -532,8 +532,33 @@ impl EdifactIngestDispatcher {
             "gpke-stammdatenaenderung" => {
                 let malo_id = extract_malo_from_msg(msg);
                 if mako_gpke::is_aenderung_pid(pid) {
-                    let cmd = adapters::gpke_stammdaten_registry(received_at).dispatch(raw, &fv)?;
-                    if pid == 55218 {
+                    let mut cmd =
+                        adapters::gpke_stammdaten_registry(received_at).dispatch(raw, &fv)?;
+                    if pid == 55_691 {
+                        let receipt = inbound.receipt_key.ok_or_else(|| {
+                            EngineError::Deserialization(
+                                "55691 requires authenticated receipt".into(),
+                            )
+                        })?;
+                        let origin = crate::transport::message_evidence::paket_origin(
+                            &self.store,
+                            self.tenant_id,
+                            receipt,
+                        )
+                        .await?;
+                        let mako_gpke::StammdatenCommand::ReceiveAenderung {
+                            paket: Some(change),
+                            ..
+                        } = &mut cmd
+                        else {
+                            return Err(EngineError::Deserialization(
+                                "55691 lacks dated operations".into(),
+                            ));
+                        };
+                        change.origin = Some(origin);
+                    }
+
+                    if matches!(pid, 55_218 | 55_691) {
                         let name = mako_gpke::stammdatenaenderung::WORKFLOW_NAME;
                         let receipt = match self.market_document_receipt(msg, name).await? {
                             Ok(r) => r,
@@ -550,7 +575,7 @@ impl EdifactIngestDispatcher {
                             unreachable!("the Änderung adapter returns the received change")
                         };
                         let doc_key = mako_gpke::utilmd_transaction_key(
-                            55218,
+                            pid,
                             sender.as_str(),
                             receiver.as_str(),
                             vorgangsnummer,
@@ -951,7 +976,7 @@ impl EdifactIngestDispatcher {
                     .map_err(|_| bad())?;
                     let bilanzkreis = tx
                         .bilanzkreis()
-                        .filter(|v| rubo4e::identifiers::BilanzkreisId::new(v).is_ok())
+                        .filter(|v| edi_energy::utilmd_codes::StromBilanzkreis::new(v).is_ok())
                         .ok_or_else(bad)?;
                     Some(mako_gpke::generation_assignment::Confirmation {
                         start,

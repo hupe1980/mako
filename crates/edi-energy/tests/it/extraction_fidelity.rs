@@ -7,6 +7,37 @@ use std::path::PathBuf;
 use edi_energy::profile::conditions::Voraussetzung;
 use edi_energy::profile::model::{AhbProfile, MigProfile};
 
+#[test]
+fn contrl_message_error_acknowledgement_accepts_each_printed_message_type() {
+    // CONTRL AHB 1.0 ch. 3 p. 26, SG1 UCM 00003 DE0065.
+    let ahb: AhbProfile = read_json(profiles_root().join("contrl/fv20260101/ahb.json"));
+    let case = ahb
+        .anwendungsfaelle
+        .iter()
+        .find(|c| {
+            c.name.contains("in der Nachricht")
+                && c.elements.iter().any(|e| e.nr == "00003" && e.de == "0065")
+        })
+        .unwrap();
+    let element = case
+        .elements
+        .iter()
+        .find(|e| e.nr == "00003" && e.de == "0065")
+        .unwrap();
+    let codes: Vec<_> = element
+        .operands
+        .iter()
+        .map(|o| o.code.as_deref().unwrap())
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            "APERAK", "COMDIS", "IFTSTA", "INSRPT", "INVOIC", "MSCONS", "ORDCHG", "ORDERS",
+            "ORDRSP", "PARTIN", "PRICAT", "QUOTES", "REMADV", "REQOTE", "UTILMD", "UTILTS"
+        ]
+    );
+}
+
 /// `(release, condition key)` — a condition is only unique within its profile.
 type Site = (String, String);
 
@@ -28,6 +59,26 @@ fn profiles() -> Vec<(String, serde_json::Value)> {
         .keys()
         .map(|name| (name.clone(), read_json(root.join(name).join("ahb.json"))))
         .collect()
+}
+
+/// UTILMD AHB Gas 1.2 ch. 6.4, p. 277 prints both code-list numbers across two lines.
+#[test]
+fn the_end_of_meter_operation_answers_keep_their_own_code_lists() {
+    let profile: AhbProfile = read_json(profiles_root().join("utilmd/fv20261001_gas/ahb.json"));
+    for (pid, code) in [(44_052, "G_0058"), (44_053, "G_0057")] {
+        let case = profile
+            .anwendungsfaelle
+            .iter()
+            .find(|c| c.pid == Some(pid))
+            .unwrap();
+        let actual: Vec<_> = case
+            .element_rules("00027")
+            .filter(|e| e.de == "1131")
+            .flat_map(|e| &e.operands)
+            .map(|op| (op.code.as_deref(), op.operand.as_str()))
+            .collect();
+        assert_eq!(actual, [(Some(code), "X")], "PID {pid}");
+    }
 }
 
 /// ORDERS MIG 1.4c p. 128 and REQOTE MIG 1.3c p. 48 split the subject inside
@@ -559,6 +610,10 @@ fn element_value_conditions_are_read_as_values() {
                     | Voraussetzung::ElementShape { .. }
                     | Voraussetzung::InCodeList(_)
                     | Voraussetzung::Z32ArticleShape { .. }
+                    | Voraussetzung::PriceRange(_)
+                    | Voraussetzung::PeriodStart(_)
+                    | Voraussetzung::MatchingBundleObject { .. }
+                    | Voraussetzung::PeriodArticlePair { .. }
                     | Voraussetzung::ProductValueRequired,
                 ) => {
                     as_value += 1;
@@ -608,7 +663,7 @@ fn element_value_conditions_are_read_as_values() {
 }
 
 /// Profile-and-condition pairs where the parser reads the named data element.
-const ELEMENT_VALUE_FLOOR: usize = 423;
+const ELEMENT_VALUE_FLOOR: usize = 459;
 
 /// Whether the text names a data element (`DE` followed by digits).
 fn mentions_de(t: &str) -> bool {
@@ -798,4 +853,4 @@ fn the_silent_permit_is_measured_per_pruefidentifikator() {
 /// The budget only falls. It is not the count of unreadable Bedingungen: one
 /// of those can gate many places in one Anwendungsfall and none in the next,
 /// which is why the figure that matters is per place and is reported per PID.
-const SILENT_PERMIT_BUDGET: usize = 1179;
+const SILENT_PERMIT_BUDGET: usize = 965;

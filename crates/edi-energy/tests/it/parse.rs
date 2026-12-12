@@ -481,10 +481,7 @@ fn parse_interchange_multi_type_dispatch() {
         messages[2].detect_pruefidentifikator().is_err(),
         "CONTRL must not carry a Pruefidentifikator"
     );
-    assert_eq!(
-        messages[3].detect_pruefidentifikator().unwrap().as_u32(),
-        29001
-    );
+    assert!(messages[3].detect_pruefidentifikator().is_err());
     assert_eq!(
         messages[4].detect_pruefidentifikator().unwrap().as_u32(),
         13002

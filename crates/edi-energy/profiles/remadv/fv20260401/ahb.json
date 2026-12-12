@@ -3,7 +3,7 @@
   "anwendungsfaelle": [
     {
       "chapter": "3.1.1 Bestätigung und Abweisung",
-      "communication": "ReEmpf an",
+      "communication": "ReEmpf an ReErst",
       "elements": [
         {
           "de": "0062",
@@ -19,6 +19,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "REMADV",
               "operand": "X"
             }
           ]
@@ -435,7 +436,7 @@
           ]
         }
       ],
-      "name": "Bestätigung ReErst",
+      "name": "Bestätigung",
       "pid": 33001,
       "rows": [
         {
@@ -573,7 +574,7 @@
     },
     {
       "chapter": "3.1.1 Bestätigung und Abweisung",
-      "communication": "ReEmpf an",
+      "communication": "ReEmpf an ReErst",
       "elements": [
         {
           "de": "0062",
@@ -589,6 +590,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "REMADV",
               "operand": "X"
             }
           ]
@@ -1166,7 +1168,7 @@
           ]
         }
       ],
-      "name": "Abweisung ReErst",
+      "name": "Abweisung",
       "pid": 33002,
       "rows": [
         {
@@ -1330,7 +1332,7 @@
     },
     {
       "chapter": "3.1.2 Abweisung auf Kopf/Summen- und Positionsebene",
-      "communication": "ReEmpf an",
+      "communication": "ReEmpf an ReErst",
       "elements": [
         {
           "de": "0062",
@@ -1346,6 +1348,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "REMADV",
               "operand": "X"
             }
           ]
@@ -1730,7 +1733,7 @@
           "nr": "00017",
           "operands": [
             {
-              "operand": "X ([14] ⊻ [16]) ∧ ([11] ⊻ [12] ⊻ [47] ⊻ [48] ⊻ [75] ⊻ [76] ⊻ [77] ⊻ [78] ⊻ [79] ⊻ [80] [105] ⊻ [106] ⊻ [107] ⊻ [108])"
+              "operand": "X ([14] ⊻ [16]) ∧ ([11] ⊻ [12] ⊻ [47] ⊻ [48] ⊻ [75] ⊻ [76] ⊻ [77] ⊻ [78] ⊻ [79] ⊻ [80] ⊻ [91] ⊻ [92] ⊻ [105] ⊻ [106] ⊻ [107] ⊻ [108])"
             }
           ]
         },
@@ -1928,7 +1931,7 @@
           ]
         }
       ],
-      "name": "Strom Abweisung Kopf und Summe ReErst",
+      "name": "Strom Abweisung Kopf und Summe",
       "pid": 33003,
       "rows": [
         {
@@ -2110,7 +2113,7 @@
     },
     {
       "chapter": "3.1.2 Abweisung auf Kopf/Summen- und Positionsebene",
-      "communication": "ReEmpf an",
+      "communication": "ReEmpf an ReErst",
       "elements": [
         {
           "de": "0062",
@@ -2126,6 +2129,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "REMADV",
               "operand": "X"
             }
           ]
@@ -2701,7 +2705,7 @@
           ]
         }
       ],
-      "name": "Strom Abweisung Position ReErst",
+      "name": "Strom Abweisung Position",
       "pid": 33004,
       "rows": [
         {

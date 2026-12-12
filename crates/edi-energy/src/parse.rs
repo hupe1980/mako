@@ -71,6 +71,9 @@ fn resolve_pid_source(
     assoc_code: &str,
     registry: &crate::registry::ReleaseRegistry,
 ) -> crate::registry::PidSource {
+    if matches!(msg_type_code, "APERAK" | "CONTRL") {
+        return crate::registry::PidSource::Exempt;
+    }
     MessageType::from_unh_code(msg_type_code)
         .and_then(|mt| {
             let rel = crate::release::Release::new(assoc_code);
@@ -1126,12 +1129,7 @@ fn dispatch_by_type(
         )),
         #[cfg(feature = "aperak")]
         "APERAK" => Ok(AnyMessage::Aperak(
-            crate::messages::aperak::AperakMessage::from_parts(
-                segments,
-                message_ref,
-                assoc_code,
-                pruefidentifikator,
-            ),
+            crate::messages::aperak::AperakMessage::from_parts(segments, message_ref, assoc_code),
         )),
         #[cfg(feature = "contrl")]
         "CONTRL" => Ok(AnyMessage::Contrl(

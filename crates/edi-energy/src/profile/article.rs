@@ -4,8 +4,10 @@ use edifact::Segment;
 use time::PrimitiveDateTime;
 use time::macros::{datetime, format_description};
 
+use super::configuration::ConfigurationList;
 use super::formatbedingung::{self, FormatVerdict};
 use super::model::AhbProfile;
+use super::unique;
 
 // Chapter 3.5, pp. 53–56 of the consolidated article catalogue 5.6.
 const METERING_ARTICLES: &str = include_str!("../../profiles/pricat-metering-articles-5.6.tsv");
@@ -17,8 +19,8 @@ pub(super) enum PricatLineFormat {
     MaBis,
     HistoricMsb,
     ArticleId { start: PrimitiveDateTime },
-    Configuration,
-    Technology,
+    Configuration(ConfigurationList),
+    Technology(ConfigurationList),
 }
 
 impl PricatLineFormat {
@@ -68,8 +70,18 @@ impl PricatLineFormat {
                             Self::ArticleId { start }
                         })
                     }
-                    "Z77" => Some(Self::Configuration),
-                    "Z94" => Some(Self::Technology),
+                    "Z77" | "Z94" => {
+                        let edition = match (ahb.release.as_str(), ahb.ahb_version.as_str()) {
+                            ("2.0e", "2.0f") => ConfigurationList::V1_3c,
+                            ("2.1", "2.1") => ConfigurationList::V1_4,
+                            _ => return None,
+                        };
+                        Some(if bgm == "Z77" {
+                            Self::Configuration(edition)
+                        } else {
+                            Self::Technology(edition)
+                        })
+                    }
                     _ => None,
                 }
             }
@@ -81,14 +93,14 @@ impl PricatLineFormat {
         match self {
             Self::MaBis | Self::HistoricMsb => "941",
             Self::ArticleId { .. } => "942",
-            Self::Configuration | Self::Technology => "959",
+            Self::Configuration(_) | Self::Technology(_) => "959",
         }
     }
 
     pub(super) fn qualifier(self) -> &'static str {
         match self {
             Self::MaBis | Self::HistoricMsb => "Z01",
-            Self::ArticleId { .. } | Self::Configuration | Self::Technology => "Z09",
+            Self::ArticleId { .. } | Self::Configuration(_) | Self::Technology(_) => "Z09",
         }
     }
 
@@ -98,8 +110,8 @@ impl PricatLineFormat {
             // Codeliste 5.6 Kap. 3.5.1 S. 54 (gMSB and wMSB), and
             // Kap. 3.4.2 S. 51; Konfigurationen 1.4 Kap. 2.1.1 S. 7.
             Self::ArticleId { .. } => "4-02-0-015",
-            Self::Technology => "9991000003030-01",
-            Self::MaBis | Self::Configuration => {
+            Self::Technology(_) => "9991000003030-01",
+            Self::MaBis | Self::Configuration(_) => {
                 formatbedingung::example(self.condition()).expect("registered PRICAT sample")
             }
         }
@@ -218,11 +230,62 @@ impl PricatLineFormat {
                     None => format!("is absent from {source}"),
                 }
             }
-            Self::ArticleId { .. } | Self::Configuration | Self::Technology => {
-                match formatbedingung::evaluate(id, value, '.') {
-                    FormatVerdict::Violated(reason) => reason,
-                    _ => return Ok(None),
+            Self::ArticleId { .. } | Self::Configuration(_) | Self::Technology(_) => {
+                if let FormatVerdict::Violated(reason) = formatbedingung::evaluate(id, value, '.') {
+                    return Ok(Some((id.into(), reason)));
                 }
+                let (edition, technology) = match self {
+                    Self::Configuration(list) => (list, false),
+                    Self::Technology(list) => (list, true),
+                    _ => return Ok(None),
+                };
+                // PRICAT AHB 2.1 ch. 4.1 p. 10: [71] is an independent alternative.
+                if technology && value == "9991000003030-01" {
+                    return Ok(None);
+                }
+                if !lists.contains(super::CodeListEdition::Articles5_6) {
+                    return Err("46");
+                }
+                let Some((code, suffix)) = value.split_once('-') else {
+                    return Ok(None);
+                };
+                // BDEW article catalogue 5.6 ch. 3.4.1–2, pp. 49–51.
+                if suffix == "00" || (!technology && !matches!(suffix, "01" | "02" | "03")) {
+                    return Ok(Some((
+                        "46".into(),
+                        "has an invalid price differentiation for this price sheet".into(),
+                    )));
+                }
+                if !lists.contains(edition.edition()) {
+                    return Err(if technology { "70" } else { "46" });
+                }
+                let products = match edition {
+                    ConfigurationList::V1_3c => {
+                        include_str!("../../profiles/pricat-products-1.3c.tsv")
+                    }
+                    ConfigurationList::V1_4 => {
+                        include_str!("../../profiles/pricat-products-1.4.tsv")
+                    }
+                };
+                let kind = products
+                    .lines()
+                    .filter_map(|row| row.split_once('\t'))
+                    .find(|(number, _)| *number == code)
+                    .map(|(_, kind)| kind);
+                if technology && kind != Some("T") {
+                    return Ok(Some((
+                        "70".into(),
+                        "does not name a technology-change product or the fixed failure article"
+                            .into(),
+                    )));
+                }
+                if !technology && !matches!(kind, Some("M" | "K")) {
+                    return Ok(Some((
+                        "46".into(),
+                        "does not name a measurement or configuration product".into(),
+                    )));
+                }
+                return Ok(None);
             }
         };
         Ok(Some((id.into(), reason)))
@@ -256,11 +319,6 @@ pub(super) fn z32_article_shape(segments: &[Segment<'_>], modern: bool) -> Optio
     shapes
         .all(|shape| shape == Some(first))
         .then_some(first == modern)
-}
-
-fn unique<T>(mut matches: impl Iterator<Item = T>) -> Option<T> {
-    let first = matches.next()?;
-    matches.next().is_none().then_some(first)
 }
 
 #[cfg(all(test, feature = "pricat"))]
@@ -562,6 +620,57 @@ mod tests {
                     .any(|i| i.context_get("missing_code_list") == Some("45"))
             );
         }
+    }
+
+    #[test]
+    fn product_articles_match_the_sheet_edition_and_differentiation() {
+        use crate::EdiEnergyMessage;
+        let template = include_str!("../../tests/fixtures/pricat/valid/pid_27002_2_0e.edi");
+        for release in ["2.0e", "2.1"] {
+            for (sheet, article, accepted) in [
+                ("Z77", "9991000000044-03", true),
+                ("Z77", "9991000000044-04", false),
+                ("Z77", "9991000002305-01", false),
+                ("Z94", "9991000002305-02", true),
+                ("Z94", "9991000002305-00", false),
+                ("Z94", "9991000000044-01", false),
+                ("Z94", "9991000003030-01", true),
+                ("Z94", "9991000003030-02", false),
+                ("Z94", "9991000002454-02", release == "2.0e"),
+            ] {
+                let wire = template
+                    .replace("BGM+Z77", &format!("BGM+{sheet}"))
+                    .replace(":UN:2.0e'", &format!(":UN:{release}'"))
+                    .replace("9991000000044-01", article);
+                let wire = if sheet == "Z94" && !article.ends_with("-01") {
+                    wire.replace("PRI+CAL:1000'", "PRI+CAL:1000'RNG+10+H87:0'")
+                        .replace("UNT+12", "UNT+13")
+                } else {
+                    wire
+                };
+                let report = crate::parse(wire.as_bytes()).unwrap().validate().unwrap();
+                assert_eq!(
+                    report.is_sendable(),
+                    accepted,
+                    "{release} {sheet} {article}: {:?}",
+                    report.errors()
+                );
+                if !accepted {
+                    assert!(
+                        report
+                            .sending_refusals()
+                            .any(|issue| issue.segment_tag() == Some("LIN")
+                                && issue.element_index == Some(2))
+                    );
+                }
+            }
+        }
+        let format = super::PricatLineFormat::Technology(super::ConfigurationList::V1_4);
+        let empty = CodeListRegistry::new([]);
+        assert_eq!(format.violation("9991000003030-01", &empty), Ok(None));
+        assert_eq!(format.violation("9991000002305-01", &empty), Err("46"));
+        let articles = CodeListRegistry::new([crate::profile::CodeListEdition::Articles5_6]);
+        assert_eq!(format.violation("9991000002305-01", &articles), Err("70"));
     }
 
     #[test]

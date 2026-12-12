@@ -1601,10 +1601,10 @@ mod tests {
         assert_eq!(out.outbox[0].message_type.as_ref(), "ProcessInitiated");
         // Anwendungsfall 29002 — `BGM+312` follows from it and is derived by
         // the renderer, so the payload names the PID, not the code.
-        assert_eq!(out.outbox[1].payload["pid"], 29002);
+        assert!(out.outbox[1].payload.get("error_code").is_none());
         assert!(
             out.outbox[1].payload["orig_message_ref"].is_string(),
-            "SG2 RFF+ACE is Muss on 29002 — an APERAK without the reference \
+            "SG2 RFF+ACE is Muss for an acknowledgement — an APERAK without the reference \
              cannot be rendered",
         );
         let state = apply_all(BeendigungZuordnungState::New, &out.events);

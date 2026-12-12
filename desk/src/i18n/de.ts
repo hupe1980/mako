@@ -10,6 +10,41 @@
 import type { RolleAntwort } from "../data/gen/makod";
 
 export const de = {
+  formatImpact: {
+    example: "fv20270401",
+    title: "Formatwechsel prüfen",
+    candidate: "Konsultationsfassung",
+    compare: "Vergleichen",
+    loading: "Vergleich läuft …",
+    denied: "Dir fehlt die Berechtigung für diesen Vergleich.",
+    unconfigured:
+      "Für diesen Vergleich sind Kandidaten und Nachrichtenarchiv noch nicht eingerichtet.",
+    unavailable:
+      "Der Vergleich ist nicht verfügbar. Prüfe die Formatversion und versuche es erneut.",
+    noCoverage: "Keine Nachricht geprüft. Die Auswirkung bleibt offen.",
+    assessed: "Geprüfte Nachrichten",
+    affected: "Betroffene Nachrichten",
+    findings: "Neue Regelbefunde",
+    source: "Quelle",
+    builder: "Nachrichtenerzeugung",
+    position: "Position",
+    pidChanges: "Geänderte Prüfidentifikatoren",
+    added: "Hinzugefügt",
+    removed: "Entfallen",
+    unchanged: "Unveränderter PID · Nachrichten",
+    outside: "Außerhalb des Kandidaten · Interchanges",
+    unread: "Ungelesene Eingaben",
+    compressed: "Komprimierte Dateien",
+    unnamed: "Dateien ohne verwertbaren Namen",
+    unparseable: "Nicht lesbare Dateien",
+    outside_deployment: "Dateien außerhalb der Installation",
+    no_binding_profile: "Nachrichten ohne bindendes Profil",
+    baseline_mismatch: "Nachrichten mit abweichender Vergleichsversion",
+    details: "Details",
+    period: "Zeitraum",
+    inbound: "Eingang",
+    outbound: "Ausgang",
+  },
   hydrogen: {
     zeroCauser:
       "Ein kumulierter Nullsaldo muss als Helfer eingestuft sein. Bitte den Absender, die Einstufung zu prüfen.",
@@ -840,6 +875,8 @@ export const de = {
     gehaltenVerweigert: "Der Rechnungseingang lässt dich hier nichts feststellen",
     offeneSchritte: "Offene Prüfschritte",
     nichtFeststellbar: "Hier nicht festzustellen — es fehlt ein Datensatz, kein Urteil",
+    refusalEvidence:
+      "Prüfe die Befunde und den zugehörigen Ablehnungscode. Die Rechnung bleibt offen, bis eine begründete Antwort vorliegt.",
     mmmEvidence:
       "Prüfe Vertragszeitraum, Netznutzungsmenge, bilanzierte Menge und Abrechnungspreis anhand der Belege. Die Mehr-/Mindermengenrechnung ist bis dahin offen.",
     gehaltenText:
@@ -1982,6 +2019,7 @@ export const de = {
       "Die EEG-Abrechnung stammt nicht vom zuständigen Absender dieses Mandanten.",
     eeg_nb_not_configured:
       "Die EEG-Zahlung schuldet der Netzbetreiber, und für ihn fehlt die Marktpartner-ID — trag `[eeg] nb_mp_id` in die Konfiguration von accountingd ein.",
+    eeg_payout_owned_by_konto: "Konto führt die EEG-Auszahlungen aus.",
     eeg_debtor_not_configured:
       "Für die EEG-Auszahlung fehlt das Konto oder der Name des Netzbetreibers — trag `[eeg] debtor_iban` und `[eeg] debtor_name` in die Konfiguration von accountingd ein.",
     foreign_catalogue: "Dieser Katalog gehört zu einem anderen Lieferanten als diesem Dienst.",

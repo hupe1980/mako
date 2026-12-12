@@ -192,3 +192,58 @@ pub const BKV_DEAKTIVIERUNG: &str = "ZQ7";
 /// Zuordnungsermächtigung"), and reading them here silently confirmed every
 /// Abmeldung wegen fehlender Zuordnungsermächtigung.
 pub const ABMELDUNG_GRUENDE: &[&str] = &[STILLLEGUNG, BKV_DEAKTIVIERUNG, ZRT_AENDERUNG];
+
+/// Enumerates the decision trees for each covered answer PID in the enabled roles.
+pub fn answer_trees() -> impl Iterator<Item = (u32, Vec<&'static str>)> {
+    let answers = std::iter::empty::<(u32, &'static [&'static str])>();
+    #[cfg(feature = "role-emob")]
+    let answers = answers.chain(
+        emob::ANSWER_TREES
+            .iter()
+            .map(|&(_, answer, trees)| (answer, trees)),
+    );
+    #[cfg(feature = "role-msb")]
+    let answers = {
+        use msb::ersteinbau::{ABLEHNUNG_PID, ZUSTIMMUNG_PID};
+        let trees: &[&str] = &[codes::EBD_ERSTEINBAU_IMS];
+        answers.chain([(ZUSTIMMUNG_PID, trees), (ABLEHNUNG_PID, trees)])
+    };
+    #[cfg(feature = "role-lf")]
+    let answers = answers.chain([
+        (
+            mako_fristen::antwort::GENERATION_ASSIGNMENT_CONFIRMATION_PID,
+            codes::EBD_ZUORDNUNG_LF,
+        ),
+        (
+            mako_fristen::antwort::GENERATION_ASSIGNMENT_REFUSAL_PID,
+            codes::EBD_ZUORDNUNG_LF,
+        ),
+    ]);
+    let answers = answers.map(|(answer, trees)| (answer, trees.to_vec()));
+    #[cfg(feature = "role-msb")]
+    let answers = answers.chain(std::iter::once((
+        mako_fristen::antwort::PRICE_REQUEST_REFUSAL_PID,
+        msb::LF_PRICE_REQUEST_REFUSALS
+            .iter()
+            .chain(msb::NB_PRICE_REQUEST_REFUSALS)
+            .map(|&(_, tree)| tree)
+            .chain(std::iter::once(codes::EBD_ESA_ANFRAGE))
+            .collect(),
+    )));
+    #[cfg(feature = "role-esa")]
+    let answers = answers.chain(
+        esa::wertebestellung::ANSWER_TREES
+            .iter()
+            .map(|&(answer, trees)| (answer, trees.to_vec())),
+    );
+    #[cfg(feature = "role-mabis")]
+    let answers = answers.chain(mabis::list_families::LISTEN_FAMILIEN.iter().map(|family| {
+        let trees = family
+            .sender_ebd
+            .iter()
+            .flat_map(|(_, trees)| trees.alle())
+            .collect();
+        (family.antwort, trees)
+    }));
+    answers
+}

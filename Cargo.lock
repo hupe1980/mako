@@ -13,7 +13,7 @@ dependencies = [
 
 [[package]]
 name = "accountingd"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -146,7 +146,7 @@ dependencies = [
 
 [[package]]
 name = "agentd"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "agentplane",
  "anyhow",
@@ -1531,7 +1531,7 @@ dependencies = [
 
 [[package]]
 name = "billingd"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -1836,6 +1836,7 @@ dependencies = [
  "elliptic-curve",
  "primefield",
  "primeorder",
+ "sha2 0.11.1",
 ]
 
 [[package]]
@@ -3813,7 +3814,7 @@ dependencies = [
 
 [[package]]
 name = "dvgw-edi"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "edifact",
  "rust_decimal",
@@ -3889,7 +3890,7 @@ dependencies = [
 
 [[package]]
 name = "edi-energy"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "criterion",
  "edifact",
@@ -3932,7 +3933,7 @@ dependencies = [
 
 [[package]]
 name = "edmd"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "anyhow",
  "arrow",
@@ -3990,9 +3991,9 @@ dependencies = [
 
 [[package]]
 name = "eeg"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7ab9a79c5be843038481aa0202a68f9abecd76650c8fcf83604e6be863143ce6"
+checksum = "7017153eecc345e0993ecf66cf285177eaabedc27a98184b9b820d8e28e2c6fc"
 dependencies = [
  "rust_decimal",
  "time",
@@ -4000,7 +4001,7 @@ dependencies = [
 
 [[package]]
 name = "eeg-billing"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "billing",
  "eeg",
@@ -4016,7 +4017,7 @@ dependencies = [
 
 [[package]]
 name = "einsd"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -4149,14 +4150,19 @@ dependencies = [
 
 [[package]]
 name = "energy-api"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "axum",
  "base64ct",
+ "bp256",
+ "bp384",
+ "ecdsa",
  "futures-util",
  "p256",
  "reqwest 0.13.5",
  "rubo4e",
+ "rustls-pki-types",
+ "rustls-webpki",
  "serde",
  "serde_jcs",
  "serde_json",
@@ -4164,14 +4170,17 @@ dependencies = [
  "thiserror 2.0.21",
  "time",
  "tokio",
+ "tokio-rustls",
  "tokio-tungstenite",
+ "tower",
  "url",
  "uuid",
+ "x509-cert",
 ]
 
 [[package]]
 name = "energy-billing"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "abgaben",
  "billing",
@@ -5045,7 +5054,7 @@ dependencies = [
 
 [[package]]
 name = "grid-billing"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "abgaben",
  "bilarem",
@@ -5467,7 +5476,7 @@ dependencies = [
 
 [[package]]
 name = "hydrogen-market-messages"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "bigdecimal",
  "serde",
@@ -6063,7 +6072,7 @@ dependencies = [
 
 [[package]]
 name = "invoic-checker"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "billing",
  "energy-billing",
@@ -6078,7 +6087,7 @@ dependencies = [
 
 [[package]]
 name = "invoicd"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -6927,7 +6936,7 @@ dependencies = [
 
 [[package]]
 name = "mako-as4"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "asx",
  "thiserror 2.0.21",
@@ -6935,7 +6944,7 @@ dependencies = [
 
 [[package]]
 name = "mako-conformance"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -6962,7 +6971,7 @@ dependencies = [
 
 [[package]]
 name = "mako-emob"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "mako-engine",
  "mako-fristen",
@@ -6978,7 +6987,7 @@ dependencies = [
 
 [[package]]
 name = "mako-engine"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "criterion",
  "hex",
@@ -7000,14 +7009,14 @@ dependencies = [
 
 [[package]]
 name = "mako-events"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "cloudevents-kit",
 ]
 
 [[package]]
 name = "mako-fristen"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "time",
  "time-tz",
@@ -7015,7 +7024,7 @@ dependencies = [
 
 [[package]]
 name = "mako-gabi-gas"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "dvgw-edi",
  "mako-engine",
@@ -7031,7 +7040,7 @@ dependencies = [
 
 [[package]]
 name = "mako-geli-gas"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "anyhow",
  "edi-energy",
@@ -7047,7 +7056,7 @@ dependencies = [
 
 [[package]]
 name = "mako-gpke"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "anyhow",
  "edi-energy",
@@ -7055,6 +7064,7 @@ dependencies = [
  "mako-engine",
  "mako-fristen",
  "mako-invoic",
+ "mako-markt",
  "mako-pruefung",
  "serde",
  "serde_json",
@@ -7065,7 +7075,7 @@ dependencies = [
 
 [[package]]
 name = "mako-invoic"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "edi-energy",
  "edifact",
@@ -7082,7 +7092,7 @@ dependencies = [
 
 [[package]]
 name = "mako-mabis"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "edi-energy",
  "mako-engine",
@@ -7100,8 +7110,10 @@ dependencies = [
 
 [[package]]
 name = "mako-markt"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
+ "edi-energy",
+ "mako-engine",
  "mako-fristen",
  "reqwest 0.13.5",
  "rubo4e",
@@ -7114,12 +7126,13 @@ dependencies = [
  "time",
  "tokio",
  "tracing",
+ "utoipa",
  "uuid",
 ]
 
 [[package]]
 name = "mako-messkonzept"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "billing",
  "eeg-billing",
@@ -7133,7 +7146,7 @@ dependencies = [
 
 [[package]]
 name = "mako-nbw"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "mako-fristen",
  "rubo4e",
@@ -7145,7 +7158,7 @@ dependencies = [
 
 [[package]]
 name = "mako-pruefung"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "edi-energy",
  "mako-fristen",
@@ -7160,7 +7173,7 @@ dependencies = [
 
 [[package]]
 name = "mako-redispatch"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "bilarem",
  "mako-engine",
@@ -7172,7 +7185,7 @@ dependencies = [
 
 [[package]]
 name = "mako-seed"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -7190,7 +7203,7 @@ dependencies = [
 
 [[package]]
 name = "mako-service"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -7241,7 +7254,7 @@ dependencies = [
 
 [[package]]
 name = "mako-test-support"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "sqlx 0.9.1",
  "testcontainers",
@@ -7252,7 +7265,7 @@ dependencies = [
 
 [[package]]
 name = "mako-wasm"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "edi-energy",
  "edifact",
@@ -7271,7 +7284,7 @@ dependencies = [
 
 [[package]]
 name = "mako-wim"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "anyhow",
  "edi-energy",
@@ -7289,7 +7302,7 @@ dependencies = [
 
 [[package]]
 name = "makod"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "anyhow",
  "asx",
@@ -7360,7 +7373,7 @@ dependencies = [
 
 [[package]]
 name = "makotest-native"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "edi-energy",
  "edifact",
@@ -7377,11 +7390,13 @@ dependencies = [
 
 [[package]]
 name = "marktd"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "anyhow",
  "axum",
+ "base64 0.22.1",
  "edi-energy",
+ "hex",
  "http-body-util",
  "mako-engine",
  "mako-events",
@@ -7668,7 +7683,7 @@ checksum = "13d2233c9842d08cfe13f9eac96e207ca6a2ea10b80259ebe8ad0268be27d2af"
 
 [[package]]
 name = "netzbilanzd"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -8418,7 +8433,7 @@ dependencies = [
 
 [[package]]
 name = "outputd"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -9086,7 +9101,7 @@ dependencies = [
 
 [[package]]
 name = "portald"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -9270,7 +9285,7 @@ dependencies = [
 
 [[package]]
 name = "processd"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -9335,7 +9350,7 @@ dependencies = [
 
 [[package]]
 name = "productd"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "abgaben",
  "anyhow",
@@ -9865,7 +9880,7 @@ dependencies = [
 
 [[package]]
 name = "redispatch-xml"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "quick-xml 0.42.0",
  "serde",
@@ -13695,11 +13710,12 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vertragd"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "anyhow",
  "axum",
  "base64 0.22.1",
+ "edi-energy",
  "mako-events",
  "mako-fristen",
  "mako-markt",
@@ -14482,6 +14498,7 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "edi-energy",
+ "edifact",
  "hex",
  "mako-events",
  "mako-fristen",

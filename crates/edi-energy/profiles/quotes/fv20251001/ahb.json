@@ -19,6 +19,7 @@
           "nr": "00001",
           "operands": [
             {
+              "code": "QUOTES",
               "operand": "X"
             }
           ]
@@ -1555,6 +1556,7 @@
           "nr": "00001",
           "operands": [
             {
+              "code": "QUOTES",
               "operand": "X"
             }
           ]
@@ -2307,6 +2309,7 @@
           "nr": "00001",
           "operands": [
             {
+              "code": "QUOTES",
               "operand": "X"
             }
           ]
@@ -3333,6 +3336,7 @@
           "nr": "00001",
           "operands": [
             {
+              "code": "QUOTES",
               "operand": "X"
             }
           ]
@@ -4467,6 +4471,7 @@
           "nr": "00001",
           "operands": [
             {
+              "code": "QUOTES",
               "operand": "X"
             }
           ]

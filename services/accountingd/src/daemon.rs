@@ -84,10 +84,7 @@ impl Daemon for Accountingd {
         Ok(())
     }
 
-    /// `[eeg] auto_payout = true` pays every Vergütung receipt as it arrives,
-    /// so the Netzbetreiber it pays as, the account it pays from and the
-    /// pain.001 version it writes must be usable before the first receipt
-    /// does: a payout owed is never skipped for want of any of them.
+    /// Automatic payouts require usable debtor and bank details at startup.
     fn validate(cfg: &config::AccountingdConfig) -> Vec<mako_service::Befund> {
         use mako_service::findings::{Befund, Bereich};
         let mut out = Vec::new();
@@ -115,7 +112,7 @@ impl Daemon for Accountingd {
         // so its plant accounts and its pain.001 are the Netzbetreiber's — never
         // `lf_mp_id` or `creditor_name` in their place.
         let eeg_pflicht = |pfad: &'static str, text: &'static str| {
-            if cfg.eeg.auto_payout {
+            if cfg.eeg.payout_mode == crate::config::EegPayoutMode::Automatic {
                 Befund::blockiert(pfad, text)
             } else {
                 Befund::warnung(pfad, text)
@@ -140,7 +137,9 @@ impl Daemon for Accountingd {
                  configured",
             )),
         }
-        if cfg.eeg.debtor_name().is_none() {
+        if cfg.eeg.payout_mode != crate::config::EegPayoutMode::Konto
+            && cfg.eeg.debtor_name().is_none()
+        {
             out.push(eeg_pflicht(
                 "eeg.debtor_name",
                 "[eeg] debtor_name is not set — every EEG pain.001 names the Netzbetreiber as \
@@ -168,11 +167,13 @@ impl Daemon for Accountingd {
                     ));
                 }
             }
-            None if cfg.eeg.auto_payout => out.push(Befund::blockiert(
-                "eeg.debtor_iban",
-                "[eeg] auto_payout = true needs [eeg].debtor_iban — the account EEG payouts \
+            None if cfg.eeg.payout_mode == crate::config::EegPayoutMode::Automatic => {
+                out.push(Befund::blockiert(
+                    "eeg.debtor_iban",
+                    "[eeg] automatic payout mode needs [eeg].debtor_iban — the account EEG payouts \
                  are debited from",
-            )),
+                ))
+            }
             None => {}
         }
         if cfg.sperrung_threshold_ct.is_some_and(|v| v < 10_000) {

@@ -91,9 +91,10 @@ given. A 55001 Anmeldung, complete:
 
 ```rust
 use edi_energy::builders::UtilmdBuilder;
-use edi_energy::utilmd_codes::{Produktpaket, Transaktionsgrund, dtm, transaktionsgrund};
+use edi_energy::utilmd_codes::{Produktpaket, StromBilanzkreis, Transaktionsgrund, dtm, transaktionsgrund};
 use edi_energy::{Pruefidentifikator, Release};
 
+let balance_group = StromBilanzkreis::new("11XBK-STD------Y")?;
 let bytes = UtilmdBuilder::new(Release::new("S2.2"))
     .pruefidentifikator(Pruefidentifikator::new(55001)?)
     .sender("4012345000023")
@@ -108,7 +109,7 @@ let bytes = UtilmdBuilder::new(Release::new("S2.2"))
     .date(dtm::BEGINN_ZUM, "202610312300")
     .transaktionsgrund(Transaktionsgrund::verbrauchende_malo(transaktionsgrund::WECHSEL))
     // `SG8 SEQ+Z79` Produktpaket with the Bilanzkreis, and its `SEQ+ZH0`.
-    .produktpaket(Produktpaket::bilanzkreis("11XBK-STD------Y"))
+    .produktpaket(Produktpaket::bilanzkreis(&balance_group))
     // `SG5 LOC+Z16`.
     .marktlokation("51238696012")
     // Stammdaten blocks the column demands: `SEQ+Z01` Daten der
@@ -189,10 +190,10 @@ the non-interval cases; `.line_item(ObisCode)` and `.obis(ObisCode)` set the
 
 ```rust
 use edi_energy::builders::AperakBuilder;
-use edi_energy::{Pruefidentifikator, releases};
+use edi_energy::releases;
 
 let bytes = AperakBuilder::new(releases::aperak_fv20261001().clone())
-    .pruefidentifikator(Pruefidentifikator::new(29001)?)  // 29001 = Fehlermeldung
+    .document_id("ACK-1")
     .sender("4012345000023")
     .receiver("9900357000004")
     .acw_ref("MSG-ORIG-001")      // SG2 RFF+ACE / SG5 RFF+ACW — the message answered
@@ -251,8 +252,8 @@ println!("{}", pid.as_u32());  // 55001
 println!("{}", pid);           // "55001"
 
 // Common Pruefidentifikatoren
-// 29001 — APERAK: Fehlermeldung
-// 29002 — APERAK: Anerkennungsmeldung
+// 29001 — COMDIS: Ablehnung REMADV
+// 29002 — COMDIS: Ablehnung IFTSTA
 // 55001 — UTILMD Strom: Anmeldung verb. MaLo (LF → NB)
 // 55004 — UTILMD Strom: Abmeldung (LF → NB)
 // 55042 — UTILMD Strom: Anmeldung MSB (MSB → NB)

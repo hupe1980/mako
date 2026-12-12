@@ -525,7 +525,7 @@ const ALLOWED: &[Allow] = &[
     Allow {
         path: "crates/mako-engine/src/erc.rs",
         rule: "aperak-ahb-1-0",
-        fragment: "APERAK AHB 1.0 admits 27 for 29001",
+        fragment: "APERAK AHB 1.0 admits 27 for a Fehlermeldung",
         reason: "states what the FV2025-10-01 profile admits",
     },
     Allow {
@@ -1363,7 +1363,7 @@ mod tests {
         assert!(
             hits(
                 "crates/mako-engine/src/erc.rs",
-                "APERAK AHB 1.0 admits 27 for 29001"
+                "APERAK AHB 1.0 admits 27 for a Fehlermeldung"
             )
             .is_empty()
         );
@@ -1377,7 +1377,11 @@ mod tests {
             "a second, unadmitted occurrence in the same file still fails"
         );
         assert_eq!(
-            hits("crates/other.rs", "APERAK AHB 1.0 admits 27 for 29001").len(),
+            hits(
+                "crates/other.rs",
+                "APERAK AHB 1.0 admits 27 for a Fehlermeldung"
+            )
+            .len(),
             1,
             "the allowance is per file"
         );

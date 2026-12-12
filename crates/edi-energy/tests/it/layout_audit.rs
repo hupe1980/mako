@@ -122,12 +122,11 @@ fn no_hand_authored_layout_is_contradicted_by_real_messages() {
 
     for path in &fixtures {
         let bytes = std::fs::read(path).expect("fixture is readable");
-        // A fixture that does not parse is a different test's business; this one
-        // is about layouts, and reporting a parse error here would move the
-        // failure away from the check that owns it.
-        let Ok(segments) = from_bytes(&bytes).collect::<Result<Vec<_>, _>>() else {
-            continue;
-        };
+        let decoded = edifact::decode_interchange(&bytes)
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        let segments = from_bytes(&decoded)
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
         for audit in audit_directory(lookup, &segments) {
             *examined.entry(audit.tag().to_owned()).or_default() += audit.segments_examined();
             for finding in audit.contradictions() {

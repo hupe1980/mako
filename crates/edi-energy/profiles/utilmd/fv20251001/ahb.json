@@ -25996,7 +25996,7 @@
       ]
     },
     {
-      "chapter": "8.11 Meldung über bestehende Zuordnung, Beendigung der Zuordnung und Aufhebung einer",
+      "chapter": "8.11 Meldung über bestehende Zuordnung, Beendigung der Zuordnung und Aufhebung einer zukünftigen Zuordnung",
       "communication": "NB an LF",
       "elements": [
         {
@@ -26013,6 +26013,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -26552,7 +26553,7 @@
       ]
     },
     {
-      "chapter": "8.11 Meldung über bestehende Zuordnung, Beendigung der Zuordnung und Aufhebung einer",
+      "chapter": "8.11 Meldung über bestehende Zuordnung, Beendigung der Zuordnung und Aufhebung einer zukünftigen Zuordnung",
       "communication": "NB an LF",
       "elements": [
         {
@@ -26569,6 +26570,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -27088,7 +27090,7 @@
       ]
     },
     {
-      "chapter": "8.11 Meldung über bestehende Zuordnung, Beendigung der Zuordnung und Aufhebung einer",
+      "chapter": "8.11 Meldung über bestehende Zuordnung, Beendigung der Zuordnung und Aufhebung einer zukünftigen Zuordnung",
       "communication": "NB an LF",
       "elements": [
         {
@@ -27105,6 +27107,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -27674,8 +27677,8 @@
       ]
     },
     {
-      "chapter": "8.11 Meldung über bestehende Zuordnung, Beendigung der Zuordnung und Aufhebung einer",
-      "communication": "NB an MSB",
+      "chapter": "8.11 Meldung über bestehende Zuordnung, Beendigung der Zuordnung und Aufhebung einer zukünftigen Zuordnung",
+      "communication": "NB an MSB / MSBZ",
       "elements": [
         {
           "de": "0062",
@@ -27691,6 +27694,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -28081,7 +28085,7 @@
           ]
         }
       ],
-      "name": "Beendigun g der Zuordnung / MSBZ",
+      "name": "Beendigun g der Zuordnung",
       "pid": 55611,
       "rows": [
         {
@@ -28227,7 +28231,7 @@
     },
     {
       "chapter": "8.12 Abrechnungsdaten Netznutzungsabrechnung",
-      "communication": "NB an LF",
+      "communication": "NB an LF NBA an NBN",
       "elements": [
         {
           "de": "0062",
@@ -29140,7 +29144,7 @@
           ]
         }
       ],
-      "name": "Abr.-Daten NNA NBA an NBN",
+      "name": "Abr.-Daten NNA",
       "pid": 55218,
       "rows": [
         {
@@ -30912,6 +30916,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -31940,6 +31945,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -33034,7 +33040,7 @@
     },
     {
       "chapter": "8.13 Abrechnungsdaten Bilanzkreisabrechnung verbrauchende Marktlokation",
-      "communication": "NB an LF",
+      "communication": "NB an LF NBA an NBN",
       "elements": [
         {
           "de": "0062",
@@ -33050,6 +33056,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -33865,7 +33872,7 @@
           ]
         }
       ],
-      "name": "Abr.-Daten BK-Abr. verb. Malo NBA an NBN",
+      "name": "Abr.-Daten BK-Abr. verb. Malo",
       "pid": 55126,
       "rows": [
         {
@@ -34271,6 +34278,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -35593,6 +35601,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -36631,6 +36640,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -37742,7 +37752,7 @@
     },
     {
       "chapter": "8.14 Abrechnungsdaten Bilanzkreisabrechnung erzeugende Marktlokation",
-      "communication": "NB an LF",
+      "communication": "NB an LF NBA an NBN",
       "elements": [
         {
           "de": "0062",
@@ -37758,6 +37768,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -38679,7 +38690,7 @@
           ]
         }
       ],
-      "name": "Abr.-Daten BK-Abr. erz. Malo NBA an NBN",
+      "name": "Abr.-Daten BK-Abr. erz. Malo",
       "pid": 55672,
       "rows": [
         {
@@ -39156,6 +39167,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -40647,7 +40659,7 @@
     },
     {
       "chapter": "9.1.1 Änderung Daten der Netzlokation",
-      "communication": "NB an LF",
+      "communication": "NB an LF NBA an NBN",
       "elements": [
         {
           "de": "0062",
@@ -40663,6 +40675,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -41119,7 +41132,7 @@
           ]
         }
       ],
-      "name": "Änderung Daten der NeLo NBA an NBN",
+      "name": "Änderung Daten der NeLo",
       "pid": 55615,
       "rows": [
         {
@@ -41313,6 +41326,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -42056,6 +42070,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -42706,6 +42721,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -44792,7 +44808,7 @@
     },
     {
       "chapter": "9.1.3 Änderung der Daten der Marktlokation",
-      "communication": "NB an LF",
+      "communication": "NB an LF NBA an NBN",
       "elements": [
         {
           "de": "0062",
@@ -44808,6 +44824,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -46079,7 +46096,7 @@
           ]
         }
       ],
-      "name": "Änderung Daten der MaLo NBA an NBN",
+      "name": "Änderung Daten der MaLo",
       "pid": 55616,
       "rows": [
         {
@@ -46551,6 +46568,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -48415,6 +48433,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -50127,6 +50146,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -51944,7 +51964,7 @@
     },
     {
       "chapter": "9.1.4 Änderung der Paket-ID der Marktlokation (NB-Wechsel)",
-      "communication": "NBA an LF/ MSB",
+      "communication": "NBA an LF/ MSB / NBN / ÜNB",
       "elements": [
         {
           "de": "0062",
@@ -52375,7 +52395,7 @@
           ]
         }
       ],
-      "name": "Änderung Paket- ID der Malo / NBN / ÜNB",
+      "name": "Änderung Paket- ID der Malo",
       "pid": 55691,
       "rows": [
         {
@@ -52554,7 +52574,7 @@
     },
     {
       "chapter": "9.1.4 Änderung der Paket-ID der Marktlokation (NB-Wechsel)",
-      "communication": "LF/ MSB / ÜNB",
+      "communication": "LF/ MSB / ÜNB an NBA",
       "elements": [
         {
           "de": "0062",
@@ -53057,7 +53077,7 @@
           ]
         }
       ],
-      "name": "Rückmeldung/A nfrage Paket-ID der Malo an NBA",
+      "name": "Rückmeldung/A nfrage Paket-ID der Malo",
       "pid": 55692,
       "rows": [
         {
@@ -53256,7 +53276,7 @@
     },
     {
       "chapter": "9.1.5 Änderung der Daten der Tranche",
-      "communication": "NB an LF",
+      "communication": "NB an LF NBA an NBN",
       "elements": [
         {
           "de": "0062",
@@ -53706,7 +53726,7 @@
           ]
         }
       ],
-      "name": "Änderung Daten der Tranche NBA an NBN",
+      "name": "Änderung Daten der Tranche",
       "pid": 55619,
       "rows": [
         {
@@ -54605,7 +54625,7 @@
     },
     {
       "chapter": "9.1.6 Änderung der Daten der Technischen Ressource",
-      "communication": "NB an LF",
+      "communication": "NB an LF NBA an NBN",
       "elements": [
         {
           "de": "0062",
@@ -54621,6 +54641,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -55365,7 +55386,7 @@
           ]
         }
       ],
-      "name": "Änderung Daten der TR NBA an NBN",
+      "name": "Änderung Daten der TR",
       "pid": 55617,
       "rows": [
         {
@@ -55672,6 +55693,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -56815,6 +56837,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -57818,6 +57841,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -58897,7 +58921,7 @@
     },
     {
       "chapter": "9.1.7 Änderung der Daten der Steuerbaren Ressource",
-      "communication": "NB an LF",
+      "communication": "NB an LF NBA an NBN",
       "elements": [
         {
           "de": "0062",
@@ -58913,6 +58937,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -59369,7 +59394,7 @@
           ]
         }
       ],
-      "name": "Änderung Daten der SR NBA an NBN",
+      "name": "Änderung Daten der SR",
       "pid": 55618,
       "rows": [
         {
@@ -59563,6 +59588,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -60306,6 +60332,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -60956,6 +60983,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -61683,7 +61711,7 @@
     },
     {
       "chapter": "9.1.8 Änderung der Daten der Messlokation",
-      "communication": "NB an LF",
+      "communication": "NB an LF NBA an NBN",
       "elements": [
         {
           "de": "0062",
@@ -61699,6 +61727,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -62208,7 +62237,7 @@
           ]
         }
       ],
-      "name": "Änderung Daten der MeLo NBA an NBN",
+      "name": "Änderung Daten der MeLo",
       "pid": 55620,
       "rows": [
         {
@@ -62414,6 +62443,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -63222,6 +63252,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -63953,6 +63984,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -64761,7 +64793,7 @@
     },
     {
       "chapter": "9.1.9 Änderung zur Blindabrechnungsdaten der NeLo",
-      "communication": "NB an LF",
+      "communication": "NB an LF NBA an NBN",
       "elements": [
         {
           "de": "0062",
@@ -65272,7 +65304,7 @@
           ]
         }
       ],
-      "name": "Änderung Blindabr.-Daten der NeLo NBA an NBN",
+      "name": "Änderung Blindabr.-Daten der NeLo",
       "pid": 55225,
       "rows": [
         {
@@ -66260,6 +66292,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -67253,6 +67286,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -68327,7 +68361,7 @@
     },
     {
       "chapter": "9.1.10 Änderung der Lokationsbündelstruktur",
-      "communication": "NB an",
+      "communication": "NB an MSB",
       "elements": [
         {
           "de": "0062",
@@ -68343,6 +68377,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -69053,7 +69088,7 @@
           ]
         }
       ],
-      "name": "Änderung der Lokationsb ündelstruk tur MSB",
+      "name": "Änderung der Lokationsb ündelstruk tur",
       "pid": 55173,
       "rows": [
         {
@@ -69320,7 +69355,7 @@
     },
     {
       "chapter": "9.1.10 Änderung der Lokationsbündelstruktur",
-      "communication": "MSB an",
+      "communication": "MSB an NB",
       "elements": [
         {
           "de": "0062",
@@ -69336,6 +69371,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -70123,7 +70159,7 @@
           ]
         }
       ],
-      "name": "Rückmeld ung/Anfra ge Lokationsb ündelstruk tur NB",
+      "name": "Rückmeld ung/Anfra ge Lokationsb ündelstruk tur",
       "pid": 55177,
       "rows": [
         {
@@ -70410,7 +70446,7 @@
     },
     {
       "chapter": "9.1.10 Änderung der Lokationsbündelstruktur",
-      "communication": "NBA an",
+      "communication": "NBA an NBN",
       "elements": [
         {
           "de": "0062",
@@ -70426,6 +70462,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -71677,7 +71714,7 @@
           ]
         }
       ],
-      "name": "Lokationsb ündelstruk tur und DB NBN",
+      "name": "Lokationsb ündelstruk tur und DB",
       "pid": 55690,
       "rows": [
         {
@@ -72194,6 +72231,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -73199,6 +73237,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -74309,6 +74348,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -75053,6 +75093,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -77204,7 +77245,7 @@
     },
     {
       "chapter": "9.3.1 Änderung Daten der Marktlokation und Tranche an ÜNB",
-      "communication": "MSB an",
+      "communication": "MSB an ÜNB",
       "elements": [
         {
           "de": "0062",
@@ -77220,6 +77261,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -77682,7 +77724,7 @@
           ]
         }
       ],
-      "name": "Änderung Daten der MaLo ÜNB",
+      "name": "Änderung Daten der MaLo",
       "pid": 55684,
       "rows": [
         {
@@ -77866,7 +77908,7 @@
     },
     {
       "chapter": "9.3.1 Änderung Daten der Marktlokation und Tranche an ÜNB",
-      "communication": "ÜNB an",
+      "communication": "ÜNB an MSB",
       "elements": [
         {
           "de": "0062",
@@ -77882,6 +77924,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -78417,7 +78460,7 @@
           ]
         }
       ],
-      "name": "Rückmeldu ng/Anfrage Daten der MaLo MSB",
+      "name": "Rückmeldu ng/Anfrage Daten der MaLo",
       "pid": 55685,
       "rows": [
         {
@@ -78621,7 +78664,7 @@
     },
     {
       "chapter": "9.3.1 Änderung Daten der Marktlokation und Tranche an ÜNB",
-      "communication": "MSB an",
+      "communication": "MSB an ÜNB",
       "elements": [
         {
           "de": "0062",
@@ -78637,6 +78680,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -79099,7 +79143,7 @@
           ]
         }
       ],
-      "name": "Änderung Daten der Tranche ÜNB",
+      "name": "Änderung Daten der Tranche",
       "pid": 55686,
       "rows": [
         {
@@ -79283,7 +79327,7 @@
     },
     {
       "chapter": "9.3.1 Änderung Daten der Marktlokation und Tranche an ÜNB",
-      "communication": "ÜNB an",
+      "communication": "ÜNB an MSB",
       "elements": [
         {
           "de": "0062",
@@ -79299,6 +79343,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -79834,7 +79879,7 @@
           ]
         }
       ],
-      "name": "Rückmeldu ng/Anfrage Daten der Tranche MSB",
+      "name": "Rückmeldu ng/Anfrage Daten der Tranche",
       "pid": 55687,
       "rows": [
         {
@@ -83988,7 +84033,7 @@
     },
     {
       "chapter": "9.3.2 Änderung Daten der Netzlokation",
-      "communication": "MSB an",
+      "communication": "MSB an weiteren MSB",
       "elements": [
         {
           "de": "0062",
@@ -84664,7 +84709,7 @@
           ]
         }
       ],
-      "name": "Änderung Daten der NeLo weiteren MSB",
+      "name": "Änderung Daten der NeLo",
       "pid": 55659,
       "rows": [
         {
@@ -84970,7 +85015,7 @@
     },
     {
       "chapter": "9.3.2 Änderung Daten der Netzlokation",
-      "communication": "weiterer MSB",
+      "communication": "weiterer MSB an MSB",
       "elements": [
         {
           "de": "0062",
@@ -85727,7 +85772,7 @@
           ]
         }
       ],
-      "name": "Rückmeldung/ Anfrage Daten der NeLo an MSB",
+      "name": "Rückmeldung/ Anfrage Daten der NeLo",
       "pid": 55664,
       "rows": [
         {
@@ -90379,7 +90424,7 @@
     },
     {
       "chapter": "9.3.3 Änderung Daten der Marktlokation",
-      "communication": "MSB an",
+      "communication": "MSB an weiteren MSB",
       "elements": [
         {
           "de": "0062",
@@ -91168,7 +91213,7 @@
           ]
         }
       ],
-      "name": "Änderung Daten der MaLo weiteren MSB",
+      "name": "Änderung Daten der MaLo",
       "pid": 55660,
       "rows": [
         {
@@ -91512,7 +91557,7 @@
     },
     {
       "chapter": "9.3.3 Änderung Daten der Marktlokation",
-      "communication": "weiteren MSB",
+      "communication": "weiteren MSB an MSB",
       "elements": [
         {
           "de": "0062",
@@ -92382,7 +92427,7 @@
           ]
         }
       ],
-      "name": "Rückmeldung/ Anfrage Daten der MaLo an MSB",
+      "name": "Rückmeldung/ Anfrage Daten der MaLo",
       "pid": 55665,
       "rows": [
         {
@@ -95584,7 +95629,7 @@
     },
     {
       "chapter": "9.3.4 Änderung Daten der Tranche",
-      "communication": "MSB an",
+      "communication": "MSB an weiteren MSB",
       "elements": [
         {
           "de": "0062",
@@ -96111,7 +96156,7 @@
           ]
         }
       ],
-      "name": "Änderung Daten der Tranche weiteren MSB",
+      "name": "Änderung Daten der Tranche",
       "pid": 55662,
       "rows": [
         {
@@ -96333,7 +96378,7 @@
     },
     {
       "chapter": "9.3.4 Änderung Daten der Tranche",
-      "communication": "weiteren MSB",
+      "communication": "weiteren MSB an MSB",
       "elements": [
         {
           "de": "0062",
@@ -96933,7 +96978,7 @@
           ]
         }
       ],
-      "name": "Rückmeldung/ Anfrage Daten der Tranche an MSB",
+      "name": "Rückmeldung/ Anfrage Daten der Tranche",
       "pid": 55667,
       "rows": [
         {
@@ -100633,7 +100678,7 @@
     },
     {
       "chapter": "9.3.5 Änderung Daten der Steuerbaren Ressource",
-      "communication": "MSB an",
+      "communication": "MSB an weiteren MSB",
       "elements": [
         {
           "de": "0062",
@@ -101211,7 +101256,7 @@
           ]
         }
       ],
-      "name": "Änderung Daten der SR weiteren MSB",
+      "name": "Änderung Daten der SR",
       "pid": 55661,
       "rows": [
         {
@@ -101453,7 +101498,7 @@
     },
     {
       "chapter": "9.3.5 Änderung Daten der Steuerbaren Ressource",
-      "communication": "weiterer MSB",
+      "communication": "weiterer MSB an MSB",
       "elements": [
         {
           "de": "0062",
@@ -102108,7 +102153,7 @@
           ]
         }
       ],
-      "name": "Rückmeldung/ Anfrage Daten der SR an MSB",
+      "name": "Rückmeldung/ Anfrage Daten der SR",
       "pid": 55666,
       "rows": [
         {
@@ -110341,7 +110386,7 @@
     },
     {
       "chapter": "9.3.6 Änderung Daten der Messlokation",
-      "communication": "MSB an",
+      "communication": "MSB an weiteren MSB",
       "elements": [
         {
           "de": "0062",
@@ -111978,7 +112023,7 @@
           ]
         }
       ],
-      "name": "Änderung Daten der MeLo weiteren MSB",
+      "name": "Änderung Daten der MeLo",
       "pid": 55663,
       "rows": [
         {
@@ -112656,7 +112701,7 @@
     },
     {
       "chapter": "9.3.6 Änderung Daten der Messlokation",
-      "communication": "weiterer MSB",
+      "communication": "weiterer MSB an MSB",
       "elements": [
         {
           "de": "0062",
@@ -114410,7 +114455,7 @@
           ]
         }
       ],
-      "name": "Rückmeldung/ Anfrage Daten der MeLo an MSB",
+      "name": "Rückmeldung/ Anfrage Daten der MeLo",
       "pid": 55669,
       "rows": [
         {
@@ -116624,7 +116669,7 @@
     },
     {
       "chapter": "9.3.8 Daten auf individuelle Bestellung",
-      "communication": "MSB an NB / LF /",
+      "communication": "MSB an NB / LF / MSB",
       "elements": [
         {
           "de": "0062",
@@ -117573,7 +117618,7 @@
           ]
         }
       ],
-      "name": "Daten auf individuelle Bestellung MSB",
+      "name": "Daten auf individuelle Bestellung",
       "pid": 55553,
       "rows": [
         {
@@ -117980,7 +118025,7 @@
     },
     {
       "chapter": "9.3.8 Daten auf individuelle Bestellung",
-      "communication": "NB / LF / MSB an",
+      "communication": "NB / LF / MSB an MSB",
       "elements": [
         {
           "de": "0062",
@@ -119018,7 +119063,7 @@
           ]
         }
       ],
-      "name": "Rückmeldung/A nfrage Daten der individuellen Bestellung MSB",
+      "name": "Rückmeldung/A nfrage Daten der individuellen Bestellung",
       "pid": 55555,
       "rows": [
         {
@@ -121459,6 +121504,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -125434,6 +125480,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -128959,6 +129006,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -133549,6 +133597,7 @@
           "nr": "00003",
           "operands": [
             {
+              "code": "UTILMD",
               "operand": "X"
             }
           ]
@@ -134300,7 +134349,7 @@
     },
     {
       "chapter": "9.6 Stornierungsmeldung",
-      "communication": "Beteiligte",
+      "communication": "Beteiligte aus Ursprungsnachricht",
       "elements": [
         {
           "de": "0062",
@@ -134653,7 +134702,7 @@
           ]
         }
       ],
-      "name": "Anfrage nach Stornierung aus Ursprungsnachricht",
+      "name": "Anfrage nach Stornierung",
       "pid": 55022,
       "rows": [
         {
@@ -134780,7 +134829,7 @@
     },
     {
       "chapter": "9.6 Stornierungsmeldung",
-      "communication": "zurück an",
+      "communication": "zurück an den Absender",
       "elements": [
         {
           "de": "0062",
@@ -135143,7 +135192,7 @@
           ]
         }
       ],
-      "name": "Bestätigung Anfrage Stornierung den Absender",
+      "name": "Bestätigung Anfrage Stornierung",
       "pid": 55023,
       "rows": [
         {
@@ -135270,7 +135319,7 @@
     },
     {
       "chapter": "9.6 Stornierungsmeldung",
-      "communication": "zurück an",
+      "communication": "zurück an den Absender",
       "elements": [
         {
           "de": "0062",
@@ -135652,7 +135701,7 @@
           ]
         }
       ],
-      "name": "Ablehnung Anfrage Stornierung den Absender",
+      "name": "Ablehnung Anfrage Stornierung",
       "pid": 55024,
       "rows": [
         {
@@ -135786,7 +135835,7 @@
     },
     {
       "chapter": "10.1 Kündigung des Messstellenbetriebs",
-      "communication": "MSBN an",
+      "communication": "MSBN an MSBA",
       "elements": [
         {
           "de": "0062",
@@ -136323,7 +136372,7 @@
           ]
         }
       ],
-      "name": "Kündigung MSB MSBA",
+      "name": "Kündigung MSB",
       "pid": 55039,
       "rows": [
         {
@@ -136529,7 +136578,7 @@
     },
     {
       "chapter": "10.1 Kündigung des Messstellenbetriebs",
-      "communication": "MSBA an",
+      "communication": "MSBA an MSBN",
       "elements": [
         {
           "de": "0062",
@@ -137152,7 +137201,7 @@
           ]
         }
       ],
-      "name": "Bestätigung Kündigung MSB MSBN",
+      "name": "Bestätigung Kündigung MSB",
       "pid": 55040,
       "rows": [
         {
@@ -137380,7 +137429,7 @@
     },
     {
       "chapter": "10.1 Kündigung des Messstellenbetriebs",
-      "communication": "MSBA an",
+      "communication": "MSBA an MSBN",
       "elements": [
         {
           "de": "0062",
@@ -137849,7 +137898,7 @@
           ]
         }
       ],
-      "name": "Ablehnung Kündigung MSB MSBN",
+      "name": "Ablehnung Kündigung MSB",
       "pid": 55041,
       "rows": [
         {
@@ -162496,7 +162545,7 @@
     },
     {
       "chapter": "11.1 Anwendungsübersicht für Anmeldung in Modell 2",
-      "communication": "NB (LPB) an NB",
+      "communication": "NB (LPB) an NB (VNB)",
       "elements": [
         {
           "de": "0062",
@@ -162947,7 +162996,7 @@
           ]
         }
       ],
-      "name": "Anmeldung in Modell 2 (VNB)",
+      "name": "Anmeldung in Modell 2",
       "pid": 55238,
       "rows": [
         {
@@ -163118,7 +163167,7 @@
     },
     {
       "chapter": "11.1 Anwendungsübersicht für Anmeldung in Modell 2",
-      "communication": "NB (VNB)an NB",
+      "communication": "NB (VNB)an NB (LPB)",
       "elements": [
         {
           "de": "0062",
@@ -163726,7 +163775,7 @@
           ]
         }
       ],
-      "name": "Antwort auf Anmeldung (LPB)",
+      "name": "Antwort auf Anmeldung",
       "pid": 55239,
       "rows": [
         {
@@ -165121,7 +165170,7 @@
     },
     {
       "chapter": "11.3 Anwendungsübersicht Abmeldung aus Modell 2",
-      "communication": "NB (LPB) an NB",
+      "communication": "NB (LPB) an NB (VNB)",
       "elements": [
         {
           "de": "0062",
@@ -165543,7 +165592,7 @@
           ]
         }
       ],
-      "name": "Abmeldung aus dem Modell 2 (VNB)",
+      "name": "Abmeldung aus dem Modell 2",
       "pid": 55242,
       "rows": [
         {
@@ -165695,7 +165744,7 @@
     },
     {
       "chapter": "11.3 Anwendungsübersicht Abmeldung aus Modell 2",
-      "communication": "NB (VNB)an NB",
+      "communication": "NB (VNB)an NB (LPB)",
       "elements": [
         {
           "de": "0062",
@@ -166165,7 +166214,7 @@
           ]
         }
       ],
-      "name": "Antwort auf Abmeldung (LPB)",
+      "name": "Antwort auf Abmeldung",
       "pid": 55243,
       "rows": [
         {
@@ -172838,7 +172887,7 @@
     },
     {
       "chapter": "13.1 Anwendungsübersicht zur Aktivierung/Deaktivierung von MaBiS-ZP",
-      "communication": "NB an BIKO/",
+      "communication": "NB an BIKO/LF/ NB/ ÜNB ÜNB an BIKO/ LF/NB/ BKV BIKO an BKV/ NB/ÜNB",
       "elements": [
         {
           "de": "0062",
@@ -173478,7 +173527,7 @@
           ]
         }
       ],
-      "name": "Aktivierung von ZP LF/ NB/ ÜNB ÜNB an BIKO/ LF/ NB/ BKV BIKO an BKV/ NB/ ÜNB",
+      "name": "Aktivierung von ZP",
       "pid": 55062,
       "rows": [
         {
@@ -173766,7 +173815,7 @@
     },
     {
       "chapter": "13.1 Anwendungsübersicht zur Aktivierung/Deaktivierung von MaBiS-ZP",
-      "communication": "NB an BIKO/",
+      "communication": "NB an BIKO/LF/ NB/ ÜNB ÜNB an BIKO/ LF/NB/ BKV BIKO an BKV/ NB/ÜNB",
       "elements": [
         {
           "de": "0062",
@@ -174101,7 +174150,7 @@
           ]
         }
       ],
-      "name": "Deaktivierung von ZP LF/ NB/ ÜNB ÜNB an BIKO/ LF/ NB/ BKV BIKO an BKV/ NB/ ÜNB",
+      "name": "Deaktivierung von ZP",
       "pid": 55063,
       "rows": [
         {
@@ -174222,7 +174271,7 @@
     },
     {
       "chapter": "13.1 Anwendungsübersicht zur Aktivierung/Deaktivierung von MaBiS-ZP",
-      "communication": "BIKO an NB",
+      "communication": "BIKO an NB BIKO an ÜNB NB an NB",
       "elements": [
         {
           "de": "0062",
@@ -174678,7 +174727,7 @@
           ]
         }
       ],
-      "name": "Antwort BIKO an ÜNB NB an NB",
+      "name": "Antwort",
       "pid": 55064,
       "rows": [
         {
@@ -174824,7 +174873,7 @@
     },
     {
       "chapter": "13.2 Anwendungsübersicht Lieferantenclearingliste",
-      "communication": "NB an LF",
+      "communication": "NB an LF ÜNB an LF",
       "elements": [
         {
           "de": "0062",
@@ -175867,7 +175916,7 @@
           ]
         }
       ],
-      "name": "Lieferantenclearingliste ÜNB an LF",
+      "name": "Lieferantenclearingliste",
       "pid": 55065,
       "rows": [
         {
@@ -178004,7 +178053,7 @@
     },
     {
       "chapter": "13.3 Anwendungsübersicht Bilanzkreiszuordnungsliste",
-      "communication": "NB an BKV",
+      "communication": "NB an BKV ÜNB an BKV",
       "elements": [
         {
           "de": "0062",
@@ -178615,7 +178664,7 @@
           ]
         }
       ],
-      "name": "Bilanzkreiszuordnungsliste ÜNB an BKV",
+      "name": "Bilanzkreiszuordnungsliste",
       "pid": 55067,
       "rows": [
         {
@@ -178891,7 +178940,7 @@
     },
     {
       "chapter": "13.4 Anwendungsübersicht Clearingliste für Abrechnungssummenzeitreihe",
-      "communication": "BIKO an NB/",
+      "communication": "BIKO an NB/ÜNB",
       "elements": [
         {
           "de": "0062",
@@ -179547,7 +179596,7 @@
           ]
         }
       ],
-      "name": "Clearingliste DZR ÜNB",
+      "name": "Clearingliste DZR",
       "pid": 55069,
       "rows": [
         {
@@ -183540,7 +183589,8 @@
         {
           "nr": "00040",
           "status": [
-            "Muss [52]"
+            "Muss [52]",
+            "Soll [53]"
           ]
         },
         {
@@ -190950,8 +191000,8 @@
       ]
     },
     {
-      "chapter": "13.9 Aktivierung/Deaktivierung eines MaBiS-Zählpunktes für die tägliche Ausfallarbeitsüberfüh-",
-      "communication": "NB (ANB) an",
+      "chapter": "13.9 Aktivierung/Deaktivierung eines MaBiS-Zählpunktes für die tägliche Ausfallarbeitsüberführungszeitreihe (AAÜZ)",
+      "communication": "NB (ANB) an ÜNB",
       "elements": [
         {
           "de": "0062",
@@ -191421,7 +191471,7 @@
           ]
         }
       ],
-      "name": "Aktivierung ZP tägliche AAÜZ ÜNB",
+      "name": "Aktivierung ZP tägliche AAÜZ",
       "pid": 55197,
       "rows": [
         {
@@ -191631,8 +191681,8 @@
       ]
     },
     {
-      "chapter": "13.9 Aktivierung/Deaktivierung eines MaBiS-Zählpunktes für die tägliche Ausfallarbeitsüberfüh-",
-      "communication": "NB (ANB) an",
+      "chapter": "13.9 Aktivierung/Deaktivierung eines MaBiS-Zählpunktes für die tägliche Ausfallarbeitsüberführungszeitreihe (AAÜZ)",
+      "communication": "NB (ANB) an ÜNB",
       "elements": [
         {
           "de": "0062",
@@ -191967,7 +192017,7 @@
           ]
         }
       ],
-      "name": "Deaktivierung tägliche AAÜZ ÜNB",
+      "name": "Deaktivierung tägliche AAÜZ",
       "pid": 55198,
       "rows": [
         {
@@ -192087,7 +192137,7 @@
       ]
     },
     {
-      "chapter": "13.10 Aktivierung/Deaktivierung eines MaBiS-Zählpunktes für die Lieferantenausfallarbeits-",
+      "chapter": "13.10 Aktivierung/Deaktivierung eines MaBiS-Zählpunktes für die Lieferantenausfallarbeitssummenzeitreihe",
       "communication": "NB (ANB) an LF",
       "elements": [
         {
@@ -192768,7 +192818,7 @@
       ]
     },
     {
-      "chapter": "13.10 Aktivierung/Deaktivierung eines MaBiS-Zählpunktes für die Lieferantenausfallarbeits-",
+      "chapter": "13.10 Aktivierung/Deaktivierung eines MaBiS-Zählpunktes für die Lieferantenausfallarbeitssummenzeitreihe",
       "communication": "NB (ANB) an LF",
       "elements": [
         {
@@ -195182,8 +195232,8 @@
       ]
     },
     {
-      "chapter": "13.12 Aktivierung eines MaBiS- Zählpunktes für die monatliche Ausfallarbeitsüberführungszeit-",
-      "communication": "NB (ANB) an",
+      "chapter": "13.12 Aktivierung eines MaBiS- Zählpunktes für die monatliche Ausfallarbeitsüberführungszeitreihe (AAÜZ) zwischen NB und BKV (des LF)",
+      "communication": "NB (ANB) an BIKO",
       "elements": [
         {
           "de": "0062",
@@ -195672,7 +195722,7 @@
           ]
         }
       ],
-      "name": "Aktivierung ZP monatliche AAÜZ BIKO",
+      "name": "Aktivierung ZP monatliche AAÜZ",
       "pid": 55203,
       "rows": [
         {
@@ -195895,8 +195945,8 @@
       ]
     },
     {
-      "chapter": "13.12 Aktivierung eines MaBiS- Zählpunktes für die monatliche Ausfallarbeitsüberführungszeit-",
-      "communication": "BIKO an NB",
+      "chapter": "13.12 Aktivierung eines MaBiS- Zählpunktes für die monatliche Ausfallarbeitsüberführungszeitreihe (AAÜZ) zwischen NB und BKV (des LF)",
+      "communication": "BIKO an NB (ANB)",
       "elements": [
         {
           "de": "0062",
@@ -196279,7 +196329,7 @@
           ]
         }
       ],
-      "name": "Antwort auf Aktivierung ZP (ANB)",
+      "name": "Antwort auf Aktivierung ZP",
       "pid": 55204,
       "rows": [
         {
@@ -196418,8 +196468,8 @@
       ]
     },
     {
-      "chapter": "13.12 Aktivierung eines MaBiS- Zählpunktes für die monatliche Ausfallarbeitsüberführungszeit-",
-      "communication": "BIKO an BKV",
+      "chapter": "13.12 Aktivierung eines MaBiS- Zählpunktes für die monatliche Ausfallarbeitsüberführungszeitreihe (AAÜZ) zwischen NB und BKV (des LF)",
+      "communication": "BIKO an BKV (des LF)",
       "elements": [
         {
           "de": "0062",
@@ -196908,7 +196958,7 @@
           ]
         }
       ],
-      "name": "Weiterleitun g Aktivierung ZP (des LF)",
+      "name": "Weiterleitun g Aktivierung ZP",
       "pid": 55205,
       "rows": [
         {
@@ -197131,8 +197181,8 @@
       ]
     },
     {
-      "chapter": "13.13 Deaktivierung eines MaBiS-Zählpunktes für die monatliche Ausfallarbeitsüberführungs-",
-      "communication": "NB (ANB) an",
+      "chapter": "13.13 Deaktivierung eines MaBiS-Zählpunktes für die monatliche Ausfallarbeitsüberführungszeitreihe (AAÜZ) zwischen NB und BKV (des LF)",
+      "communication": "NB (ANB) an BIKO",
       "elements": [
         {
           "de": "0062",
@@ -197467,7 +197517,7 @@
           ]
         }
       ],
-      "name": "Deaktivierun g ZP monatliche AAÜZ BIKO",
+      "name": "Deaktivierun g ZP monatliche AAÜZ",
       "pid": 55206,
       "rows": [
         {
@@ -197587,8 +197637,8 @@
       ]
     },
     {
-      "chapter": "13.13 Deaktivierung eines MaBiS-Zählpunktes für die monatliche Ausfallarbeitsüberführungs-",
-      "communication": "BIKO an NB",
+      "chapter": "13.13 Deaktivierung eines MaBiS-Zählpunktes für die monatliche Ausfallarbeitsüberführungszeitreihe (AAÜZ) zwischen NB und BKV (des LF)",
+      "communication": "BIKO an NB (ANB)",
       "elements": [
         {
           "de": "0062",
@@ -197971,7 +198021,7 @@
           ]
         }
       ],
-      "name": "Antwort auf Deaktivierun g ZP (ANB)",
+      "name": "Antwort auf Deaktivierun g ZP",
       "pid": 55207,
       "rows": [
         {
@@ -198110,8 +198160,8 @@
       ]
     },
     {
-      "chapter": "13.13 Deaktivierung eines MaBiS-Zählpunktes für die monatliche Ausfallarbeitsüberführungs-",
-      "communication": "BIKO an BKV",
+      "chapter": "13.13 Deaktivierung eines MaBiS-Zählpunktes für die monatliche Ausfallarbeitsüberführungszeitreihe (AAÜZ) zwischen NB und BKV (des LF)",
+      "communication": "BIKO an BKV (des LF)",
       "elements": [
         {
           "de": "0062",
@@ -198446,7 +198496,7 @@
           ]
         }
       ],
-      "name": "Weiterleitun g Deaktivierun g ZP (des LF)",
+      "name": "Weiterleitun g Deaktivierun g ZP",
       "pid": 55208,
       "rows": [
         {
@@ -198566,8 +198616,8 @@
       ]
     },
     {
-      "chapter": "13.14 Aktivierung eines MaBiS-Zählpunktes für die monatliche Ausfallarbeitsüberführungszeit-",
-      "communication": "NB (ANB) an",
+      "chapter": "13.14 Aktivierung eines MaBiS-Zählpunktes für die monatliche Ausfallarbeitsüberführungszeitreihe (AAÜZ) zwischen NB und BKV (anfNB)",
+      "communication": "NB (ANB) an BIKO",
       "elements": [
         {
           "de": "0062",
@@ -199056,7 +199106,7 @@
           ]
         }
       ],
-      "name": "Aktivierung ZP monatliche AAÜZ BIKO",
+      "name": "Aktivierung ZP monatliche AAÜZ",
       "pid": 55209,
       "rows": [
         {
@@ -199279,8 +199329,8 @@
       ]
     },
     {
-      "chapter": "13.14 Aktivierung eines MaBiS-Zählpunktes für die monatliche Ausfallarbeitsüberführungszeit-",
-      "communication": "BIKO an NB",
+      "chapter": "13.14 Aktivierung eines MaBiS-Zählpunktes für die monatliche Ausfallarbeitsüberführungszeitreihe (AAÜZ) zwischen NB und BKV (anfNB)",
+      "communication": "BIKO an NB (ANB)",
       "elements": [
         {
           "de": "0062",
@@ -199663,7 +199713,7 @@
           ]
         }
       ],
-      "name": "Antwort auf Aktivierung ZP (ANB)",
+      "name": "Antwort auf Aktivierung ZP",
       "pid": 55210,
       "rows": [
         {
@@ -199802,8 +199852,8 @@
       ]
     },
     {
-      "chapter": "13.14 Aktivierung eines MaBiS-Zählpunktes für die monatliche Ausfallarbeitsüberführungszeit-",
-      "communication": "BIKO an BKV",
+      "chapter": "13.14 Aktivierung eines MaBiS-Zählpunktes für die monatliche Ausfallarbeitsüberführungszeitreihe (AAÜZ) zwischen NB und BKV (anfNB)",
+      "communication": "BIKO an BKV (des anfNB)",
       "elements": [
         {
           "de": "0062",
@@ -200292,7 +200342,7 @@
           ]
         }
       ],
-      "name": "Weiterleitun g Aktivierung ZP (des anfNB)",
+      "name": "Weiterleitun g Aktivierung ZP",
       "pid": 55211,
       "rows": [
         {
@@ -200515,8 +200565,8 @@
       ]
     },
     {
-      "chapter": "13.15 Deaktivierung eines MaBiS-Zählpunktes für die monatliche Ausfallarbeitsüberführungs-",
-      "communication": "NB (ANB) an",
+      "chapter": "13.15 Deaktivierung eines MaBiS-Zählpunktes für die monatliche Ausfallarbeitsüberführungszeitreihe (AAÜZ) zwischen NB und BKV (anfNB)",
+      "communication": "NB (ANB) an BIKO",
       "elements": [
         {
           "de": "0062",
@@ -200851,7 +200901,7 @@
           ]
         }
       ],
-      "name": "Deaktivierun g ZP monatliche AAÜZ BIKO",
+      "name": "Deaktivierun g ZP monatliche AAÜZ",
       "pid": 55212,
       "rows": [
         {
@@ -200971,8 +201021,8 @@
       ]
     },
     {
-      "chapter": "13.15 Deaktivierung eines MaBiS-Zählpunktes für die monatliche Ausfallarbeitsüberführungs-",
-      "communication": "BIKO an NB",
+      "chapter": "13.15 Deaktivierung eines MaBiS-Zählpunktes für die monatliche Ausfallarbeitsüberführungszeitreihe (AAÜZ) zwischen NB und BKV (anfNB)",
+      "communication": "BIKO an NB (ANB)",
       "elements": [
         {
           "de": "0062",
@@ -201355,7 +201405,7 @@
           ]
         }
       ],
-      "name": "Antwort auf Deaktivierun g ZP (ANB)",
+      "name": "Antwort auf Deaktivierun g ZP",
       "pid": 55213,
       "rows": [
         {
@@ -201494,8 +201544,8 @@
       ]
     },
     {
-      "chapter": "13.15 Deaktivierung eines MaBiS-Zählpunktes für die monatliche Ausfallarbeitsüberführungs-",
-      "communication": "BIKO an BKV",
+      "chapter": "13.15 Deaktivierung eines MaBiS-Zählpunktes für die monatliche Ausfallarbeitsüberführungszeitreihe (AAÜZ) zwischen NB und BKV (anfNB)",
+      "communication": "BIKO an BKV (des anfNB)",
       "elements": [
         {
           "de": "0062",
@@ -201830,7 +201880,7 @@
           ]
         }
       ],
-      "name": "Weiterleitun g Deaktivierun g ZP (des anfNB)",
+      "name": "Weiterleitun g Deaktivierun g ZP",
       "pid": 55214,
       "rows": [
         {
@@ -201951,7 +202001,7 @@
     },
     {
       "chapter": "13.16 Zuordnung und Beendigung der Zuordnung des ZP der NGZ zur NZR",
-      "communication": "NB an NB",
+      "communication": "NB an NB NB an ÜNB",
       "elements": [
         {
           "de": "0062",
@@ -202421,7 +202471,7 @@
           ]
         }
       ],
-      "name": "Zuordnung ZP der NGZ zur NZR NB an ÜNB",
+      "name": "Zuordnung ZP der NGZ zur NZR",
       "pid": 55235,
       "rows": [
         {
@@ -202625,7 +202675,7 @@
     },
     {
       "chapter": "13.16 Zuordnung und Beendigung der Zuordnung des ZP der NGZ zur NZR",
-      "communication": "NB an NB",
+      "communication": "NB an NB NB an ÜNB",
       "elements": [
         {
           "de": "0062",
@@ -202960,7 +203010,7 @@
           ]
         }
       ],
-      "name": "Beendigung Zuordnung ZP der NGZ zur NZR NB an ÜNB",
+      "name": "Beendigung Zuordnung ZP der NGZ zur NZR",
       "pid": 55236,
       "rows": [
         {

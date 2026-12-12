@@ -73,3 +73,5 @@ Reference: [PID reference](https://hupe1980.github.io/mako/docs/regulatory/pid-r
 API: <https://docs.rs/mako-gpke>
 
 License: MIT OR Apache-2.0
+
+Supplier rejection events store each validation finding separately. Replay preserves a version 1 rejection text as one finding, including punctuation.
