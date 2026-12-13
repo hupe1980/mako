@@ -79,7 +79,7 @@ nothing.
 | Clara Sommer's online order: the frozen Endkunden-Angebot, the legal documents and the contract with its Bestellnachweis | `productd`, `vertragd` |
 | Twelve more households with contracts and last month's daily readings, one of whose invoices the risk gate holds for review | `vertragd`, `edmd`, `billingd` |
 | The Stadtwerk in Gas on its own DVGW-Codenummer: six Gas Marktlokationen with Messlokation, MSB and supply record, and Hannah Brandt's Gas contract | `marktd`, `productd`, `vertragd` |
-| A Gas NN-Rechnung (INVOIC 31002) from Gasnetz Nachbarstadt at 1.42 ct/kWh where its Preisblatt publishes 1.12 ct/kWh, disputed | `invoicd` — the Desk's invoice disputes |
+| A Gas NN-Rechnung (INVOIC 31002) from Gasnetz Nachbarstadt at 1.42 ct/kWh where its Preisblatt publishes 1.12 ct/kWh | `invoicd` holds the invoice for refusal evidence |
 | A UTILMD with a Prüfidentifikator no Anwendungsübersicht publishes, dead-lettered | `makod` — the Desk's dead letters |
 | A KAV-Grenzpreis for 2024, synthetic demo data that names the seed file as its source — never a published figure | `marktd` Referenzreihen |
 

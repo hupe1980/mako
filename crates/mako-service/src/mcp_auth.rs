@@ -594,6 +594,10 @@ impl McpAuth {
         }
     }
 
+    #[cfg_attr(
+        not(feature = "mcp"),
+        expect(clippy::unused_self, reason = "only MCP delegation needs the tenant")
+    )]
     fn attach_key(&self, request: &mut axum::extract::Request, key: &McpApiKey) {
         request.extensions_mut().insert(key.identity());
         #[cfg(feature = "mcp")]

@@ -5,7 +5,7 @@ weight = 2
 
 [extra]
 translated_from = "content/docs/guide/getting-started.md"
-source_sha256 = "e4589a7d0e3889aab235eaf0450ed4de620a9d8b0be9e720330a31a1bc1eb907"
+source_sha256 = "3c040c39cad5a3424cc96e54a5e0bf29838c6a1d1be33b985920b5ccc72e582f"
 
 +++
 Zwei Befehle starten mako. Beide fahren dieselbe Welt hoch — die **Stadtwerke
@@ -85,7 +85,7 @@ du `just seed` erneut ausführen, ohne dass sich etwas ändert.
 | Die Online-Bestellung von Clara Sommer: das eingefrorene Endkunden-Angebot, die Rechtsdokumente und der Vertrag mit seinem Bestellnachweis | `productd`, `vertragd` |
 | Zwölf weitere Haushalte mit Verträgen und den täglichen Messwerten des Vormonats; eine ihrer Rechnungen hält das Risiko-Gate zur Prüfung an | `vertragd`, `edmd`, `billingd` |
 | Das Stadtwerk im Gas unter seiner eigenen DVGW-Codenummer: sechs Gas-Marktlokationen mit Messlokation, MSB und Belieferungsdatensatz, dazu der Gasvertrag von Hannah Brandt | `marktd`, `productd`, `vertragd` |
-| Eine NN-Rechnung Gas (INVOIC 31002) von Gasnetz Nachbarstadt zu 1,42 ct/kWh, wo ihr Preisblatt 1,12 ct/kWh nennt, beanstandet | `invoicd` — die Rechnungsdispute im Desk |
+| Eine NN-Rechnung Gas (INVOIC 31002) von Gasnetz Nachbarstadt zu 1,42 ct/kWh, wo ihr Preisblatt 1,12 ct/kWh nennt | `invoicd` hält die Rechnung offen, bis der Ablehnungsgrund belegt ist |
 | Eine UTILMD mit einem Prüfidentifikator, den keine Anwendungsübersicht veröffentlicht, als Dead Letter | `makod` — die Dead Letters im Desk |
 | Ein KAV-Grenzpreis für 2024, synthetische Demodaten mit der Seed-Datei als Quelle — nie ein veröffentlichter Wert | `marktd` Referenzreihen |
 

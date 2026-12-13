@@ -36,7 +36,7 @@ pub const STADTWERK_GAS_LF: &str = "9800357000028";
 /// The Stadtwerk's Gas-Messstellenbetreiber.
 pub const STADTWERK_GAS_MSB: &str = "9800357000035";
 /// Gasnetz Nachbarstadt — the neighbouring Gas Netzbetreiber whose
-/// NN-Rechnung the Stadtwerk's Lieferant disputes.
+/// NN-Rechnung the Stadtwerk's Lieferant reviews.
 pub const GASNETZ_NACHBARSTADT: &str = "9800468000003";
 /// Musterstadt Energievertrieb — the Stadtwerk's affiliated supplier, whose
 /// Anmeldungen processd holds for a person (`[identity] verbundene_lieferanten`).
@@ -110,17 +110,17 @@ pub fn gas_malo(n: u32) -> String {
 pub const GAS_KUNDE: (&str, &str) = ("Hannah", "Brandt");
 
 /// A Marktlokation in Gasnetz Nachbarstadt's grid that the Stadtwerk's
-/// Lieferant supplies — what the disputed NN-Rechnung bills.
+/// Lieferant supplies — what the held NN-Rechnung bills.
 pub fn nachbar_malo() -> String {
     malo_from_base("4300000317")
 }
 
-/// The disputed NN-Rechnung's number (`BGM` DE 1004).
+/// The held NN-Rechnung's number (`BGM` DE 1004).
 pub const NN_RECHNUNG: &str = "GNN-2026-10-0001";
 
 /// What Gasnetz Nachbarstadt's Preisblatt publishes as its Arbeitspreis, in
 /// EUR/kWh (`world/marktd-preisblatt-gas.json`), and what its NN-Rechnung
-/// bills instead — the deviation invoicd disputes.
+/// bills instead — the deviation invoicd flags.
 pub const NN_ARBEITSPREIS_PREISBLATT: &str = "0.0112";
 /// The Arbeitspreis the NN-Rechnung bills (`PRI+CAL`).
 pub const NN_ARBEITSPREIS_RECHNUNG: &str = "0.0142";
@@ -275,11 +275,8 @@ pub fn zuordnungsermaechtigung_55071(lf: &str, reference: &str) -> String {
 /// MaLo `43000003179`, issued `heute` and due 15 Werktage later, under the
 /// interchange reference `reference`.
 ///
-/// 1000 kWh at 1.42 ct/kWh where the sender's own Preisblatt publishes
-/// 1.12 ct/kWh: the price disagrees with the Preisblatt, so invoicd disputes
-/// it. Everything else is a conformant invoice — the Zahlungsziel is past the
-/// 10 Werktage the AHB asks of a Gas recipient (INVOIC AHB 1.0b `[24]`), the
-/// arithmetic and the Umsatzsteuer add up — so the price is the one finding.
+/// The only finding is a tariff deviation: 1000 kWh at 1.42 ct/kWh against
+/// the published 1.12 ct/kWh. invoicd holds the receipt for refusal evidence.
 pub fn nn_rechnung_31002(heute: Date, reference: &str) -> String {
     // A DTM 303 value at the Berlin day's Beginn, in UTC (`[931]` ZZZ = +00).
     let tagesbeginn = |d: Date| {

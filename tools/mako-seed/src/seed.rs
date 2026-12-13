@@ -31,7 +31,7 @@ pub async fn run(estate: &Estate) -> anyhow::Result<()> {
         "Gas: Marktlokationen, Messlokationen, MSB, supply, a customer and contract (marktd, productd, vertragd)",
     );
     gas(estate).await?;
-    say("a Gas NN-Rechnung from the neighbouring Netzbetreiber, disputed (makod → invoicd)");
+    say("a Gas NN-Rechnung from the neighbouring Netzbetreiber, held for review (makod → invoicd)");
     nn_rechnung(estate).await?;
     say("the neighbouring Netzbetreiber's late answer and refusal (processd's read model)");
     gegenpartei(estate).await?;
@@ -850,7 +850,7 @@ async fn gas(estate: &Estate) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// invoicd's receipt of the disputed NN-Rechnung, if it has one.
+/// invoicd's receipt of the held NN-Rechnung, if it has one.
 pub async fn nn_receipt(estate: &Estate) -> anyhow::Result<Option<Value>> {
     let all = estate
         .get(
@@ -871,7 +871,7 @@ pub async fn nn_receipt(estate: &Estate) -> anyhow::Result<Option<Value>> {
 /// Preisblatt — and the NN-Rechnung it sends the Stadtwerk's Lieferant at a
 /// price that Preisblatt does not publish. makod receives it at its EDIFACT
 /// door and announces it; invoicd checks it against the Preisblatt marktd
-/// holds and disputes it.
+/// holds and keeps the invoice open for refusal evidence.
 async fn nn_rechnung(estate: &Estate) -> anyhow::Result<()> {
     let gnb = world::GASNETZ_NACHBARSTADT;
     estate
@@ -900,7 +900,7 @@ async fn nn_rechnung(estate: &Estate) -> anyhow::Result<()> {
         .ok("PUT Gas preisblatt")?;
 
     // invoicd keeps its receipts; makod's in-memory process of an earlier
-    // run is not needed for it to stay disputed.
+    // run is not needed for it to stay open.
     if nn_receipt(estate).await?.is_some() {
         return Ok(());
     }

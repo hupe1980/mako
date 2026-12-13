@@ -25,7 +25,7 @@ pub async fn run(estate: &Estate) -> anyhow::Result<()> {
         ("online order", bestellung(estate).await),
         ("Gas", gas(estate).await),
         ("Schlussrechnung", crate::move_out::verify(estate).await),
-        ("invoice dispute", disput(estate).await),
+        ("held Gas invoice", held_invoice(estate).await),
         ("Gegenpartei-Akte", gegenpartei(estate).await),
         ("the Desk's sources", desk(estate).await),
     ] {
@@ -480,53 +480,29 @@ async fn gas(estate: &Estate) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Gasnetz Nachbarstadt's NN-Rechnung bills an Arbeitspreis of 1.42 ct/kWh
-/// where its Preisblatt publishes 1.12 ct/kWh: invoicd records it disputed,
-/// on the price deviation and nothing else, and lists it among the disputes.
-async fn disput(estate: &Estate) -> anyhow::Result<()> {
+/// A Gas tariff deviation holds the receipt until invoicd has evidence for a refusal.
+async fn held_invoice(estate: &Estate) -> anyhow::Result<()> {
     let receipt = nn_receipt(estate)
         .await?
         .with_context(|| format!("invoicd holds no receipt of {}", world::NN_RECHNUNG))?;
     ensure!(
-        receipt["pid"] == 31002 && receipt["outcome"] == "Dispute",
-        "the receipt of {} is PID {} with outcome {}, expected 31002 Dispute",
-        world::NN_RECHNUNG,
-        receipt["pid"],
-        receipt["outcome"]
+        receipt["pid"] == 31002 && receipt["outcome"] == "Offen",
+        "expected PID 31002 held Offen: {receipt}"
     );
-    let disputes = estate
-        .get("invoicd", "/api/v1/disputes")
-        .await?
-        .ok("GET disputes")?;
-    ensure!(
-        list(&disputes)
-            .iter()
-            .any(|d| d["rechnungsnummer"] == world::NN_RECHNUNG),
-        "GET /api/v1/disputes does not list {}: {disputes}",
-        world::NN_RECHNUNG
-    );
-    pass(&format!(
-        "invoicd: NN-Rechnung {} from {} disputed and listed",
-        world::NN_RECHNUNG,
-        world::GASNETZ_NACHBARSTADT
-    ));
-
-    let offen = estate.tool("invoicd", "list_disputes", json!({})).await?;
-    let disput = list(&offen["disputes"])
+    let queue = estate
+        .tool("invoicd", "list_held_receipts", json!({}))
+        .await?;
+    let held = list(&queue["gehalten"])
         .into_iter()
-        .find(|d| d["rechnungsnummer"] == world::NN_RECHNUNG)
-        .with_context(|| format!("list_disputes has no {}: {offen}", world::NN_RECHNUNG))?;
-    let arten: Vec<&str> = disput["befunde"]
-        .as_array()
-        .map(|b| b.iter().filter_map(|f| f["art"].as_str()).collect())
-        .unwrap_or_default();
+        .find(|row| row["process_id"] == receipt["process_id"])
+        .context("the Gas invoice is missing from the held receipts")?;
     ensure!(
-        arten == ["TariffDeviation"],
-        "the dispute rests on {arten:?}, expected the price deviation alone: {}",
-        disput["befunde"]
+        held["offen"] == json!([{"code": "invoice_refusal_evidence_required", "pid": 31002}]),
+        "unexpected reason for holding the Gas invoice: {held}"
     );
     pass(&format!(
-        "the dispute rests on the price: {} EUR/kWh billed, {} EUR/kWh in the Preisblatt",
+        "invoicd holds {} for refusal evidence ({} EUR/kWh billed, {} EUR/kWh in the Preisblatt)",
+        world::NN_RECHNUNG,
         world::NN_ARBEITSPREIS_RECHNUNG,
         world::NN_ARBEITSPREIS_PREISBLATT
     ));
@@ -550,7 +526,7 @@ async fn desk(estate: &Estate) -> anyhow::Result<()> {
         ),
         ("billingd", "list_review_queue", json!({ "limit": 50 })),
         ("makod", "list_dead_letters", json!({})),
-        ("invoicd", "list_disputes", json!({})),
+        ("invoicd", "list_held_receipts", json!({})),
     ];
     for (service, tool, args) in sources {
         let answer = estate.tool(service, tool, args.clone()).await?;
