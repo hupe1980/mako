@@ -59,10 +59,10 @@ pub const ANFRAGE_PID: u32 = 17_116;
 pub const CANCELLATION_PID: u32 = 39_001;
 
 /// ORDRSP 19118 „Bestätigung Anfrage Sperrung", MSB → NB.
-pub const BESTAETIGUNG_PID: u32 = 19_118;
+pub const BESTAETIGUNG_PID: u32 = mako_fristen::antwort::MSB_SUSPENSION_ANSWER_PIDS.0;
 
 /// ORDRSP 19119 „Ablehnung Anfrage Sperrung", MSB → NB.
-pub const ABLEHNUNG_PID: u32 = 19_119;
+pub const ABLEHNUNG_PID: u32 = mako_fristen::antwort::MSB_SUSPENSION_ANSWER_PIDS.1;
 
 /// `BGM` DE 1001 of the answer: `Z51` „Sperrung" — the only value the 19118 /
 /// 19119 columns admit (ORDRSP AHB 1.1b Kap. 4.3.1, S. 17).
@@ -347,6 +347,7 @@ impl mako_engine::workflow::OccupiesBusinessKey for SperrungMsbState {
 
 /// Commands of the MSB-side Anfrage Sperrung.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum SperrungMsbCommand {
     /// Forwarded cancellation that names this original 17116.
     ReceiveCancellation {

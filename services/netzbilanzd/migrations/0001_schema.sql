@@ -65,6 +65,9 @@ CREATE TABLE invoice_drafts (
     -- NN-Rechnung Strom and Gas share PID 31002, so the Prüfidentifikator does
     -- not identify the Sparte and the Sparte has to be stored beside it.
     sparte              TEXT        NOT NULL CHECK (sparte IN ('STROM', 'GAS')),
+    CONSTRAINT invoice_pid_sector CHECK (
+        (pid <> 31009 OR sparte = 'STROM') AND (pid <> 31011 OR sparte = 'GAS')
+    ),
     -- `grid_billing::SettlementType`, for reporting without parsing the JSONB.
     settlement_type     TEXT        NOT NULL,
 

@@ -106,7 +106,7 @@ pub const ANFRAGE_PIDS: &[u32] = &[ANFRAGE_LF_PID, ANFRAGE_MSB_PID];
 pub const ANTWORT_PIDS: &[u32] = &[44_035, 44_060];
 
 /// ORDRSP 19101 — Ablehnung der Anfrage Stammdaten, NB → LF · MSB.
-pub const ABLEHNUNG_PID: u32 = 19_101;
+pub const ABLEHNUNG_PID: u32 = mako_fristen::antwort::STAMMDATEN_REFUSAL_PID;
 
 /// The PIDs registered Sparte-agnostic: both Anfragen and both answers. 19101
 /// is registered for the Sparte Gas only — GPKE owns the Strom one.
@@ -462,6 +462,7 @@ impl mako_engine::workflow::OccupiesBusinessKey for GdaGasState {
 
 /// Commands of the Gas Geschäftsdatenanfrage.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum GdaGasCommand {
     /// Anfragender: send the ORDERS 17101 / 17126 and record it.
     SendAnfrage {

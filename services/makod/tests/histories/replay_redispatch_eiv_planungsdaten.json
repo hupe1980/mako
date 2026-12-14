@@ -1,0 +1,222 @@
+[
+  {
+    "workflow_id": {
+      "name": "redispatch-eiv-planungsdaten",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "Senden": {
+        "mrid": "PRSD-1",
+        "dokumenttyp": "A14",
+        "sender": "9900000000003",
+        "empfaenger": "9900000000010",
+        "gesendet_at": "2026-11-21T10:00:00Z",
+        "digest": "plan"
+      }
+    },
+    "events": [
+      {
+        "event_id": "d9987234-4641-402a-a647-0bf9fd3a8dc6",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/d77f8e27-cda5-4ab2-bc89-dfcd68834fb8",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:45:35.003289Z",
+        "correlation_id": "89fec692-89c3-4299-b943-139e488a2067",
+        "causation_id": null,
+        "conversation_id": "72fbcb5a-732f-467e-8fcc-6dc238972f68",
+        "process_id": "d77f8e27-cda5-4ab2-bc89-dfcd68834fb8",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "redispatch-eiv-planungsdaten",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "EivPlanungsdatenGesendet",
+        "schema_version": 1,
+        "payload": {
+          "type": "Gesendet",
+          "data": {
+            "mrid": "PRSD-1",
+            "dokumenttyp": "A14",
+            "sender": "9900000000003",
+            "empfaenger": "9900000000010",
+            "gesendet_at": "2026-11-21T10:00:00Z",
+            "digest": "plan"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": null,
+          "message_ref": "PRSD-1"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Gesendet",
+      "data": {
+        "mrid": "PRSD-1",
+        "dokumenttyp": "A14",
+        "sender": "9900000000003",
+        "empfaenger": "9900000000010",
+        "gesendet_at": "2026-11-21T10:00:00Z",
+        "digest": "plan"
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "redispatch-eiv-planungsdaten",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "TimeoutExpired": {
+        "deadline_id": "ae01e2b4-92f7-49c0-a8ec-d962f0750a44",
+        "label": "redispatch-eiv-planungsdaten-ack-window"
+      }
+    },
+    "events": [
+      {
+        "event_id": "84fd96df-8426-4da4-bd33-e4639e501dc7",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/d77f8e27-cda5-4ab2-bc89-dfcd68834fb8",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:45:35.003698Z",
+        "correlation_id": "ae280463-19bb-4296-81c2-fb452505c19e",
+        "causation_id": null,
+        "conversation_id": "6ef2eba2-f348-4137-ba47-44ae02c8a3d7",
+        "process_id": "d77f8e27-cda5-4ab2-bc89-dfcd68834fb8",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "redispatch-eiv-planungsdaten",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "EivPlanungsdatenQuittungAusgeblieben",
+        "schema_version": 1,
+        "payload": {
+          "type": "QuittungAusgeblieben",
+          "data": {
+            "deadline_id": "ae01e2b4-92f7-49c0-a8ec-d962f0750a44",
+            "label": "redispatch-eiv-planungsdaten-ack-window"
+          }
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "ProcessFailed",
+        "recipient": "9900000000010",
+        "payload": {
+          "reason": "PlannedResourceScheduleDocument PRSD-1: kein AcknowledgementDocument innerhalb von 3 Minuten — der Empfänger bearbeitet die Übertragungsdatei nicht (AcknowledgementDocument FB 1.0g S. 11)",
+          "undelivered_message_type": "PlannedResourceScheduleDocument",
+          "recipient": "9900000000010"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "Klaerfall",
+      "data": {
+        "sendung": {
+          "mrid": "PRSD-1",
+          "dokumenttyp": "A14",
+          "sender": "9900000000003",
+          "empfaenger": "9900000000010",
+          "gesendet_at": "2026-11-21T10:00:00Z",
+          "digest": "plan"
+        },
+        "klaerung": {
+          "art": "keine_quittung",
+          "label": "redispatch-eiv-planungsdaten-ack-window"
+        }
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "redispatch-eiv-planungsdaten",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "QuittungEmpfangen": {
+        "ack_mrid": "ACK-1",
+        "quittierte_mrid": "PRSD-1",
+        "angenommen": true,
+        "gruende": [
+          {
+            "code": "A01",
+            "text": null
+          }
+        ]
+      }
+    },
+    "events": [
+      {
+        "event_id": "b2ebe037-f4a3-4947-be71-4dec68ab029f",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/d77f8e27-cda5-4ab2-bc89-dfcd68834fb8",
+        "sequence_number": 3,
+        "timestamp": "2026-12-13T20:45:35.004135Z",
+        "correlation_id": "153a3cfe-140b-4a45-be85-e798deae2693",
+        "causation_id": null,
+        "conversation_id": "e61cfa0a-8b14-447e-8f4f-17bcbdddc098",
+        "process_id": "d77f8e27-cda5-4ab2-bc89-dfcd68834fb8",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "redispatch-eiv-planungsdaten",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "EivPlanungsdatenQuittungEmpfangen",
+        "schema_version": 1,
+        "payload": {
+          "type": "QuittungEmpfangen",
+          "data": {
+            "ack_mrid": "ACK-1",
+            "angenommen": true,
+            "gruende": [
+              {
+                "code": "A01",
+                "text": null
+              }
+            ]
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": null,
+          "message_ref": "ACK-1"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Bestaetigt",
+      "data": {
+        "sendung": {
+          "mrid": "PRSD-1",
+          "dokumenttyp": "A14",
+          "sender": "9900000000003",
+          "empfaenger": "9900000000010",
+          "gesendet_at": "2026-11-21T10:00:00Z",
+          "digest": "plan"
+        },
+        "ack_mrid": "ACK-1"
+      }
+    }
+  }
+]

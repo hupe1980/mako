@@ -298,26 +298,36 @@ fn a_bestellung_answer_carries_the_ausfuehrungsdatum_and_passes_its_column() {
         (Sparte::Gas, "Z13", "Z32", "DTM+203:202612010500?+00:303'"),
     ] {
         for (code, pid) in [(zustimmung, "19001"), (ablehnung, "19002")] {
-            let text = wire(&antwort(17_001, sparte, code), sparte);
-            assert!(
-                text.contains(&format!("RFF+Z13:{pid}'")),
-                "{sparte}: {text}"
-            );
-            assert!(text.contains(dtm), "{sparte} {pid}: {text}");
-            // `+` is the EDIFACT element separator, so the `[940]` „+" goes
-            // out released as `?+`.
-            assert!(
-                text.contains(
-                    "NAD+MS+9900555000005::293'CTA+IC+:Technik MSBA'\
+            let answer = antwort(17_001, sparte, code);
+            for edition in ["FV2026-04-01", "FV2026-10-01"] {
+                let fv = mako_engine::version::FormatVersion::parse(edition).unwrap();
+                let date = fv.date().unwrap();
+                let text = wire_under(&answer, sparte, Some(fv));
+                assert!(text.contains(&format!("RFF+ON:{ORDERS_NUMMER}'")), "{text}");
+                assert!(
+                    text.contains(&format!("RFF+Z13:{pid}'")),
+                    "{sparte}: {text}"
+                );
+                assert!(text.contains(dtm), "{sparte} {pid}: {text}");
+                // `+` is the EDIFACT element separator, so the `[940]` „+" goes
+                // out released as `?+`.
+                assert!(
+                    text.contains(
+                        "NAD+MS+9900555000005::293'CTA+IC+:Technik MSBA'\
                      COM+technik@msba.example:EM'COM+?+4922112345:TE'NAD+MR+"
-                ) || text.contains(
-                    "NAD+MS+9807317000007::332'CTA+IC+:Technik MSBA'\
+                    ) || text.contains(
+                        "NAD+MS+9807317000007::332'CTA+IC+:Technik MSBA'\
                      COM+technik@msba.example:EM'COM+?+4922112345:TE'NAD+MR+"
-                ),
-                "{sparte} {pid}: {text}"
-            );
-            let found = findings(&text);
-            assert!(found.is_empty(), "{sparte} {pid}: {found:#?}\n{text}");
+                    ),
+                    "{sparte} {pid}: {text}"
+                );
+                let report = edi_energy::parse(text.as_bytes())
+                    .unwrap()
+                    .validate_on_date(date)
+                    .unwrap();
+                let found: Vec<_> = report.sending_refusals().collect();
+                assert!(found.is_empty(), "{sparte} {pid}: {found:#?}\n{text}");
+            }
         }
     }
 }

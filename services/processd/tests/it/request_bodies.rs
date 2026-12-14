@@ -493,6 +493,14 @@ async fn neuanlage_identifikation_body_is_typed() {
     assert_eq!(status, 422, "{body}");
     assert_eq!(body["code"], "MISSING_MALO_ID", "{body}");
 
+    for invalid in [
+        json!({"malo_id": "51238696782"}),
+        json!({"malo_id": "51238696012", "inspection": {"first_commissioning": true}}),
+    ] {
+        let (status, body) = send(reqwest::Method::PUT, url.clone(), &invalid).await;
+        assert_eq!(status, 422, "{body}");
+    }
+
     let (status, body) = send(reqwest::Method::PUT, url, &valid).await;
     assert_eq!(status, 500, "past the extractor, at the database: {body}");
 }

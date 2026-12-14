@@ -104,7 +104,7 @@ impl ControlMeasuresClient {
             .http
             .execute(request)
             .await
-            .map_err(|e| Error::Transport(e.without_url().to_string()))?
+            .map_err(delivery_error)?
             .status();
         classify(status)
     }
@@ -153,6 +153,39 @@ impl ControlMeasuresClient {
         req.build()
             .map_err(|e| Error::Transport(e.without_url().to_string()))
     }
+}
+
+// The signed URL carries the order. Only fixed diagnostic labels may enter the evidence log.
+fn delivery_error(error: reqwest::Error) -> Error {
+    use std::{error::Error as _, io};
+
+    if error.is_timeout() {
+        return Error::Transport("request timed out".into());
+    }
+    let mut cause = error.source();
+    while let Some(err) = cause {
+        if let Some(tls) = err.downcast_ref::<rustls::Error>() {
+            let reason = match tls {
+                rustls::Error::InvalidCertificate(_) => "TLS certificate verification failed",
+                _ => "TLS handshake failed",
+            };
+            return Error::Transport(reason.into());
+        }
+        if let Some(io) = err.downcast_ref::<io::Error>() {
+            if io.kind() == io::ErrorKind::ConnectionRefused {
+                return Error::Transport("connection refused".into());
+            }
+            cause = io.get_ref().map(|inner| inner as &dyn std::error::Error);
+        } else {
+            cause = err.source();
+        }
+    }
+    let reason = if error.is_connect() {
+        "connection failed"
+    } else {
+        "request failed"
+    };
+    Error::Transport(reason.into())
 }
 
 fn classify(status: StatusCode) -> Result<Delivery, Error> {

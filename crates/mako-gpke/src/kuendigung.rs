@@ -295,6 +295,7 @@ impl KuendigungState {
 
 /// Commands for the GPKE Kündigung workflow.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum KuendigungCommand {
     /// Inbound UTILMD PID 55016 Kündigung received from the AS4 layer.
     ReceiveKuendigung {
@@ -553,7 +554,9 @@ impl Workflow for GpkeKuendigungWorkflow {
                 // cannot pick one independently of the other — that is how an
                 // Ablehnungscode could otherwise ride a Bestätigung.
                 let accepted = antwort.zustimmung;
-                let response_code: u32 = if accepted { 55017 } else { 55018 };
+                let (confirmation, refusal) =
+                    mako_fristen::antwort::SUPPLIER_TERMINATION_ANSWER_PIDS;
+                let response_code = if accepted { confirmation } else { refusal };
                 let response_pid = Pruefidentifikator::new(response_code)
                     .map_err(|e| WorkflowError::rejected(e.clone()))?;
 

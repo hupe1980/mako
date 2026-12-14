@@ -1545,3 +1545,140 @@ async fn a_widerruf_stops_every_subscription_at_the_location() {
         );
     }
 }
+
+store_scenario!(offer_duration_replays_from_the_send_instant);
+async fn offer_duration_replays_from_the_send_instant<S: super::ScenarioStore>() {
+    use super::replay::Process;
+    use mako_engine::{
+        ids::TenantId,
+        process::RunOptions,
+        types::{MarktpartnerCode, MessageRef},
+        version::WorkflowId,
+    };
+    use mako_wim::{
+        esa::{Abonnement, Angebot, Bestellgegenstand, Lokationsebene, Preisposition, Preistyp},
+        esa_wertebestellung::{
+            self as buyer, Ansprechpartner, EsaWertebestellungCommand as Request, QuotedRequest,
+        },
+        wertebestellung::{self as seller, WertebestellungCommand as Offer, Zustellquittung},
+    };
+    use time::macros::{date, datetime};
+
+    let esa = Process::<buyer::EsaWertebestellungWorkflow, S>::new(
+        S::fresh().await,
+        TenantId::from_tenant("service-provider"),
+        WorkflowId::new(buyer::WORKFLOW_NAME, "FV2025-10-01"),
+    );
+    let msb = Process::<seller::WimWertebestellungWorkflow, S>::new(
+        S::fresh().await,
+        TenantId::from_tenant("meter-operator"),
+        WorkflowId::new(seller::WORKFLOW_NAME, "FV2025-10-01"),
+    );
+    let request = QuotedRequest {
+        esa: MarktpartnerCode::new("9905550000005"),
+        msb: MarktpartnerCode::new("9900357000004"),
+        location: "51238696012".into(),
+        document: "ESA-WA-1".into(),
+    };
+    let product = Box::new(Bestellgegenstand {
+        messprodukt: "9991000003056".into(),
+        wunschtermin: date!(2026 - 03 - 01),
+        zeitraum_bis: None,
+        abonnement: Abonnement::StartAbo,
+        smgw: None,
+    });
+    let contact = Ansprechpartner {
+        name: "Messservice".into(),
+        kommunikation: "service@example.de".into(),
+    };
+    esa.run(
+        Request::SendWerteanfrage {
+            esa: request.esa.clone(),
+            msb: request.msb.clone(),
+            ebene: Lokationsebene::Marktlokation,
+            lokations_id: request.location.clone(),
+            gegenstand: product.clone(),
+            document_number: request.document.clone(),
+            message_ref: MessageRef::new("UNH-35003"),
+            gesendet_am: datetime!(2026-02-02 09:00 UTC),
+            ansprechpartner: contact.clone(),
+        },
+        RunOptions::system(),
+    )
+    .await
+    .unwrap();
+    msb.run(
+        Offer::ReceiveAnfrage {
+            pid: seller::ANFRAGE_PID,
+            esa: request.esa.clone(),
+            msb: request.msb.clone(),
+            ebene: Lokationsebene::Marktlokation,
+            lokations_id: request.location.clone(),
+            gegenstand: product.clone(),
+            document_number: request.document.clone(),
+            content_digest: "request-content".into(),
+            message_ref: MessageRef::new("UNH-35003"),
+            quittung: Zustellquittung::positive(datetime!(2026-03-02 09:00 UTC)),
+            consent_block: None,
+        },
+        RunOptions::system(),
+    )
+    .await
+    .unwrap();
+    let angebot = Box::new(Angebot {
+        waehrung: Some("EUR".into()),
+        preise: vec![Preisposition {
+            artikel_id: "9990001100002".into(),
+            preistyp: Preistyp::Betrieb,
+            betrag: "0.004500".into(),
+            einheit: "DAY".into(),
+        }],
+        obis_kennzahlen: vec!["1-1:1.29.0".into()],
+        einrichtung_bis: None,
+    });
+    let bindungsfrist = datetime!(2026-03-16 17:00 UTC);
+    let response = msb
+        .run(
+            Offer::SendAngebot {
+                ansprechpartner: contact,
+                angebot: angebot.clone(),
+                fruehester_start: None,
+                document_number: "OFFER-BGM".into(),
+                message_ref: MessageRef::new("UNH-15003"),
+                bindungsfrist,
+                gesendet_am: datetime!(2026-03-02 10:00 UTC),
+            },
+            RunOptions::system(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.outbox[0].payload["bindungsfrist_tage"], 14);
+    esa.run(
+        Request::ReceiveAngebot {
+            request,
+            messprodukt: product.messprodukt,
+            document_number: "OFFER-BGM".into(),
+            content_digest: "quote-content".into(),
+            message_ref: MessageRef::new("UNH-15003"),
+            bindungsfrist,
+            fruehester_start: None,
+            angebot,
+        },
+        RunOptions::system(),
+    )
+    .await
+    .unwrap();
+    esa.run(
+        Request::SendBestellung {
+            message_ref: MessageRef::new("ORD-1"),
+            gesendet_am: datetime!(2026-03-09 09:00 UTC),
+        },
+        RunOptions::system(),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        esa.state().await.unwrap(),
+        buyer::EsaWertebestellungState::BestellungGesendet(_)
+    ));
+}

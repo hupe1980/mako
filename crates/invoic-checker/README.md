@@ -70,6 +70,8 @@ The invoice answers Prüfschritt 10 (17 on a Storno) and 330 about itself
 Standard-rated position. A fact the records do not hold leaves the walk open
 rather than answering it.
 
+PID 31004 always selects cancellation checks. Other PIDs select them when `ist_storno` is true. For cancellations, supply the original invoice match and its dispatched answer when matched and the evidence for prior cancellation, invoice type, service period and negated amounts. An absent comparison returns the corresponding open Prüfschritt.
+
 ## Sources
 
 - INVOIC AHB 1.0b; REMADV AHB 1.0a Kap. 3

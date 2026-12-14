@@ -1,0 +1,67 @@
+[
+  {
+    "workflow_id": {
+      "name": "redispatch-planungsdaten",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "Receive": {
+        "mrid": "m1",
+        "doc_type": "PlannedResourceSchedule",
+        "sender": "9900357000004",
+        "receiver": "9905550000005",
+        "received_at": "2026-04-15T10:00:00Z"
+      }
+    },
+    "events": [
+      {
+        "event_id": "851e4dd3-e332-4c3e-9c1b-9d43790c0135",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/71bb9bdc-78dc-4572-ab24-209c1c485378",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:45:35.078113Z",
+        "correlation_id": "2ea21708-1881-43c7-b4d4-488fccc2acfb",
+        "causation_id": null,
+        "conversation_id": "83f677e9-4b9d-4d05-946d-f97700cf1b00",
+        "process_id": "71bb9bdc-78dc-4572-ab24-209c1c485378",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "redispatch-planungsdaten",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "PlanungsdatenReceived",
+        "schema_version": 1,
+        "payload": {
+          "type": "Received",
+          "data": {
+            "mrid": "m1",
+            "doc_type": "PlannedResourceSchedule",
+            "sender": "9900357000004",
+            "receiver": "9905550000005",
+            "received_at": "2026-04-15T10:00:00Z"
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": null,
+          "message_ref": "m1"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Received",
+      "data": {
+        "mrid": "m1",
+        "doc_type": "PlannedResourceSchedule",
+        "sender": "9900357000004",
+        "receiver": "9905550000005",
+        "received_at": "2026-04-15T10:00:00Z"
+      }
+    }
+  }
+]

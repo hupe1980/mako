@@ -633,10 +633,8 @@ impl<'p> Seeder<'p> {
     fn zahlung(&mut self, faellig: Option<OffsetDateTime>) -> Result<(), InvoicAusgangError> {
         self.seed("00031", &[("6347", "2"), ("6345", "EUR"), ("6343", "4")])?;
         self.seed("00032", &[("4279", "3")])?;
-        // `[UB1]`: the Fälligkeitsdatum is a day, stated as its Beginn — 00:00
-        // gesetzlicher Zeit. BO4E types it `date-time`; the day is the date
-        // the value carries in its own offset, as `rubo4e` reads it.
-        if let Some(datum) = faellig.map(|t| beginn(t.date())) {
+        // [UB1] expresses the Zahlungsziel at midnight on its German business date.
+        if let Some(datum) = faellig.map(|t| beginn(mako_fristen::berlin_date(t))) {
             self.seed("00033", &[("2380", &datum), ("2379", "303")])?;
         }
         Ok(())

@@ -11,6 +11,8 @@ does no I/O and parses no EDIFACT; the host (`makod`) builds each command at the
 transport boundary. For ESA price requests and orders, `consent::gate_outbound`
 returns `OutboundConsentError::Denied` or `Unavailable` unless consent is active.
 
+For a 55052 confirmation of a Z33 closure, `closure_includes_malo` records whether the MaLo also closes (UTILMD AHB Strom S2.1 ch. 10.4 p. 828 and S2.2 ch. 10.4 p. 801).
+
 For a Gerätewechsel, the provisional Zuordnungsbeginn from the NB anchors the Realisierungskorridor. The final Zuordnung uses the day reported by the MSBN. A positive assignment requires both dates (BK6-24-174, WiM Teil 1 chapter 2.3.2, steps 5–8, pp. 26–29).
 
 For a Weiterverpflichtung, ORDERS 17002 opens one answer window per NB, MSBA and document number. ORDRSP 19003/19004 echoes the original number in `SG1 RFF+ON`. [ORDRSP AHB 1.1b, chapter 4.11, pp. 49–50](https://www.bdew-mako.de/api/downloadFile/12190)
@@ -53,7 +55,7 @@ For IFTSTA 21036, `RemovalNotice::reading` gives the expected MSCONS PID and rec
 | `wertebestellung`, `esa_wertebestellung` | `wim-wertebestellung`, `esa-wertebestellung` | REQOTE 35003 → priced QUOTES 15003 or IFTSTA 21033 refusal, ORDERS 17007/17008, ORDCHG 39002, ORDRSP 19011–19014, IFTSTA 21042. Follow-ups name the original BGM and its ESA/MSB pair |
 | `rechnungsabwicklung` | `wim-rechnungsabwicklung` | QUOTES 15002 → ORDERS 17005 or IFTSTA 21032; ORDERS 17006 → ORDRSP 19009/19010 (8 WT) |
 | `insrpt` | `wim-insrpt` | INSRPT 23001 → 23003/23004 → 23008, plus 23005 → 23009 and 23011 → 23012. Each reply names its predecessor’s SG3 DOC and matches the parties and location |
-| `invoic` | `wim-invoic` | INVOIC 31009 (MSB-Rechnung), 31003, 31004 (Stornorechnung); REMADV and, for a disputed 31009, COMDIS 29001 |
+| `invoic` | `wim-invoic` | INVOIC 31009 (Strom MSB → NB, LF or ESA), 31003, 31004 (Stornorechnung); REMADV and, for a disputed 31009, COMDIS 29001 |
 | `steuerungsauftrag` | `wim-steuerungsauftrag` | Steuerbefehl over the API-Webdienste Strom `controlMeasuresV1` channel |
 
 Geräteübernahme orders expose their offer number and ordered positions (17001) or their Messlokation and device numbers (17009). The MSBN matches an ORDRSP to the original order by its document number, PID and both MSB identities (ORDRSP AHB 1.1b chapters 4.9.2 and 4.10, pp. 43–48). A redelivery keeps the original decision and deadline.

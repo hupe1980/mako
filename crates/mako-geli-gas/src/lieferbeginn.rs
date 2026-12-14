@@ -935,6 +935,7 @@ impl GasSupplierChangeState {
 
 /// Commands for the GeLi Gas supplier-change workflow.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum GasSupplierChangeCommand {
     /// Bind an incoming 44022 to the original request.
     ReceiveWithdrawal {

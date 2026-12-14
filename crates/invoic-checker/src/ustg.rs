@@ -4,7 +4,7 @@
 //! - **Prüfschritt 10** (`E_0264`/`E_0270`/`E_0273`, and 17 in the Storno
 //!   trees): „Erfüllt die Rechnung weitere Anforderungen gem. §14 Abs. 4
 //!   UStG?" (EBD 4.3 Kap. 8.27.1, S. 626; Kap. 9.3.1, S. 655; Kap. 9.4.1,
-//!   S. 665; Kap. 8.27.4, S. 642). [`ustg_14_4_maengel`] names every
+//!   S. 665; Kap. 8.27.4, S. 641). [`ustg_14_4_maengel`] names every
 //!   Pflichtangabe the message lacks.
 //! - **Prüfschritt 330**: „Wird für die Rechnungsposition der für diesen
 //!   Zeitpunkt/Zeitraum korrekte gültige Umsatzsteuersatz angegeben?" (EBD 4.3

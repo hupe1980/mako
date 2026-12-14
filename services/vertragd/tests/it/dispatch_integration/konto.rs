@@ -41,8 +41,8 @@ async fn public_sites_bind_the_exact_account_and_resume_only_its_uncommissioned_
 
     let page = Arc::new(Mutex::new(Vec::<Value>::new()));
     let bindings = Arc::new(Mutex::new(BTreeMap::new()));
-    for (component, account) in [(a, "unpaid"), (b, "paid")] {
-        bindings.lock().unwrap().insert(component.to_string(),json!({"site":{"id":format!("binding-{component}"),"engine":"mako","component":component,"contract":contract,"product":product,"account":account,"active":true,"purpose":"supply"}}));
+    for (component, account, malo) in [(a, "unpaid", "51238696012"), (b, "paid", "51238696020")] {
+        bindings.lock().unwrap().insert(component.to_string(),json!({"site":{"id":format!("binding-{component}"),"engine":"mako","component":component,"contract":contract,"product":product,"account":account,"extensions":{"energy":{"marktlokation":malo}},"active":true,"purpose":"supply"}}));
     }
     let publish = |order: Value| {
         *page.lock().unwrap() = vec![order];
@@ -78,8 +78,8 @@ async fn public_sites_bind_the_exact_account_and_resume_only_its_uncommissioned_
                 async move {
                     if !checked(&headers) { return Err(StatusCode::UNAUTHORIZED); }
                     let claims: Vec<_> = (0..501).map(|i| json!({
-                        "claim": format!("R-{i}#1"), "bill": format!("R-{i}"),
-                        "sources": [contract], "matched": true
+                        "claim": format!("R-{i}#0"), "bill": format!("R-{i}"),
+                        "sources": [contract], "matched": true, "open": if i==0 { "-1.00" } else { "1.00" }, "due":"2026-09-10"
                     })).collect();
                     let mut snapshot = json!({
                         "client_reference": reference, "account": "unpaid", "contract": contract,
@@ -90,6 +90,31 @@ async fn public_sites_bind_the_exact_account_and_resume_only_its_uncommissioned_
                         "incomplete" => { snapshot["claims"].as_array_mut().unwrap().pop(); }
                         "foreign-claim" => snapshot["claims"][500]["sources"] = json!(["mako:vertrag/other"]),
                         "duplicate" => snapshot["claims"][500]["claim"] = snapshot["claims"][0]["claim"].clone(),
+                        "wrong-bill" => snapshot["claims"][500]["bill"] = json!("other"),
+                        "contract-as-posting" => snapshot["claims"][500]["claim"] = json!(format!("R-500#{contract}")),
+                        "alias-posting" => snapshot["claims"][500]["claim"] = json!("R-500#01"),
+                        "overflow-posting" => snapshot["claims"][500]["claim"] = json!("R-500#65536"),
+                        "empty-bill" => snapshot["claims"][500]["bill"] = json!(""),
+                        "missing-open" => snapshot["claims"][500]["open"] = json!(null),
+                        "invalid-open" => snapshot["claims"][500]["open"] = json!("1.0001"),
+                        "cleared" => snapshot["claims"][500]["open"] = json!("0.00"),
+                        "invalid-due" => snapshot["claims"][500]["due"] = json!("2026-02-29"),
+                        "missing-due" => snapshot["claims"][500]["due"] = json!(null),
+                        "untyped-amount" => snapshot["claims"][500]["open"] = json!(123),
+                        "untyped-date" => snapshot["claims"][500]["due"] = json!([]),
+                        "untyped-bill" => snapshot["claims"][500]["bill"] = json!(false),
+                        "untyped-posting" => snapshot["claims"][500]["claim"] = json!(42),
+                        "unmatched" => snapshot["claims"][500]["matched"] = json!(false),
+                        "no-source" => snapshot["claims"][500]["sources"] = json!([]),
+                        "inconsistent-posting" => snapshot["claims"][500]["claim"] = json!("S-500#0"),
+                        "bad-separator" => snapshot["claims"][500]["claim"] = json!("R-500#1#0"),
+                        "alias-amount" => snapshot["claims"][500]["open"] = json!("1_0.00"),
+                        "overflow-amount" => snapshot["claims"][500]["open"] = json!("92233720368547758.08"),
+                        "repeated-bill" => {
+                            snapshot["claims"][500]["claim"] = json!("R-0#1");
+                            snapshot["claims"][500]["bill"] = json!("R-0");
+                        }
+                        "duplicate-source" => snapshot["claims"][500]["sources"] = json!([contract, contract]),
                         "wrong-order" => snapshot["client_reference"] = json!("another-order"),
                         "wrong-account" => snapshot["account"] = json!("another-account"),
                         "wrong-digest" => snapshot["evidence"] = json!(format!("sha256:{}", "2".repeat(64))),
@@ -104,6 +129,7 @@ async fn public_sites_bind_the_exact_account_and_resume_only_its_uncommissioned_
             "/v1/sites",
             get(
                 move |headers: HeaderMap, Query(q): Query<BTreeMap<String, String>>| {
+                    assert_eq!(q.get("engine").map(String::as_str), Some("mako"));
                     let site = q
                         .get("component")
                         .and_then(|c| sites.lock().unwrap().get(c).cloned());
@@ -255,6 +281,28 @@ async fn public_sites_bind_the_exact_account_and_resume_only_its_uncommissioned_
         "incomplete",
         "foreign-claim",
         "duplicate",
+        "wrong-bill",
+        "contract-as-posting",
+        "alias-posting",
+        "overflow-posting",
+        "empty-bill",
+        "missing-open",
+        "invalid-open",
+        "cleared",
+        "invalid-due",
+        "missing-due",
+        "untyped-amount",
+        "untyped-date",
+        "untyped-bill",
+        "untyped-posting",
+        "unmatched",
+        "no-source",
+        "inconsistent-posting",
+        "bad-separator",
+        "alias-amount",
+        "overflow-amount",
+        "repeated-bill",
+        "duplicate-source",
         "wrong-order",
         "wrong-account",
         "wrong-digest",
@@ -270,10 +318,14 @@ async fn public_sites_bind_the_exact_account_and_resume_only_its_uncommissioned_
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert_eq!(held, ("held".into(), "case_ownership_unverified".into()));
+        assert_eq!(
+            held,
+            ("held".into(), "case_ownership_unverified".into()),
+            "{reference}"
+        );
     }
 
-    bindings.lock().unwrap().insert(a.to_string(),json!({"site":{"id":"rebound","engine":"mako","component":a,"contract":format!("mako:vertrag/{product}"),"product":product,"account":"unpaid","active":true,"purpose":"supply"}}));
+    bindings.lock().unwrap().insert(a.to_string(),json!({"site":{"id":"rebound","engine":"mako","component":a,"contract":format!("mako:vertrag/{product}"),"product":product,"account":"unpaid","extensions":{"energy":{"marktlokation":"51238696012"}},"active":true,"purpose":"supply"}}));
     bindings.lock().unwrap().get_mut(&a.to_string()).unwrap()["site"]["purpose"] = json!("feed-in");
     publish(order("konto:suspend/generator", vec![first.clone()]));
     konto::pull(&pool, tenant, &up).await.unwrap();
@@ -322,6 +374,45 @@ async fn public_sites_bind_the_exact_account_and_resume_only_its_uncommissioned_
         pending().await.unwrap(),
         ("cancelled".into(), None, b.to_string())
     );
+    let mut claimed_site = first.clone();
+    claimed_site["site"]["contract"] = json!(format!("mako:vertrag/{product}"));
+    claimed_site["extensions"] = json!({"energy":{"marktlokation":"51238696012"}});
+    for (reference, extensions) in [
+        (
+            "other-site",
+            json!({"energy":{"marktlokation":"51238696020"}}),
+        ),
+        ("missing-malo", json!({})),
+        (
+            "numeric-malo",
+            json!({"energy":{"marktlokation":51238696012_u64}}),
+        ),
+    ] {
+        bindings.lock().unwrap().get_mut(&a.to_string()).unwrap()["site"]["extensions"] =
+            extensions;
+        publish(order(reference, vec![claimed_site.clone()]));
+        konto::pull(&pool, tenant, &up).await.unwrap();
+        let decision: (String, String, Option<String>) = sqlx::query_as(
+            "SELECT state,reason,binding_id FROM konto_order_items WHERE tenant=$1 AND reference=$2",
+        )
+        .bind(tenant)
+        .bind(reference)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(decision, ("rejected".into(), "order.invalid".into(), None));
+    }
+    sqlx::query("UPDATE vertragskomponenten SET malo_id='unknown' WHERE tenant=$1 AND id=$2")
+        .bind(tenant)
+        .bind(a)
+        .execute(&pool)
+        .await
+        .unwrap();
+    bindings.lock().unwrap().get_mut(&a.to_string()).unwrap()["site"]["extensions"] =
+        json!({"energy":{"marktlokation":"unknown"}});
+    publish(order("invalid-local-malo", vec![claimed_site]));
+    konto::pull(&pool, tenant, &up).await.unwrap();
+    assert_eq!(read("invalid-local-malo").await.unwrap(), "rejected");
     let invalid = json!({"id":"invalid-resume","action":"resume","product":{"id":product},"site":{"component":a},"lifts":{"client_reference":"konto:suspend/1","item":""}});
     let mut invalid_suspend = first;
     invalid_suspend["id"] = json!("invalid-suspend");

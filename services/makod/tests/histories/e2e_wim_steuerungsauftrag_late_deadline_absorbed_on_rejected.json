@@ -1,0 +1,153 @@
+[
+  {
+    "workflow_id": {
+      "name": "wim-steuerungsauftrag",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveInitialZustand": {
+        "tx_id": "TX-LATE-REJ",
+        "sender_mp_id": "4012345000023",
+        "location_id": {
+          "type": "nelo",
+          "id": "E0000000001"
+        },
+        "execution_time_from": "2025-01-15T06:00:00Z"
+      }
+    },
+    "events": [
+      {
+        "event_id": "4c6577c4-b5e6-46d9-b43f-f9f54bc96d9c",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/922c7f5b-73e8-49ac-b89e-9bba8876d922",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:25:48.761839Z",
+        "correlation_id": "ab0907b3-7798-4bd4-9d07-6575aad65871",
+        "causation_id": null,
+        "conversation_id": "1f3b059c-35c2-400c-88d4-fed41bfbc1ec",
+        "process_id": "922c7f5b-73e8-49ac-b89e-9bba8876d922",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "wim-steuerungsauftrag",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "WimSteuerungsauftragInitialZustandReceived",
+        "schema_version": 1,
+        "payload": {
+          "type": "InitialZustandReceived",
+          "data": {
+            "tx_id": "TX-LATE-REJ",
+            "sender_mp_id": "4012345000023",
+            "location_id": {
+              "type": "nelo",
+              "id": "E0000000001"
+            },
+            "execution_time_from": "2025-01-15T06:00:00Z"
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": null,
+          "message_ref": null
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Received",
+      "data": {
+        "tx_id": "TX-LATE-REJ",
+        "sender_mp_id": "4012345000023",
+        "location_id": {
+          "type": "nelo",
+          "id": "E0000000001"
+        },
+        "command_type": "InitialZustand",
+        "execution_time_from": "2025-01-15T06:00:00Z",
+        "max_power_kw": null,
+        "execution_time_until": null
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "wim-steuerungsauftrag",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "SendEndantwortNegativ": {
+        "reason": "Gerät offline"
+      }
+    },
+    "events": [
+      {
+        "event_id": "34c2188a-2c55-4f2a-aff3-af768a11c88e",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/922c7f5b-73e8-49ac-b89e-9bba8876d922",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:25:48.762074Z",
+        "correlation_id": "e01b05a6-477a-4252-b75f-8eb5bcb2f584",
+        "causation_id": null,
+        "conversation_id": "d733650f-c6eb-44f9-ae65-436bcf796148",
+        "process_id": "922c7f5b-73e8-49ac-b89e-9bba8876d922",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "wim-steuerungsauftrag",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "WimSteuerungsauftragEndantwortNegativ",
+        "schema_version": 1,
+        "payload": {
+          "type": "EndantwortNegativ",
+          "data": {
+            "reason": "Gerät offline"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": null,
+          "message_ref": null
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Rejected",
+      "data": {
+        "tx_id": "TX-LATE-REJ",
+        "reason": "Gerät offline"
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "wim-steuerungsauftrag",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "TimeoutExpired": {
+        "deadline_id": "eb85a2a3-f4e4-4abd-8b0e-ae7c8733b8ed",
+        "label": "wim-steuerungsauftrag-deadline"
+      }
+    },
+    "events": [],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Rejected",
+      "data": {
+        "tx_id": "TX-LATE-REJ",
+        "reason": "Gerät offline"
+      }
+    }
+  }
+]

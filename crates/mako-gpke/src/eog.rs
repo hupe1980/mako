@@ -84,6 +84,7 @@
 use mako_engine::envelope::{Richtung, Verlauf};
 use mako_engine::payload::{Stammdaten, UtilmdPayload};
 use mako_engine::types::Pruefidentifikator;
+use mako_fristen::antwort::EOG_REGISTRATION_ANSWER_PIDS;
 use mako_pruefung::codes::EBD_ANMELDUNG_EOG;
 
 /// `A09` „Zustimmung" — the one Zustimmungscode of `E_0615` „Anmeldung E/G
@@ -108,10 +109,17 @@ pub const EOG_ANMELDUNG_PID: u32 = 55013;
 
 /// All inbound PIDs routed to [`GpkeEogWorkflow`]:
 /// 55013 spawns the responder role; 55014/55015 resume the initiator role.
-pub const EOG_PIDS: &[u32] = &[55013, 55014, 55015];
+pub const EOG_PIDS: &[u32] = &[
+    EOG_ANMELDUNG_PID,
+    EOG_REGISTRATION_ANSWER_PIDS.0,
+    EOG_REGISTRATION_ANSWER_PIDS.1,
+];
 
 /// Response PIDs (LF → NB): Bestätigung / Ablehnung.
-pub const EOG_ANTWORT_PIDS: &[u32] = &[55014, 55015];
+pub const EOG_ANTWORT_PIDS: &[u32] = &[
+    EOG_REGISTRATION_ANSWER_PIDS.0,
+    EOG_REGISTRATION_ANSWER_PIDS.1,
+];
 
 /// Deadline label for the E/G answer window (GPKE Teil 2 Kap. 2.3 SD Schritt 2).
 pub const EOG_RESPONSE_WINDOW_LABEL: &str = "gpke-eog-response-window";
@@ -146,7 +154,11 @@ pub fn nb_vorgang_key(nb: &str, lf: &str, vorgangsnummer: &str) -> String {
 /// Derive the outbound ANTWORT PID for the EoG Anmeldung.
 #[must_use]
 pub fn eog_response_pid(accepted: bool) -> u32 {
-    if accepted { 55014 } else { 55015 }
+    if accepted {
+        EOG_REGISTRATION_ANSWER_PIDS.0
+    } else {
+        EOG_REGISTRATION_ANSWER_PIDS.1
+    }
 }
 
 /// The published answer window for an inbound Anmeldung E/G.
@@ -630,6 +642,7 @@ impl EogState {
 
 /// Commands for the GPKE EoG workflow.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum EogCommand {
     /// NB (initiator): dispatch the UTILMD 55013 Zuordnung to the E/G.
     ///

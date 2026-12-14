@@ -219,6 +219,7 @@ impl MmmaState {
 
 /// Commands of the GNB's Abonnement process.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum MmmaCommand {
     /// Inbound ORDERS 17110.
     ReceiveAnforderung {

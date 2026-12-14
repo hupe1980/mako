@@ -39,12 +39,11 @@
 use mako_engine::process::RunOptions;
 use std::any::Any;
 
+use super::{ScenarioStore, replay::Process};
 use edi_energy::{EdiEnergyMessage, Platform};
 use mako_engine::{
-    event_store::InMemoryEventStore,
     ids::TenantId,
     outbox::OutboxMessage,
-    process::Process,
     version::{FormatVersion, WorkflowId},
 };
 use mako_geli_gas::{
@@ -82,17 +81,17 @@ UNZ+1+GAS-2025-002'";
 
 /// Simulates the **Gasnetzbetreiber's ERP** receiving and processing a GeLi Gas
 /// Lieferende request.
-struct MockGnb {
-    process: Process<GeliGasSupplierChangeWorkflow, InMemoryEventStore>,
+struct MockGnb<S: ScenarioStore> {
+    process: Process<GeliGasSupplierChangeWorkflow, S>,
     platform: Platform,
     fv: FormatVersion,
 }
 
-impl MockGnb {
-    fn new() -> Self {
+impl<S: ScenarioStore> MockGnb<S> {
+    async fn new() -> Self {
         Self {
             process: Process::new(
-                InMemoryEventStore::new(),
+                S::fresh().await,
                 TenantId::from_tenant(GNB_ID),
                 WorkflowId::new("geli-gas-supplier-change", FV),
             ),
@@ -114,7 +113,7 @@ impl MockGnb {
 
         let unh_ref = raw.message_ref().to_owned();
 
-        let cmd = geli_gas_registry(time::OffsetDateTime::now_utc())
+        let cmd = geli_gas_registry(super::replay::RECEIVED_AT)
             .dispatch(&raw as &dyn Any, &self.fv)
             .expect("GNB: adapt UTILMD G 44004 to GasSupplierChangeCommand");
 
@@ -154,7 +153,7 @@ impl MockGnb {
                     gasqualitaet: None,
                     validation_passed: true,
                     validation_errors: vec![],
-                    received_at: time::OffsetDateTime::now_utc(),
+                    received_at: super::replay::RECEIVED_AT,
                 }
             }
             _ => panic!("expected GasSupplierChangeCommand::ReceiveUtilmd"),
@@ -197,6 +196,7 @@ impl MockGnb {
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
+store_scenario!(e2e_lieferende_gas_positive_aperak);
 /// GeLi Gas Lieferende — positive Antwort path (PID 44004 → AntwortGesendet → Completed).
 ///
 /// The GNB receives a 44004 Anfrage Lieferende, validates it, sends a positive
@@ -204,9 +204,8 @@ impl MockGnb {
 ///
 /// BNetzA BK7 GeLi Gas: Antwort must be sent within **10 Werktage**.
 /// Saturdays, Sundays and federal holidays are not Werktage.
-#[tokio::test]
-async fn e2e_lieferende_gas_positive_aperak() {
-    let gnb = MockGnb::new();
+async fn e2e_lieferende_gas_positive_aperak<S: ScenarioStore>() {
+    let gnb = MockGnb::<S>::new().await;
 
     gnb.receive_utilmd(UTILMD_44004_BYTES).await;
     assert!(
@@ -270,13 +269,13 @@ async fn e2e_lieferende_gas_positive_aperak() {
     }
 }
 
+store_scenario!(e2e_lieferende_gas_negative_aperak);
 /// GeLi Gas Lieferende — negative APERAK path (PID 44004 → Rejected).
 ///
 /// The GNB rejects the Lieferende request (e.g. Marktlokation unknown).
 /// A negative APERAK outbox entry is enqueued and the workflow reaches Rejected.
-#[tokio::test]
-async fn e2e_lieferende_gas_negative_aperak() {
-    let gnb = MockGnb::new();
+async fn e2e_lieferende_gas_negative_aperak<S: ScenarioStore>() {
+    let gnb = MockGnb::<S>::new().await;
 
     gnb.receive_utilmd(UTILMD_44004_BYTES).await;
     assert!(
@@ -324,13 +323,13 @@ async fn e2e_lieferende_gas_negative_aperak() {
     );
 }
 
+store_scenario!(e2e_lieferende_gas_ahb_validation_failure);
 /// GeLi Gas Lieferende — AHB validation failure (PID 44004 → immediate Rejected).
 ///
 /// If the received UTILMD G 44004 fails AHB validation, the workflow transitions
 /// to `Rejected` immediately after `ReceiveUtilmd`, without a `DispatchAperak`.
-#[tokio::test]
-async fn e2e_lieferende_gas_ahb_validation_failure() {
-    let gnb = MockGnb::new();
+async fn e2e_lieferende_gas_ahb_validation_failure<S: ScenarioStore>() {
+    let gnb = MockGnb::<S>::new().await;
 
     gnb.process
         .run(
@@ -350,7 +349,7 @@ async fn e2e_lieferende_gas_ahb_validation_failure() {
                 validation_errors: vec![
                     "UTILMD G segment IDE missing mandatory Z18 Marktlokation reference".to_owned(),
                 ],
-                received_at: time::OffsetDateTime::now_utc(),
+                received_at: super::replay::RECEIVED_AT,
             },
             RunOptions::system(),
         )

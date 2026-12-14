@@ -31924,7 +31924,7 @@
             }
           },
           "422": {
-            "description": "`MISSING_MALO_ID`",
+            "description": "Invalid MaLo-ID or incomplete inspection fields",
             "content": {
               "application/json": {
                 "schema": {
@@ -53836,11 +53836,58 @@
           "malo_id"
         ],
         "properties": {
+          "inspection": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/processd.NeuanlageInspection",
+                "description": "Findings for the identified location from the NB’s records."
+              }
+            ]
+          },
           "malo_id": {
             "type": "string",
             "description": "The Marktlokation the NB identified for this Neuanlage."
           }
         }
+      },
+      "processd.NeuanlageInspection": {
+        "type": "object",
+        "description": "Findings recorded by the Netzbetreiber for an identified Neuanlage.",
+        "required": [
+          "participates_in_market_communication",
+          "first_commissioning",
+          "supplier_already_assigned",
+          "in_grid_area",
+          "assignment_requirements_met"
+        ],
+        "properties": {
+          "assignment_requirements_met": {
+            "type": "boolean"
+          },
+          "first_commissioning": {
+            "type": "boolean"
+          },
+          "in_grid_area": {
+            "type": "boolean"
+          },
+          "participates_in_market_communication": {
+            "type": "boolean"
+          },
+          "quarter_hour_metering": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "E_0608 step 545 applies to generating locations."
+          },
+          "supplier_already_assigned": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
       },
       "processd.NextAction": {
         "type": "string",

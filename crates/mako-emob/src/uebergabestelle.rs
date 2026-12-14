@@ -204,13 +204,13 @@ impl Uebergabestelle {
         if !self.metering.ist_viertelstundenscharf() {
             return Err(EmobError::KeineViertelstundenmessung);
         }
-        if wechsel.termin < bg.valid_from {
+        if wechsel.termin < bg.valid_from() {
             return Err(EmobError::AnmeldungVorBgBeginn {
                 anmeldung: wechsel.termin,
-                bg_start: bg.valid_from,
+                bg_start: bg.valid_from(),
             });
         }
-        if let Some(ende) = bg.valid_to.filter(|&to| wechsel.termin >= to) {
+        if let Some(ende) = bg.valid_to().filter(|&to| wechsel.termin >= to) {
             return Err(EmobError::AnmeldungNachBgEnde {
                 anmeldung: wechsel.termin,
                 bg_ende: ende,

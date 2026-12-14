@@ -1010,6 +1010,14 @@ mod tests {
         }
     }
 
+    #[test]
+    fn replay_requires_the_envelope_to_name_the_decoded_event() {
+        let wire = serde_json::to_value(CounterEvent::Incremented { by: 3 }).unwrap();
+        let err = CounterWorkflow::decode_event("Reset", 1, wire).unwrap_err();
+        assert!(matches!(err, EngineError::Deserialization(message)
+            if message == "stored event Reset decodes as Incremented"));
+    }
+
     impl Workflow for CounterWorkflow {
         type State = CounterState;
         type Event = CounterEvent;
@@ -1515,15 +1523,7 @@ mod tests {
 
     // ── upcast / schema-migration ─────────────────────────────────────────────
     //
-    // A v2 workflow adds a `label: String` field to its single event.
-    // Old (v1) events stored without `label` must be migrated by `upcast`.
-    //
-    // `#[serde(untagged)]` is used so the serialized payload is the flat
-    // inner struct `{"count": N, "label": "..."}` rather than the externally-
-    // tagged `{"Tagged": {"count": N}}` form.  This matches the common
-    // real-world pattern where each `EventPayload::event_type()` discriminant
-    // IS the variant selector stored in the envelope, and the payload holds
-    // only the fields.
+    // The untagged payload forces replay to select conversions from the envelope.
 
     #[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
     struct TagState {
@@ -1531,8 +1531,7 @@ mod tests {
         last_label: String,
     }
 
-    /// v1 schema (legacy): `{ "count": u32 }` — `label` field absent.
-    /// v2 schema: `{ "count": u32, "label": String }`.
+    /// v1 carries a count, v2 adds a caption and v3 names it label.
     #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
     #[serde(untagged)]
     enum TagEvent {
@@ -1543,9 +1542,27 @@ mod tests {
         fn event_type(&self) -> &'static str {
             "Tagged"
         }
-        fn schema_version(&self) -> u32 {
-            2
-        }
+        const UPCASTS: &'static [crate::workflow::EventUpcast] =
+            &[("Tagged", add_caption), ("Tagged", rename_caption)];
+    }
+
+    #[must_use = "replay must propagate conversion errors"]
+    fn add_caption(mut payload: serde_json::Value) -> Result<serde_json::Value, EngineError> {
+        let obj = payload
+            .as_object_mut()
+            .ok_or_else(|| EngineError::Deserialization("Tagged requires an object".into()))?;
+        obj.insert("caption".into(), serde_json::json!(""));
+        Ok(payload)
+    }
+
+    #[must_use = "replay must propagate conversion errors"]
+    fn rename_caption(mut payload: serde_json::Value) -> Result<serde_json::Value, EngineError> {
+        let caption = payload
+            .get_mut("caption")
+            .ok_or_else(|| EngineError::Deserialization("v2 Tagged requires a caption".into()))?
+            .take();
+        payload["label"] = caption;
+        Ok(payload)
     }
 
     #[derive(Debug, Clone)]
@@ -1579,32 +1596,26 @@ mod tests {
             }]
             .into())
         }
-
-        /// Migrate v1 `Tagged` events (missing `label`) to v2.
-        ///
-        /// v1 payload: `{"count": N}` (no `label` field)
-        /// v2 payload: `{"count": N, "label": ""}` (default empty string)
-        ///
-        /// Because the event uses `#[serde(untagged)]`, the envelope payload
-        /// is the flat struct — variant discrimination comes from `event_type`.
-        fn upcast(
-            event_type: &str,
-            from_version: u32,
-            mut payload: serde_json::Value,
-        ) -> Result<serde_json::Value, EngineError> {
-            if event_type == "Tagged"
-                && from_version == 1
-                && let Some(obj) = payload.as_object_mut()
-            {
-                obj.entry("label")
-                    .or_insert_with(|| serde_json::Value::String(String::new()));
-            }
-            Ok(payload)
-        }
     }
 
-    /// Inject a raw v1 event (no `label` field) directly into the store and
-    /// confirm that `state()` replays it correctly via `upcast`.
+    #[test]
+    fn upcast_starts_at_the_stored_revision() {
+        let v2 = serde_json::json!({"count": 3, "caption": "keep"});
+        let v3 = serde_json::json!({"count": 3, "label": "keep"});
+        let expected = TagEvent::Tagged {
+            count: 3,
+            label: "keep".into(),
+        };
+        for (version, payload) in [(2, v2), (3, v3)] {
+            assert_eq!(
+                TagWorkflow::decode_event("Tagged", version, payload).unwrap(),
+                expected
+            );
+        }
+        let missing = serde_json::json!({"count": 3});
+        assert!(TagWorkflow::decode_event("Tagged", 2, missing).is_err());
+    }
+
     #[tokio::test]
     async fn upcast_v1_event_adds_default_label() {
         let store = InMemoryEventStore::new();
@@ -1643,7 +1654,6 @@ mod tests {
             .await
             .expect("inject v1 event");
 
-        // Replay via the v2 workflow — `upcast` must fill in `label: ""`.
         let state = p.state().await.expect("state must replay without error");
         assert_eq!(state.total, 7, "count must be accumulated");
         assert_eq!(
@@ -1653,16 +1663,17 @@ mod tests {
 
         let snapshots = crate::snapshot::InMemorySnapshotStore::new();
         assert!(p.take_snapshot(&snapshots, 1).await.unwrap());
-        // Also verify that a normally-run v2 event round-trips correctly.
-        p.run(
-            TagCommand {
-                count: 3,
-                label: "hello".into(),
-            },
-            RunOptions::system(),
-        )
-        .await
-        .unwrap();
+        let written = p
+            .run(
+                TagCommand {
+                    count: 3,
+                    label: "hello".into(),
+                },
+                RunOptions::system(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(written[0].schema_version, 3);
         let state2 = p.state().await.unwrap();
         assert_eq!(state2.total, 10);
         assert_eq!(state2.last_label, "hello");

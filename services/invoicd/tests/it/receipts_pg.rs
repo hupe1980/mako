@@ -1,8 +1,7 @@
 //! Real-PostgreSQL tests for `invoic_receipts` — the § 147 AO audit trail and
 //! the ERP notification it concludes with.
 //!
-//! Uses testcontainers (self-managing Docker); skipped gracefully when no
-//! Docker daemon is reachable.
+//! The database suite requires a reachable Docker daemon.
 //!
 //! # Why this exists
 //!
@@ -18,42 +17,7 @@ use uuid::Uuid;
 use invoicd::pg::ReceiptRow;
 use invoicd::pg::receipts::{dispatch_target, upsert_receipt};
 
-/// Container guard the test holds until it ends — dropping it removes the
-/// container (no leak, no external reaper).
-type PgContainer = testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>;
-
 const TENANT: &str = "9900111000002";
-
-async fn pg_pool() -> Option<(sqlx::PgPool, PgContainer)> {
-    use testcontainers::ImageExt;
-    use testcontainers::runners::AsyncRunner;
-    use testcontainers_modules::postgres::Postgres;
-
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .ok()?;
-    let port = container.get_host_port_ipv4(5432).await.ok()?;
-    let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(4)
-        .connect(&url)
-        .await
-        .ok()?;
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("apply invoicd schema");
-    mako_service::outbox::ensure_schema(&pool)
-        .await
-        .expect("outbox schema");
-    mako_service::subscriptions::ensure_schema(&pool)
-        .await
-        .expect("webhook schema");
-    Some((pool, container))
-}
 
 fn receipt(process_id: Uuid) -> ReceiptRow {
     ReceiptRow {
@@ -80,18 +44,6 @@ fn receipt(process_id: Uuid) -> ReceiptRow {
     }
 }
 
-macro_rules! pool_or_skip {
-    () => {
-        match pg_pool().await {
-            Some(v) => v,
-            None => {
-                eprintln!("skipping: no Docker daemon");
-                return;
-            }
-        }
-    };
-}
-
 /// Two tenants may hold the same `process_id`, and neither write reaches the
 /// other's row.
 ///
@@ -102,7 +54,7 @@ macro_rules! pool_or_skip {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_process_id_is_unique_per_tenant_and_not_across_them() {
-    let (pool, _guard) = pool_or_skip!();
+    let (pool, _guard) = super::pg_pool().await;
     const OTHER: &str = "9900357000004";
 
     let id = Uuid::new_v4();
@@ -158,7 +110,7 @@ async fn a_process_id_is_unique_per_tenant_and_not_across_them() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_redelivery_refreshes_the_check_and_keeps_the_malo() {
-    let (pool, _guard) = pool_or_skip!();
+    let (pool, _guard) = super::pg_pool().await;
 
     let id = Uuid::new_v4();
     upsert_receipt(&pool, &receipt(id))
@@ -206,7 +158,7 @@ async fn a_redelivery_refreshes_the_check_and_keeps_the_malo() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_redispatch_finds_the_message_reference_and_pid() {
-    let (pool, _guard) = pool_or_skip!();
+    let (pool, _guard) = super::pg_pool().await;
 
     let process_id = Uuid::new_v4();
     upsert_receipt(&pool, &receipt(process_id))
@@ -303,17 +255,21 @@ async fn a_redispatch_finds_the_message_reference_and_pid() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_storno_uses_its_parties_dispatched_original_answer() {
-    let (pool, _guard) = pool_or_skip!();
+    let (pool, _guard) = super::pg_pool().await;
     let mut row = receipt(Uuid::new_v4());
     let sender = row.sender_mp_id.clone();
     let receiver = row.receiver_gln.clone();
     let number = row.rechnungsnummer.clone().unwrap();
+    use mako_pruefung::rechnung::OriginalInvoice::{Ambiguous, Matched, Missing};
+    use mako_pruefung::rechnung::UrsprungsAntwort::{Abgelehnt, Unbeantwortet};
+    let cancellation = Uuid::new_v4();
+    let first_receipt = row.process_id;
+    let lookup =
+        |exclude| invoicd::pg::receipt_outcome(&pool, TENANT, &sender, &receiver, &number, exclude);
+    assert_eq!(lookup(cancellation).await.unwrap(), Missing);
     upsert_receipt(&pool, &row).await.unwrap();
-    let lookup = || invoicd::pg::receipt_outcome(&pool, TENANT, &sender, &receiver, &number);
-    assert!(
-        lookup().await.unwrap().is_none(),
-        "a receipt with no dispatched answer"
-    );
+    assert_eq!(lookup(cancellation).await.unwrap(), Matched(Unbeantwortet));
+    assert_eq!(lookup(first_receipt).await.unwrap(), Missing);
     row.process_id = Uuid::new_v4();
     row.dispatched_at = Some(datetime!(2026-04-01 12:00 UTC));
     row.sender_mp_id = "9900077000006".into();
@@ -323,14 +279,32 @@ async fn a_storno_uses_its_parties_dispatched_original_answer() {
     row.receiver_gln = "9900077000006".into();
     upsert_receipt(&pool, &row).await.unwrap();
     assert!(
-        lookup().await.unwrap().is_none(),
+        lookup(cancellation).await.unwrap() == Matched(Unbeantwortet),
         "a different sender or receiver"
     );
     row.process_id = Uuid::new_v4();
     row.receiver_gln.clone_from(&receiver);
     row.outcome = "Dispute".into();
     upsert_receipt(&pool, &row).await.unwrap();
-    assert_eq!(lookup().await.unwrap().as_deref(), Some("Dispute"));
+    assert_eq!(lookup(cancellation).await.unwrap(), Ambiguous);
+    assert_eq!(lookup(first_receipt).await.unwrap(), Matched(Abgelehnt));
+    let id: Uuid =
+        sqlx::query_scalar("SELECT id FROM invoic_receipts WHERE tenant = $1 AND process_id = $2")
+            .bind(TENANT)
+            .bind(row.process_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(
+        invoicd::pg::receipts::resolve_dispute(&pool, id, TENANT, "operator", None)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        lookup(first_receipt).await.unwrap(),
+        Matched(Abgelehnt),
+        "closing a dispute leaves its dispatched refusal in force"
+    );
 }
 
 /// A dispute resolution has its time and its decider or neither — a
@@ -338,7 +312,7 @@ async fn a_storno_uses_its_parties_dispatched_original_answer() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_resolution_cannot_be_recorded_without_its_timestamp() {
-    let (pool, _guard) = pool_or_skip!();
+    let (pool, _guard) = super::pg_pool().await;
 
     let id = Uuid::new_v4();
     let mut row = receipt(id);
@@ -398,7 +372,7 @@ async fn the_receipt_event_survives_an_erp_outage_and_is_delivered_once() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-    let (pool, _guard) = pool_or_skip!();
+    let (pool, _guard) = super::pg_pool().await;
     let id = Uuid::new_v4();
     upsert_receipt(&pool, &receipt(id)).await.expect("persist");
     let ce = mako_service::CloudEvent::new(
@@ -487,7 +461,7 @@ async fn the_receipt_event_survives_an_erp_outage_and_is_delivered_once() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_overdue_receipt_is_announced_once_with_its_event() {
-    let (pool, _guard) = pool_or_skip!();
+    let (pool, _guard) = super::pg_pool().await;
     let id = Uuid::new_v4();
     upsert_receipt(&pool, &receipt(id)).await.expect("persist");
     let settled = mako_service::CloudEvent::new(
@@ -548,7 +522,7 @@ fn nachweis(von: time::Date, bis: time::Date, erbracht: bool) -> Leistungsnachwe
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_leistungsnachweis_answers_the_positions_it_covers() {
-    let (pool, _pg) = pool_or_skip!();
+    let (pool, _pg) = super::pg_pool().await;
     record_leistungsnachweis(
         &pool,
         TENANT,
@@ -622,7 +596,7 @@ async fn a_leistungsnachweis_answers_the_positions_it_covers() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn statements_land_on_a_held_receipt_only() {
-    let (pool, _pg) = pool_or_skip!();
+    let (pool, _pg) = super::pg_pool().await;
     let process_id = Uuid::new_v4();
     let mut row = receipt(process_id);
     row.pid = 31009;
@@ -708,7 +682,7 @@ async fn the_invoice_scrape_reads_its_tenant_and_fails_if_the_store_is_unavailab
     use axum::{body::Body, http::Request};
     use tower::ServiceExt as _;
 
-    let (pool, _guard) = pool_or_skip!();
+    let (pool, _guard) = super::pg_pool().await;
     let mut cfg = super::startup::config().await;
     cfg.identity.tenant = TENANT.to_owned();
     let app = mako_service::build_for_test_on::<invoicd::server::Invoicd>(cfg, pool.clone())

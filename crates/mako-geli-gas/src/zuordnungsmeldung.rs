@@ -104,6 +104,7 @@ pub const ZUORDNUNGSMELDUNG_PIDS: &[u32] = &[INFORMATION_PID, BEENDIGUNG_PID, AU
 
 /// One of the three Gas Informationsmeldungen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum Zuordnungsmeldung {
     /// 44036 — an LFA exists at the Zuordnungsbeginn; addressed to the LFN.
     Information,
@@ -323,6 +324,7 @@ impl mako_engine::workflow::OccupiesBusinessKey for ZuordnungsmeldungState {
 
 /// Commands for the Gas Informationsmeldung workflow.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum ZuordnungsmeldungCommand {
     /// Render and queue one Informationsmeldung (GNB role).
     Senden {

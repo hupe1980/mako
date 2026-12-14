@@ -1,0 +1,121 @@
+[
+  {
+    "workflow_id": {
+      "name": "wim-steuerungsauftrag",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveKonfiguration": {
+        "tx_id": "TX-DUP-001",
+        "sender_mp_id": "4012345000023",
+        "location_id": {
+          "type": "nelo",
+          "id": "E0000000001"
+        },
+        "execution_time_from": "2025-01-15T06:00:00Z",
+        "max_power_kw": "6.0",
+        "execution_time_until": null,
+        "produkt_code": null
+      }
+    },
+    "events": [
+      {
+        "event_id": "1727aca3-453d-4929-87b3-3039887d439c",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/88e49d61-cf89-4a88-be48-398421f493cd",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:25:48.760978Z",
+        "correlation_id": "0865bf94-f429-418d-a743-75e85a1eb980",
+        "causation_id": null,
+        "conversation_id": "d0751eb2-9e4f-45d0-bbf1-cc01938de08d",
+        "process_id": "88e49d61-cf89-4a88-be48-398421f493cd",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "wim-steuerungsauftrag",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "WimSteuerungsauftragKonfigurationReceived",
+        "schema_version": 1,
+        "payload": {
+          "type": "KonfigurationReceived",
+          "data": {
+            "tx_id": "TX-DUP-001",
+            "sender_mp_id": "4012345000023",
+            "location_id": {
+              "type": "nelo",
+              "id": "E0000000001"
+            },
+            "execution_time_from": "2025-01-15T06:00:00Z",
+            "max_power_kw": "6.0",
+            "execution_time_until": null
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": null,
+          "message_ref": null
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Received",
+      "data": {
+        "tx_id": "TX-DUP-001",
+        "sender_mp_id": "4012345000023",
+        "location_id": {
+          "type": "nelo",
+          "id": "E0000000001"
+        },
+        "command_type": "Konfiguration",
+        "execution_time_from": "2025-01-15T06:00:00Z",
+        "max_power_kw": "6.0",
+        "execution_time_until": null
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "wim-steuerungsauftrag",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveKonfiguration": {
+        "tx_id": "TX-DUP-002",
+        "sender_mp_id": "4012345000023",
+        "location_id": {
+          "type": "nelo",
+          "id": "E0000000001"
+        },
+        "execution_time_from": "2025-01-16T06:00:00Z",
+        "max_power_kw": "6.0",
+        "execution_time_until": null,
+        "produkt_code": null
+      }
+    },
+    "refusal": "invalid state: expected New, found Received",
+    "events": [],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Received",
+      "data": {
+        "tx_id": "TX-DUP-001",
+        "sender_mp_id": "4012345000023",
+        "location_id": {
+          "type": "nelo",
+          "id": "E0000000001"
+        },
+        "command_type": "Konfiguration",
+        "execution_time_from": "2025-01-15T06:00:00Z",
+        "max_power_kw": "6.0",
+        "execution_time_until": null
+      }
+    }
+  }
+]

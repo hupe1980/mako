@@ -805,8 +805,8 @@ async fn run_check(
     // rather than about the document. `esa_storno_fakten` reads it from the
     // receipts table; an original nothing can be found for leaves the tree at
     // Prüfschritt 10 and refuses, which is the honest answer.
-    if invoic_checker::is_stornierung(&inc.rechnung)
-        && let Some(fakten) = esa_storno_fakten(state, inc).await?
+    if invoic_checker::is_cancellation(route.pid, &inc.rechnung)
+        && let Some(fakten) = esa_storno_fakten(state, inc, process_id).await?
     {
         return Ok(Checked {
             report: InvoicCheckEngine::check_storno(
@@ -834,7 +834,9 @@ async fn run_check(
             )),
         });
     }
-    if route.check == CheckKind::Messung && !invoic_checker::is_stornierung(&inc.rechnung) {
+    if route.check == CheckKind::Messung
+        && !invoic_checker::is_cancellation(route.pid, &inc.rechnung)
+    {
         let billing_date = billing_date_of(inc);
         let agreed = esa_preise(state, inc, billing_date).await?;
         // **The wire states the Use-Case.** `IMD+7081` = `KON` („Abrechnung von
@@ -1148,48 +1150,49 @@ fn billing_date_of(inc: &Incoming) -> time::Date {
         .unwrap_or(inc.eingangsdatum)
 }
 
-/// How this ESA answered the invoice a Stornorechnung cancels — `E_0267`
-/// Prüfschritte 70/80, and the only thing that decides whether an answer is
-/// owed at all.
-///
-/// Returns `None` when the ESA branch does not apply: no accepted Angebot is on
-/// record for this MSB, so this is somebody else's Storno and the ordinary
-/// arithmetic path answers it. That is the same signal that selects the ESA
-/// branch for a 31009 — an offer on record *is* the statement „we are the ESA
-/// in this relationship".
+/// Resolves the ESA cancellation from its recipient role or accepted offer and the original receipt.
 async fn esa_storno_fakten(
     state: &HandlerState,
     inc: &Incoming,
+    process_id: Uuid,
 ) -> Result<Option<invoic_checker::StornoEmpfaengerFakten>, ReferenceDataUnavailable> {
-    let billing_date = billing_date_of(inc);
-    if esa_preise(state, inc, billing_date).await?.is_empty() {
+    let sector = invoice_sector(&inc.receiver_gln);
+    if sector == Some(mako_fristen::Sparte::Gas) {
         return Ok(None);
     }
-    let Some(original) = inc.rechnung.original_rechnungsnummer.as_deref() else {
-        return Ok(None);
-    };
-    // The receipt of the original carries the outcome we sent: `Ok` means a
-    // Zahlungsavis went out, `Dispute` a Nicht-Zahlungsavis, and no row at all
-    // means we never answered it.
-    let ursprungsantwort = match pg::receipt_outcome(
-        &state.pool,
-        &state.tenant,
-        &inc.sender_mp_id,
-        &inc.receiver_gln,
-        original,
-    )
-    .await?
+    let configured_esa = state.marktrolle == crate::config::EmpfaengerRolle::Esa
+        && sector == Some(mako_fristen::Sparte::Strom);
+    if !configured_esa
+        && esa_preise(state, inc, billing_date_of(inc))
+            .await?
+            .is_empty()
     {
-        Some(outcome) if outcome == "Dispute" => mako_pruefung::esa::UrsprungsAntwort::Abgelehnt,
-        Some(_) => mako_pruefung::esa::UrsprungsAntwort::Zugestimmt,
-        None => mako_pruefung::esa::UrsprungsAntwort::Unbeantwortet,
+        return Ok(None);
+    }
+    let original = match inc.rechnung.original_rechnungsnummer.as_deref() {
+        Some(original) if !original.trim().is_empty() => {
+            pg::receipt_outcome(
+                &state.pool,
+                &state.tenant,
+                &inc.sender_mp_id,
+                &inc.receiver_gln,
+                original,
+                process_id,
+            )
+            .await?
+        }
+        _ => mako_pruefung::rechnung::OriginalInvoice::Missing,
     };
     Ok(Some(invoic_checker::StornoEmpfaengerFakten {
-        ursprungsrechnung_bekannt: !matches!(
-            ursprungsantwort,
-            mako_pruefung::esa::UrsprungsAntwort::Unbeantwortet
-        ),
-        ..invoic_checker::StornoEmpfaengerFakten::neu(ursprungsantwort)
+        original,
+        rechnungsnummer_bereits_verwendet: rechnungsnummer_bereits_verwendet(
+            state, inc, process_id,
+        )
+        .await?,
+        bereits_storniert: None,
+        rechnungstyp_identisch: None,
+        zeitraum_identisch: None,
+        betraege_negiert_identisch: None,
     }))
 }
 
@@ -1240,7 +1243,7 @@ async fn run_report(
     // A Rechnung flagged `ist_storno` carries the original's amounts negated,
     // whatever its PID. Comparing those against a tariff disputes every line,
     // so the arithmetic-only check applies to the flag as well as to PID 31004.
-    if route.check == CheckKind::ArithmetikNur || invoic_checker::is_stornierung(rechnung) {
+    if invoic_checker::is_cancellation(pid, rechnung) {
         return Ok(InvoicCheckEngine::check_storno(
             pid,
             rechnung,
@@ -1515,7 +1518,7 @@ impl Verdict {
         };
         let label = if dispute {
             "Dispute"
-        } else if invoic_checker::is_stornierung(rechnung) {
+        } else if invoic_checker::is_cancellation(report.pid, rechnung) {
             // A Stornorechnung is accepted on a reduced check (reference,
             // period, arithmetic), so it is recorded as accepted-with-remarks
             // rather than as a fully validated invoice.
@@ -1668,21 +1671,16 @@ pub async fn conclude_receipt(
 
 /// Which Marktrolle received this invoice, for the tree and the answer window.
 ///
-/// A walked `E_0264` means [`run_check`] already identified the ESA Use-Case —
-/// from `IMD+7081` = `KON` on the wire, or from an accepted Angebot on record.
-/// Everything else falls to the LF/MSB arm, which is both the longest answer
-/// window and the tree whose codes are not walked, so a misread refuses nothing
-/// it should not.
-const fn rechnung_empfaenger(
+/// A verified ESA invoice tree identifies the recipient even when the configured role differs.
+fn rechnung_empfaenger(
     eigene_rolle: crate::config::EmpfaengerRolle,
     markt_antwort: Option<&mako_pruefung::rechnung::RechnungsAntwort>,
 ) -> mako_fristen::vorlauf::RechnungEmpfaenger {
-    use mako_fristen::vorlauf::RechnungEmpfaenger;
-    // A walked ESA answer *is* the ESA Use-Case — it only exists where the wire
-    // said `IMD++KON` or an accepted Angebot corroborated it, and that is a
-    // stronger signal than configuration.
-    if markt_antwort.is_some() {
-        return RechnungEmpfaenger::Esa;
+    use mako_pruefung::codes::{EBD_ESA_RECHNUNG, EBD_ESA_RECHNUNG_ERNEUT};
+    if markt_antwort
+        .is_some_and(|answer| matches!(answer.tree, EBD_ESA_RECHNUNG | EBD_ESA_RECHNUNG_ERNEUT))
+    {
+        return mako_fristen::vorlauf::RechnungEmpfaenger::Esa;
     }
     eigene_rolle.rechnung_empfaenger()
 }
@@ -2412,6 +2410,12 @@ mod tests {
     /// back as a fully validated `Ok` would overstate what was checked.
     #[test]
     fn an_accepted_storno_is_labelled_partial() {
+        let mut cancellation = report(CheckOutcome::Ok, "0");
+        cancellation.pid = 31004;
+        assert_eq!(
+            Verdict::of(&cancellation, 0, &plain()).label,
+            "AcceptedPartial"
+        );
         assert_eq!(
             Verdict::of(&report(CheckOutcome::Ok, "0"), 0, &storno()).label,
             "AcceptedPartial"
@@ -2832,15 +2836,14 @@ mod tests {
         use mako_pruefung::esa::{StornoAntwort, UrsprungsAntwort, pruefe_stornorechnung};
 
         let facts = |ursprungsantwort| mako_pruefung::esa::StornoFakten {
-            ursprungsrechnung_bekannt: true,
+            original: mako_pruefung::rechnung::OriginalInvoice::Matched(ursprungsantwort),
             rechnungsnummer_bereits_verwendet: false,
             ustg_maengel: Some(Vec::new()),
-            bereits_storniert: false,
-            rechnungstyp_identisch: true,
-            zeitraum_identisch: true,
-            betraege_negiert_identisch: true,
+            bereits_storniert: Some(false),
+            rechnungstyp_identisch: Some(true),
+            zeitraum_identisch: Some(true),
+            betraege_negiert_identisch: Some(true),
             sonstiger_fehler: None,
-            ursprungsantwort,
         };
 
         // Zugestimmt → confirm with the Zahlungsavis, which carries no code.
@@ -2871,7 +2874,7 @@ mod tests {
         // A defective Storno refuses with its own code on 33002 — never on
         // 33003/33004, which DE 1082 does not admit `E_0267` in.
         let doppelt = pruefe_stornorechnung(&mako_pruefung::esa::StornoFakten {
-            bereits_storniert: true,
+            bereits_storniert: Some(true),
             ..facts(UrsprungsAntwort::Zugestimmt)
         });
         let grund = abweichungsgrund(
@@ -3179,6 +3182,14 @@ mod tests {
             befunde: vec![],
             offen: vec![],
         };
+        let price_sheet = mako_pruefung::rechnung::RechnungsAntwort {
+            tree: mako_pruefung::codes::EBD_PREISBLATT_B_RECHNUNG_NB,
+            ..walked.clone()
+        };
+        assert_eq!(
+            rechnung_empfaenger(Rolle::Netzbetreiber, Some(&price_sheet)),
+            R::Netzbetreiber
+        );
         for rolle in [Rolle::Lieferant, Rolle::Netzbetreiber, Rolle::Esa] {
             assert_eq!(
                 rechnung_empfaenger(rolle, Some(&walked)),

@@ -486,6 +486,7 @@ impl AktivierungState {
 /// All domain values must be pre-extracted by the transport layer.
 /// `Workflow::handle` is pure — no I/O.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum AktivierungCommand {
     /// Inbound ACO (`ActivationDocument` A96 Ordered) received and parsed.
     ReceiveAco {

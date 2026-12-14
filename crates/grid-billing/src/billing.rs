@@ -1934,6 +1934,11 @@ pub fn settle_abschlag(input: &AbschlagInput) -> Result<SettlementResult, Billin
 /// [`BillingError::InvalidInput`] or [`BillingError::MonetaryOverflow`].
 #[must_use = "handle the BillingError"]
 pub fn settle_msb(input: &MsbInput) -> Result<SettlementResult, BillingError> {
+    if input.sparte != Sparte::Strom {
+        return Err(BillingError::InvalidInput {
+            reason: "PID 31009 requires Strom".into(),
+        });
+    }
     if input.period.from() >= input.period.to() {
         return Err(BillingError::InvalidInput {
             reason: "period_from must be strictly before period_to".to_owned(),
@@ -3611,6 +3616,24 @@ mod tests {
                 "{actual}/{profil}: one leg per document"
             );
         }
+    }
+
+    #[test]
+    fn a_gas_settlement_cannot_issue_pid_31009() {
+        let mut input = base_msb();
+        input.sparte = Sparte::Gas;
+        let validation = validate_msb_input(&input);
+        assert!(!validation.is_valid);
+        assert!(
+            validation
+                .warnings
+                .iter()
+                .any(|w| w.code == "INVALID_SPARTE")
+        );
+        assert!(matches!(
+            settle_msb(&input),
+            Err(BillingError::InvalidInput { .. })
+        ));
     }
 
     #[test]

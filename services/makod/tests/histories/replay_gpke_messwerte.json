@@ -1,0 +1,169 @@
+[
+  {
+    "workflow_id": {
+      "name": "gpke-messwerte",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveMscons": {
+        "cancellation": null,
+        "pid": 13017,
+        "sender": "9900357000004",
+        "location_id": "51238696012",
+        "document_date": "202607020800+00",
+        "message_ref": "MSC-1",
+        "reads": [
+          {
+            "obis_code": "1-1:1.29.0",
+            "dtm_from": "2026-07-01T00:00:00+00:00",
+            "dtm_to": "2026-07-01T00:15:00+00:00",
+            "quantity": "0.25",
+            "qualifier": "220",
+            "plausibilisierung": [
+              "Z83"
+            ]
+          }
+        ],
+        "zaehlerstaende": [],
+        "validation_passed": true,
+        "validation_errors": [],
+        "bestellung_ref": null
+      }
+    },
+    "events": [
+      {
+        "event_id": "cae455a8-90f0-4f8e-860b-8bd2f1b2db83",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/c0e025b9-bdc6-4a9e-bc85-e8875d4eed71",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:45:34.747799Z",
+        "correlation_id": "53746da2-5fc7-454c-a1e6-a7fa6d4d5c52",
+        "causation_id": null,
+        "conversation_id": "59680f9f-4fe5-4054-ba34-aa7971b7cef6",
+        "process_id": "c0e025b9-bdc6-4a9e-bc85-e8875d4eed71",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "gpke-messwerte",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "MesswerteLieferungErhalten",
+        "schema_version": 1,
+        "payload": {
+          "type": "MsconsDatenErhalten",
+          "data": {
+            "cancellation": null,
+            "pruefidentifikator": 13017,
+            "sender": "9900357000004",
+            "location_id": "51238696012",
+            "document_date": "202607020800+00",
+            "message_ref": "MSC-1",
+            "reads": [
+              {
+                "obis_code": "1-1:1.29.0",
+                "dtm_from": "2026-07-01T00:00:00+00:00",
+                "dtm_to": "2026-07-01T00:15:00+00:00",
+                "quantity": "0.25",
+                "qualifier": "220",
+                "plausibilisierung": [
+                  "Z83"
+                ]
+              }
+            ],
+            "zaehlerstaende": []
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 13017,
+          "message_ref": "MSC-1"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      },
+      {
+        "event_id": "82816dc0-e856-4165-8319-0cc03bfede6c",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/c0e025b9-bdc6-4a9e-bc85-e8875d4eed71",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:45:34.747799Z",
+        "correlation_id": "53746da2-5fc7-454c-a1e6-a7fa6d4d5c52",
+        "causation_id": null,
+        "conversation_id": "59680f9f-4fe5-4054-ba34-aa7971b7cef6",
+        "process_id": "c0e025b9-bdc6-4a9e-bc85-e8875d4eed71",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "gpke-messwerte",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "MesswerteLieferungValidationPassed",
+        "schema_version": 1,
+        "payload": {
+          "type": "ValidationPassed",
+          "data": {
+            "message_ref": "MSC-1"
+          }
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "ProcessCompleted",
+        "recipient": "",
+        "payload": {
+          "pid": 13017,
+          "malo_id": "51238696012",
+          "sender": "9900357000004",
+          "message_ref": "MSC-1",
+          "sparte": "STROM",
+          "mscons_version": null,
+          "bestellung_ref": null,
+          "reads": [
+            {
+              "dtm_from": "2026-07-01T00:00:00+00:00",
+              "dtm_to": "2026-07-01T00:15:00+00:00",
+              "quantity_kwh": "0.25",
+              "quality": "MEASURED",
+              "obis_code": "1-1:1.29.0",
+              "melo_id": null,
+              "herkunft": "KUNDENSELBSTABLESUNG"
+            }
+          ],
+          "zaehlerstaende": []
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 1,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "ValidationPassed",
+      "data": {
+        "cancellation": null,
+        "pruefidentifikator": 13017,
+        "sender": "9900357000004",
+        "location_id": "51238696012",
+        "document_date": "202607020800+00",
+        "message_ref": "MSC-1",
+        "reads": [
+          {
+            "obis_code": "1-1:1.29.0",
+            "dtm_from": "2026-07-01T00:00:00+00:00",
+            "dtm_to": "2026-07-01T00:15:00+00:00",
+            "quantity": "0.25",
+            "qualifier": "220",
+            "plausibilisierung": [
+              "Z83"
+            ]
+          }
+        ],
+        "zaehlerstaende": []
+      }
+    }
+  }
+]

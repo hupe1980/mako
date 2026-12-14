@@ -1,0 +1,335 @@
+[
+  {
+    "workflow_id": {
+      "name": "gpke-beendigung-zuordnung",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "Anfragen": {
+        "sender": "9900357000004",
+        "receiver": "9900111000002",
+        "location_id": "51238696781",
+        "uet_lieferanmeldung": "2026-10-26",
+        "due_at": "2026-10-27 09:00:00.0 +01:00:00",
+        "transaktionsgrund": "E03",
+        "ergaenzung": "ZW4",
+        "process_date": "20261101",
+        "vorgangsnummer": "ANF-1",
+        "anmeldung_process_id": "11111111-1111-1111-1111-111111111111",
+        "anmeldung_vorgangsnummer": "ORIGINAL",
+        "kunde_name": "Mustermann",
+        "kunde_namensformat": "Z01",
+        "lfn_mp_id": "9900555000005"
+      }
+    },
+    "events": [
+      {
+        "event_id": "b6728ea5-6a73-49e5-873a-9de35da52d86",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/bb6ccd9b-c8f4-4c0e-a6b1-2fed3f518d62",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:45:34.606897Z",
+        "correlation_id": "b92e4cfe-dcc8-48d1-bef2-9defd9dfccde",
+        "causation_id": null,
+        "conversation_id": "6758e4e7-1017-4cdd-abdc-b50a7a46f998",
+        "process_id": "bb6ccd9b-c8f4-4c0e-a6b1-2fed3f518d62",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "gpke-beendigung-zuordnung",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "BeendigungZuordnungAnfrageGesendet",
+        "schema_version": 1,
+        "payload": {
+          "type": "AnfrageGesendet",
+          "data": {
+            "due_at": "2026-10-27T09:00:00+01:00",
+            "pid": 55010,
+            "location_id": "51238696781",
+            "sender": "9900357000004",
+            "receiver": "9900111000002",
+            "process_date": "20261101",
+            "vorgangsnummer": "ANF-1",
+            "anmeldung_process_id": "11111111-1111-1111-1111-111111111111",
+            "anmeldung_vorgangsnummer": "ORIGINAL",
+            "tranche": false,
+            "lfn_mp_id": "9900555000005"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": 55010,
+          "message_ref": null
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "UTILMD",
+        "recipient": "9900111000002",
+        "payload": {
+          "pid": 55010,
+          "sender": "9900357000004",
+          "receiver": "9900111000002",
+          "malo": "51238696781",
+          "process_date": "20261101",
+          "uet_lieferanmeldung": "2026-10-26",
+          "document_code": "E02",
+          "vorgangsnummer": "ANF-1",
+          "transaktionsgrund": "E03",
+          "transaktionsgrund_ergaenzung": "ZW4",
+          "kunde_name": "Mustermann",
+          "kunde_namensformat": "Z01",
+          "beteiligte_marktpartner": [
+            "9900555000005"
+          ],
+          "lokationstyp": "Z16"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "AnfrageGesendet",
+      "data": {
+        "due_at": "2026-10-27T09:00:00+01:00",
+        "data": {
+          "location_id": "51238696781",
+          "sender": "9900357000004",
+          "receiver": "9900111000002",
+          "document_date": "20261101",
+          "process_date": "20261101",
+          "pruefidentifikator": 55010,
+          "transaktionsgrund": null,
+          "vorgangsnummer": "ANF-1"
+        },
+        "anmeldung_process_id": "11111111-1111-1111-1111-111111111111",
+        "meldepflichten": {
+          "anmeldung_vorgangsnummer": "ORIGINAL",
+          "tranche": false,
+          "lfn_mp_id": "9900555000005",
+          "gesendet": {}
+        }
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "gpke-beendigung-zuordnung",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": "AntwortfristAbgelaufen",
+    "events": [
+      {
+        "event_id": "b3aa69a3-53c4-4e15-b43e-a1e4e4ed02f7",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/bb6ccd9b-c8f4-4c0e-a6b1-2fed3f518d62",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:45:34.607802Z",
+        "correlation_id": "ee49d39e-fe77-4cb4-8ba2-5b6ed122e45a",
+        "causation_id": null,
+        "conversation_id": "05753031-f486-414c-b9aa-72c643185b5f",
+        "process_id": "bb6ccd9b-c8f4-4c0e-a6b1-2fed3f518d62",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "gpke-beendigung-zuordnung",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "BeendigungZuordnungLfaAntwortErhalten",
+        "schema_version": 1,
+        "payload": {
+          "type": "LfaAntwortErhalten",
+          "data": {
+            "response_pid": null,
+            "antwortcode": null,
+            "zustimmung": true,
+            "grund": null,
+            "zuordnungsende": null,
+            "fristablauf": true
+          }
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "LfaAntwortAufAbmeldeanfrage",
+        "recipient": "9900357000004",
+        "payload": {
+          "type": "LfaAntwortAufAbmeldeanfrage",
+          "pid": 55010,
+          "malo_id": "51238696781",
+          "grid_operator": "9900357000004",
+          "lfa_mp_id": "9900111000002",
+          "anmeldung_process_id": "11111111-1111-1111-1111-111111111111",
+          "zustimmung": true,
+          "fristablauf": true
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "LfaAntwort",
+      "data": {
+        "data": {
+          "location_id": "51238696781",
+          "sender": "9900357000004",
+          "receiver": "9900111000002",
+          "document_date": "20261101",
+          "process_date": "20261101",
+          "pruefidentifikator": 55010,
+          "transaktionsgrund": null,
+          "vorgangsnummer": "ANF-1"
+        },
+        "anmeldung_process_id": "11111111-1111-1111-1111-111111111111",
+        "zustimmung": true,
+        "antwortcode": null,
+        "zuordnungsende": null,
+        "meldepflichten": {
+          "anmeldung_vorgangsnummer": "ORIGINAL",
+          "tranche": false,
+          "lfn_mp_id": "9900555000005",
+          "gesendet": {}
+        }
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "gpke-beendigung-zuordnung",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "SendeMeldung": {
+        "Senden": {
+          "meldung": "Beendigung",
+          "sender": "9900357000004",
+          "receiver": "9900111000002",
+          "location_id": "51238696781",
+          "lokationstyp": null,
+          "transaktionsgrund": "ZC8",
+          "process_date": "20261101",
+          "beteiligte": [],
+          "referenz_vorgangsnummer": null
+        }
+      }
+    },
+    "events": [
+      {
+        "event_id": "c7f44dc5-b64c-45ab-a767-074532ef9142",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/bb6ccd9b-c8f4-4c0e-a6b1-2fed3f518d62",
+        "sequence_number": 3,
+        "timestamp": "2026-12-13T20:45:34.608477Z",
+        "correlation_id": "01efb082-3f91-45e2-9eff-c3cd1c013368",
+        "causation_id": null,
+        "conversation_id": "e0ab0cac-caf2-489b-aadd-5ccf470d5d29",
+        "process_id": "bb6ccd9b-c8f4-4c0e-a6b1-2fed3f518d62",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "gpke-beendigung-zuordnung",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "BeendigungZuordnungMeldungGesendet",
+        "schema_version": 1,
+        "payload": {
+          "type": "MeldungGesendet",
+          "data": {
+            "pid": 55037,
+            "payload": {
+              "pid": 55037,
+              "sender": "9900357000004",
+              "receiver": "9900111000002",
+              "malo": "51238696781",
+              "dtm_qualifier": "93",
+              "process_date": "20261101",
+              "document_code": "E02",
+              "transaktionsgrund": "ZC8",
+              "lokationstyp": "Z16",
+              "anmeldung_process_id": "11111111-1111-1111-1111-111111111111"
+            }
+          }
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "UTILMD",
+        "recipient": "9900111000002",
+        "payload": {
+          "pid": 55037,
+          "sender": "9900357000004",
+          "receiver": "9900111000002",
+          "malo": "51238696781",
+          "dtm_qualifier": "93",
+          "process_date": "20261101",
+          "document_code": "E02",
+          "transaktionsgrund": "ZC8",
+          "lokationstyp": "Z16",
+          "anmeldung_process_id": "11111111-1111-1111-1111-111111111111"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "LfaAntwort",
+      "data": {
+        "data": {
+          "location_id": "51238696781",
+          "sender": "9900357000004",
+          "receiver": "9900111000002",
+          "document_date": "20261101",
+          "process_date": "20261101",
+          "pruefidentifikator": 55010,
+          "transaktionsgrund": null,
+          "vorgangsnummer": "ANF-1"
+        },
+        "anmeldung_process_id": "11111111-1111-1111-1111-111111111111",
+        "zustimmung": true,
+        "antwortcode": null,
+        "zuordnungsende": null,
+        "meldepflichten": {
+          "anmeldung_vorgangsnummer": "ORIGINAL",
+          "tranche": false,
+          "lfn_mp_id": "9900555000005",
+          "gesendet": {
+            "55037": {
+              "pid": 55037,
+              "sender": "9900357000004",
+              "receiver": "9900111000002",
+              "malo": "51238696781",
+              "dtm_qualifier": "93",
+              "process_date": "20261101",
+              "document_code": "E02",
+              "transaktionsgrund": "ZC8",
+              "lokationstyp": "Z16",
+              "anmeldung_process_id": "11111111-1111-1111-1111-111111111111"
+            }
+          }
+        }
+      }
+    }
+  }
+]

@@ -10,6 +10,8 @@ ones run is decided by `[deployment] rollen`.
 
 A queued CONTRL identifies each reportable syntax fault by its original UNH identity and position.
 
+For outbound UTILMD, a stated transaction-reason supplement must belong to the process edition’s PID column.
+
 Makod answers detected format violations with APERAK Z35. Coded AHB findings use Z29 for a missing mandatory field and Z39 for an inadmissible code. Check an outbound file with `makotest validate outbound.edi --on YYYY-MM-DD --for-sending`.
 
 The process history shows the original market reference, receipt and deadlines.
@@ -81,6 +83,8 @@ a credential on the HTTP port (`auth_keys` or `[oidc]`), and without a path for
 outbound EDIFACT (`[party.as4]` key material, `[erp] edifact_outbox_webhook_url`
 or `[as4] allow_no_signing`).
 
+Keep the same AS4 `message_id_domain` while deliveries are pending. After a restart, the outbox reuses the entry ID and first attempt time so the partner can recognise a retry.
+
 With local storage, the daemon, `--check` and `migrate` take the same writer lock before opening SlateDB. Use `--probe-ready` to check a running daemon and `--check-config` to inspect its configuration. An operating-system process exit releases the lock. Keep `.makod.lock` in place. The configured data directory may be a symlink to the real directory. Its managed `db/` must stay inside that directory.
 
 For a local Strom NB rehearsal, `makod shadow` opens its own SlateDB and captures workflow effects. Use the reconciled example to compare its validated reply with an independent expectation. [Operator guide](https://hupe1980.github.io/mako/docs/services/makod/#shadow-capture)
@@ -90,6 +94,21 @@ NB's complete 55607 and dated Tranche assignments in marktd. An accepted
 55608 or receipt for the subsequent BGM+Z89 releases the 55037 notices.
 A confirmed supplier switch freezes the affected future assignments from marktd.
 Use the original Anmeldung ID to retry their Aufhebungen.
+
+## Test a workflow on both stores
+
+Run `cargo test -p makod --test it -- e2e_lieferbeginn::` to exercise the Strom acceptance and rejection paths. Each scenario has a `::memory` and a `::slatedb` test. Use `store_scenario!(name)` with an async function generic over `S: ScenarioStore` and give each participant a separate `S::fresh().await`.
+
+Run `just test-histories` to replay the recorded scenarios in `tests/histories`. Each command is tried with an injected append failure before the live run. The test checks the event stream and outbox after both attempts.
+
+For a single-party driver, add `store_scenario!(case_name, WorkflowType, WORKFLOW_NAME)` in `tests/it/e2e_driver_histories.rs`.
+
+1. Put an array of synthetic `command` objects in `tests/histories/case_name.json`, each wrapped in a `command` field.
+2. Run `just record-history case_name` and review the recorded decisions.
+
+CI compares scenario names and driver identities with the production registry.
+
+To approve an intentional change, run `just record-history e2e_lieferbeginn_strom_happy_path` and inspect the JSON diff. This replaces one fixture with fresh envelope IDs and timestamps. Keep synthetic inputs in the test. A recorded command can contain personal data if the fixture uses real messages.
 
 ## API
 
@@ -113,7 +132,7 @@ Retry a linked supplier notice with its original Anmeldung process ID and applic
 default) requires:
 
 - `[deployment] rollen` — any of `lf-strom`, `lf-gas`, `nb-strom`, `nb-gas`,
-  `msb-strom`, `msb-gas`, `esa-strom`, `bkv-strom`, `eiv-strom`; each needs exactly one
+  `msb-strom`, `msb-gas`, `esa-strom`, `bkv-strom`, `tk-gas`, `eiv-strom`; each needs exactly one
   `[[party]]` MP-ID.
 - `[[party]]` — `mp_id`, `roles`, `primary`, and `[party.as4]` with the signing,
   encryption **and** TLS key pairs (`tls_cert_pem_file`, `tls_key_pem_file`;

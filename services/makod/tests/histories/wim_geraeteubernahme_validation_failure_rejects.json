@@ -1,0 +1,154 @@
+[
+  {
+    "workflow_id": {
+      "name": "wim-geraeteubernahme",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveOrders": {
+        "pid": 17001,
+        "sender": "9900357000004",
+        "receiver": "4012345000023",
+        "content_digest": "082f232c9565fdc411ccbdbab57a7a6a8abbf9687a343afb159826f76704645a",
+        "bezug": {
+          "art": "angebot",
+          "angebotsnummer": "AN-001",
+          "positionen": [
+            "8"
+          ]
+        },
+        "document_date": "202501150800",
+        "termin": "20250301",
+        "message_ref": "MSG-001",
+        "orders_nummer": "00017001",
+        "validation_passed": false,
+        "validation_errors": [
+          "missing required offer reference"
+        ],
+        "sparte": "strom",
+        "received_at": "2026-04-15 10:00:00.0 +00:00:00"
+      }
+    },
+    "events": [
+      {
+        "event_id": "75483e0a-7147-4215-a927-a1283107932d",
+        "stream_id": "process/7885ae60-036d-5632-82ec-8a6aec810656/632a100c-f98c-438b-be70-1c243fa36fe3",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:25:48.759853Z",
+        "correlation_id": "d8e70846-9b0b-4be1-8319-f0dfccfdf69c",
+        "causation_id": null,
+        "conversation_id": "2080ba1b-5d42-46b2-a381-b57907af1bb9",
+        "process_id": "632a100c-f98c-438b-be70-1c243fa36fe3",
+        "tenant_id": "7885ae60-036d-5632-82ec-8a6aec810656",
+        "workflow_id": {
+          "name": "wim-geraeteubernahme",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "WimGeraeteubernahmeOrdersEmpfangen",
+        "schema_version": 1,
+        "payload": {
+          "type": "OrdersEmpfangen",
+          "data": {
+            "pid": 17001,
+            "msbn": "9900357000004",
+            "msba": "4012345000023",
+            "content_digest": "082f232c9565fdc411ccbdbab57a7a6a8abbf9687a343afb159826f76704645a",
+            "bezug": {
+              "art": "angebot",
+              "angebotsnummer": "AN-001",
+              "positionen": [
+                "8"
+              ]
+            },
+            "document_date": "202501150800",
+            "termin": "20250301",
+            "message_ref": "MSG-001",
+            "orders_nummer": "00017001",
+            "sparte": "strom"
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 17001,
+          "message_ref": "00017001"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      },
+      {
+        "event_id": "4b96d80f-a3b4-417d-a1f6-c8b886a50331",
+        "stream_id": "process/7885ae60-036d-5632-82ec-8a6aec810656/632a100c-f98c-438b-be70-1c243fa36fe3",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:25:48.759853Z",
+        "correlation_id": "d8e70846-9b0b-4be1-8319-f0dfccfdf69c",
+        "causation_id": null,
+        "conversation_id": "2080ba1b-5d42-46b2-a381-b57907af1bb9",
+        "process_id": "632a100c-f98c-438b-be70-1c243fa36fe3",
+        "tenant_id": "7885ae60-036d-5632-82ec-8a6aec810656",
+        "workflow_id": {
+          "name": "wim-geraeteubernahme",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "WimGeraeteubernahmeAbgelehnt",
+        "schema_version": 1,
+        "payload": {
+          "type": "Abgelehnt",
+          "data": {
+            "reason": "missing required offer reference"
+          }
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "APERAK",
+        "recipient": "9900357000004",
+        "payload": {
+          "sender": "4012345000023",
+          "receiver": "9900357000004",
+          "orig_message_ref": "MSG-001",
+          "error_code": "Z29",
+          "reason": "missing required offer reference",
+          "orig_document_number": "00017001",
+          "orig_document_date": "202501150800"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "Abgelehnt",
+      "data": {
+        "order": {
+          "pid": 17001,
+          "msbn": "9900357000004",
+          "msba": "4012345000023",
+          "bezug": {
+            "art": "angebot",
+            "angebotsnummer": "AN-001",
+            "positionen": [
+              "8"
+            ]
+          },
+          "uebernommenes_geraet": null,
+          "document_date": "202501150800",
+          "termin": "20250301",
+          "message_ref": "MSG-001",
+          "orders_nummer": "00017001",
+          "content_digest": "082f232c9565fdc411ccbdbab57a7a6a8abbf9687a343afb159826f76704645a",
+          "sparte": "strom"
+        },
+        "reason": "missing required offer reference"
+      }
+    }
+  }
+]

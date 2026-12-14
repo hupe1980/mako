@@ -395,6 +395,7 @@ impl SperrungLfState {
 
 /// Commands for the GPKE LF-side Sperrung workflow.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum SperrungLfCommand {
     /// ERP instructs the LF to issue a Sperrauftrag (17115) or Entsperrauftrag (17117) to NB.
     ///

@@ -9,7 +9,7 @@
 > **Experimental.** These are pre-1.0 releases. APIs can change. Test with your counterparties before production use.
 
 **mako runs market communication and settlement for the German electricity and gas markets.**
-Validate EDIFACT against BDEW profiles, trace supplier switches from request to reply, and reconcile Redispatch Ausfallarbeit by quarter hour. Build your own daemon with the [mako-service SDK](https://hupe1980.github.io/mako/docs/guide/custom-service/). In the Desk, an operator can inspect an assistant’s proposal and decide whether to send it.
+Validate EDIFACT against BDEW profiles, trace supplier switches in mako Desk and reconcile Redispatch Ausfallarbeit by quarter hour. Build a daemon with the [mako-service SDK](https://hupe1980.github.io/mako/docs/guide/custom-service/).
 
 <p align="center">
   <picture>
@@ -236,6 +236,8 @@ crate's README.
 just            # every recipe, by group
 just check      # cargo check, all targets and features
 just test       # the whole suite (cargo-nextest when installed)
+just test-word-profiles  # compare every profile with its local BDEW Word edition
+just test-histories  # replay each workflow on the in-memory store and SlateDB
 just test-db    # the real-PostgreSQL suites (testcontainers, needs Docker)
 just ci > ci.log 2>&1; echo EXIT:$?   # the gate — a pipe would hide the exit code
 ```

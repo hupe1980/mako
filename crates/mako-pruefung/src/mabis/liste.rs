@@ -24,7 +24,7 @@ use crate::codes::AntwortCode;
 use super::types::{MabisAntwort, MabisEntscheidung};
 
 /// Why a single position is disputed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Korrekturgrund {
     /// The receiver holds a Marktlokation the list does not name.

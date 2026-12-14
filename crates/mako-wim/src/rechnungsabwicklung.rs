@@ -55,7 +55,7 @@ pub const WORKFLOW_NAME: &str = "wim-rechnungsabwicklung";
 pub const RECHNUNGSABWICKLUNG_ORDERS_PIDS: &[u32] = &[17005, 17006];
 
 /// Inbound ORDRSP PIDs — the counterparty's answer to a Beendigung mako sent.
-pub const RECHNUNGSABWICKLUNG_ORDRSP_PIDS: &[u32] = &[19009, 19010];
+pub const RECHNUNGSABWICKLUNG_ORDRSP_PIDS: &[u32] = &[antwort_pid(true), antwort_pid(false)];
 
 /// IFTSTA 21032 „Antwort auf das Angebot" — the LF's **refusal** of the
 /// Angebot, and the only carrier its Entscheidungsbaum has.
@@ -126,8 +126,9 @@ impl BeendigungDurch {
 
 /// ORDRSP PID for a Zustimmung / an Ablehnung to a received Beendigung.
 #[must_use]
-pub fn antwort_pid(zustimmung: bool) -> u32 {
-    if zustimmung { 19009 } else { 19010 }
+pub const fn antwort_pid(zustimmung: bool) -> u32 {
+    let (yes, no) = mako_fristen::antwort::RECHNUNGSABWICKLUNG_ANSWER_PIDS;
+    if zustimmung { yes } else { no }
 }
 
 /// Deadline label for the Beendigung answer window —
@@ -413,6 +414,7 @@ impl RechnungsabwicklungState {
 
 /// Commands for the Rechnungsabwicklung workflow.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum RechnungsabwicklungCommand {
     /// Inbound ORDERS 17005 or 17006.
     ReceiveOrders {
@@ -594,7 +596,7 @@ impl Workflow for WimRechnungsabwicklungWorkflow {
             RechnungsabwicklungEvent::AntwortGesendet { response_pid, .. } => match state {
                 RechnungsabwicklungState::BeendigungEingegangen(_) => {
                     RechnungsabwicklungState::Beendet {
-                        zugestimmt: response_pid.as_u32() == 19009,
+                        zugestimmt: response_pid.as_u32() == antwort_pid(true),
                     }
                 }
                 other => other,
@@ -602,7 +604,7 @@ impl Workflow for WimRechnungsabwicklungWorkflow {
             RechnungsabwicklungEvent::AntwortErhalten { response_pid, .. } => match state {
                 RechnungsabwicklungState::BeendigungAngefragt => {
                     RechnungsabwicklungState::Beendet {
-                        zugestimmt: response_pid.as_u32() == 19009,
+                        zugestimmt: response_pid.as_u32() == antwort_pid(true),
                     }
                 }
                 other => other,

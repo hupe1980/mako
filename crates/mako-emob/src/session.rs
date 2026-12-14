@@ -321,6 +321,39 @@ mod tests {
     }
 
     #[test]
+    fn importing_a_session_validates_its_location_and_token_reference() {
+        let mut reading = session(
+            datetime!(2026-11-03 08:00 UTC),
+            datetime!(2026-11-03 08:15 UTC),
+            dec!(1),
+        );
+        reading.token = Some(TokenRef::from_keyed_hash([0xab; 32]));
+        let wire = serde_json::json!(reading);
+        assert_eq!(wire["token"], "ab".repeat(32));
+        assert_eq!(
+            serde_json::from_value::<Ladevorgang>(wire.clone()).unwrap(),
+            reading
+        );
+
+        for value in ["51238696012", "", "fleet with spaces"] {
+            let mut input = wire.clone();
+            input["virtual_malo"] = serde_json::json!(value);
+            assert!(serde_json::from_value::<Ladevorgang>(input).is_err());
+        }
+        for value in [
+            "RFID-1234".to_owned(),
+            "AB".repeat(32),
+            "gg".repeat(32),
+            "a".repeat(63),
+        ] {
+            let mut input = wire.clone();
+            input["token"] = serde_json::json!(value);
+            let error = serde_json::from_value::<Ladevorgang>(input).unwrap_err();
+            assert!(!error.to_string().contains(&value));
+        }
+    }
+
+    #[test]
     fn a_slot_is_aligned_to_the_quarter_hour() {
         let v = Viertelstunde::containing(datetime!(2026-11-03 08:07:31 UTC));
         assert_eq!(v.start(), datetime!(2026-11-03 08:00:00 UTC));

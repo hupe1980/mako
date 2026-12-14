@@ -347,6 +347,7 @@ impl SperrungState {
 
 /// Commands for the GPKE Sperrung workflow (NB-role perspective).
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum SperrungCommand {
     /// Inbound ORDERS 17115/17117 received from LF. Domain fields extracted and
     /// validation performed by the caller before constructing this command.

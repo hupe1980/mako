@@ -2,6 +2,56 @@
 
 Versioned changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.56.0] — 2026-12-14
+
+### Breaking changes
+
+- Replace `Workflow::upcast` with ordered conversions in `EventPayload::UPCASTS`. Writers derive each event version from its conversions. The payload guard checks the order and presence of historical readers.
+- Gas nominations require a `tk-gas` deployment and the Transportkunde’s `TK` identity. `bkv-strom` authorises MaBiS commands.
+- WiM invoice 31009 requires the configured Strom MSB in `sender_mp_id` and an explicit `recipient_mp_id`. Gas settlements cannot issue 31009. Invoice dispatch and deadline calculation use the same Berlin date for the Zahlungsziel.
+- processd requires recorded NB inspection findings to decide an identified Neuanlage. A missing quarter-hour metering finding holds a generating location for review.
+- Cancellation comparison fields in `invoic-checker` and `mako-pruefung` are optional. A missing comparison holds the invoice at the first unresolved step.
+- Cancellation facts carry one original-invoice match. Multiple matching receipts hold step 10 for review. A cancellation cannot match itself.
+- `invoic-checker::is_cancellation(pid, invoice)` recognises PID 31004 independently of the BO4E flag. An ESA cancellation with no original reference refuses at step 10.
+- WiM’s answer command and event carry an optional `closure_includes_malo` field for the 55052 closure supplement.
+- Charging-session imports validate virtual MaLo identifiers and require a 32-byte keyed digest for token references. Balancing area imports validate month boundaries and reject overlapping assignments. Read the protected dates through `valid_from()` and `valid_to()`.
+
+### Market communication and billing
+
+- Vertragd rejects a suspension when the authenticated konto site omits the MaLo or names a different one.
+- Vertragd holds suspensions with inconsistent posting evidence, duplicate bills, invalid dates or inexact cent amounts. Malformed claims produce a hold reason.
+- Reject missing and mismatched contact addresses when a PARTIN message contains multiple communication channels. Each address is checked against its own COM qualifier (PARTIN AHB 1.1, ch. 5.1, p. 16).
+- Cancellation review distinguishes an unknown invoice from a received invoice awaiting dispatch. Closing a dispute preserves the refusal sent to the market.
+- Invoice review preserves the configured recipient role on Preisblatt B checks.
+- The WiM Strom 31003 catalogue resolves invoice and cancellation refusal codes under `E_0259` and `E_0261`.
+- Neuanlage refuses a reply code outside `E_0608` or a confirmation/refusal that contradicts its published cluster.
+- Strom 55013 and 55601 use the profile in force on the issue date. The NB includes the metering classification on 55013 when that profile calls for it.
+- UTILMD 55239 validates the confirmation-only SG8 groups against the decision in the same transaction.
+- UTILMD rendering rejects a transaction-reason supplement outside its PID column.
+- Control Measures transport errors distinguish timeout, connection refusal and TLS certificate verification failure without recording the order.
+
+### Workflow replay and storage
+
+- Replay every registered workflow with `just test-histories`. Check decisions, refusals, event folds, outbox intents and deadlines on both stores.
+- Workflow replay rejects a stored event whose envelope names a different event type than the decoded payload.
+- Upgrade SlateDB to 0.17. Wait for write durability, refuse overflowing temporary record lifetimes and ignore obsolete outbox index entries after a reschedule.
+- Add a test-only `Faulty<S>` store for append and acknowledgement failures. Exercise concurrent writes, acknowledgements and deadline reads on both stores and AS4 redelivery across a local store restart.
+
+### Profile validation and release checks
+
+- Compare Word source spans and structural differences across all profile editions with `just test-word-profiles`. The ORDERS reader excludes text below the table from condition 60.
+- Word profile imports refuse incomplete case rows, overflowing column widths and continuations that move a case into the condition column. Diagnostics identify the XML byte offset.
+- The Word profile reader reports malformed case-table headers at their XML position and retains INVOIC association code `2.8e` and the wrapped IFTSTA code-list identifier `G_0055`. The PDF reader keeps a wrapped group status with its group across a page break.
+- EDIFACT mutation tests cover conditional requirements, sequence numbers and ownership-preserving discriminator changes. Each accepted mutation must lose its blocking finding when the corresponding requirement or field occurrence is disabled.
+- Compare three decision-tree editions across GPKE and metering orders. Mutation tests cover repeated tags within their parent, compound requirements and annotation-only rules.
+- The edition audit checks role-specific ORDRSP replies 19009, 19010, 19101 and 19102 and IFTSTA reports 21000, 21001, 21005, 21025 and 21027.
+- The edition audit covers MSB suspension replies 19118 and 19119 in both sectors and detects omitted runtime replies across all audited families, with one deletion test per PID and edition.
+- The edition audit checks the seven GPKE configuration reply PIDs against their binding ORDRSP decision trees.
+- The edition audit checks the MaBiS Zählpunkt workflow’s six answer PIDs, including tree selection on shared replies.
+- Check MaBiS complaints and aggregation refusals, the recipient of each Abrechnungsdaten status, and 18 invoice tree bindings in the edition audit.
+- The EBD catalogue check selects the latest correction by calendar date.
+- CI verifies that the OpenAPI compatibility check rejects a corrupt checker archive and reports checker failures.
+
 ## [0.55.0] — 2026-12-12
 
 - Word profile comparisons locate each element operand and code in its original XML. Wrapped condition definitions retain their continuation across page headers.

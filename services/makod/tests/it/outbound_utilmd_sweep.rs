@@ -141,28 +141,24 @@ async fn the_gas_bestaetigung_eog_passes_its_profile() {
     assert!(found.is_empty(), "44014: {found:#?}");
 }
 
-/// The Strom Anmeldung EoG opens its own process, so it goes out in the
-/// release in force on the day the door writes it and in no other: a 55013
-/// written after the 01.10.2026 cutover is never rendered in UTILMD Strom
-/// S2.1, whose column (UTILMD AHB Strom 2.1 Kap. 8.6) lists no `SG10
-/// CCI+++Z83` Messtechnische Einordnung der Marktlokation, which S2.2's makes
-/// Muss (UTILMD AHB Strom 2.2 Kap. 8.6, S. 136).
+/// The process edition controls whether the 55013 carries the metering classification
+/// (UTILMD AHB Strom 2.2, ch. 8.6, p. 136).
 #[tokio::test]
 async fn the_strom_anmeldung_eog_goes_out_in_the_release_of_its_day() {
-    let om = crate::e2e_nb_lf_combined_strom::rendered_55013().await;
-    let pending = PendingOutbox::new(&*om.message_type, &*om.recipient, om.payload.clone());
-    assert_eq!(pending.payload["pid"], 55013);
-    let heute = started_on(mako_fristen::heute());
-    let (_, found) = findings(&pending, &heute);
-    assert!(found.is_empty(), "55013 under {heute}: {found:#?}");
-    // Before the cutover the same Marktlokation is not the same message.
-    let (_, vorher) = findings(&pending, &started_on(STARTS[0]));
-    assert!(
-        vorher
-            .iter()
-            .any(|f| f.contains("Messtechnische Einordnung")),
-        "{vorher:#?}"
-    );
+    for day in STARTS {
+        let msg = crate::e2e_nb_lf_combined_strom::rendered_55013(day).await;
+        assert_eq!(msg.format_version.as_ref(), Some(&started_on(day)));
+        let rendered = makod::edifact_renderer::render_to_wire_bytes(&msg, &registry()).unwrap();
+        let wire = String::from_utf8(rendered.bytes).unwrap();
+        assert_eq!(wire.contains("CCI+++Z83'"), day == STARTS[1], "{wire}");
+        use edi_energy::EdiEnergyMessage as _;
+        let report = edi_energy::parse(wire.as_bytes())
+            .unwrap()
+            .validate_on_date(day)
+            .unwrap();
+        let refusals: Vec<_> = report.sending_refusals().collect();
+        assert!(refusals.is_empty(), "{day}: {refusals:?}");
+    }
 }
 
 /// The Strom Bestätigung EoG, rendered from marktd's record and the
@@ -195,6 +191,105 @@ async fn the_strom_bestaetigung_eog_passes_its_profile() {
         !wire.contains("LOC+"),
         "the 55014 names no Lokation: {wire}"
     );
+}
+
+/// A multi-code column needs an actual classification; a single-code column supplies its own.
+#[test]
+fn the_process_edition_decides_the_transaction_reason_supplement() {
+    use makod::edifact_renderer::{RenderError, render_to_wire_bytes};
+
+    let parties = registry();
+    for start in STARTS {
+        let version = started_on(start);
+        for (pid, reason, wrong) in [(55013, "ZT6", "ZW4"), (55601, "E02", "ZW1")] {
+            let payload = serde_json::json!({"pid": pid, "sender": NB, "receiver": LF,
+                "malo": MALO, "process_date": "20261201", "transaktionsgrund": reason});
+            let mut message = crate::support::outbox_message("UTILMD", LF, payload);
+            message.format_version = Some(version.clone());
+            assert!(
+                matches!(render_to_wire_bytes(&message, &parties),
+                    Err(RenderError::MissingField { field, .. }) if field.contains("transaktionsgrund_ergaenzung")
+                ),
+                "{pid} {version}"
+            );
+            message.payload["transaktionsgrund_ergaenzung"] = wrong.into();
+            assert!(
+                matches!(render_to_wire_bytes(&message, &parties),
+                    Err(RenderError::InsufficientPayload { detail, .. }) if detail.contains("transaktionsgrund_ergaenzung")
+                ),
+                "{pid} {version}"
+            );
+        }
+        for &(pid, build) in SWEEP {
+            let pending = build();
+            let mut message = crate::support::outbox_message(
+                &pending.message_type,
+                &pending.recipient,
+                pending.payload.clone(),
+            );
+            message.format_version = Some(version.clone());
+            message
+                .payload
+                .as_object_mut()
+                .unwrap()
+                .remove("transaktionsgrund_ergaenzung");
+            match pid {
+                55052 => {
+                    let wire = render_to_wire_bytes(&message, &parties).unwrap();
+                    assert!(String::from_utf8_lossy(&wire.bytes).contains("STS+7++E03'"));
+                    for code in ["ZZB", "ZZC"] {
+                        message.payload = end_msb_answer("Z33", Some(code == "ZZB")).payload;
+                        message.payload["document_date"] = "20260401".into();
+                        let wire = render_to_wire_bytes(&message, &parties).unwrap();
+                        assert!(
+                            String::from_utf8_lossy(&wire.bytes)
+                                .contains(&format!("STS+7++Z33+{code}'"))
+                        );
+                        assert_eq!(
+                            String::from_utf8_lossy(&wire.bytes).contains("DTM+93:"),
+                            code == "ZZC"
+                        );
+                        let supplied = PendingOutbox::new(
+                            "UTILMD",
+                            pending.recipient.as_ref(),
+                            message.payload.clone(),
+                        );
+                        let (_, refusals) = findings(&supplied, &version);
+                        assert!(refusals.is_empty(), "{pid} {version} {code}: {refusals:?}");
+                    }
+                    if start == STARTS[0] {
+                        message.payload["document_date"] = "202603312159".into();
+                        assert!(matches!(
+                            render_to_wire_bytes(&message, &parties),
+                            Err(RenderError::InsufficientPayload { .. })
+                        ));
+                    }
+                }
+                55604 | 55605 => {
+                    let wire = render_to_wire_bytes(&message, &parties).unwrap();
+                    let expected = if pid == 55604 { "+ZW4'" } else { "+ZW3'" };
+                    assert!(
+                        String::from_utf8_lossy(&wire.bytes).contains(expected),
+                        "{pid} {version}"
+                    );
+                }
+                _ => assert!(
+                    matches!(
+                        render_to_wire_bytes(&message, &parties),
+                        Err(RenderError::MissingField { field, .. }) if field.contains("transaktionsgrund_ergaenzung")
+                    ),
+                    "{pid} {version}"
+                ),
+            }
+            message.payload["transaktionsgrund_ergaenzung"] = "UNKNOWN".into();
+            assert!(
+                matches!(render_to_wire_bytes(&message, &parties),
+                    Err(RenderError::InsufficientPayload { detail, .. }) if detail.contains("transaktionsgrund_ergaenzung")
+                ),
+                "{pid} {version}"
+            );
+        }
+    }
 }
 
 fn registry() -> makod::party_registry::MpIdRegistry {
@@ -356,6 +451,10 @@ fn zuordnung_lf(antwort: LfAntwort) -> PendingOutbox {
 
 /// The NB's Bestätigung of an Abmeldung Messstellenbetrieb 55051.
 fn bestaetigung_ende_msb() -> PendingOutbox {
+    end_msb_answer("E03", None)
+}
+
+fn end_msb_answer(reason: &str, closure_includes_malo: Option<bool>) -> PendingOutbox {
     use mako_wim::{DeviceChangeCommand, WimDeviceChangeWorkflow};
     let received = WimDeviceChangeWorkflow::handle(
         &Default::default(),
@@ -369,7 +468,7 @@ fn bestaetigung_ende_msb() -> PendingOutbox {
             message_ref: MessageRef::new("WIM1"),
             vorgangsnummer: Some("WIMVG1".into()),
             process_date: Some("20261201".into()),
-            transaktionsgrund: Some("E03".into()),
+            transaktionsgrund: Some(reason.into()),
             validation_passed: true,
             validation_errors: vec![],
             received_at: time::OffsetDateTime::now_utc(),
@@ -383,6 +482,7 @@ fn bestaetigung_ende_msb() -> PendingOutbox {
             bestaetigt: true,
             antwort_code: "E15".into(),
             bemerkung: None,
+            closure_includes_malo,
             abweichender_termin: None,
         },
     )

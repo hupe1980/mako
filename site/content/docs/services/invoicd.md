@@ -162,7 +162,7 @@ dead-lettered — the tenant is an isolation key and never stands in for it.
 | 31001 | Abschlagsrechnung Netznutzung (NB → LF) | Inbound | ⚡🔥 | ✅ |
 | 31002 | NN-Rechnung — Netznutzungsabrechnung (NB → LF) | Inbound | ⚡🔥 | ✅ |
 | 31003 | WiM-Rechnung — Abrechnung von Dienstleistungen im Messwesen (MSBA → NB · MSBA → MSBN) | Inbound | ⚡🔥 | ✅ |
-| 31004 | Stornorechnung — universal Storno (GPKE/MMM/WiM/Kapazität/AWH/GeLi) | Inbound | **Strom + Gas** | ✅ arithmetic-only (`check_storno`) |
+| 31004 | Stornorechnung — universal Storno (GPKE/MMM/WiM/Kapazität/AWH/GeLi) | Inbound | **Strom + Gas** | Reference, period and arithmetic checks; ESA original-invoice decision |
 | 31005 | MMM-Rechnung (NB → LF) | Inbound | Strom + Gas | `E_0801` |
 | 31006 | MMM, selbst ausgestellte Rechnung (NB → LF) | Inbound | Strom + Gas | `E_0801` |
 | 31007 | GaBi Gas Aggreg. MMM-Rechnung (NB → MGV) | Inbound | Gas | `E_0802` |
@@ -223,6 +223,10 @@ Entscheidungsbaum or its published codelist. The decision depends on the invoice
 | 31009 | LF, **Preisblatt B** (`TEC`) | `E_0270` | `E_0271` | `E_0276` | `E_0272` |
 | 31003, Strom | NB / MSBN | `E_0259` | `E_0260` | — | `E_0261` |
 
+Cancellation review looks up the original invoice by tenant, sender, recipient and invoice number. A recorded invoice awaiting dispatch counts as unanswered. An operator closing a dispute preserves the refusal already sent.
+
+For a Strom 31003, the catalogue identifies 25 invoice refusal codes and eight cancellation codes. E_0260 sends no reply (EBD 4.3 ch. 8.15.1–3, pp. 594–606).
+
 A DTM+137 after the original Berlin receipt date produces REMADV 33002 with
 `Z43`. Individual MMM (31005/31006) uses `GS_002`. Aggregate Gas MMM
 (31007/31008) uses `G_0080`. Other MMM invoices remain `Offen` with `mmm_evidence_required`. Review the contract
@@ -277,7 +281,7 @@ plausibility report is clean: the REMADV carries the tree's codes. A
 sender redelivers once marktd answers.
 
 **PID 31004** is the universal, Sparte-neutral Storno (INVOIC AHB Kap. 3.1.2): the
-Sparte comes from `Rechnung.sparte`, the check is arithmetic only, and the
+Sparte comes from `Rechnung.sparte`. PID 31004 selects the cancellation check even when the BO4E flag is absent or false. A configured Strom ESA checks the original even without a price agreement. A missing original reference refuses at step 10. Several matching receipts hold the decision there for review (EBD 4.3, ch. 8.27.4, pp. 641–642). The
 answer is `invoic.stornorechnung.{annehmen,ablehnen}`. Any Rechnung flagged
 `ist_storno` takes the same arithmetic-only check.
 
@@ -291,7 +295,7 @@ alone; Gas prices are per Marktgebiet (Trading Hub Europe).
 
 | # | Stage | Finding | Outcome |
 |---|---|---|---|
-| 1 | **Storno reference** — `ist_storno=true` must name `original_rechnungsnummer` | `StorniertWithoutReference` | `Dispute` |
+| 1 | **Storno reference** — PID 31004 and invoices flagged `ist_storno=true` must name `original_rechnungsnummer` | `StorniertWithoutReference` | `Dispute` |
 | 2 | **Billing period validity** — boundaries present and consistent | `PeriodInvalid` | `Dispute` |
 | 3 | **Zahlungsziel** — not before `rechnungsdatum`; ≥ 10 WT after receipt (31001–31003, 31009; GPKE Teil 2 Kap. 3.3.2 Nr. 1; `A10`); ≥ 10 WT after the Rechnungsdatum (31005, 31007, Gas 31001–31003; INVOIC AHB 1.0b `[24]`); ≤ 10 WT on a Rückerstattung (31001, 31002, 31005, Gas 31003) and on 31006/31008 (`[25]`, `E_0406` Prüfschritt 34; `A11`); the operator's `max_zahlungsziel_days` if set | `ZahlungszielInvalid` · `ZahlungszielUnterschritten` · `ZahlungszielUeberschritten` · `ZahlungszielExceeded` | `Dispute` · `Dispute` · `Dispute` · `Warn` |
 | 3a | **WiM 31003 send window** — For equipment-only purchases, count 20 Werktage from handover (header `DTM+203`). For Gas, both handover and original receipt must fall under WiM Gas 2.0, effective 1 October 2026. Strom rentals count from the inclusive period end. A repeated header start (DTM+155) or end (DTM+156) leaves the deadline open for review. Gas rentals and conflicting service evidence require review. Gas additional-reading invoices (article `9990001000186` only) use the stated Zahlungsziel under WiM Gas 2.0. Rechecks use the original Berlin receipt date. | `RechnungZuSpaet` / `DienstleistungsfristUngeklaert` | `Warn` |

@@ -186,7 +186,7 @@ pub fn werte_pid(pid: u32, anfrage: &WerteAnfrage) -> Result<u32, String> {
 }
 
 /// ORDRSP 19102 „Ablehnung Anfrage Werte".
-pub const ABLEHNUNG_ANFRAGE_PID: u32 = 19_102;
+pub const ABLEHNUNG_ANFRAGE_PID: u32 = mako_fristen::antwort::WERTE_REFUSAL_PID;
 /// ORDRSP 19007 „Ablehnung Anforderung von Werten".
 pub const ABLEHNUNG_ANFORDERUNG_PID: u32 = 19_007;
 /// ORDRSP 19114 „Ablehnung der Reklamation von Werten".
@@ -413,6 +413,7 @@ impl DatenabrufMsbState {
 
 /// Commands of the MSB-side Datenabruf.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum DatenabrufMsbCommand {
     /// Inbound ORDERS 17004 / 17102 / 17113.
     ReceiveAnfrage {

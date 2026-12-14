@@ -752,6 +752,7 @@ impl mako_engine::workflow::OccupiesBusinessKey for ErsteinbauState {
 
 /// Commands for the Ersteinbau workflow.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum ErsteinbauCommand {
     /// Record the verified delivery of the original request.
     ConfirmWmsbDelivery {

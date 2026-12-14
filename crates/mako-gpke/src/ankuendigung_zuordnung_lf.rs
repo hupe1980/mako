@@ -363,6 +363,7 @@ impl AnkuendigungZuordnungLfState {
 
 /// Commands for the GPKE Ankündigung Zuordnung LF workflow.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum AnkuendigungZuordnungLfCommand {
     /// Inbound UTILMD PID 55607 Ankündigung received from the NB.
     ReceiveAnkuendigung {

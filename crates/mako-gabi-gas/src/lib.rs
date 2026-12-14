@@ -180,8 +180,8 @@ impl mako_engine::builder::EngineModule for GaBiGasModule {
         ]
     }
 
-    /// A Gasnetzbetreiber, FNB/MGV-side or BKV deployment registers the whole
-    /// family. A deployment that is only a Lieferant receives one GaBi Gas
+    /// A Gasnetzbetreiber or FNB/MGV-side deployment registers the whole
+    /// family. A Transportkunde receives NOMRES. A deployment that is only a Lieferant receives one GaBi Gas
     /// message, the marktlokationsscharfe Allokationsliste Gas MSCONS 13013
     /// (Anwendungsübersicht der Prüfidentifikatoren 4.0, lfd. Nr. 12060,
     /// NB an LF), and registers that alone.
@@ -191,18 +191,18 @@ impl mako_engine::builder::EngineModule for GaBiGasModule {
         roles: &mako_engine::marktrolle::DeploymentRoles,
     ) {
         use mako_engine::marktrolle::Marktrolle;
-        if [Marktrolle::Nb, Marktrolle::Uenb, Marktrolle::Bkv]
+        if [Marktrolle::Nb, Marktrolle::Uenb]
             .into_iter()
             .any(|r| roles.contains(r))
         {
             self.register_pids(router);
             return;
         }
-        if roles.contains(Marktrolle::Lf) {
-            for &pid in mmma::MMMA_MSCONS_PIDS {
-                router.register(pid, mmma::WORKFLOW_NAME);
-            }
+        GasParticipantReplies {
+            supplier: roles.contains(Marktrolle::Lf),
+            transportkunde: roles.contains(Marktrolle::Tk),
         }
+        .register_pids(router);
     }
 
     fn register_pids(&self, router: &mut mako_engine::pid_router::PidRouter) {
@@ -245,6 +245,37 @@ impl mako_engine::builder::EngineModule for GaBiGasModule {
     }
 }
 
+/// Gas receiver roles declared for a deployment without a Gasnetzbetreiber.
+pub struct GasParticipantReplies {
+    /// Receives the Gas Allokationsliste for a Lieferant.
+    pub supplier: bool,
+    /// Receives NOMRES for a Transportkunde.
+    pub transportkunde: bool,
+}
+
+impl mako_engine::builder::EngineModule for GasParticipantReplies {
+    fn name(&self) -> &'static str {
+        GaBiGasModule.name()
+    }
+
+    fn drivers(&self) -> Vec<mako_engine::driver::WorkflowDriver> {
+        GaBiGasModule.drivers()
+    }
+
+    fn register_pids(&self, router: &mut mako_engine::pid_router::PidRouter) {
+        if self.transportkunde {
+            for &pid in nomination::NOMRES_PIDS {
+                router.register(pid, nomination::WORKFLOW_NAME);
+            }
+        }
+        if self.supplier {
+            for &pid in mmma::MMMA_MSCONS_PIDS {
+                router.register(pid, mmma::WORKFLOW_NAME);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod role_tests {
     use super::*;
@@ -258,6 +289,20 @@ mod role_tests {
         let mut v: Vec<u32> = router.registered_pids().collect();
         v.sort_unstable();
         v
+    }
+
+    #[test]
+    fn the_transportkunde_receives_the_five_nomres_columns() {
+        use mako_engine::marktrolle::Marktrolle::{Bkv, Lf, Tk};
+        assert_eq!(
+            routed(&DeploymentRoles::from_roles([Tk])),
+            [70035, 70036, 70037, 70038, 70039]
+        );
+        assert_eq!(
+            routed(&DeploymentRoles::from_roles([Tk, Lf])),
+            [13013, 70035, 70036, 70037, 70038, 70039]
+        );
+        assert!(routed(&DeploymentRoles::from_roles([Bkv])).is_empty());
     }
 
     /// A Lieferant Gas receives the MMMA list and nothing else of GaBi Gas.

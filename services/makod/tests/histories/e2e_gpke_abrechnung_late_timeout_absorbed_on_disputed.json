@@ -1,0 +1,272 @@
+[
+  {
+    "workflow_id": {
+      "name": "gpke-abrechnung",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveInvoic": {
+        "second_answer_due": null,
+        "pid": 31002,
+        "sender": "9900357000004",
+        "recipient": "4012345000023",
+        "invoice_ref": "INVOIC-DISP-LATE-001",
+        "document_date": "2025-01-15",
+        "validation_passed": true,
+        "validation_errors": [],
+        "rechnung": null,
+        "bestellung_ref": null,
+        "rechnungstyp": null
+      }
+    },
+    "events": [
+      {
+        "event_id": "44910454-253a-42d6-bde9-17083eb7654e",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/caa4cb5d-f72b-46f6-8496-461be5dd0ea1",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:25:48.757282Z",
+        "correlation_id": "f4435c28-7ca0-4a1b-9cf8-500fd19d72b2",
+        "causation_id": null,
+        "conversation_id": "9b79b9e9-2b0c-4f77-a826-906c985f1377",
+        "process_id": "caa4cb5d-f72b-46f6-8496-461be5dd0ea1",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "gpke-abrechnung",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "InvoicReceived",
+        "schema_version": 1,
+        "payload": {
+          "type": "InvoicReceived",
+          "data": {
+            "second_answer_due": null,
+            "invoice_ref": "INVOIC-DISP-LATE-001",
+            "sender": "9900357000004",
+            "recipient": "4012345000023",
+            "document_date": "2025-01-15",
+            "pruefidentifikator": 31002
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 31002,
+          "message_ref": "INVOIC-DISP-LATE-001"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      },
+      {
+        "event_id": "b7a2b685-bb21-474b-97d0-290f1499f630",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/caa4cb5d-f72b-46f6-8496-461be5dd0ea1",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:25:48.757282Z",
+        "correlation_id": "f4435c28-7ca0-4a1b-9cf8-500fd19d72b2",
+        "causation_id": null,
+        "conversation_id": "9b79b9e9-2b0c-4f77-a826-906c985f1377",
+        "process_id": "caa4cb5d-f72b-46f6-8496-461be5dd0ea1",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "gpke-abrechnung",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "InvoicValidationPassed",
+        "schema_version": 1,
+        "payload": {
+          "type": "ValidationPassed",
+          "data": {
+            "invoice_ref": "INVOIC-DISP-LATE-001"
+          }
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "ProcessInitiated",
+        "recipient": "4012345000023",
+        "payload": {
+          "pid": 31002,
+          "invoice_ref": "INVOIC-DISP-LATE-001",
+          "sender_mp_id": "9900357000004",
+          "receiver_gln": "4012345000023",
+          "workflow": "gpke-abrechnung",
+          "rechnung": null,
+          "bestellung_ref": null,
+          "rechnungstyp": null
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 1,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "ValidationPassed",
+      "data": {
+        "second_answer_due": null,
+        "second_answered": false,
+        "pruefidentifikator": 31002,
+        "sender": "9900357000004",
+        "recipient": "4012345000023",
+        "document_date": "2025-01-15",
+        "invoice_ref": "INVOIC-DISP-LATE-001"
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "gpke-abrechnung",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "DisputeInvoice": {
+        "message_ref": "REMADV-NOK",
+        "reason": "Rechnungsbetrag nicht nachvollziehbar",
+        "antwort": {
+          "ebd": "E_0406",
+          "befunde": [
+            {
+              "code": "A70",
+              "ebene": "summe"
+            }
+          ],
+          "remadv_pid": 33003
+        }
+      }
+    },
+    "events": [
+      {
+        "event_id": "62ae6158-748b-4250-8388-47505414c8b9",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/caa4cb5d-f72b-46f6-8496-461be5dd0ea1",
+        "sequence_number": 3,
+        "timestamp": "2026-12-13T20:25:48.757754Z",
+        "correlation_id": "28175a2e-d5bb-4d3e-b2d4-8ebfc6dfe1b0",
+        "causation_id": null,
+        "conversation_id": "c60410fc-6b7d-4e1f-8335-29282643d01f",
+        "process_id": "caa4cb5d-f72b-46f6-8496-461be5dd0ea1",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "gpke-abrechnung",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "InvoiceDisputed",
+        "schema_version": 1,
+        "payload": {
+          "type": "InvoiceDisputed",
+          "data": {
+            "pid": 33003,
+            "message_ref": "REMADV-NOK",
+            "reason": "Rechnungsbetrag nicht nachvollziehbar"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": 33003,
+          "message_ref": "REMADV-NOK"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "REMADV",
+        "recipient": "9900357000004",
+        "payload": {
+          "pid": 33003,
+          "sender": "4012345000023",
+          "receiver": "9900357000004",
+          "message_ref": "REMADV-NOK",
+          "document_code": "239",
+          "antwort_code": "A70",
+          "antwort_codeliste": "E_0406",
+          "ablehnungsgrund": "Rechnungsbetrag nicht nachvollziehbar",
+          "antwort_befunde": [
+            {
+              "code": "A70",
+              "ebene": "summe"
+            }
+          ]
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      },
+      {
+        "message_type": "ProcessCompleted",
+        "recipient": "",
+        "payload": {
+          "pid": 31002,
+          "invoice_ref": "INVOIC-DISP-LATE-001",
+          "workflow": "gpke-abrechnung",
+          "outcome": "disputed",
+          "reason": "Rechnungsbetrag nicht nachvollziehbar",
+          "antwortcode": "A70",
+          "codeliste": "E_0406"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "Disputed",
+      "data": {
+        "data": {
+          "second_answer_due": null,
+          "second_answered": false,
+          "pruefidentifikator": 31002,
+          "sender": "9900357000004",
+          "recipient": "4012345000023",
+          "document_date": "2025-01-15",
+          "invoice_ref": "INVOIC-DISP-LATE-001"
+        },
+        "reason": "Rechnungsbetrag nicht nachvollziehbar"
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "gpke-abrechnung",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "TimeoutExpired": {
+        "deadline_id": "bfd29034-cbe4-46a9-bfc5-1cf21c6a39f5",
+        "label": "invoic-settlement-deadline"
+      }
+    },
+    "events": [],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Disputed",
+      "data": {
+        "data": {
+          "second_answer_due": null,
+          "second_answered": false,
+          "pruefidentifikator": 31002,
+          "sender": "9900357000004",
+          "recipient": "4012345000023",
+          "document_date": "2025-01-15",
+          "invoice_ref": "INVOIC-DISP-LATE-001"
+        },
+        "reason": "Rechnungsbetrag nicht nachvollziehbar"
+      }
+    }
+  }
+]

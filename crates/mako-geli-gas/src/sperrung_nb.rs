@@ -350,6 +350,7 @@ impl GasSperrungNbState {
 
 /// Commands for the GeLi Gas GNB-side Gas Sperrung workflow.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum GasSperrungNbCommand {
     /// Inbound ORDERS 17115/17116/17117 received from LF.
     ReceiveSperrung {

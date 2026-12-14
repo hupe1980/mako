@@ -519,6 +519,7 @@ fn an_unreported_msb_wechsel_renders_a_sendable_21013() {
     let (state, _) = step(
         state,
         C::DispatchAntwort {
+            closure_includes_malo: None,
             bestaetigt: true,
             antwort_code: "E15".to_owned(),
             bemerkung: None,
@@ -603,6 +604,7 @@ fn a_refused_zuordnung_renders_a_sendable_21011_to_three_recipients() {
     let (state, _) = step(
         state,
         C::DispatchAntwort {
+            closure_includes_malo: None,
             bestaetigt: true,
             antwort_code: "E15".to_owned(),
             bemerkung: None,

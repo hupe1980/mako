@@ -98,6 +98,9 @@ pub enum Marktrolle {
     /// Receives MABIS billing MSCONS (PID 13003 from BIKO: Abrechnungssummenzeitreihe).
     Bkv,
 
+    /// Transportkunde (TK), the Gas nomination principal in DVGW NOMINT and NOMRES.
+    Tk,
+
     /// Übertragungsnetzbetreiber (ÜNB) — transmission system operator.
     ///
     /// Issues BG-SZR Kategorie B/C and BK-SZR Kategorie B/C MSCONS (PID 13003).
@@ -216,6 +219,7 @@ impl Marktrolle {
             Self::Nmsb => "NMSB",
             Self::Amsb => "AMSB",
             Self::Bkv => "BKV",
+            Self::Tk => "TK",
             Self::Uenb => "ÜNB",
             Self::Biko => "BIKO",
             Self::Esa => "ESA",
@@ -246,6 +250,7 @@ impl Marktrolle {
             "NMSB" => Self::Nmsb,
             "AMSB" => Self::Amsb,
             "BKV" => Self::Bkv,
+            "TK" => Self::Tk,
             "ÜNB" => Self::Uenb,
             "BIKO" => Self::Biko,
             "ESA" => Self::Esa,
@@ -588,6 +593,7 @@ mod licensing_tests {
             Marktrolle::Nmsb,
             Marktrolle::Amsb,
             Marktrolle::Bkv,
+            Marktrolle::Tk,
             Marktrolle::Uenb,
             Marktrolle::Biko,
             Marktrolle::Esa,

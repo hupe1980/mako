@@ -154,6 +154,31 @@ pub const PREISBLATT_B_NB: RechnungsFamilie = RechnungsFamilie {
 /// Every family this module walks, for exhaustive tests.
 pub const FAMILIEN: &[RechnungsFamilie] = &[ESA, PREISBLATT_B_LF, PREISBLATT_B_NB];
 
+const WIDERSPRUCH_PID: u32 = 29_001;
+const STORNO_ABWEISUNG_PID: u32 = 33_002;
+const KOPF_ABWEISUNG_PID: u32 = 33_003;
+const POSITION_ABWEISUNG_PID: u32 = 33_004;
+
+/// The COMDIS and REMADV tree bindings of the invoice families handled here.
+pub(crate) fn answer_trees() -> [(u32, Vec<&'static str>); 4] {
+    let invoice: Vec<_> = FAMILIEN
+        .iter()
+        .flat_map(|f| [f.rechnung, f.erneut])
+        .collect();
+    [
+        (
+            WIDERSPRUCH_PID,
+            FAMILIEN.iter().map(|f| f.nicht_zahlungsavis).collect(),
+        ),
+        (
+            STORNO_ABWEISUNG_PID,
+            FAMILIEN.iter().map(|f| f.storno).collect(),
+        ),
+        (KOPF_ABWEISUNG_PID, invoice.clone()),
+        (POSITION_ABWEISUNG_PID, invoice),
+    ]
+}
+
 /// The family whose trees an inbound INVOIC resolves to.
 ///
 /// A thin bridge from [`crate::codes::rechnungspruefung`]'s `(pid, empfaenger,
@@ -223,7 +248,7 @@ pub struct OffenerPruefschritt {
 /// The result of `E_0264` or `E_0266` — a **set** of Befunde, not one code.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RechnungsAntwort {
-    /// `E_0264` (first round) or `E_0266` (after a COMDIS 29001).
+    /// The decision tree walked for this invoice and review round.
     pub tree: &'static str,
     /// Every refusal, in Prüfschritt order.
     pub befunde: Vec<Befund>,
@@ -281,9 +306,9 @@ impl RechnungsAntwort {
             .iter()
             .all(|b| matches!(b.ebene, Ebene::Position(_)))
         {
-            Some(33_004)
+            Some(POSITION_ABWEISUNG_PID)
         } else {
-            Some(33_003)
+            Some(KOPF_ABWEISUNG_PID)
         }
     }
 
@@ -592,7 +617,7 @@ fn walk(
                 "A21",
                 500,
                 format!(
-                    "Über das bestätigte Angebot vereinbarte Positionen fehlen in der RechnungsFakten: {}",
+                    "Über das bestätigte Angebot vereinbarte Positionen fehlen in der Rechnung: {}",
                     r.fehlende_artikel_ids.join(", ")
                 ),
             )],
@@ -712,7 +737,7 @@ fn kopfebene(
             kopf,
             "A04",
             40,
-            "Die RechnungsFakten nennt keine Bestellung, die dieser ESA beim MSB platziert hat",
+            "Die Rechnung nennt keine Bestellung, die dieser ESA beim MSB platziert hat",
         )));
     }
 
@@ -778,7 +803,7 @@ fn kopfebene(
                 kopf,
                 "A08",
                 80,
-                "Die in der RechnungsFakten angegebene Version des Preisblatts liegt nicht vor",
+                "Die in der Rechnung angegebene Version des Preisblatts liegt nicht vor",
             )));
         }
         // 90 — the Abrechnungszeitraum already settled by an accepted, not
@@ -792,7 +817,7 @@ fn kopfebene(
                 90,
                 format!(
                     "Der Abrechnungszeitraum wurde bereits mit der akzeptierten, nicht \
-                     stornierten RechnungsFakten {nummer} abgerechnet"
+                     stornierten Rechnung {nummer} abgerechnet"
                 ),
             )));
         }
@@ -971,7 +996,7 @@ fn positionsebene(
             "A14",
             360,
             format!(
-                "Artikel-ID {id} kommt in dieser RechnungsFakten mehrfach mit identischem oder \
+                "Artikel-ID {id} kommt in dieser Rechnung mehrfach mit identischem oder \
                  überschneidendem Leistungszeitraum vor"
             ),
         ));
@@ -987,7 +1012,7 @@ fn positionsebene(
             370,
             format!(
                 "Diese Artikel-ID wurde für denselben Leistungszeitraum bereits mit der nicht \
-                 stornierten RechnungsFakten {nummer} abgerechnet"
+                 stornierten Rechnung {nummer} abgerechnet"
             ),
         ));
     }
@@ -1099,7 +1124,7 @@ impl NichtZahlungsavisAntwort {
     pub const fn comdis_pid(&self) -> Option<u32> {
         match self {
             Self::Stornieren => None,
-            Self::Widersprechen { .. } => Some(29_001),
+            Self::Widersprechen { .. } => Some(WIDERSPRUCH_PID),
         }
     }
 }
@@ -1145,6 +1170,18 @@ pub enum UrsprungsAntwort {
     Unbeantwortet,
 }
 
+/// Result of matching the original invoice by parties and document reference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OriginalInvoice {
+    /// No eligible receipt matches the reference.
+    Missing,
+    /// Several eligible receipts share the reference.
+    Ambiguous,
+    /// One receipt establishes the original and its answer status.
+    Matched(UrsprungsAntwort),
+}
+
 /// What `E_0267` decided about an inbound Stornorechnung.
 ///
 /// Three outcomes, not two: the tree's name is „Prüfen, **ob** Antwort auf
@@ -1183,21 +1220,17 @@ impl StornoAntwort {
     pub const fn remadv_pid(&self) -> Option<u32> {
         match self {
             Self::Zustimmen => Some(33_001),
-            Self::Ablehnen { .. } => Some(33_002),
+            Self::Ablehnen { .. } => Some(STORNO_ABWEISUNG_PID),
             Self::KeineAntwort { .. } | Self::Offen(_) => None,
         }
     }
 }
 
 /// Everything `E_0267` asks about an inbound Stornorechnung (INVOIC 31004).
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "one field per Prüfschritt, by design"
-)]
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct StornoFakten {
     /// Prüfschritt 10 — is the invoice being cancelled on the ESA's books?
-    pub ursprungsrechnung_bekannt: bool,
+    pub original: OriginalInvoice,
     /// Prüfschritt 15 — is the Storno's own Rechnungsnummer already on file
     /// from this Rechnungssteller?
     pub rechnungsnummer_bereits_verwendet: bool,
@@ -1206,17 +1239,71 @@ pub struct StornoFakten {
     /// is „not assessed" and leaves the walk [open](StornoAntwort::Offen).
     pub ustg_maengel: Option<Vec<String>>,
     /// Prüfschritt 20 — was the original already cancelled?
-    pub bereits_storniert: bool,
+    pub bereits_storniert: Option<bool>,
     /// Prüfschritt 30 — same Rechnungstyp as the original?
-    pub rechnungstyp_identisch: bool,
+    pub rechnungstyp_identisch: Option<bool>,
     /// Prüfschritt 40 — same Abrechnungszeitraum / Ausführungsdatum?
-    pub zeitraum_identisch: bool,
+    pub zeitraum_identisch: Option<bool>,
     /// Prüfschritt 50 — does every `MOA` amount equal the original's × (−1)?
-    pub betraege_negiert_identisch: bool,
+    pub betraege_negiert_identisch: Option<bool>,
     /// Prüfschritt 60 — a defect no earlier Prüfschritt names.
     pub sonstiger_fehler: Option<String>,
-    /// Prüfschritte 70/80 — how the original invoice was answered.
-    pub ursprungsantwort: UrsprungsAntwort,
+}
+
+impl StornoFakten {
+    /// Steps 20–50 in the order the original invoice is checked.
+    fn check_original(
+        &self,
+        refuse: impl Fn(&str, u16, &str) -> StornoAntwort,
+    ) -> Option<StornoAntwort> {
+        for (step, code, actual, expected, missing, reason) in [
+            (
+                20,
+                "A02",
+                self.bereits_storniert,
+                false,
+                "Die Stornierungshistorie fehlt",
+                "Die zu stornierende Rechnung wurde bereits storniert",
+            ),
+            (
+                30,
+                "A03",
+                self.rechnungstyp_identisch,
+                true,
+                "Der Vergleich der Rechnungstypen fehlt",
+                "Der Rechnungstyp weicht von der ursprünglichen Rechnung ab",
+            ),
+            (
+                40,
+                "A04",
+                self.zeitraum_identisch,
+                true,
+                "Der Vergleich der Leistungszeiträume fehlt",
+                "Der Leistungszeitraum weicht von der ursprünglichen Rechnung ab",
+            ),
+            (
+                50,
+                "A05",
+                self.betraege_negiert_identisch,
+                true,
+                "Der Vergleich der Beträge fehlt",
+                "Mindestens ein Betrag entspricht nicht dem negierten Betrag der ursprünglichen Rechnung",
+            ),
+        ] {
+            match actual {
+                None => {
+                    return Some(StornoAntwort::Offen(OffenerPruefschritt {
+                        ebene: Ebene::Kopf,
+                        pruefschritt: step,
+                        detail: missing.to_owned(),
+                    }));
+                }
+                Some(value) if value != expected => return Some(refuse(code, step, reason)),
+                Some(_) => {}
+            }
+        }
+        None
+    }
 }
 
 /// Walk `E_0267` — the ESA's check of an inbound Stornorechnung.
@@ -1237,18 +1324,28 @@ pub fn pruefe_stornorechnung(familie: RechnungsFamilie, s: &StornoFakten) -> Sto
         detail: detail.to_owned(),
     };
 
-    if !s.ursprungsrechnung_bekannt {
-        return refuse(
-            "A01",
-            10,
-            "Die zu stornierende RechnungsFakten ist nicht vorhanden",
-        );
-    }
+    let answer = match s.original {
+        OriginalInvoice::Missing => {
+            return refuse(
+                "A01",
+                10,
+                "Die zu stornierende Rechnung ist nicht vorhanden",
+            );
+        }
+        OriginalInvoice::Ambiguous => {
+            return StornoAntwort::Offen(OffenerPruefschritt {
+                ebene: Ebene::Kopf,
+                pruefschritt: 10,
+                detail: "Mehrere Rechnungen passen zur angegebenen Ursprungsrechnung".to_owned(),
+            });
+        }
+        OriginalInvoice::Matched(answer) => answer,
+    };
     if s.rechnungsnummer_bereits_verwendet {
         return refuse(
             "A06",
             15,
-            "Die Rechnungsnummer der StornoFakten liegt von diesem Rechnungssteller bereits vor",
+            "Die Rechnungsnummer der Stornorechnung liegt von diesem Rechnungssteller bereits vor",
         );
     }
     let Some(ustg_maengel) = s.ustg_maengel.as_deref() else {
@@ -1269,36 +1366,8 @@ pub fn pruefe_stornorechnung(familie: RechnungsFamilie, s: &StornoFakten) -> Sto
             ),
         );
     }
-    if s.bereits_storniert {
-        return refuse(
-            "A02",
-            20,
-            "Die zu stornierende RechnungsFakten wurde bereits storniert",
-        );
-    }
-    if !s.rechnungstyp_identisch {
-        return refuse(
-            "A03",
-            30,
-            "Der Rechnungstyp der StornoFakten ist nicht identisch mit dem der ursprünglichen \
-             RechnungsFakten",
-        );
-    }
-    if !s.zeitraum_identisch {
-        return refuse(
-            "A04",
-            40,
-            "Der Abrechnungszeitraum bzw. das Ausführungsdatum der StornoFakten ist nicht \
-             identisch mit dem der ursprünglichen RechnungsFakten",
-        );
-    }
-    if !s.betraege_negiert_identisch {
-        return refuse(
-            "A05",
-            50,
-            "Mindestens ein Betrag der StornoFakten passt nicht zum Betrag der ursprünglichen \
-             RechnungsFakten",
-        );
+    if let Some(answer) = s.check_original(refuse) {
+        return answer;
     }
     if let Some(detail) = s.sonstiger_fehler.as_deref() {
         return refuse("A99", 60, detail);
@@ -1306,15 +1375,15 @@ pub fn pruefe_stornorechnung(familie: RechnungsFamilie, s: &StornoFakten) -> Sto
 
     // 70/80 — the Storno is sound; whether an answer is owed depends on how
     // the original was answered.
-    match s.ursprungsantwort {
+    match answer {
         UrsprungsAntwort::Zugestimmt => StornoAntwort::Zustimmen,
         UrsprungsAntwort::Abgelehnt => StornoAntwort::KeineAntwort {
-            grund: "Die ursprüngliche RechnungsFakten wurde mit einem Nicht-Zahlungsavis abgelehnt — auf \
-                    die StornoFakten ist keine Antwort zu senden (E_0267 Prüfschritt 80)",
+            grund: "Die ursprüngliche Rechnung wurde mit einem Nicht-Zahlungsavis abgelehnt — auf \
+                    die Stornorechnung ist keine Antwort zu senden (E_0267 Prüfschritt 80)",
         },
         UrsprungsAntwort::Unbeantwortet => StornoAntwort::KeineAntwort {
-            grund: "Die ursprüngliche RechnungsFakten wurde noch nicht beantwortet — weder auf sie noch \
-                    auf die StornoFakten ist eine Antwort zu senden (E_0267 Prüfschritt 80)",
+            grund: "Die ursprüngliche Rechnung wurde noch nicht beantwortet — weder auf sie noch \
+                    auf die Stornorechnung ist eine Antwort zu senden (E_0267 Prüfschritt 80)",
         },
     }
 }
@@ -1546,21 +1615,35 @@ mod tests {
 
     fn storno() -> StornoFakten {
         StornoFakten {
-            ursprungsrechnung_bekannt: true,
             rechnungsnummer_bereits_verwendet: false,
             ustg_maengel: Some(Vec::new()),
-            bereits_storniert: false,
-            rechnungstyp_identisch: true,
-            zeitraum_identisch: true,
-            betraege_negiert_identisch: true,
+            bereits_storniert: Some(false),
+            rechnungstyp_identisch: Some(true),
+            zeitraum_identisch: Some(true),
+            betraege_negiert_identisch: Some(true),
             sonstiger_fehler: None,
-            ursprungsantwort: UrsprungsAntwort::Zugestimmt,
+            original: OriginalInvoice::Matched(UrsprungsAntwort::Zugestimmt),
         }
     }
 
     /// `E_0267`'s three outcomes. The one the name is about — „ob Antwort …
     /// erforderlich" — is the silent one, and sending a REMADV there answers a
     /// message the MSB is not waiting on.
+    #[test]
+    fn ambiguous_original_holds_at_step_ten_even_when_the_remaining_facts_are_clear() {
+        let facts = StornoFakten {
+            original: OriginalInvoice::Ambiguous,
+            ..storno()
+        };
+        assert!(matches!(
+            pruefe_stornorechnung(ESA, &facts),
+            StornoAntwort::Offen(OffenerPruefschritt {
+                pruefschritt: 10,
+                ..
+            })
+        ));
+    }
+
     #[test]
     fn the_storno_answer_depends_on_how_the_original_was_answered() {
         assert_eq!(
@@ -1571,7 +1654,7 @@ mod tests {
 
         for ohne in [UrsprungsAntwort::Abgelehnt, UrsprungsAntwort::Unbeantwortet] {
             let s = StornoFakten {
-                ursprungsantwort: ohne,
+                original: OriginalInvoice::Matched(ohne),
                 ..storno()
             };
             let a = pruefe_stornorechnung(ESA, &s);
@@ -1586,7 +1669,7 @@ mod tests {
     #[test]
     fn a_refused_storno_rides_the_plain_abweisung() {
         let s = StornoFakten {
-            bereits_storniert: true,
+            bereits_storniert: Some(true),
             ..storno()
         };
         let a = pruefe_stornorechnung(ESA, &s);
@@ -1841,19 +1924,18 @@ mod tests {
     }
 
     /// `E_0267` runs in sequence like the Kopfebene: Prüfschritt 17 open ends
-    /// the walk open (EBD 4.3 Kap. 8.27.4, S. 640).
+    /// the walk open (EBD 4.3 Kap. 8.27.4, S. 641).
     #[test]
     fn an_unassessed_storno_step_leaves_the_walk_open() {
         let s = StornoFakten {
-            ursprungsrechnung_bekannt: true,
             rechnungsnummer_bereits_verwendet: false,
             ustg_maengel: None,
-            bereits_storniert: true,
-            rechnungstyp_identisch: true,
-            zeitraum_identisch: true,
-            betraege_negiert_identisch: true,
+            bereits_storniert: Some(true),
+            rechnungstyp_identisch: Some(true),
+            zeitraum_identisch: Some(true),
+            betraege_negiert_identisch: Some(true),
             sonstiger_fehler: None,
-            ursprungsantwort: UrsprungsAntwort::Zugestimmt,
+            original: OriginalInvoice::Matched(UrsprungsAntwort::Zugestimmt),
         };
         let a = pruefe_stornorechnung(ESA, &s);
         assert!(matches!(&a, StornoAntwort::Offen(o) if o.pruefschritt == 17));
@@ -1939,7 +2021,7 @@ mod tests {
             );
 
             let mut sr = storno();
-            sr.bereits_storniert = true;
+            sr.bereits_storniert = Some(true);
             let a = pruefe_stornorechnung(*f, &sr);
             let StornoAntwort::Ablehnen {
                 antwort,

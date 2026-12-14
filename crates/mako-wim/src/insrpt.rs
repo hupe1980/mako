@@ -511,10 +511,21 @@ impl ReviewedInspection {
     }
 }
 
+#[cfg(feature = "testing")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(remote = "Messtechnik")]
+enum MeterTechnology {
+    KmeOhneRlm,
+    RlmOderImsNs,
+    RlmOderImsMsHs,
+}
+
 /// Commands for the INSRPT Störungsbehebung workflow.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum StoerungsmeldungCommand {
     /// Issue the reviewed 23001 as the reporting party.
+    #[cfg_attr(feature = "testing", serde(skip))]
     Open {
         /// Reviewed request.
         report: ReviewedInspection,
@@ -541,24 +552,29 @@ pub enum StoerungsmeldungCommand {
         received_at: OffsetDateTime,
         /// Messtechnik at the Messlokation — the MSB's own registry decides it,
         /// and it is what sizes both windows.
+        #[cfg_attr(feature = "testing", serde(with = "MeterTechnology"))]
         messtechnik: Messtechnik,
     },
     /// MSB side: answer the Störungsmeldung with 23003 or 23004.
+    #[cfg_attr(feature = "testing", serde(skip))]
     DispatchAntwort {
         /// Approved answer including SG4 AAV to the original 23001.
         report: ReviewedInspection,
         /// Arrival instant used to open the result window.
         sent_at: OffsetDateTime,
         /// Meter technology used to size that window.
+        #[cfg_attr(feature = "testing", serde(with = "MeterTechnology"))]
         messtechnik: Messtechnik,
     },
     /// Issue the reviewed 23008 result after confirmation.
+    #[cfg_attr(feature = "testing", serde(skip))]
     DispatchErgebnisbericht {
         /// Approved result including SG4 TN to the 23004.
         report: ReviewedInspection,
     },
     /// MSB side: send an accompanying Informationsmeldung
     /// (23005/23009 both Sparten, 23011/23012 Strom).
+    #[cfg_attr(feature = "testing", serde(skip))]
     DispatchInformationsmeldung {
         /// Approved notification and any predecessor named in SG4.
         report: ReviewedInspection,

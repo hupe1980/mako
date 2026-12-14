@@ -1,0 +1,67 @@
+[
+  {
+    "workflow_id": {
+      "name": "redispatch-statusanfrage",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "Receive": {
+        "mrid": "m1",
+        "doc_type": "StatusRequest",
+        "sender": "9900357000004",
+        "receiver": "9905550000005",
+        "received_at": "2026-04-15T10:00:00Z"
+      }
+    },
+    "events": [
+      {
+        "event_id": "115c5c02-20b2-47b7-a878-6bfe924a443f",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/bca1907c-2644-414d-9d5c-7b832226ff05",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:45:35.104845Z",
+        "correlation_id": "970b851d-cbf7-4839-882a-9845d0e6da08",
+        "causation_id": null,
+        "conversation_id": "0b53c8ba-fcfb-4440-bfad-c88fc66ac33c",
+        "process_id": "bca1907c-2644-414d-9d5c-7b832226ff05",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "redispatch-statusanfrage",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "StatusanfrageReceived",
+        "schema_version": 1,
+        "payload": {
+          "type": "Received",
+          "data": {
+            "mrid": "m1",
+            "doc_type": "StatusRequest",
+            "sender": "9900357000004",
+            "receiver": "9905550000005",
+            "received_at": "2026-04-15T10:00:00Z"
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": null,
+          "message_ref": "m1"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Received",
+      "data": {
+        "mrid": "m1",
+        "doc_type": "StatusRequest",
+        "sender": "9900357000004",
+        "receiver": "9905550000005",
+        "received_at": "2026-04-15T10:00:00Z"
+      }
+    }
+  }
+]

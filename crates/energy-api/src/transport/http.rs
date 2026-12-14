@@ -23,7 +23,7 @@ pub struct TlsConfig {
     pub client_key_pem: Option<String>,
     /// PEM-encoded X.509 certificate chain for the client (mTLS identity).
     pub client_cert_pem: Option<String>,
-    /// Exclusive PEM-encoded server trust anchors. An empty list selects the platform roots.
+    /// Exclusive server trust anchors, one PEM certificate or bundle per entry. An empty list selects the platform roots.
     pub root_ca_pems: Vec<String>,
     /// When `true`, accept any server certificate regardless of validity.
     ///
@@ -118,7 +118,6 @@ pub fn build_client(config: &TlsConfig) -> Result<Client, Error> {
         .retry(reqwest::retry::never())
         .no_proxy()
         .danger_accept_invalid_certs(config.accept_invalid_certs)
-        // Respect the 10 s service-response timeout mandated by the spec.
         .timeout(std::time::Duration::from_secs(10));
 
     if !config.root_ca_pems.is_empty() {

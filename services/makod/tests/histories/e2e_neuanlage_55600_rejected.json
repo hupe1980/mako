@@ -1,0 +1,222 @@
+[
+  {
+    "workflow_id": {
+      "name": "gpke-neuanlage",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveAnmeldung": {
+        "pid": 55600,
+        "sender": "4012345000023",
+        "receiver": "9900357000004",
+        "location_id": "51238696781",
+        "document_date": "202501150800+00",
+        "process_date": "20250401",
+        "message_ref": "MSG-NANLG-001",
+        "validation_passed": true,
+        "validation_errors": [],
+        "vorgang": {
+          "transaktionsgrund": null,
+          "transaktionsgrund_ergaenzung": null,
+          "vorgangsnummer": null,
+          "uet_lieferanmeldung": null,
+          "naechstmoeglicher_termin": null,
+          "bilanzierungsbeginn": null,
+          "kunde_name": null,
+          "kunde_namensformat": null,
+          "lfn_mp_id": null,
+          "geraeteausbaudatum": null
+        },
+        "produktpaket_id": null
+      }
+    },
+    "events": [
+      {
+        "event_id": "275e9461-ad0a-4d0d-9db3-eb9911f993fa",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/2c097604-00e1-4fd6-a4e1-520994bceaac",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:25:48.749578Z",
+        "correlation_id": "8439cea4-4862-4753-8813-0e04a24a535a",
+        "causation_id": null,
+        "conversation_id": "1b2f0fea-2699-41a5-a1ee-815908446bf5",
+        "process_id": "2c097604-00e1-4fd6-a4e1-520994bceaac",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "gpke-neuanlage",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "NeuanlageAnmeldungErhalten",
+        "schema_version": 1,
+        "payload": {
+          "type": "AnmeldungErhalten",
+          "data": {
+            "location_id": "51238696781",
+            "sender": "4012345000023",
+            "receiver": "9900357000004",
+            "document_date": "202501150800+00",
+            "process_date": "20250401",
+            "message_ref": "MSG-NANLG-001",
+            "pruefidentifikator": 55600,
+            "vorgangsnummer": null,
+            "transaktionsgrund": null
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 55600,
+          "message_ref": "MSG-NANLG-001"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      },
+      {
+        "event_id": "fc7372d6-31f7-417a-946b-491d18e5ec2d",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/2c097604-00e1-4fd6-a4e1-520994bceaac",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:25:48.749578Z",
+        "correlation_id": "8439cea4-4862-4753-8813-0e04a24a535a",
+        "causation_id": null,
+        "conversation_id": "1b2f0fea-2699-41a5-a1ee-815908446bf5",
+        "process_id": "2c097604-00e1-4fd6-a4e1-520994bceaac",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "gpke-neuanlage",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "NeuanlageValidationPassed",
+        "schema_version": 1,
+        "payload": {
+          "type": "ValidationPassed",
+          "data": {
+            "message_ref": "MSG-NANLG-001"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": null,
+          "message_ref": null
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "APERAK",
+        "recipient": "4012345000023",
+        "payload": {
+          "sender": "9900357000004",
+          "receiver": "4012345000023",
+          "orig_message_ref": "MSG-NANLG-001"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 1,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "ValidationPassed",
+      "data": {
+        "location_id": "51238696781",
+        "sender": "4012345000023",
+        "receiver": "9900357000004",
+        "document_date": "202501150800+00",
+        "process_date": "20250401",
+        "pruefidentifikator": 55600,
+        "vorgangsnummer": null,
+        "transaktionsgrund": null,
+        "transaktionsgrund_ergaenzung": null,
+        "produktpaket_id": null
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "gpke-neuanlage",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "SendAntwort": {
+        "antwort": {
+          "antwort_code": "A03",
+          "ebd": "E_0608",
+          "zustimmung": false,
+          "bemerkung": "MaLo already registered in grid",
+          "termin": null
+        },
+        "marktlokation": null,
+        "tranche": null
+      }
+    },
+    "events": [
+      {
+        "event_id": "655756c8-8407-4999-95da-b30e62c10d27",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/2c097604-00e1-4fd6-a4e1-520994bceaac",
+        "sequence_number": 3,
+        "timestamp": "2026-12-13T20:25:48.75029Z",
+        "correlation_id": "0f08949b-d4de-43b9-b88f-3678eb12d48f",
+        "causation_id": null,
+        "conversation_id": "02deafad-46ed-45e8-9a50-76a86902236d",
+        "process_id": "2c097604-00e1-4fd6-a4e1-520994bceaac",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "gpke-neuanlage",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "NeuanlageAntwortGesendet",
+        "schema_version": 1,
+        "payload": {
+          "type": "AntwortGesendet",
+          "data": {
+            "response_pid": 55604,
+            "accepted": false,
+            "reason": "MaLo already registered in grid"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": 55604,
+          "message_ref": null
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "UTILMD",
+        "recipient": "4012345000023",
+        "payload": {
+          "pid": 55604,
+          "sender": "9900357000004",
+          "receiver": "4012345000023",
+          "malo": "51238696781",
+          "process_date": "20250401",
+          "antwort_code": "A03",
+          "antwort_codeliste": "E_0608",
+          "bemerkung": "MaLo already registered in grid"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "Rejected",
+      "data": {
+        "reason": "Neuanlage abgelehnt"
+      }
+    }
+  }
+]

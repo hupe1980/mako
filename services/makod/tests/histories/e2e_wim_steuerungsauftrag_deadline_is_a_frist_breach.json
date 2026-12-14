@@ -1,0 +1,146 @@
+[
+  {
+    "workflow_id": {
+      "name": "wim-steuerungsauftrag",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveKonfiguration": {
+        "tx_id": "TX-TIMEOUT-001",
+        "sender_mp_id": "4012345000023",
+        "location_id": {
+          "type": "nelo",
+          "id": "E0000000001"
+        },
+        "execution_time_from": "2025-01-15T06:00:00Z",
+        "max_power_kw": "3.7",
+        "execution_time_until": null,
+        "produkt_code": null
+      }
+    },
+    "events": [
+      {
+        "event_id": "f95cc3dc-15f4-4e1d-bd50-51dbc870aeb9",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/dd3ecc8a-6656-4e21-bfca-6de3e4e6a95e",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:25:48.760928Z",
+        "correlation_id": "a76db7dc-3f0f-4120-a3d1-b3d4e4b114be",
+        "causation_id": null,
+        "conversation_id": "8a071329-d6c1-45d3-a899-c0c13c74ee35",
+        "process_id": "dd3ecc8a-6656-4e21-bfca-6de3e4e6a95e",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "wim-steuerungsauftrag",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "WimSteuerungsauftragKonfigurationReceived",
+        "schema_version": 1,
+        "payload": {
+          "type": "KonfigurationReceived",
+          "data": {
+            "tx_id": "TX-TIMEOUT-001",
+            "sender_mp_id": "4012345000023",
+            "location_id": {
+              "type": "nelo",
+              "id": "E0000000001"
+            },
+            "execution_time_from": "2025-01-15T06:00:00Z",
+            "max_power_kw": "3.7",
+            "execution_time_until": null
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": null,
+          "message_ref": null
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Received",
+      "data": {
+        "tx_id": "TX-TIMEOUT-001",
+        "sender_mp_id": "4012345000023",
+        "location_id": {
+          "type": "nelo",
+          "id": "E0000000001"
+        },
+        "command_type": "Konfiguration",
+        "execution_time_from": "2025-01-15T06:00:00Z",
+        "max_power_kw": "3.7",
+        "execution_time_until": null
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "wim-steuerungsauftrag",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "TimeoutExpired": {
+        "deadline_id": "f600c290-8fed-40de-969d-46da3f92c415",
+        "label": "wim-steuerungsauftrag-deadline"
+      }
+    },
+    "events": [
+      {
+        "event_id": "fb17be65-b014-44b0-b3f3-74d32d555b1f",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/dd3ecc8a-6656-4e21-bfca-6de3e4e6a95e",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:25:48.761244Z",
+        "correlation_id": "c5268813-ab31-4019-8e4a-1e54d26ede70",
+        "causation_id": null,
+        "conversation_id": "81e3a7fd-be5d-49ea-a677-317ed89e6b3f",
+        "process_id": "dd3ecc8a-6656-4e21-bfca-6de3e4e6a95e",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "wim-steuerungsauftrag",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "WimSteuerungsauftragDeadlineExpired",
+        "schema_version": 1,
+        "payload": {
+          "type": "DeadlineExpired",
+          "data": {
+            "deadline_id": "f600c290-8fed-40de-969d-46da3f92c415",
+            "label": "wim-steuerungsauftrag-deadline"
+          }
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "FristAbgelaufen",
+      "data": {
+        "label": "wim-steuerungsauftrag-deadline",
+        "offen": {
+          "status": "Received",
+          "data": {
+            "tx_id": "TX-TIMEOUT-001",
+            "sender_mp_id": "4012345000023",
+            "location_id": {
+              "type": "nelo",
+              "id": "E0000000001"
+            },
+            "command_type": "Konfiguration",
+            "execution_time_from": "2025-01-15T06:00:00Z",
+            "max_power_kw": "3.7",
+            "execution_time_until": null
+          }
+        }
+      }
+    }
+  }
+]

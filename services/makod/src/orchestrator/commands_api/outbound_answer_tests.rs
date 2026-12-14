@@ -459,18 +459,18 @@ async fn serve_ersteinbau_supply(
 /// 21030 resumes that very process.
 #[tokio::test]
 async fn the_gmsb_vorabinformation_opens_the_vorgang_the_inbound_21030_resumes() {
-    check_approved_notice("A03", None).await;
+    Box::pin(check_approved_notice("A03", None)).await;
 }
 
 #[tokio::test]
 async fn a_lapsed_notice_keeps_its_approved_cutoff() {
-    check_approved_notice("A04", None).await;
+    Box::pin(check_approved_notice("A04", None)).await;
 }
 
 /// fristen-and-deadlines/SR-034: a wMSB step-6 receipt and its request keep the original deadline.
 #[tokio::test]
 async fn a_wmsb_continuation_requires_its_addressed_failure_and_its_request() {
-    check_approved_notice("A02", None).await;
+    Box::pin(check_approved_notice("A02", None)).await;
 }
 
 /// The expected wMSB answer starts at the hosted recipient’s commit and retains its date across delivery retries.
@@ -612,12 +612,12 @@ async fn check_approved_notice(
 
     // The gMSB does not answer its own Vorabinformation.
     assert!(
-        dispatch_command(
+        Box::pin(dispatch_command(
             &state,
             mako_engine::envelope::Akteur::System,
             "wim.ersteinbau.beantworten",
             &serde_json::json!({ "melo_id": MELO_ID, "antwortcode": "A03" }),
-        )
+        ))
         .await
         .is_err(),
         "the E_0233 answer is the wMSB's"
@@ -634,7 +634,15 @@ async fn check_approved_notice(
         .find(|m| m.message_type.as_ref() == "IFTSTA")
         .unwrap();
     let receive = async || {
-        receive_committed_iftsta(&state, &wmsb, announcement, received_at, "MSB", "MSB").await
+        Box::pin(receive_committed_iftsta(
+            &state,
+            &wmsb,
+            announcement,
+            received_at,
+            "MSB",
+            "MSB",
+        ))
+        .await
     };
     assert!(matches!(receive().await, IngestOutcome::Spawned { .. }));
     assert!(matches!(receive().await, IngestOutcome::Dispatched { .. }));
@@ -646,9 +654,14 @@ async fn check_approved_notice(
     let answer = serde_json::json!({
         "melo_id": MELO_ID, "market_reference":received_reference(OWN_MP_ID,PARTNER_MP_ID,doc), "antwortcode": code
     });
-    dispatch_command(&wmsb, Akteur::System, "wim.ersteinbau.beantworten", &answer)
-        .await
-        .expect("the addressed wMSB can answer exactly this announcement");
+    Box::pin(dispatch_command(
+        &wmsb,
+        Akteur::System,
+        "wim.ersteinbau.beantworten",
+        &answer,
+    ))
+    .await
+    .expect("the addressed wMSB can answer exactly this announcement");
     let replies = wmsb.store.pending_now(100).await.unwrap();
     let reply = replies
         .iter()
@@ -665,21 +678,28 @@ async fn check_approved_notice(
     ] {
         assert_ne!(wire, altered);
         let msg = edi_energy::parse(altered.as_bytes()).unwrap();
-        let result = dispatcher
-            .dispatch(
-                &msg,
-                mako_wim::ersteinbau::WORKFLOW_NAME,
-                answer_pid,
-                received_at,
-            )
-            .await;
+        let result = Box::pin(dispatcher.dispatch(
+            &msg,
+            mako_wim::ersteinbau::WORKFLOW_NAME,
+            answer_pid,
+            received_at,
+        ))
+        .await;
         assert!(
             matches!(result, Err(_) | Ok(IngestOutcome::Skipped { .. })),
             "{result:?}"
         );
     }
     assert!(outbox(&state, "ProcessCompleted").await.is_empty());
-    let outcome = receive_committed_iftsta(&wmsb, &state, reply, received_at, "MSB", "MSB").await;
+    let outcome = Box::pin(receive_committed_iftsta(
+        &wmsb,
+        &state,
+        reply,
+        received_at,
+        "MSB",
+        "MSB",
+    ))
+    .await;
     match outcome {
         IngestOutcome::Dispatched {
             process_id: resumed,
@@ -689,7 +709,7 @@ async fn check_approved_notice(
     }
 
     assert!(
-        matches!(receive_committed_iftsta(&wmsb, &state, reply, received_at, "MSB", "MSB").await, IngestOutcome::Dispatched { process_id: resumed, .. } if resumed == process_id)
+        matches!(Box::pin(receive_committed_iftsta(&wmsb, &state, reply, received_at, "MSB", "MSB")).await, IngestOutcome::Dispatched { process_id: resumed, .. } if resumed == process_id)
     );
     assert!(outbox(&state, "ProcessCompleted").await.is_empty());
     assert_eq!(outbox(&state, "ProcessAnswered").await.len(), 1);
@@ -894,14 +914,14 @@ async fn check_approved_notice(
         };
         let local = ersteinbau_party(recipient, role).await;
         let receive = async || {
-            receive_committed_iftsta(
+            Box::pin(receive_committed_iftsta(
                 &state,
                 &local,
                 entry,
                 time::macros::datetime!(2027-08-30 08:00 UTC),
                 "MSB",
                 role,
-            )
+            ))
             .await
         };
         assert!(matches!(receive().await, IngestOutcome::Spawned { .. }));
@@ -942,12 +962,12 @@ async fn check_approved_notice(
                 .is_err()
         );
         let lost = serde_json::json!({"melo_id": MELO_ID, "market_reference": received_reference(OWN_MP_ID, PARTNER_MP_ID, doc), "grund": "Z74"});
-        dispatch_command(
+        Box::pin(dispatch_command(
             &wmsb,
             Akteur::System,
             "wim.ersteinbau.scheitern-melden",
             &lost,
-        )
+        ))
         .await
         .unwrap();
         let failures = wmsb.store.pending_now(100).await.unwrap();
@@ -982,21 +1002,25 @@ async fn check_approved_notice(
             text.replace("RFF+Z13:21027'", "RFF+Z13:21027'RFF+ACW:OTHER'"),
         ] {
             let msg = edi_energy::parse(changed.as_bytes()).unwrap();
-            let result = ingest(&state)
-                .with_mp_id_registry(state.parties.clone())
-                .dispatch(&msg, workflow, 21027, visit)
-                .await;
+            let result = Box::pin(
+                ingest(&state)
+                    .with_mp_id_registry(state.parties.clone())
+                    .dispatch(&msg, workflow, 21027, visit),
+            )
+            .await;
             assert!(
                 matches!(result, Err(_) | Ok(IngestOutcome::Skipped { .. })),
                 "{result:?}: {changed}"
             );
         }
         for at in [visit, visit + time::Duration::days(1)] {
-            let outcome = ingest(&state)
-                .with_mp_id_registry(state.parties.clone())
-                .dispatch(&message, workflow, 21027, at)
-                .await
-                .unwrap();
+            let outcome = Box::pin(
+                ingest(&state)
+                    .with_mp_id_registry(state.parties.clone())
+                    .dispatch(&message, workflow, 21027, at),
+            )
+            .await
+            .unwrap();
             assert!(
                 matches!(outcome, IngestOutcome::Dispatched { process_id: id,.. } if id == process_id)
             );
@@ -1072,7 +1096,7 @@ async fn ersteinbau_recipient_outbox_reaches_processd() {
         tenant: "stadtwerke-test".into(),
         verbundene_lieferanten: Arc::default(),
     };
-    let projections = check_approved_notice("A03", Some(&obs)).await;
+    let projections = Box::pin(check_approved_notice("A03", Some(&obs))).await;
     assert_eq!(projections.len(), 5);
     assert_notice_projections(&obs, projections).await;
 }

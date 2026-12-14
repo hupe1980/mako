@@ -167,6 +167,7 @@ impl PreislisteState {
 
 /// Commands for the WiM Preisliste workflow.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum PreislisteCommand {
     /// Inbound PRICAT received.
     ReceivePricat {

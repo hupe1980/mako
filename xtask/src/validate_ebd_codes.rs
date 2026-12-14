@@ -482,20 +482,39 @@ fn catalogue() -> Vec<Entry> {
 }
 
 fn newest_ebd(dir: &Path) -> Option<PathBuf> {
-    let mut hits: Vec<PathBuf> = std::fs::read_dir(dir)
+    std::fs::read_dir(dir)
         .ok()?
         .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.extension().is_some_and(|x| x == "pdf")
-                && p.file_name()
-                    .is_some_and(|n| n.to_string_lossy().starts_with(EBD_STEM))
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension().is_some_and(|ext| ext == "pdf")
+                && path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|name| name.starts_with(EBD_STEM))
         })
-        .collect();
-    // Lexicographic order puts a later version last, and a "konsolidierte
-    // Lesefassung" after the bare release of the same number.
-    hits.sort();
-    hits.pop()
+        .max_by_key(|path| {
+            let name = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default();
+            let edition = name
+                .strip_prefix(EBD_STEM)
+                .unwrap_or_default()
+                .trim_start_matches('_')
+                .split('_')
+                .next()
+                .unwrap_or_default();
+            let version: Vec<u32> = edition
+                .split('.')
+                .filter_map(|part| part.parse().ok())
+                .collect();
+            // The mirror names corrections DD.MM.YYYY, so filename order can select an older correction.
+            let correction = name
+                .rsplit_once("_Stand_")
+                .map(|(_, date)| date.split('.').rev().collect::<Vec<_>>().join(""));
+            (version, correction, path.clone())
+        })
 }
 
 fn layout_text(pdf: &Path) -> std::io::Result<String> {
@@ -516,6 +535,32 @@ fn layout_text(pdf: &Path) -> std::io::Result<String> {
 mod tests {
     use super::printed_cluster;
     use mako_pruefung::codes::Cluster;
+
+    #[test]
+    fn edition_and_correction_date_select_the_latest_source() {
+        let mirror = tempfile::tempdir().unwrap();
+        for suffix in [
+            "4.9",
+            "4.10",
+            "4.10_-_Stand_23.06.2026",
+            "4.10_-_Stand_19.11.2026",
+        ] {
+            std::fs::write(
+                mirror
+                    .path()
+                    .join(format!("{}_{suffix}.pdf", super::EBD_STEM)),
+                [],
+            )
+            .unwrap();
+        }
+        let newest = super::newest_ebd(mirror.path()).unwrap();
+        assert_eq!(
+            newest,
+            mirror
+                .path()
+                .join(format!("{}_4.10_-_Stand_19.11.2026.pdf", super::EBD_STEM))
+        );
+    }
 
     #[test]
     fn an_unreadable_mirrored_document_fails_validation() {

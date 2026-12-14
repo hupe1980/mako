@@ -31,7 +31,7 @@ Use the Poppler version in `xtask/pdftotext-version`. Every parser change must k
 
 `cargo xtask import-profiles --from-docx --profile <message>/<fv> --mig-docx <MIG.docx> --ahb-docx <AHB.docx> --output <new-directory-outside-workspace>` reads Word tables independently and writes typed scratch profiles plus `diff.json`. Input digests must match a unique mirrored Word reading of the selected PDF edition. A structural difference, conflicting send decision or unmatched case returns failure after writing the evidence. The two profiles validate the same binding-generated message for each case. The report lists omitted fields and extraction limits; it does not adjudicate differences or establish rule-set equivalence.
 
-`cargo test -p xtask docx_profiles -- --include-ignored --nocapture` also exercises the local APERAK and IFTSTA Word mirror; ordinary tests require no mirrored documents.
+`just test-word-profiles` exercises every edition in the local Word mirror. Ordinary tests require no mirrored documents. Each entry in `xtask/src/docx_profiles/differences.json` pins a count and a digest over the paths and both readings. Inspect the PDF pages before accepting a new digest.
 
 ## Release tooling
 

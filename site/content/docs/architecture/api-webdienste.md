@@ -48,7 +48,11 @@ does not replace EDIFACT; participants in scope for iMS need both.
 
 ---
 
-A sender such as FMS submits Control Measures v1 to the authenticated `makod` Webdienste listener at `POST /[Post]/steuerbefehl/konfiguration/`. The `202 Accepted` response acknowledges receipt of a Steuerungsauftrag. Retry with the same transaction UUID, sender, target and command. Conflicting reuse returns `409`. Device execution requires a separate confirmation.
+A sender such as FMS submits Control Measures v1 to the authenticated `makod` Webdienste listener at `POST /[Post]/steuerbefehl/konfiguration/`. The `202 Accepted` response acknowledges receipt of a Steuerungsauftrag. Device execution requires a separate confirmation.
+
+On retry, keep the sender, target and command. Use a fresh transaction UUID and creation time, and put the first attempt’s UUID in `initialTransactionId`. Conflicting reuse returns `409`. [BDEW API-Guideline 1.0b §3.4.1, pp. 11–12](https://www.bdew-mako.de/api/downloadFile/12338#page=11)
+
+The client distinguishes a timeout, connection refusal and certificate verification failure. A transport error leaves delivery unconfirmed. The callback router verifies the signed creation time. The receiver deduplicates by authenticated sender and original request ID before applying side effects.
 
 To reconcile FMS evidence, use the order’s `transactionId` as the `get_process` business key, then read `get_process_history`. Each admitted SR limit or release has a `control_admission` entry. Save one entry per line and run `fmsd reconcile-ingress controller.jsonl ingress.jsonl`. Its `received_at` is Mako’s local event-append time. FMS retains the grid result and first-issue timestamps. [FMS protocol guide](https://hupe1980.github.io/fms/docs/protocol-lab/)
 

@@ -223,6 +223,44 @@ impl Draft {
 
 // ── Invoice parties ───────────────────────────────────────────────────────────
 
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn a_gas_msb_request_creates_no_draft() {
+    let (pool, _db) = mako_test_support::postgres::postgres(2).await;
+    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+    let config = super::router_builds::mabis_config("http://localhost", "biko-bilateral");
+    let marktd = std::sync::Arc::new(mako_markt::marktd_client::MarktdClient::new(
+        "http://localhost",
+        "test".to_owned().into(),
+        reqwest::Client::new(),
+    ));
+    let mut position = serde_json::from_value(serde_json::json!({
+        "malo_id": MALO, "period_from": "2026-01-01", "period_to": "2026-01-31",
+        "settlement": { "billing_type": "msb", "msb_mp_id": MSB,
+            "empfaenger_rolle": "Lieferant", "empfaenger_mp_id": LF,
+            "sparte": Sparte::Gas, "billing_months": 1 }
+    }))
+    .unwrap();
+    let error = netzbilanzd::handlers::draft_positions(
+        &pool,
+        &marktd,
+        &config,
+        std::slice::from_mut(&mut position),
+        date!(2026 - 02 - 01),
+        None,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.status(), axum::http::StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(error.to_string().contains("31009"), "{error}");
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM invoice_drafts")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0);
+}
+
 /// A 31009 draft stores the MSB as sender and the NB / LF / ESA as recipient.
 ///
 /// The *Anwendungsübersicht der Prüfidentifikatoren* 4.0 lists seven

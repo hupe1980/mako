@@ -6558,57 +6558,233 @@ pub const E_0210_CODES: &[AntwortCode] = &[
     ),
 ];
 
-// ── E_0243 (8 codes) ──
-/// 8 Antwortcodes of `E_0243` ([`EBD_MSB_STORNO_LF`]), each tied to its Prüfschritt.
-pub const E_0243_CODES: &[AntwortCode] = &[
-    // Kopfebene
+/// Cancellation findings for the LF (EBD 4.3 ch. 8.13.3).
+pub const E_0243_CODES: &[AntwortCode] = &msb_cancellation_codes(E_0243);
+
+/// Cancellation findings for WiM metering services (EBD 4.3 ch. 8.15.3, pp. 604–606).
+pub const E_0261_CODES: &[AntwortCode] =
+    &msb_cancellation_codes(Some(EBD_WIM_SERVICE_CANCELLATION));
+
+const fn msb_cancellation_codes(tree: Option<&'static str>) -> [AntwortCode; 8] {
+    [
+        // Kopfebene
+        code!(
+            "A01",
+            tree,
+            Ablehnung,
+            "Die zu stornierende Rechnung ist nicht vorhanden (Prüfschritt 10)"
+        ),
+        code!(
+            "A06",
+            tree,
+            Ablehnung,
+            "Rechnungsnummer wurde bereits verwendet (Prüfschritt 15)"
+        ),
+        code!(
+            "A07",
+            tree,
+            Ablehnung,
+            "Rechnung entspricht nicht §14 Abs. 4 UStG (Prüfschritt 17)"
+        ),
+        code!(
+            "A02",
+            tree,
+            Ablehnung,
+            "Die zu stornierende Rechnung wurde bereits storniert (Prüfschritt 20)"
+        ),
+        code!(
+            "A03",
+            tree,
+            Ablehnung,
+            "Der Rechnungstyp der Stornorechnung ist nicht identisch mit dem Rechnungstyp der ursprünglichen Rechnung (Prüfschritt 30)"
+        ),
+        code!(
+            "A04",
+            tree,
+            Ablehnung,
+            "Der Abrechnungszeitraum bzw. das Ausführungsdatum der Stornorechnung ist nicht identisch mit dem Abrechnungszeitraum bzw. dem Ausführungsdatum der ursprünglichen Rechnung (Prüfschritt 40)"
+        ),
+        code!(
+            "A05",
+            tree,
+            Ablehnung,
+            "Mindestens ein Betrag der Stornorechnung passt nicht zu dem Betrag der ursprünglichen Rechnung (Prüfschritt 50)"
+        ),
+        code!(
+            "A99",
+            tree,
+            Ablehnung,
+            "Ablehnung Sonstiges (Prüfschritt 60)",
+            bemerkung
+        ),
+    ]
+}
+
+/// WiM metering service invoice (EBD 4.3 ch. 8.15.1, pp. 594–603).
+pub const EBD_WIM_SERVICE_INVOICE: &str = "E_0259";
+/// WiM metering service cancellation (EBD 4.3 ch. 8.15.3, pp. 604–606).
+pub const EBD_WIM_SERVICE_CANCELLATION: &str = "E_0261";
+const E_0259: Option<&'static str> = Some(EBD_WIM_SERVICE_INVOICE);
+
+/// Published rejection codes for a Strom 31003 metering service invoice.
+pub const E_0259_CODES: &[AntwortCode] = &[
     code!(
         "A01",
-        E_0243,
+        E_0259,
         Ablehnung,
-        "Die zu stornierende Rechnung ist nicht vorhanden (Prüfschritt 10)"
-    ),
-    code!(
-        "A06",
-        E_0243,
-        Ablehnung,
-        "Rechnungsnummer wurde bereits verwendet (Prüfschritt 15)"
-    ),
-    code!(
-        "A07",
-        E_0243,
-        Ablehnung,
-        "Rechnung entspricht nicht §14 Abs. 4 UStG (Prüfschritt 17)"
+        "Rechnung entspricht nicht §14 Abs. 4 UStG (Prüfschritt 10)",
+        bemerkung
     ),
     code!(
         "A02",
-        E_0243,
+        E_0259,
         Ablehnung,
-        "Die zu stornierende Rechnung wurde bereits storniert (Prüfschritt 20)"
+        "Rechnungsdatum liegt in der Zukunft (Prüfschritt 20)"
     ),
     code!(
         "A03",
-        E_0243,
+        E_0259,
         Ablehnung,
-        "Der Rechnungstyp der Stornorechnung ist nicht identisch mit dem Rechnungstyp der ursprünglichen Rechnung (Prüfschritt 30)"
+        "Das Rechnungsdatum liegt vor dem Ende des Abrechnungszeitraumes/Ausführungsdatums (Prüfschritt 30)"
     ),
     code!(
         "A04",
-        E_0243,
+        E_0259,
         Ablehnung,
-        "Der Abrechnungszeitraum bzw. das Ausführungsdatum der Stornorechnung ist nicht identisch mit dem Abrechnungszeitraum bzw. dem Ausführungsdatum der ursprünglichen Rechnung (Prüfschritt 40)"
+        "Der MSB ist der Messlokation nicht einen Tag des Abrechnungszeitraumes/Ausführungsdatums zugeordnet (Prüfschritt 40)"
     ),
     code!(
         "A05",
-        E_0243,
+        E_0259,
         Ablehnung,
-        "Mindestens ein Betrag der Stornorechnung passt nicht zu dem Betrag der ursprünglichen Rechnung (Prüfschritt 50)"
+        "Der MSB lehnt die Zahlung ab. Eine Ablehnung der Zahlung wird durch den MSB begründet (Prüfschritt 50)",
+        bemerkung
+    ),
+    code!(
+        "A06",
+        E_0259,
+        Ablehnung,
+        "Rechnungsnummer wurde bereits verwendet (Prüfschritt 60)"
+    ),
+    code!(
+        "A07",
+        E_0259,
+        Ablehnung,
+        "Die Rechnung enthält ein bereits abgerechnetes Zeitintervall/ einen bereits abgerechneten Zeitpunkt (Prüfschritt 70)"
+    ),
+    code!(
+        "A08",
+        E_0259,
+        Ablehnung,
+        "Bei der Abrechnung kann es nicht zu einer Rückerstattung kommen (Prüfschritt 80)"
+    ),
+    code!(
+        "A09",
+        E_0259,
+        Ablehnung,
+        "Das Zahlungsziel ist unterschritten (Prüfschritt 90)"
+    ),
+    code!(
+        "A10",
+        E_0259,
+        Ablehnung,
+        "Das Angebot des MSB in der Bestellbestätigung im Prozess Geräteübernahme für diese Messlokation wurde nicht bestätigt (Prüfschritt 110)"
+    ),
+    code!(
+        "A11",
+        E_0259,
+        Ablehnung,
+        "Die Referenz erfolgt nicht auf die jüngste Bestellung zu diesem Zeitpunkt (Prüfschritt 120)"
+    ),
+    code!(
+        "A90",
+        E_0259,
+        Ablehnung,
+        "Sonstiger Fehler auf Kopfebene (Prüfschritt 130)",
+        bemerkung
+    ),
+    code!(
+        "A12",
+        E_0259,
+        Ablehnung,
+        "Die Rechnungsposition entspricht nicht dem bestätigten Angebot (Prüfschritt 310)"
+    ),
+    code!(
+        "A13",
+        E_0259,
+        Ablehnung,
+        "Der gültige Umsatzsteuersatz für die Rechnungsposition für diesen Zeitraum wurde nicht korrekt angegeben (Prüfschritt 320)"
+    ),
+    code!(
+        "A14",
+        E_0259,
+        Ablehnung,
+        "Das Enddatum der Rechnungsposition ist gleich oder nach dem Enddatum des Abrechnungszeitraums/ Ausführungsdatums (Prüfschritt 330)"
+    ),
+    code!(
+        "A15",
+        E_0259,
+        Ablehnung,
+        "Das Beginndatum der Rechnungsposition liegt vor dem Beginndatum des Abrechnungszeitraums (Prüfschritt 340)"
+    ),
+    code!(
+        "A25",
+        E_0259,
+        Ablehnung,
+        "Falscher Abrechnungszeitraum wird abgerechnet (Prüfschritt 345)",
+        bemerkung
+    ),
+    code!(
+        "A16",
+        E_0259,
+        Ablehnung,
+        "Der Preis in der Rechnungsposition passt nicht zum vereinbarten Preis (Prüfschritt 350)"
+    ),
+    code!(
+        "A17",
+        E_0259,
+        Ablehnung,
+        "Rechenfehler liegt vor (Prüfschritt 360)"
     ),
     code!(
         "A99",
-        E_0243,
+        E_0259,
         Ablehnung,
-        "Ablehnung Sonstiges (Prüfschritt 60)",
+        "Sonstiger Fehler auf Positionsebene (Prüfschritt 370)",
+        bemerkung
+    ),
+    code!(
+        "A18",
+        E_0259,
+        Ablehnung,
+        "Erwartete Position nicht vorhanden (Prüfschritt 500)",
+        bemerkung
+    ),
+    code!(
+        "A19",
+        E_0259,
+        Ablehnung,
+        "Genannte Besteuerungsgrundlage passt nicht zu der Summe der Einzelpositionen des Steuersatzes (Prüfschritt 510)",
+        bemerkung
+    ),
+    code!(
+        "A20",
+        E_0259,
+        Ablehnung,
+        "Summe aller Rechnungspositionen (Netto) dieser Rechnung, denen dieser Steuersatz zugeordnet ist, multipliziert mit diesem Steuersatz entspricht nicht der Angabe des Steuerbetrages für diesen Steuersatz (Prüfschritt 520)",
+        bemerkung
+    ),
+    code!(
+        "A21",
+        E_0259,
+        Ablehnung,
+        "Rechnungsbetrag (Besteuerungsgrundlage inklusive Steuerbetrag) der Summe ist nicht korrekt (Prüfschritt 540)"
+    ),
+    code!(
+        "A96",
+        E_0259,
+        Ablehnung,
+        "Sonstiges (Prüfschritt 550)",
         bemerkung
     ),
 ];
@@ -7656,6 +7832,8 @@ pub const CODELISTEN: &[(&str, &[AntwortCode])] = &[
     // them (see the section comment above).
     (EBD_MSB_RECHNUNG_LF, E_0210_CODES),
     (EBD_MSB_STORNO_LF, E_0243_CODES),
+    (EBD_WIM_SERVICE_INVOICE, E_0259_CODES),
+    (EBD_WIM_SERVICE_CANCELLATION, E_0261_CODES),
     (EBD_MSB_RECHNUNG_NB, E_0566_CODES),
     (EBD_MSB_NICHT_ZAHLUNGSAVIS_NB, E_0567_CODES),
     (EBD_MSB_RECHNUNG_ERNEUT_NB, E_0568_CODES),
@@ -7687,6 +7865,14 @@ pub const VORPRUEFUNG_TREES: &[(&str, &str)] = &[
 /// Adding a tree here is a claim about an AHB column. The test below holds it
 /// to the consequence: such a tree must publish no Zustimmungscode.
 pub const ABLEHNUNG_ONLY_TREES: &[(&str, &str)] = &[
+    (
+        EBD_WIM_SERVICE_INVOICE,
+        "Approval uses an uncoded Zahlungsavis (EBD 4.3 ch. 8.15.1, p. 603).",
+    ),
+    (
+        EBD_WIM_SERVICE_CANCELLATION,
+        "Steps 70/80 end with approval or silence (EBD 4.3 ch. 8.15.3, pp. 605–606).",
+    ),
     (
         EBD_AGGREGATE_MMM,
         "G_0080 belongs to REMADV 33002 (REMADV AHB 1.0a ch. 3.1.1, p. 10).",
@@ -8224,11 +8410,11 @@ pub const fn rechnungspruefung(
         }
         // Abrechnung von Dienstleistungen im Messwesen (WiM Teil 1 Kap. 3.7).
         (31_003, _, _) => Some(RechnungspruefungTrees {
-            rechnung: "E_0259",
+            rechnung: EBD_WIM_SERVICE_INVOICE,
             nicht_zahlungsavis: Some("E_0260"),
             erneut: None,
-            storno: "E_0261",
-            codes_verfuegbar: false,
+            storno: EBD_WIM_SERVICE_CANCELLATION,
+            codes_verfuegbar: true,
         }),
         _ => None,
     }
@@ -8696,6 +8882,37 @@ mod tests {
         assert!(storno_antwort_erforderlich(U::Avisiert));
         assert!(!storno_antwort_erforderlich(U::Abgelehnt));
         assert!(!storno_antwort_erforderlich(U::Unbeantwortet));
+    }
+
+    /// REMADV AHB 1.0a ch. 3.1.1–2, pp. 10–11, 18–19 and 24–25: FTX depends on tree and code.
+    #[test]
+    fn wim_service_refusals_require_the_published_explanations() {
+        for (tree, count) in [
+            (EBD_WIM_SERVICE_INVOICE, 25),
+            (EBD_WIM_SERVICE_CANCELLATION, 8),
+        ] {
+            assert_eq!(
+                codes_im_cluster(tree, Cluster::Ablehnung).count(),
+                count,
+                "{tree}"
+            );
+        }
+        let with_note = |codes: &[AntwortCode]| {
+            codes
+                .iter()
+                .filter(|code| code.braucht_bemerkung)
+                .map(|code| code.code)
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        assert_eq!(
+            with_note(E_0259_CODES),
+            [
+                "A01", "A05", "A18", "A19", "A20", "A25", "A90", "A96", "A99"
+            ]
+            .into_iter()
+            .collect()
+        );
+        assert_eq!(with_note(E_0261_CODES), ["A99"].into_iter().collect());
     }
 
     /// `codes_verfuegbar` must not lie: it is what stops a caller emitting a

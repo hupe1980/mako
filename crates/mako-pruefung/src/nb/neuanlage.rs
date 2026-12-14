@@ -93,13 +93,7 @@ pub enum Identifikation {
 
 /// The NB's own facts about the identified Marktlokation.
 ///
-/// Every field answers one Prüfschritt. `None` for the whole struct means the
-/// identification has not produced a Marktlokation to look up yet.
-///
-/// Six booleans, deliberately: `E_0608` asks six yes/no questions and each has
-/// its own Antwortcode. Grouping them into a bitflag or a state enum would make
-/// the mapping from field to Prüfschritt — the thing an auditor checks — a
-/// lookup instead of a name.
+/// Each finding answers a published Prüfschritt. A missing inspection requires review.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -119,7 +113,7 @@ pub struct NeuanlageBefund {
     pub anforderungen_erfuellt: bool,
     /// Prüfschritt 545, erzeugende Marktlokation only: viertelstündliche
     /// Messtechnik an allen relevanten Messeinrichtungen.
-    pub viertelstundenmessung: bool,
+    pub viertelstundenmessung: Option<bool>,
 }
 
 /// Parsed fields of an inbound 55600 / 55601.
@@ -360,7 +354,14 @@ fn befund_pruefschritte(
     }
 
     // ── 545: viertelstündliche Messtechnik (erzeugende Marktlokation) ────────
-    if erzeugend && !b.viertelstundenmessung {
+    if erzeugend && b.viertelstundenmessung.is_none() {
+        return NeuanlageEntscheidung::Escalate {
+            reason: format!(
+                "{EBD_NEUANLAGE} Prüfschritt 545 requires the quarter-hour metering finding"
+            ),
+        };
+    }
+    if erzeugend && b.viertelstundenmessung == Some(false) {
         return reject(
             "A19",
             545,
@@ -527,7 +528,7 @@ mod tests {
             lf_bereits_zugeordnet: false,
             im_netzgebiet: true,
             anforderungen_erfuellt: true,
-            viertelstundenmessung: true,
+            viertelstundenmessung: Some(true),
         }
     }
 
@@ -818,7 +819,7 @@ mod tests {
     #[test]
     fn the_quarter_hour_check_is_erzeugend_only() {
         let mut b = ok_befund();
-        b.viertelstundenmessung = false;
+        b.viertelstundenmessung = Some(false);
 
         // A verbrauchende Neuanlage never reaches it.
         let r = evaluate_neuanlage(
@@ -844,6 +845,16 @@ mod tests {
         });
         let r = evaluate_neuanlage(&a, &eindeutig(), Some(&b), d(2026, Month::March, 4), &cfg());
         assert_eq!(r.antwortcode(), Some("A19"), "{r:?}");
+        b.viertelstundenmessung = None;
+        let day = d(2026, Month::March, 4);
+        assert!(
+            matches!(evaluate_neuanlage(&a, &eindeutig(), Some(&b), day, &cfg()),
+            NeuanlageEntscheidung::Escalate { reason } if reason.contains("545"))
+        );
+        assert_eq!(
+            evaluate_neuanlage(&clean(), &eindeutig(), Some(&b), day, &cfg()).antwortcode(),
+            Some("A09")
+        );
     }
 
     /// Every code this module emits is published by `E_0608`.

@@ -133,6 +133,11 @@ static ROLE_TABLE: &[RoleEntry] = &[
         engine_canonical: Some("AMSB"),
     },
     RoleEntry {
+        abbrev: "TK",
+        sparte: RoleSparte::Gas,
+        engine_canonical: Some("TK"),
+    },
+    RoleEntry {
         abbrev: "BKV",
         sparte: RoleSparte::Strom,
         engine_canonical: Some("BKV"),
@@ -223,6 +228,7 @@ pub fn ahb_rolle(role: &str) -> Option<&'static str> {
         "MSB" | "GMSB" | "NMSB" | "AMSB" => "MSB",
         "UNB" | "ÜNB" | "UENB" | "FNB" => "ÜNB",
         "BKV" => "BKV",
+        "TK" => "TK",
         "BIKO" => "BIKO",
         "ESA" => "ESA",
         "MGV" => "MGV",
@@ -956,7 +962,7 @@ fn validate_role(upper_role: &str) -> anyhow::Result<&'static RoleEntry> {
         anyhow::anyhow!(
             "unknown BDEW Marktrolle {:?}.\n\
              Strom: NB, LF, MSB, ANB, VNB, NMSB, AMSB, BKV, UNB, BIKO, DP, EIV, ESA\n\
-             Gas:   GNB, LFG, GMSB, MGV, FNB, KN\n\
+             Gas:   GNB, LFG, GMSB, MGV, FNB, KN, TK\n\
              Both:  RB",
             upper_role,
         )
@@ -1122,7 +1128,7 @@ mod tests {
 
     #[test]
     fn all_gas_roles_have_gas_sparte() {
-        for r in ["GNB", "LFG", "GMSB", "MGV", "FNB", "KN"] {
+        for r in ["TK", "GNB", "LFG", "GMSB", "MGV", "FNB", "KN"] {
             assert_eq!(
                 sparte_for_role(r),
                 Some(RoleSparte::Gas),

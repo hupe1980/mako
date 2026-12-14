@@ -215,6 +215,7 @@ impl mako_engine::workflow::OccupiesBusinessKey for FormelState {
 
 /// Commands.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum FormelCommand {
     /// Record the issuer, recipient, formula and original knowledge date.
     Record(Box<FormulaObligation>),

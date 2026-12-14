@@ -160,3 +160,6 @@ uncomment the `[target.x86_64-unknown-linux-gnu]` section in
   PDFs. Install Poppler’s `pdftotext` and `pdftohtml` at the version in
   `xtask/pdftotext-version`. Regenerate the profiles with
   `cargo xtask import-profiles`. Add `--check` for a read-only comparison.
+  For a profile change, run the [generated-message checks](crates/edi-energy/README.md#verify-a-profile).
+  With the local BDEW mirror, `just test-word-profiles` also compares the
+  independent Word reading and verifies the source spans behind each operand.

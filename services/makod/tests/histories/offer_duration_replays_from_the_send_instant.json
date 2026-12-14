@@ -1,0 +1,719 @@
+[
+  {
+    "workflow_id": {
+      "name": "esa-wertebestellung",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "SendWerteanfrage": {
+        "esa": "9905550000005",
+        "msb": "9900357000004",
+        "ebene": "marktlokation",
+        "lokations_id": "51238696012",
+        "gegenstand": {
+          "messprodukt": "9991000003056",
+          "wunschtermin": "2026-03-01",
+          "zeitraum_bis": null,
+          "abonnement": "start_abo",
+          "smgw": null
+        },
+        "document_number": "ESA-WA-1",
+        "message_ref": "UNH-35003",
+        "gesendet_am": "2026-02-02 09:00:00.0 +00:00:00",
+        "ansprechpartner": {
+          "name": "Messservice",
+          "kommunikation": "service@example.de"
+        }
+      }
+    },
+    "events": [
+      {
+        "event_id": "dbcba171-49a1-4f54-8382-0df48d1ff779",
+        "stream_id": "process/8f69b338-0ce4-5707-a626-bde5d9a29d93/26fa7ce4-2b6f-4c87-9b5e-a11aa69ca2a9",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:35:24.477391Z",
+        "deadlines": [
+          {
+            "id": "05d89485-38a4-41e4-9038-1322bdec9710",
+            "label": "esa-wertebestellung-angebot",
+            "due_at": "2026-02-09T23:59:59.999999999+01:00",
+            "fired": false
+          }
+        ],
+        "correlation_id": "46db6814-ce89-42b6-b272-d8f69dc49608",
+        "causation_id": null,
+        "conversation_id": "33a35992-09f0-484d-91f8-8f90c628eb0b",
+        "process_id": "26fa7ce4-2b6f-4c87-9b5e-a11aa69ca2a9",
+        "tenant_id": "8f69b338-0ce4-5707-a626-bde5d9a29d93",
+        "workflow_id": {
+          "name": "esa-wertebestellung",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "EsaWertebestellungAnfrageGesendet",
+        "schema_version": 1,
+        "payload": {
+          "type": "AnfrageGesendet",
+          "data": {
+            "esa": "9905550000005",
+            "msb": "9900357000004",
+            "ebene": "marktlokation",
+            "lokations_id": "51238696012",
+            "gegenstand": {
+              "messprodukt": "9991000003056",
+              "wunschtermin": "2026-03-01",
+              "zeitraum_bis": null,
+              "abonnement": "start_abo",
+              "smgw": null
+            },
+            "document_number": "ESA-WA-1",
+            "message_ref": "UNH-35003"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": null,
+          "message_ref": "UNH-35003"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "REQOTE",
+        "recipient": "9900357000004",
+        "payload": {
+          "pid": 35003,
+          "sender": "9905550000005",
+          "receiver": "9900357000004",
+          "message_ref": "UNH-35003",
+          "document_id": "ESA-WA-1",
+          "location": "51238696012",
+          "wunschtermin": "2026-03-01",
+          "contact": "Messservice",
+          "contact_comm": "service@example.de",
+          "messprodukt": "9991000003056"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [
+      {
+        "label": "esa-wertebestellung-angebot",
+        "due_at": "2026-02-09 23:59:59.999999999 +01:00:00"
+      }
+    ],
+    "state": {
+      "status": "AnfrageGesendet",
+      "data": {
+        "quote_digest": "",
+        "esa": "9905550000005",
+        "msb": "9900357000004",
+        "ebene": "marktlokation",
+        "lokations_id": "51238696012",
+        "gegenstand": {
+          "messprodukt": "9991000003056",
+          "wunschtermin": "2026-03-01",
+          "zeitraum_bis": null,
+          "abonnement": "start_abo",
+          "smgw": null
+        },
+        "anfrage_ref": "ESA-WA-1",
+        "angebot_ref": null,
+        "bestellung_ref": null,
+        "stornierung_ref": null,
+        "abbestellung_ref": null,
+        "lieferung_begonnen": false,
+        "fruehester_start": null,
+        "angebot": {
+          "waehrung": null,
+          "preise": [],
+          "obis_kennzahlen": [],
+          "einrichtung_bis": null
+        },
+        "smgw_quelle": null,
+        "letzte_antwort": null
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "wim-wertebestellung",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 2,
+    "command": {
+      "ReceiveAnfrage": {
+        "pid": 35003,
+        "esa": "9905550000005",
+        "msb": "9900357000004",
+        "ebene": "marktlokation",
+        "lokations_id": "51238696012",
+        "gegenstand": {
+          "messprodukt": "9991000003056",
+          "wunschtermin": "2026-03-01",
+          "zeitraum_bis": null,
+          "abonnement": "start_abo",
+          "smgw": null
+        },
+        "document_number": "ESA-WA-1",
+        "content_digest": "request-content",
+        "message_ref": "UNH-35003",
+        "quittung": {
+          "received_at": "2026-03-02T09:00:00Z",
+          "positive": true
+        },
+        "consent_block": null
+      }
+    },
+    "events": [
+      {
+        "event_id": "68d21fde-536d-42e9-b855-595a4436ed30",
+        "stream_id": "process/117c9192-5a2e-58bc-b354-b0384a990cdf/2422976b-49aa-4576-bb1b-433ab5581317",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:35:24.478314Z",
+        "deadlines": [
+          {
+            "id": "396b4405-9e85-42cd-81d1-d262fa1dfa4a",
+            "label": "wim-wertebestellung-angebot",
+            "due_at": "2026-03-09T23:59:59.999999999+01:00",
+            "fired": false
+          }
+        ],
+        "correlation_id": "f2617f19-7647-4b77-9781-07761e90eee7",
+        "causation_id": null,
+        "conversation_id": "15464305-366e-4e45-a291-7926bebd8cb0",
+        "process_id": "2422976b-49aa-4576-bb1b-433ab5581317",
+        "tenant_id": "117c9192-5a2e-58bc-b354-b0384a990cdf",
+        "workflow_id": {
+          "name": "wim-wertebestellung",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "WertebestellungAnfrageEingegangen",
+        "schema_version": 1,
+        "payload": {
+          "type": "AnfrageEingegangen",
+          "data": {
+            "esa": "9905550000005",
+            "msb": "9900357000004",
+            "ebene": "marktlokation",
+            "lokations_id": "51238696012",
+            "gegenstand": {
+              "messprodukt": "9991000003056",
+              "wunschtermin": "2026-03-01",
+              "zeitraum_bis": null,
+              "abonnement": "start_abo",
+              "smgw": null
+            },
+            "document_number": "ESA-WA-1",
+            "content_digest": "request-content",
+            "message_ref": "UNH-35003",
+            "quittung": {
+              "received_at": "2026-03-02T09:00:00Z",
+              "positive": true
+            }
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": null,
+          "message_ref": "UNH-35003"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "ProcessInitiated",
+        "recipient": "9900357000004",
+        "payload": {
+          "pid": 35003,
+          "malo_id": "51238696012",
+          "lokations_id": "51238696012",
+          "esa_mp_id": "9905550000005",
+          "request_document": "ESA-WA-1",
+          "msb_mp_id": "9900357000004",
+          "ebene": "marktlokation",
+          "messprodukt": "9991000003056",
+          "abonnement": "Z01",
+          "ausfuehrungsdatum": "2026-03-01",
+          "bindungsfrist": null,
+          "lieferung_begonnen": false,
+          "abo_beginn": null,
+          "bereits_beendet_zum": null,
+          "juengste_lieferung": null
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [
+      {
+        "label": "wim-wertebestellung-angebot",
+        "due_at": "2026-03-09 23:59:59.999999999 +01:00:00"
+      }
+    ],
+    "state": {
+      "status": "AnfrageEingegangen",
+      "data": {
+        "request_digest": "request-content",
+        "esa": "9905550000005",
+        "msb": "9900357000004",
+        "ebene": "marktlokation",
+        "lokations_id": "51238696012",
+        "gegenstand": {
+          "messprodukt": "9991000003056",
+          "wunschtermin": "2026-03-01",
+          "zeitraum_bis": null,
+          "abonnement": "start_abo",
+          "smgw": null
+        },
+        "anfrage_ref": "ESA-WA-1",
+        "angebot_ref": null,
+        "bestellung_ref": null,
+        "inbound_order_ref": null,
+        "stornierung_ref": null,
+        "offene_antwort_abo": null,
+        "bindungsfrist": null,
+        "abo_beginn": null,
+        "juengste_lieferung": null,
+        "bereits_beendet_zum": null,
+        "lieferung_begonnen": false
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "wim-wertebestellung",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 2,
+    "command": {
+      "SendAngebot": {
+        "document_number": "OFFER-BGM",
+        "message_ref": "UNH-15003",
+        "bindungsfrist": "2026-03-16 17:00:00.0 +00:00:00",
+        "fruehester_start": null,
+        "angebot": {
+          "waehrung": "EUR",
+          "preise": [
+            {
+              "artikel_id": "9990001100002",
+              "preistyp": "betrieb",
+              "betrag": "0.004500",
+              "einheit": "DAY"
+            }
+          ],
+          "obis_kennzahlen": [
+            "1-1:1.29.0"
+          ],
+          "einrichtung_bis": null
+        },
+        "ansprechpartner": {
+          "name": "Messservice",
+          "kommunikation": "service@example.de"
+        },
+        "gesendet_am": "2026-03-02 10:00:00.0 +00:00:00"
+      }
+    },
+    "events": [
+      {
+        "event_id": "2220cae7-dde8-4bde-84ab-9c3932af95c1",
+        "stream_id": "process/117c9192-5a2e-58bc-b354-b0384a990cdf/2422976b-49aa-4576-bb1b-433ab5581317",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:35:24.479034Z",
+        "deadlines": [
+          {
+            "id": "d5f1680e-a4f3-447e-84da-0e8237afea31",
+            "label": "wim-wertebestellung-bindungsfrist",
+            "due_at": "2026-03-16T17:00:00Z",
+            "fired": false
+          }
+        ],
+        "correlation_id": "d95941e0-851a-4c37-8c43-b6a562c6567f",
+        "causation_id": null,
+        "conversation_id": "9e380330-bcfc-459c-ae43-3084445fceae",
+        "process_id": "2422976b-49aa-4576-bb1b-433ab5581317",
+        "tenant_id": "117c9192-5a2e-58bc-b354-b0384a990cdf",
+        "workflow_id": {
+          "name": "wim-wertebestellung",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "WertebestellungAngebotAbgegeben",
+        "schema_version": 1,
+        "payload": {
+          "type": "AngebotAbgegeben",
+          "data": {
+            "document_number": "OFFER-BGM",
+            "message_ref": "UNH-15003",
+            "bindungsfrist": "2026-03-16T17:00:00Z"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": null,
+          "message_ref": "UNH-15003"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "QUOTES",
+        "recipient": "9905550000005",
+        "payload": {
+          "pid": 15003,
+          "sender": "9900357000004",
+          "receiver": "9905550000005",
+          "message_ref": "UNH-15003",
+          "document_id": "OFFER-BGM",
+          "location": "51238696012",
+          "korrelation_ref": "ESA-WA-1",
+          "bindungsfrist_tage": 14,
+          "currency": "EUR",
+          "fruehester_start": "20260301",
+          "contact": "Messservice",
+          "contact_comm": "service@example.de",
+          "messprodukt": "9991000003056",
+          "artikel_ids": [
+            "9990001100002"
+          ],
+          "obis": [
+            "1-1:1.29.0"
+          ],
+          "preise": [
+            {
+              "betrag": "0.004500",
+              "art": "Z03",
+              "einheit": "DAY"
+            }
+          ]
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [
+      {
+        "label": "wim-wertebestellung-bindungsfrist",
+        "due_at": "2026-03-16 17:00:00.0 +00:00:00"
+      }
+    ],
+    "state": {
+      "status": "AngebotAbgegeben",
+      "data": {
+        "data": {
+          "request_digest": "request-content",
+          "esa": "9905550000005",
+          "msb": "9900357000004",
+          "ebene": "marktlokation",
+          "lokations_id": "51238696012",
+          "gegenstand": {
+            "messprodukt": "9991000003056",
+            "wunschtermin": "2026-03-01",
+            "zeitraum_bis": null,
+            "abonnement": "start_abo",
+            "smgw": null
+          },
+          "anfrage_ref": "ESA-WA-1",
+          "angebot_ref": "OFFER-BGM",
+          "bestellung_ref": null,
+          "inbound_order_ref": null,
+          "stornierung_ref": null,
+          "offene_antwort_abo": null,
+          "bindungsfrist": "2026-03-16T17:00:00Z",
+          "abo_beginn": null,
+          "juengste_lieferung": null,
+          "bereits_beendet_zum": null,
+          "lieferung_begonnen": false
+        },
+        "bindungsfrist": "2026-03-16T17:00:00Z"
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "esa-wertebestellung",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveAngebot": {
+        "request": {
+          "esa": "9905550000005",
+          "msb": "9900357000004",
+          "location": "51238696012",
+          "document": "ESA-WA-1"
+        },
+        "messprodukt": "9991000003056",
+        "document_number": "OFFER-BGM",
+        "content_digest": "quote-content",
+        "message_ref": "UNH-15003",
+        "bindungsfrist": "2026-03-16 17:00:00.0 +00:00:00",
+        "fruehester_start": null,
+        "angebot": {
+          "waehrung": "EUR",
+          "preise": [
+            {
+              "artikel_id": "9990001100002",
+              "preistyp": "betrieb",
+              "betrag": "0.004500",
+              "einheit": "DAY"
+            }
+          ],
+          "obis_kennzahlen": [
+            "1-1:1.29.0"
+          ],
+          "einrichtung_bis": null
+        }
+      }
+    },
+    "events": [
+      {
+        "event_id": "9be9a00a-b025-42d6-9abb-7ee0daf8ede2",
+        "stream_id": "process/8f69b338-0ce4-5707-a626-bde5d9a29d93/26fa7ce4-2b6f-4c87-9b5e-a11aa69ca2a9",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:35:24.47968Z",
+        "deadlines": [
+          {
+            "id": "d8ee4a67-f929-42d0-8e2a-b8a14fe5a23f",
+            "label": "esa-wertebestellung-bindungsfrist",
+            "due_at": "2026-03-16T17:00:00Z",
+            "fired": false
+          }
+        ],
+        "correlation_id": "43d62991-a1b8-406a-8b3f-c0c5ff6bd011",
+        "causation_id": null,
+        "conversation_id": "9e83507e-601e-45d9-9745-e8017f86ff34",
+        "process_id": "26fa7ce4-2b6f-4c87-9b5e-a11aa69ca2a9",
+        "tenant_id": "8f69b338-0ce4-5707-a626-bde5d9a29d93",
+        "workflow_id": {
+          "name": "esa-wertebestellung",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "EsaWertebestellungAngebotErhalten",
+        "schema_version": 1,
+        "payload": {
+          "type": "AngebotErhalten",
+          "data": {
+            "document_number": "OFFER-BGM",
+            "content_digest": "quote-content",
+            "message_ref": "UNH-15003",
+            "bindungsfrist": "2026-03-16T17:00:00Z",
+            "fruehester_start": null,
+            "angebot": {
+              "waehrung": "EUR",
+              "preise": [
+                {
+                  "artikel_id": "9990001100002",
+                  "preistyp": "betrieb",
+                  "betrag": "0.004500",
+                  "einheit": "DAY"
+                }
+              ],
+              "obis_kennzahlen": [
+                "1-1:1.29.0"
+              ],
+              "einrichtung_bis": null
+            }
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 15003,
+          "message_ref": "OFFER-BGM"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [
+      {
+        "label": "esa-wertebestellung-bindungsfrist",
+        "due_at": "2026-03-16 17:00:00.0 +00:00:00"
+      }
+    ],
+    "state": {
+      "status": "AngebotErhalten",
+      "data": {
+        "data": {
+          "quote_digest": "quote-content",
+          "esa": "9905550000005",
+          "msb": "9900357000004",
+          "ebene": "marktlokation",
+          "lokations_id": "51238696012",
+          "gegenstand": {
+            "messprodukt": "9991000003056",
+            "wunschtermin": "2026-03-01",
+            "zeitraum_bis": null,
+            "abonnement": "start_abo",
+            "smgw": null
+          },
+          "anfrage_ref": "ESA-WA-1",
+          "angebot_ref": "OFFER-BGM",
+          "bestellung_ref": null,
+          "stornierung_ref": null,
+          "abbestellung_ref": null,
+          "lieferung_begonnen": false,
+          "fruehester_start": null,
+          "angebot": {
+            "waehrung": "EUR",
+            "preise": [
+              {
+                "artikel_id": "9990001100002",
+                "preistyp": "betrieb",
+                "betrag": "0.004500",
+                "einheit": "DAY"
+              }
+            ],
+            "obis_kennzahlen": [
+              "1-1:1.29.0"
+            ],
+            "einrichtung_bis": null
+          },
+          "smgw_quelle": null,
+          "letzte_antwort": null
+        },
+        "bindungsfrist": "2026-03-16T17:00:00Z"
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "esa-wertebestellung",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "SendBestellung": {
+        "message_ref": "ORD-1",
+        "gesendet_am": "2026-03-09 09:00:00.0 +00:00:00"
+      }
+    },
+    "events": [
+      {
+        "event_id": "13a7583a-8d50-4b28-9c8a-7f05a17e1da8",
+        "stream_id": "process/8f69b338-0ce4-5707-a626-bde5d9a29d93/26fa7ce4-2b6f-4c87-9b5e-a11aa69ca2a9",
+        "sequence_number": 3,
+        "timestamp": "2026-12-13T20:35:24.480278Z",
+        "deadlines": [
+          {
+            "id": "71e0982f-3a1b-41ae-8593-2ad6f212653d",
+            "label": "esa-wertebestellung-antwort",
+            "due_at": "2026-03-11T23:59:59.999999999+01:00",
+            "fired": false
+          }
+        ],
+        "correlation_id": "fb370948-1578-4aba-bee2-72d9672bfbb1",
+        "causation_id": null,
+        "conversation_id": "94e96aaf-d687-4170-a910-a0aaad6addd8",
+        "process_id": "26fa7ce4-2b6f-4c87-9b5e-a11aa69ca2a9",
+        "tenant_id": "8f69b338-0ce4-5707-a626-bde5d9a29d93",
+        "workflow_id": {
+          "name": "esa-wertebestellung",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "EsaWertebestellungBestellungGesendet",
+        "schema_version": 1,
+        "payload": {
+          "type": "BestellungGesendet",
+          "data": {
+            "message_ref": "ORD-1"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": null,
+          "message_ref": "ORD-1"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "ORDERS",
+        "recipient": "9900357000004",
+        "payload": {
+          "pid": 17007,
+          "sender": "9905550000005",
+          "message_ref": "ORD-1",
+          "korrelation_ref": "OFFER-BGM",
+          "ausfuehrungsdatum": "2026-03-01",
+          "abonnement": "Z01"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [
+      {
+        "label": "esa-wertebestellung-antwort",
+        "due_at": "2026-03-11 23:59:59.999999999 +01:00:00"
+      }
+    ],
+    "state": {
+      "status": "BestellungGesendet",
+      "data": {
+        "quote_digest": "quote-content",
+        "esa": "9905550000005",
+        "msb": "9900357000004",
+        "ebene": "marktlokation",
+        "lokations_id": "51238696012",
+        "gegenstand": {
+          "messprodukt": "9991000003056",
+          "wunschtermin": "2026-03-01",
+          "zeitraum_bis": null,
+          "abonnement": "start_abo",
+          "smgw": null
+        },
+        "anfrage_ref": "ESA-WA-1",
+        "angebot_ref": "OFFER-BGM",
+        "bestellung_ref": "ORD-1",
+        "stornierung_ref": null,
+        "abbestellung_ref": null,
+        "lieferung_begonnen": false,
+        "fruehester_start": null,
+        "angebot": {
+          "waehrung": "EUR",
+          "preise": [
+            {
+              "artikel_id": "9990001100002",
+              "preistyp": "betrieb",
+              "betrag": "0.004500",
+              "einheit": "DAY"
+            }
+          ],
+          "obis_kennzahlen": [
+            "1-1:1.29.0"
+          ],
+          "einrichtung_bis": null
+        },
+        "smgw_quelle": null,
+        "letzte_antwort": null
+      }
+    }
+  }
+]

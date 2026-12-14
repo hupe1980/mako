@@ -1,0 +1,233 @@
+[
+  {
+    "workflow_id": {
+      "name": "gabi-gas-mehr-mindermengen",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "Melden": {
+        "pruefidentifikator": 70095,
+        "netzbetreiber": "9870012345678",
+        "marktgebietsverantwortlicher": "9800505300009",
+        "netzkonto": "THE0NKH712345678",
+        "zeitraum_von": "2026-03-01",
+        "zeitraum_bis": "2026-04-01",
+        "verfahren": "slp",
+        "mehrmenge_kwh": "120",
+        "mindermenge_kwh": "6782",
+        "message_ref": "1"
+      }
+    },
+    "events": [
+      {
+        "event_id": "b547a640-0075-42ed-9078-5d8fc8694bb8",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/ff249b55-ff67-461d-9449-14544f18444f",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:45:34.369915Z",
+        "correlation_id": "8196644d-a67e-4025-abea-0fca385e947b",
+        "causation_id": null,
+        "conversation_id": "bc5bd45e-b388-456d-a1d4-1e00ce5f74af",
+        "process_id": "ff249b55-ff67-461d-9449-14544f18444f",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "gabi-gas-mehr-mindermengen",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "GaBiGasMehrMindermengenGesendet",
+        "schema_version": 1,
+        "payload": {
+          "type": "MehrMindermengenGesendet",
+          "data": {
+            "pruefidentifikator": 70095,
+            "netzbetreiber": "9870012345678",
+            "marktgebietsverantwortlicher": "9800505300009",
+            "netzkonto": "THE0NKH712345678",
+            "zeitraum_von": "2026-03-01",
+            "zeitraum_bis": "2026-04-01",
+            "verfahren": "slp",
+            "mehrmenge_kwh": "120",
+            "mindermenge_kwh": "6782",
+            "message_ref": "1"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": 70095,
+          "message_ref": "1"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "SSQNOT",
+        "recipient": "9800505300009",
+        "payload": {
+          "pid": 70095,
+          "sender": "9870012345678",
+          "receiver": "9800505300009",
+          "document_number": "SSQNOT1",
+          "message_ref": "1",
+          "validity_period": {
+            "start": "2026-03-01T05:00:00Z",
+            "end": "2026-04-01T05:00:00Z"
+          },
+          "positions": [
+            {
+              "location": {
+                "qualifier": "Z99"
+              },
+              "quantities": [
+                {
+                  "qualifier": "ZY0",
+                  "value": "120",
+                  "period": {
+                    "start": "2026-03-01T05:00:00Z",
+                    "end": "2026-04-01T05:00:00Z"
+                  },
+                  "status": [
+                    "A1G"
+                  ]
+                }
+              ],
+              "parties": [
+                {
+                  "role": "ZSH",
+                  "code": "THE0NKH712345678"
+                }
+              ]
+            },
+            {
+              "location": {
+                "qualifier": "Z99"
+              },
+              "quantities": [
+                {
+                  "qualifier": "ZY2",
+                  "value": "6782",
+                  "period": {
+                    "start": "2026-03-01T05:00:00Z",
+                    "end": "2026-04-01T05:00:00Z"
+                  },
+                  "status": [
+                    "A1G"
+                  ]
+                }
+              ],
+              "parties": [
+                {
+                  "role": "ZSH",
+                  "code": "THE0NKH712345678"
+                }
+              ]
+            }
+          ]
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "Recorded",
+      "data": {
+        "pruefidentifikator": 70095,
+        "netzbetreiber": "9870012345678",
+        "marktgebietsverantwortlicher": "9800505300009",
+        "netzkonto": "THE0NKH712345678",
+        "zeitraum_von": "2026-03-01",
+        "zeitraum_bis": "2026-04-01",
+        "verfahren": "slp",
+        "mehrmenge_kwh": "120",
+        "mindermenge_kwh": "6782",
+        "message_ref": "1"
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "gabi-gas-mehr-mindermengen",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveSsqnot": {
+        "pruefidentifikator": 70095,
+        "netzbetreiber": "9870012345678",
+        "marktgebietsverantwortlicher": "9800505300009",
+        "netzkonto": "THE0NKH712345678",
+        "zeitraum_von": "2026-03-01",
+        "zeitraum_bis": "2026-04-01",
+        "verfahren": "slp",
+        "mehrmenge_kwh": "130",
+        "mindermenge_kwh": "6782",
+        "message_ref": "1"
+      }
+    },
+    "events": [
+      {
+        "event_id": "4b210ca1-9e57-4c5a-8d5c-015542d206c4",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/ff249b55-ff67-461d-9449-14544f18444f",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:45:34.370856Z",
+        "correlation_id": "52fbf4b5-0b88-40df-9f54-dcdf8f8ac510",
+        "causation_id": null,
+        "conversation_id": "b942c255-717c-4cca-8d1e-c844cb96ddbf",
+        "process_id": "ff249b55-ff67-461d-9449-14544f18444f",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "gabi-gas-mehr-mindermengen",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "GaBiGasMehrMindermengenGemeldet",
+        "schema_version": 1,
+        "payload": {
+          "type": "MehrMindermengenGemeldet",
+          "data": {
+            "pruefidentifikator": 70095,
+            "netzbetreiber": "9870012345678",
+            "marktgebietsverantwortlicher": "9800505300009",
+            "netzkonto": "THE0NKH712345678",
+            "zeitraum_von": "2026-03-01",
+            "zeitraum_bis": "2026-04-01",
+            "verfahren": "slp",
+            "mehrmenge_kwh": "130",
+            "mindermenge_kwh": "6782",
+            "message_ref": "1"
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 70095,
+          "message_ref": "1"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Recorded",
+      "data": {
+        "pruefidentifikator": 70095,
+        "netzbetreiber": "9870012345678",
+        "marktgebietsverantwortlicher": "9800505300009",
+        "netzkonto": "THE0NKH712345678",
+        "zeitraum_von": "2026-03-01",
+        "zeitraum_bis": "2026-04-01",
+        "verfahren": "slp",
+        "mehrmenge_kwh": "130",
+        "mindermenge_kwh": "6782",
+        "message_ref": "1"
+      }
+    }
+  }
+]

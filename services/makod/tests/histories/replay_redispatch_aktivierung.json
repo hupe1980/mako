@@ -1,0 +1,155 @@
+[
+  {
+    "workflow_id": {
+      "name": "redispatch-aktivierung",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveAco": {
+        "mrid": "aco-001",
+        "abwicklung": {
+          "fall": "Aufforderungsfall",
+          "abrufart": "Sollwert"
+        },
+        "ordered_mw": 50.0,
+        "resource_id": "4012345678901",
+        "period": "2025-10-15T10:00:00Z/2025-10-15T11:00:00Z",
+        "sender": "4012345000001",
+        "receiver": "4012345000002",
+        "received_at": "2025-10-15T09:58:00Z"
+      }
+    },
+    "events": [
+      {
+        "event_id": "77a53fdd-fe7d-49ed-a5cf-e5628c14c471",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/c56b0188-dfba-4a4e-ac09-f7b0926d6489",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:45:34.948467Z",
+        "correlation_id": "91cad635-a494-45c1-9670-dc18499939d2",
+        "causation_id": null,
+        "conversation_id": "20a60981-b675-4b85-805c-da0c70f6757c",
+        "process_id": "c56b0188-dfba-4a4e-ac09-f7b0926d6489",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "redispatch-aktivierung",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "AktivierungAcoReceived",
+        "schema_version": 1,
+        "payload": {
+          "type": "AcoReceived",
+          "data": {
+            "mrid": "aco-001",
+            "abwicklung": {
+              "fall": "Aufforderungsfall",
+              "abrufart": "Sollwert"
+            },
+            "ordered_mw": 50.0,
+            "resource_id": "4012345678901",
+            "period": "2025-10-15T10:00:00Z/2025-10-15T11:00:00Z",
+            "sender": "4012345000001",
+            "receiver": "4012345000002",
+            "received_at": "2025-10-15T09:58:00Z"
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": null,
+          "message_ref": "aco-001"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "ActivationOrdered",
+      "data": {
+        "mrid": "aco-001",
+        "abwicklung": {
+          "fall": "Aufforderungsfall",
+          "abrufart": "Sollwert"
+        },
+        "ordered_mw": 50.0,
+        "resource_id": "4012345678901",
+        "period": "2025-10-15T10:00:00Z/2025-10-15T11:00:00Z",
+        "sender": "4012345000001",
+        "receiver": "4012345000002",
+        "received_at": "2025-10-15T09:58:00Z"
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "redispatch-aktivierung",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "SendAar": {
+        "aar_mrid": "aar-001",
+        "available_mw": 30.0,
+        "reason_code": "A96"
+      }
+    },
+    "events": [
+      {
+        "event_id": "d4c5332c-f6c9-4d7d-9430-d9d9380e9c91",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/c56b0188-dfba-4a4e-ac09-f7b0926d6489",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:45:34.949032Z",
+        "correlation_id": "486a0664-21d5-4c83-a0ec-5bfed9f3adf7",
+        "causation_id": null,
+        "conversation_id": "75a38056-0480-4fe9-8d3b-c0999fab4488",
+        "process_id": "c56b0188-dfba-4a4e-ac09-f7b0926d6489",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "redispatch-aktivierung",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "AktivierungAarSent",
+        "schema_version": 1,
+        "payload": {
+          "type": "AarSent",
+          "data": {
+            "aar_mrid": "aar-001",
+            "available_mw": 30.0,
+            "reason_code": "A96"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": null,
+          "message_ref": "aar-001"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "PartialRejection",
+      "data": {
+        "data": {
+          "mrid": "aco-001",
+          "abwicklung": {
+            "fall": "Aufforderungsfall",
+            "abrufart": "Sollwert"
+          },
+          "ordered_mw": 50.0,
+          "resource_id": "4012345678901",
+          "period": "2025-10-15T10:00:00Z/2025-10-15T11:00:00Z",
+          "sender": "4012345000001",
+          "receiver": "4012345000002",
+          "received_at": "2025-10-15T09:58:00Z"
+        },
+        "aar_mrid": "aar-001"
+      }
+    }
+  }
+]

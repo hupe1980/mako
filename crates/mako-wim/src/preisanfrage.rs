@@ -633,16 +633,19 @@ pub struct TakeoverRequest {
 
 /// Commands for the WiM Preisanfrage workflow.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum PreisanfrageCommand {
     /// Elect an offer on verified assignment and eligibility evidence.
     ElectBillingOffer(BillingOfferElection),
     /// Issue the validated offer for this election.
+    #[cfg_attr(feature = "testing", serde(skip))]
     IssueBillingOffer(edi_energy::builders::QuotationDocument),
 
     /// Send a REQOTE Anfrage — this party is the requester.
     ///
     /// Enqueues the REQOTE to `receiver`; the QUOTES that answers it resumes
     /// the process through [`PreisanfrageCommand::ReceiveAngebot`].
+    #[cfg_attr(feature = "testing", serde(skip))]
     SendReqote {
         /// Role of the party issuing the original request.
         role: mako_engine::marktrolle::Marktrolle,
@@ -688,6 +691,7 @@ pub enum PreisanfrageCommand {
     ///
     /// Enqueues the QUOTES to the REQOTE's sender under the PID that answers
     /// the REQOTE's (QUOTES AHB 1.1a: 35001 → 15001 „MSBA an MSBN", …).
+    #[cfg_attr(feature = "testing", serde(skip))]
     SendAngebot(edi_energy::builders::QuotationDocument),
     /// Inbound QUOTES received (requester side, answering this party's REQOTE).
     ReceiveAngebot {
@@ -705,6 +709,7 @@ pub enum PreisanfrageCommand {
     /// Receive the MSB's refusal of the issued price request.
     ReceiveRefusal(PriceRequestRefusal),
     /// Issue the reviewed IFTSTA to the original requester.
+    #[cfg_attr(feature = "testing", serde(skip))]
     SendRefusal {
         /// Approved complete refusal and its exact wire.
         reviewed: ReviewedPriceRefusal,

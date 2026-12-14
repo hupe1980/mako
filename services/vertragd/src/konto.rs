@@ -4,6 +4,7 @@ use std::{collections::BTreeSet, time::Duration};
 
 use anyhow::{Context as _, ensure};
 use mako_service::{Befund, CloudEvent, EventPayload, http::Upstream};
+use rust_decimal::Decimal;
 use schemars::JsonSchema;
 use secrecy::ExposeSecret as _;
 use serde::{Deserialize, Serialize};
@@ -143,6 +144,8 @@ struct Day {
 
 #[derive(Deserialize)]
 struct Binding {
+    #[serde(default)]
+    extensions: Value,
     id: String,
     purpose: String,
     engine: String,
@@ -173,13 +176,54 @@ struct ReviewedClaims {
 struct ReviewedClaim {
     claim: String,
     bill: Option<String>,
+    due: Option<String>,
+    open: Option<String>,
     sources: Vec<String>,
     matched: bool,
 }
 
+impl ReviewedClaim {
+    // konto-ledger Books::items identifies a receivable by its bill and
+    // doubleentry posting index. A contract reference identifies many bills.
+    fn verified_bill(&self) -> Option<&str> {
+        let bill = self.bill.as_deref()?;
+        let (reference, index) = self.claim.split_once('#')?;
+        let posting = index.parse::<u16>().ok()?;
+        if reference != bill
+            || bill.trim() != bill
+            || bill.is_empty()
+            || bill.chars().any(char::is_control)
+            || posting.to_string() != index
+        {
+            return None;
+        }
+        let _due = time::Date::parse(
+            self.due.as_deref()?,
+            time::macros::format_description!("[year]-[month]-[day]"),
+        )
+        .ok()?;
+        // A reviewed contract can include credits. Retain the sign, reject
+        // a cleared item and never round a fractional cent into a match.
+        let raw = self.open.as_deref()?;
+        let unsigned = raw.strip_prefix('-').unwrap_or(raw);
+        if !unsigned.starts_with(|c: char| c.is_ascii_digit())
+            || unsigned.ends_with('.')
+            || !unsigned.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        {
+            return None;
+        }
+        let cents = Decimal::from_str_exact(raw)
+            .ok()?
+            .checked_mul(Decimal::ONE_HUNDRED)?;
+        (!cents.is_zero() && cents.fract().is_zero() && i64::try_from(cents).is_ok())
+            .then_some(bill)
+    }
+}
+
 impl ReviewedClaims {
     fn covers(&self, order: &Request, site: &Binding, decision: &Suspension) -> bool {
-        let mut seen = BTreeSet::new();
+        // konto-ledger bill_items aggregates each contract into one posting per bill.
+        let mut bills = BTreeSet::new();
         self.client_reference == order.client_reference
             && self.account == order.account
             && self.contract == site.contract
@@ -189,11 +233,8 @@ impl ReviewedClaims {
             && !self.claims.is_empty()
             && self.claims.iter().all(|c| {
                 c.matched
-                    && seen.insert(&c.claim)
-                    && !c.claim.trim().is_empty()
-                    && c.bill.as_ref().is_some_and(|bill| !bill.trim().is_empty())
-                    && !c.sources.is_empty()
-                    && c.sources.iter().all(|source| source == &site.contract)
+                    && c.verified_bill().is_some_and(|bill| bills.insert(bill))
+                    && c.sources.as_slice() == [site.contract.as_str()]
             })
     }
 }
@@ -373,11 +414,14 @@ async fn receive(
     }
 
     let reviewed = if request.items.iter().any(|i| i.action == Action::Suspend) {
-        up.json(
+        // A transport failure needs a retry. A successful response with
+        // malformed evidence must yield an explicit hold for this order.
+        up.json::<Value>(
             up.get("/v1/orders/claims")
                 .query(&[("client_reference", &request.client_reference)]),
         )
         .await?
+        .and_then(|value| serde_json::from_value::<ReviewedClaims>(value).ok())
     } else {
         None
     };
@@ -510,6 +554,9 @@ async fn verify_suspend(
     let Some((component_id, Some(malo), number, true)) = component else {
         return Ok(Decision::reject("suspension.not-active"));
     };
+    if malo.parse::<rubo4e::identifiers::MaloId>().is_err() {
+        return Ok(Decision::reject("order.invalid"));
+    }
     let contract_number = format!("mako:vertrag/{number}");
     let contract_id = format!("mako:vertrag/{product}");
     let requested_contract = item.site.as_ref().and_then(|site| site.contract.as_deref());
@@ -540,6 +587,10 @@ async fn verify_suspend(
         || b.component != name
         || b.product != item.product.id
         || b.account != request.account
+        || b.extensions
+            .pointer("/energy/marktlokation")
+            .and_then(Value::as_str)
+            != Some(malo.as_str())
         || !id(&b.id, 128)
         || !(b.contract == contract_number || b.contract == contract_id)
         || item
@@ -746,4 +797,34 @@ async fn publish(
     .with_partition_key(reference);
     mako_service::outbox::enqueue(tx, &event).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ReviewedClaim;
+
+    #[test]
+    fn posting_identity_and_cent_amount_are_exact() {
+        let mut claim = ReviewedClaim {
+            claim: "R-1#0".into(),
+            bill: Some("R-1".into()),
+            due: Some("2028-02-29".into()),
+            open: None,
+            matched: true,
+            sources: Vec::new(),
+        };
+        for amount in ["0.01", "-1.50", "1.200", "92233720368547758.07"] {
+            claim.open = Some(amount.into());
+            assert_eq!(claim.verified_bill(), Some("R-1"), "{amount}");
+        }
+        for amount in ["1.001", "-0.00", "1e2", "1_00", "92233720368547758.08"] {
+            claim.open = Some(amount.into());
+            assert_eq!(claim.verified_bill(), None, "{amount}");
+        }
+        claim.open = Some("1.00".into());
+        for key in ["R-2#0", "R-1", "R-1#00", "R-1#+1", "R-1#65536", "R-1#1#0"] {
+            claim.claim = key.into();
+            assert_eq!(claim.verified_bill(), None, "{key}");
+        }
+    }
 }

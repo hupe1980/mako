@@ -739,6 +739,7 @@ impl WertebestellungState {
 /// are decimal strings, and comparing orders for exact equality is never what
 /// the domain wants.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum WertebestellungCommand {
     /// UC 4.1 Nr. 1 — inbound REQOTE 35003.
     ReceiveAnfrage {

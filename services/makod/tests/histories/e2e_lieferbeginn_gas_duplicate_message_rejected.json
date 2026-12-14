@@ -1,0 +1,251 @@
+[
+  {
+    "workflow_id": {
+      "name": "geli-gas-supplier-change",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveUtilmd": {
+        "pid": 44001,
+        "sender": "4012345000023",
+        "receiver": "9900357000004",
+        "malo_id": "52695662076",
+        "document_date": "202501150800+00",
+        "process_date": "",
+        "message_ref": "MSG-001",
+        "validation_passed": true,
+        "validation_errors": [],
+        "received_at": "2026-04-15 10:00:00.0 +00:00:00",
+        "bilanzierungsmethode": null,
+        "vorgang": {
+          "transaktionsgrund": null,
+          "transaktionsgrund_ergaenzung": null,
+          "vorgangsnummer": null,
+          "uet_lieferanmeldung": null,
+          "naechstmoeglicher_termin": null,
+          "bilanzierungsbeginn": null,
+          "kunde_name": null,
+          "kunde_namensformat": null,
+          "lfn_mp_id": null,
+          "geraeteausbaudatum": null
+        },
+        "fallgruppe": null,
+        "gasqualitaet": null
+      }
+    },
+    "events": [
+      {
+        "event_id": "b20e9696-b8d2-43de-911a-8889a707a2f0",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/4e06a835-f624-4f9f-a3b8-0c94e6ea9cf2",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:25:48.75086Z",
+        "deadlines": [
+          {
+            "id": "dd5eafc1-91b1-42dd-bf3c-c30cbb8dcf32",
+            "label": "geli-gas-antwortfrist",
+            "due_at": "2026-04-21T23:59:59.999999999+02:00",
+            "fired": false
+          }
+        ],
+        "correlation_id": "ece956b8-e2d0-43af-b00f-10236316209f",
+        "causation_id": null,
+        "conversation_id": "b08eb076-28d0-4fe1-b71b-3503865255b6",
+        "process_id": "4e06a835-f624-4f9f-a3b8-0c94e6ea9cf2",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "geli-gas-supplier-change",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "GasSupplierChangeInitiated",
+        "schema_version": 1,
+        "payload": {
+          "type": "Initiated",
+          "data": {
+            "variant": "LieferbeginnGas",
+            "sender": "4012345000023",
+            "receiver": "9900357000004",
+            "malo_id": "52695662076",
+            "document_date": "202501150800+00",
+            "process_date": "",
+            "message_ref": "MSG-001",
+            "pruefidentifikator": 44001,
+            "vorgang": {
+              "transaktionsgrund": null,
+              "transaktionsgrund_ergaenzung": null,
+              "vorgangsnummer": null,
+              "uet_lieferanmeldung": null,
+              "naechstmoeglicher_termin": null,
+              "bilanzierungsbeginn": null,
+              "kunde_name": null,
+              "kunde_namensformat": null,
+              "lfn_mp_id": null,
+              "geraeteausbaudatum": null
+            },
+            "bilanzierungsmethode": null
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 44001,
+          "message_ref": "MSG-001"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      },
+      {
+        "event_id": "66c92079-84fd-4290-8dbd-ed462201eeee",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/4e06a835-f624-4f9f-a3b8-0c94e6ea9cf2",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:25:48.75086Z",
+        "correlation_id": "ece956b8-e2d0-43af-b00f-10236316209f",
+        "causation_id": null,
+        "conversation_id": "b08eb076-28d0-4fe1-b71b-3503865255b6",
+        "process_id": "4e06a835-f624-4f9f-a3b8-0c94e6ea9cf2",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "geli-gas-supplier-change",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "GasSupplierChangeValidationPassed",
+        "schema_version": 1,
+        "payload": {
+          "type": "ValidationPassed",
+          "data": {
+            "message_ref": "MSG-001"
+          }
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "ProcessInitiated",
+        "recipient": "9900357000004",
+        "payload": {
+          "pid": 44001,
+          "malo_id": "52695662076",
+          "sender": "4012345000023",
+          "receiver": "9900357000004",
+          "grid_operator": "9900357000004",
+          "process_date": "",
+          "termin": "",
+          "new_supplier": "4012345000023",
+          "bilanzierungsmethode": null,
+          "fallgruppe": null,
+          "gasqualitaet": null
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 1,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [
+      {
+        "label": "geli-gas-antwortfrist",
+        "due_at": "2026-04-21 23:59:59.999999999 +02:00:00"
+      }
+    ],
+    "state": {
+      "status": "ValidationPassed",
+      "data": {
+        "variant": "LieferbeginnGas",
+        "malo_id": "52695662076",
+        "sender": "4012345000023",
+        "receiver": "9900357000004",
+        "document_date": "202501150800+00",
+        "process_date": "",
+        "pruefidentifikator": 44001,
+        "message_ref": "MSG-001",
+        "vorgang": {
+          "transaktionsgrund": null,
+          "transaktionsgrund_ergaenzung": null,
+          "vorgangsnummer": null,
+          "uet_lieferanmeldung": null,
+          "naechstmoeglicher_termin": null,
+          "bilanzierungsbeginn": null,
+          "kunde_name": null,
+          "kunde_namensformat": null,
+          "lfn_mp_id": null,
+          "geraeteausbaudatum": null
+        },
+        "bilanzierungsmethode": null,
+        "beendigung": null,
+        "displacements": null
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "geli-gas-supplier-change",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveUtilmd": {
+        "pid": 44001,
+        "sender": "4012345000023",
+        "receiver": "9900357000004",
+        "malo_id": "52695662076",
+        "document_date": "2025-01-15",
+        "process_date": "",
+        "message_ref": "MSG-GAS-DUP",
+        "validation_passed": true,
+        "validation_errors": [],
+        "received_at": "2026-04-15 10:00:00.0 +00:00:00",
+        "bilanzierungsmethode": null,
+        "vorgang": {
+          "transaktionsgrund": null,
+          "transaktionsgrund_ergaenzung": null,
+          "vorgangsnummer": null,
+          "uet_lieferanmeldung": null,
+          "naechstmoeglicher_termin": null,
+          "bilanzierungsbeginn": null,
+          "kunde_name": null,
+          "kunde_namensformat": null,
+          "lfn_mp_id": null,
+          "geraeteausbaudatum": null
+        },
+        "fallgruppe": null,
+        "gasqualitaet": null
+      }
+    },
+    "refusal": "invalid state: expected New, found ValidationPassed",
+    "events": [],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "ValidationPassed",
+      "data": {
+        "variant": "LieferbeginnGas",
+        "malo_id": "52695662076",
+        "sender": "4012345000023",
+        "receiver": "9900357000004",
+        "document_date": "202501150800+00",
+        "process_date": "",
+        "pruefidentifikator": 44001,
+        "message_ref": "MSG-001",
+        "vorgang": {
+          "transaktionsgrund": null,
+          "transaktionsgrund_ergaenzung": null,
+          "vorgangsnummer": null,
+          "uet_lieferanmeldung": null,
+          "naechstmoeglicher_termin": null,
+          "bilanzierungsbeginn": null,
+          "kunde_name": null,
+          "kunde_namensformat": null,
+          "lfn_mp_id": null,
+          "geraeteausbaudatum": null
+        },
+        "bilanzierungsmethode": null,
+        "beendigung": null,
+        "displacements": null
+      }
+    }
+  }
+]

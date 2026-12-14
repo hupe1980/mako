@@ -1,0 +1,607 @@
+[
+  {
+    "workflow_id": {
+      "name": "gpke-generation-assignment",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "Announce": {
+        "message": {
+          "nb": "9900357000004",
+          "lfn": "9900123456789",
+          "malo": "51238696781",
+          "tranche": null,
+          "case": "ZW9",
+          "reference": "OPEN",
+          "original": null,
+          "start": "2026-03-27",
+          "end": null,
+          "wire": "profile-checked by makod"
+        },
+        "incumbents": [
+          {
+            "tranche": "51238696012",
+            "supplier": "9905550000005"
+          },
+          {
+            "tranche": "51111111111",
+            "supplier": "9905550000005"
+          }
+        ],
+        "reason": "ZC8",
+        "now": "2026-03-27 10:00:00.0 +00:00:00"
+      }
+    },
+    "events": [
+      {
+        "event_id": "935a9bbc-a156-4a13-a796-b9a45eed36a3",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/3ad1c284-962e-4f49-ab17-247694e83c54",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:45:34.685448Z",
+        "correlation_id": "f611fb98-802b-449d-a24b-cb07aa744b8e",
+        "causation_id": null,
+        "conversation_id": "b54bb569-2a1a-447d-b0cb-79e70f7c2660",
+        "process_id": "3ad1c284-962e-4f49-ab17-247694e83c54",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "gpke-generation-assignment",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "GenerationAssignmentAnnounced",
+        "schema_version": 1,
+        "payload": {
+          "type": "Announced",
+          "data": {
+            "message": {
+              "nb": "9900357000004",
+              "lfn": "9900123456789",
+              "malo": "51238696781",
+              "tranche": null,
+              "case": "ZW9",
+              "reference": "OPEN",
+              "original": null,
+              "start": "2026-03-27",
+              "end": null,
+              "wire": "profile-checked by makod"
+            },
+            "incumbents": [
+              {
+                "tranche": "51238696012",
+                "supplier": "9905550000005"
+              },
+              {
+                "tranche": "51111111111",
+                "supplier": "9905550000005"
+              }
+            ],
+            "reason": "ZC8"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": 55607,
+          "message_ref": "OPEN"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "UTILMD",
+        "recipient": "9900123456789",
+        "payload": {
+          "pid": 55607,
+          "sender": "9900357000004",
+          "receiver": "9900123456789",
+          "vorgangsnummer": "OPEN",
+          "nachricht": "profile-checked by makod"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "announcement": {
+        "nb": "9900357000004",
+        "lfn": "9900123456789",
+        "malo": "51238696781",
+        "tranche": null,
+        "case": "ZW9",
+        "reference": "OPEN",
+        "original": null,
+        "start": "2026-03-27",
+        "end": null,
+        "wire": "profile-checked by makod"
+      },
+      "incumbents": [
+        {
+          "tranche": "51238696012",
+          "supplier": "9905550000005"
+        },
+        {
+          "tranche": "51111111111",
+          "supplier": "9905550000005"
+        }
+      ],
+      "received": null,
+      "phase": "Announcing",
+      "delivered": [],
+      "overdue": [],
+      "assignment_reference": null,
+      "reason": "ZC8"
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "gpke-generation-assignment",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "Delivered": {
+        "pid": 55607,
+        "reference": "OPEN",
+        "recipient": "9900123456789",
+        "at": "2026-03-27 10:00:00.0 +00:00:00"
+      }
+    },
+    "events": [
+      {
+        "event_id": "6dbe657e-7e29-4b68-b6b6-49413f647453",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/3ad1c284-962e-4f49-ab17-247694e83c54",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:45:34.686273Z",
+        "deadlines": [
+          {
+            "id": "c180f1dd-11e5-405b-b4fc-641013e0f703",
+            "label": "gpke-generation-assignment-answer",
+            "due_at": "2026-03-30T15:00:00+02:00",
+            "fired": false
+          },
+          {
+            "id": "6664685a-c430-47ea-a428-4becf5de25fb",
+            "label": "gpke-generation-assignment-silence",
+            "due_at": "2026-03-30T16:00:00+02:00",
+            "fired": false
+          }
+        ],
+        "correlation_id": "0b8d7aa3-c679-4c96-a5c6-5a21deeb0dc3",
+        "causation_id": null,
+        "conversation_id": "ee78277b-9e8d-4515-8585-b28099899a2a",
+        "process_id": "3ad1c284-962e-4f49-ab17-247694e83c54",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "gpke-generation-assignment",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "GenerationAnnouncementDelivered",
+        "schema_version": 1,
+        "payload": {
+          "type": "AnnouncementDelivered",
+          "data": {
+            "at": "2026-03-27T10:00:00Z"
+          }
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [
+      {
+        "label": "gpke-generation-assignment-answer",
+        "due_at": "2026-03-30 15:00:00.0 +02:00:00"
+      },
+      {
+        "label": "gpke-generation-assignment-silence",
+        "due_at": "2026-03-30 16:00:00.0 +02:00:00"
+      }
+    ],
+    "state": {
+      "announcement": {
+        "nb": "9900357000004",
+        "lfn": "9900123456789",
+        "malo": "51238696781",
+        "tranche": null,
+        "case": "ZW9",
+        "reference": "OPEN",
+        "original": null,
+        "start": "2026-03-27",
+        "end": null,
+        "wire": "profile-checked by makod"
+      },
+      "incumbents": [
+        {
+          "tranche": "51238696012",
+          "supplier": "9905550000005"
+        },
+        {
+          "tranche": "51111111111",
+          "supplier": "9905550000005"
+        }
+      ],
+      "received": "2026-03-27T10:00:00Z",
+      "phase": "AwaitingAnswer",
+      "delivered": [],
+      "overdue": [],
+      "assignment_reference": null,
+      "reason": "ZC8"
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "gpke-generation-assignment",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "Answer": {
+        "confirmation": {
+          "start": "2026-03-27",
+          "end": null,
+          "bilanzkreis": "11XBK-EEG------Q"
+        },
+        "nb": "9900357000004",
+        "lfn": "9900123456789",
+        "case": "ZW9",
+        "reference": "OPEN",
+        "message_ref": "REPLY",
+        "at": "2026-03-30 13:00:00.0 +00:00:00"
+      }
+    },
+    "events": [
+      {
+        "event_id": "9d12fcf6-8cd7-473d-9117-ac6ed424172c",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/3ad1c284-962e-4f49-ab17-247694e83c54",
+        "sequence_number": 3,
+        "timestamp": "2026-12-13T20:45:34.686819Z",
+        "deadlines": [
+          {
+            "id": "f61c6e31-f2ca-4bf0-b6d3-4172707ed567",
+            "label": "gpke-generation-assignment-notices",
+            "due_at": "2026-03-30T17:00:00+02:00",
+            "fired": false
+          }
+        ],
+        "correlation_id": "7a64cf76-770e-4a2f-a1fa-31200cdd339b",
+        "causation_id": null,
+        "conversation_id": "1aeb4ae3-da3e-4ad3-a840-7d54a6c7dbdc",
+        "process_id": "3ad1c284-962e-4f49-ab17-247694e83c54",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "gpke-generation-assignment",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "GenerationAnswerReceived",
+        "schema_version": 1,
+        "payload": {
+          "type": "AnswerReceived",
+          "data": {
+            "confirmation": {
+              "start": "2026-03-27",
+              "end": null,
+              "bilanzkreis": "11XBK-EEG------Q"
+            },
+            "message_ref": "REPLY",
+            "at": "2026-03-30T13:00:00Z"
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 55608,
+          "message_ref": "REPLY"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      },
+      {
+        "event_id": "317c847d-6b86-4d5c-9715-064be213d430",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/3ad1c284-962e-4f49-ab17-247694e83c54",
+        "sequence_number": 4,
+        "timestamp": "2026-12-13T20:45:34.686819Z",
+        "correlation_id": "7a64cf76-770e-4a2f-a1fa-31200cdd339b",
+        "causation_id": null,
+        "conversation_id": "1aeb4ae3-da3e-4ad3-a840-7d54a6c7dbdc",
+        "process_id": "3ad1c284-962e-4f49-ab17-247694e83c54",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "gpke-generation-assignment",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "GenerationTrancheNoticeSent",
+        "schema_version": 1,
+        "payload": {
+          "type": "NoticeSent",
+          "data": {
+            "tranche": "51238696012",
+            "supplier": "9905550000005"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": 55037,
+          "message_ref": null
+        },
+        "akteur": {
+          "art": "system"
+        }
+      },
+      {
+        "event_id": "29976353-5638-4cd9-89a9-6908578ea353",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/3ad1c284-962e-4f49-ab17-247694e83c54",
+        "sequence_number": 5,
+        "timestamp": "2026-12-13T20:45:34.686819Z",
+        "correlation_id": "7a64cf76-770e-4a2f-a1fa-31200cdd339b",
+        "causation_id": null,
+        "conversation_id": "1aeb4ae3-da3e-4ad3-a840-7d54a6c7dbdc",
+        "process_id": "3ad1c284-962e-4f49-ab17-247694e83c54",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "gpke-generation-assignment",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "GenerationTrancheNoticeSent",
+        "schema_version": 1,
+        "payload": {
+          "type": "NoticeSent",
+          "data": {
+            "tranche": "51111111111",
+            "supplier": "9905550000005"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": 55037,
+          "message_ref": null
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "UTILMD",
+        "recipient": "9905550000005",
+        "payload": {
+          "pid": 55037,
+          "sender": "9900357000004",
+          "receiver": "9905550000005",
+          "malo": "51238696012",
+          "dtm_qualifier": "93",
+          "process_date": "2026-03-27",
+          "document_code": "E02",
+          "transaktionsgrund": "ZC8",
+          "lokationstyp": "Z21"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 1,
+        "occurred_at": null,
+        "eingriff": null
+      },
+      {
+        "message_type": "UTILMD",
+        "recipient": "9905550000005",
+        "payload": {
+          "pid": 55037,
+          "sender": "9900357000004",
+          "receiver": "9905550000005",
+          "malo": "51111111111",
+          "dtm_qualifier": "93",
+          "process_date": "2026-03-27",
+          "document_code": "E02",
+          "transaktionsgrund": "ZC8",
+          "lokationstyp": "Z21"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 2,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [
+      {
+        "label": "gpke-generation-assignment-notices",
+        "due_at": "2026-03-30 17:00:00.0 +02:00:00"
+      }
+    ],
+    "state": {
+      "announcement": {
+        "nb": "9900357000004",
+        "lfn": "9900123456789",
+        "malo": "51238696781",
+        "tranche": null,
+        "case": "ZW9",
+        "reference": "OPEN",
+        "original": null,
+        "start": "2026-03-27",
+        "end": null,
+        "wire": "profile-checked by makod"
+      },
+      "incumbents": [
+        {
+          "tranche": "51238696012",
+          "supplier": "9905550000005"
+        },
+        {
+          "tranche": "51111111111",
+          "supplier": "9905550000005"
+        }
+      ],
+      "received": "2026-03-27T10:00:00Z",
+      "phase": "Assigned",
+      "delivered": [],
+      "overdue": [],
+      "assignment_reference": null,
+      "reason": "ZC8"
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "gpke-generation-assignment",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "Delivered": {
+        "pid": 55037,
+        "reference": "51238696012",
+        "recipient": "9905550000005",
+        "at": "2026-03-30 15:00:00.0 +00:00:00"
+      }
+    },
+    "events": [
+      {
+        "event_id": "1e80d6a9-0bf4-4fca-a8fa-b084e47be1d7",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/3ad1c284-962e-4f49-ab17-247694e83c54",
+        "sequence_number": 6,
+        "timestamp": "2026-12-13T20:45:34.687894Z",
+        "correlation_id": "d7f04905-914d-4c7a-a1c2-ef32a8662efd",
+        "causation_id": null,
+        "conversation_id": "ea6213f9-e636-4a68-b723-04d3e8db3cbf",
+        "process_id": "3ad1c284-962e-4f49-ab17-247694e83c54",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "gpke-generation-assignment",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "GenerationTrancheNoticeDelivered",
+        "schema_version": 1,
+        "payload": {
+          "type": "NoticeDelivered",
+          "data": {
+            "tranche": "51238696012",
+            "at": "2026-03-30T15:00:00Z"
+          }
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "announcement": {
+        "nb": "9900357000004",
+        "lfn": "9900123456789",
+        "malo": "51238696781",
+        "tranche": null,
+        "case": "ZW9",
+        "reference": "OPEN",
+        "original": null,
+        "start": "2026-03-27",
+        "end": null,
+        "wire": "profile-checked by makod"
+      },
+      "incumbents": [
+        {
+          "tranche": "51238696012",
+          "supplier": "9905550000005"
+        },
+        {
+          "tranche": "51111111111",
+          "supplier": "9905550000005"
+        }
+      ],
+      "received": "2026-03-27T10:00:00Z",
+      "phase": "Assigned",
+      "delivered": [
+        "51238696012"
+      ],
+      "overdue": [],
+      "assignment_reference": null,
+      "reason": "ZC8"
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "gpke-generation-assignment",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "Delivered": {
+        "pid": 55037,
+        "reference": "51111111111",
+        "recipient": "9905550000005",
+        "at": "2026-03-30 15:00:00.0 +00:00:00"
+      }
+    },
+    "events": [
+      {
+        "event_id": "6d68e5eb-c11d-4912-9516-fd6df4db0abd",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/3ad1c284-962e-4f49-ab17-247694e83c54",
+        "sequence_number": 7,
+        "timestamp": "2026-12-13T20:45:34.688757Z",
+        "correlation_id": "7bd888a7-7814-4156-8487-6be4ccdcfae5",
+        "causation_id": null,
+        "conversation_id": "f9fd2be8-60c8-4bd8-b7cd-d19d4ca565ce",
+        "process_id": "3ad1c284-962e-4f49-ab17-247694e83c54",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "gpke-generation-assignment",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "GenerationTrancheNoticeDelivered",
+        "schema_version": 1,
+        "payload": {
+          "type": "NoticeDelivered",
+          "data": {
+            "tranche": "51111111111",
+            "at": "2026-03-30T15:00:00Z"
+          }
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "announcement": {
+        "nb": "9900357000004",
+        "lfn": "9900123456789",
+        "malo": "51238696781",
+        "tranche": null,
+        "case": "ZW9",
+        "reference": "OPEN",
+        "original": null,
+        "start": "2026-03-27",
+        "end": null,
+        "wire": "profile-checked by makod"
+      },
+      "incumbents": [
+        {
+          "tranche": "51238696012",
+          "supplier": "9905550000005"
+        },
+        {
+          "tranche": "51111111111",
+          "supplier": "9905550000005"
+        }
+      ],
+      "received": "2026-03-27T10:00:00Z",
+      "phase": "Assigned",
+      "delivered": [
+        "51238696012",
+        "51111111111"
+      ],
+      "overdue": [],
+      "assignment_reference": null,
+      "reason": "ZC8"
+    }
+  }
+]

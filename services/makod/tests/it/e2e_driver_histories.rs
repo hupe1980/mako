@@ -1,0 +1,337 @@
+//! Commands in the history are the inputs. Each driver must reproduce its decisions on both stores.
+
+store_scenario!(
+    replay_emob_abmeldung,
+    mako_emob::modellwechsel::EmobAbmeldungWorkflow,
+    mako_emob::modellwechsel::EmobAbmeldungWorkflow::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_emob_anmeldung,
+    mako_emob::modellwechsel::EmobAnmeldungWorkflow,
+    mako_emob::modellwechsel::EmobAnmeldungWorkflow::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_emob_zuordnungsende,
+    mako_emob::modellwechsel::EmobZuordnungsendeWorkflow,
+    mako_emob::modellwechsel::EmobZuordnungsendeWorkflow::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_gabi_gas_allocation,
+    mako_gabi_gas::allocation::GaBiGasAllocationWorkflow,
+    mako_gabi_gas::allocation::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_gabi_gas_invoic,
+    mako_gabi_gas::invoic::GaBiGasInvoicWorkflow,
+    mako_gabi_gas::invoic::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_gabi_gas_mehr_mindermengen,
+    mako_gabi_gas::mehr_mindermengen::GaBiGasMehrMindermengenWorkflow,
+    mako_gabi_gas::mehr_mindermengen::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_gabi_gas_mmma,
+    mako_gabi_gas::mmma::GaBiGasMmmaWorkflow,
+    mako_gabi_gas::mmma::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_gabi_gas_nomination,
+    mako_gabi_gas::nomination::GaBiGasNominationWorkflow,
+    mako_gabi_gas::nomination::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_geli_gas_datenabruf,
+    mako_geli_gas::datenabruf::GeliGasDatenabrufWorkflow,
+    mako_geli_gas::datenabruf::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_geli_gas_geschaeftsdatenanfrage,
+    mako_geli_gas::geschaeftsdatenanfrage::GeliGasGeschaeftsdatenanfrageWorkflow,
+    mako_geli_gas::geschaeftsdatenanfrage::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_geli_gas_lf_anmeldung,
+    mako_geli_gas::lf_anmeldung::GeliGasLfAnmeldungWorkflow,
+    mako_geli_gas::lf_anmeldung::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_geli_gas_mscons,
+    mako_geli_gas::mscons::GeliGasMsconsWorkflow,
+    mako_geli_gas::mscons::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_geli_gas_partin,
+    mako_geli_gas::partin::GeliGasPartinWorkflow,
+    mako_geli_gas::partin::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_geli_gas_sperrprozesse_invoic,
+    mako_geli_gas::invoic::GeliGasSperrprozesseInvoicWorkflow,
+    mako_geli_gas::invoic::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_geli_gas_sperrung_lf,
+    mako_geli_gas::sperrung_lf::GeliGasSperrungLfWorkflow,
+    mako_geli_gas::sperrung_lf::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_geli_gas_sperrung_msb,
+    mako_geli_gas::sperrung_msb::GeliGasSperrungMsbWorkflow,
+    mako_geli_gas::sperrung_msb::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_geli_gas_sperrung_nb,
+    mako_geli_gas::sperrung_nb::GeliGasSperrungNbWorkflow,
+    mako_geli_gas::sperrung_nb::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_geli_gas_stammdatenaenderung,
+    mako_geli_gas::stammdatenaenderung::GeliGasStammdatenaenderungWorkflow,
+    mako_geli_gas::stammdatenaenderung::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_geli_gas_zuordnungsmeldung,
+    mako_geli_gas::zuordnungsmeldung::GeliGasZuordnungsmeldungWorkflow,
+    mako_geli_gas::zuordnungsmeldung::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_gpke_abrechnungsdaten,
+    mako_gpke::abrechnungsdaten::GpkeAbrechnungsdatenWorkflow,
+    mako_gpke::abrechnungsdaten::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_gpke_allokationsliste,
+    mako_gpke::allokationsliste::GpkeAllokationslisteWorkflow,
+    mako_gpke::allokationsliste::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_gpke_beendigung_zuordnung,
+    mako_gpke::beendigung_zuordnung::GpkeBeendigungZuordnungWorkflow,
+    mako_gpke::beendigung_zuordnung::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_gpke_berechnungsformel,
+    mako_gpke::berechnungsformel::GpkeBerechnungsformelWorkflow,
+    mako_gpke::berechnungsformel::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_gpke_datenabruf,
+    mako_gpke::datenabruf::GpkeDatenabrufWorkflow,
+    mako_gpke::datenabruf::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_gpke_datenabruf_msb,
+    mako_gpke::datenabruf_msb::GpkeDatenabrufMsbWorkflow,
+    mako_gpke::datenabruf_msb::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_gpke_eog,
+    mako_gpke::eog::GpkeEogWorkflow,
+    mako_gpke::eog::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_gpke_generation_assignment,
+    mako_gpke::generation_assignment::WorkflowNb,
+    mako_gpke::generation_assignment::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_gpke_geschaeftsdatenanfrage,
+    mako_gpke::geschaeftsdatenanfrage::GpkeGeschaeftsdatenanfrageWorkflow,
+    mako_gpke::geschaeftsdatenanfrage::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_gpke_konfiguration,
+    mako_gpke::konfiguration::GpkeKonfigurationWorkflow,
+    mako_gpke::konfiguration::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_gpke_konfiguration_aenderung,
+    mako_gpke::konfiguration_aenderung::GpkeKonfigurationAenderungWorkflow,
+    mako_gpke::konfiguration_aenderung::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_gpke_messwerte,
+    mako_gpke::messwerte::GpkeMesswerteLieferungWorkflow,
+    mako_gpke::messwerte::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_gpke_nb_lieferende,
+    mako_gpke::nb_lieferende::GpkeNbLieferendeWorkflow,
+    mako_gpke::nb_lieferende::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_gpke_partin,
+    mako_gpke::partin::GpkePartinWorkflow,
+    mako_gpke::partin::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_gpke_sperrung_lf,
+    mako_gpke::sperrung_lf::GpkeSperrungLfWorkflow,
+    mako_gpke::sperrung_lf::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_gpke_sperrung_msb,
+    mako_gpke::sperrung_msb::GpkeSperrungMsbWorkflow,
+    mako_gpke::sperrung_msb::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_gpke_stammdatenaenderung,
+    mako_gpke::stammdatenaenderung::GpkeStammdatenaenderungWorkflow,
+    mako_gpke::stammdatenaenderung::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_gpke_stornierung,
+    mako_gpke::stornierung::GpkeStornierungWorkflow,
+    mako_gpke::stornierung::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_gpke_utilts,
+    mako_gpke::utilts::GpkeUtiltsWorkflow,
+    mako_gpke::utilts::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_gpke_zuordnungsmeldung,
+    mako_gpke::zuordnungsmeldung::GpkeZuordnungsmeldungWorkflow,
+    mako_gpke::zuordnungsmeldung::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_mabis_anforderung,
+    mako_mabis::anforderung::MabisAnforderungWorkflow,
+    mako_mabis::anforderung::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_mabis_clearingliste,
+    mako_mabis::clearingliste::MabisClearinglisteWorkflow,
+    mako_mabis::clearingliste::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_mabis_listenabgleich,
+    mako_mabis::listenabgleich::MabisListenabgleichWorkflow,
+    mako_mabis::listenabgleich::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_mabis_profile,
+    mako_mabis::profile::MabisProfilWorkflow,
+    mako_mabis::profile::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_mabis_zp_lifecycle,
+    mako_mabis::zp_lifecycle::MabisZpLifecycleWorkflow,
+    mako_mabis::zp_lifecycle::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_redispatch_aktivierung,
+    mako_redispatch::aktivierung::AktivierungWorkflow,
+    mako_redispatch::aktivierung::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_redispatch_eiv_abruf,
+    mako_redispatch::eiv::AbrufWorkflow,
+    mako_redispatch::eiv::abruf::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_redispatch_eiv_kostenblatt,
+    mako_redispatch::eiv::KostenblattSendungWorkflow,
+    mako_redispatch::eiv::kostenblatt::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_redispatch_eiv_nichtbeanspruchbarkeit,
+    mako_redispatch::eiv::NichtbeanspruchbarkeitSendungWorkflow,
+    mako_redispatch::eiv::nichtbeanspruchbarkeit::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_redispatch_eiv_planungsdaten,
+    mako_redispatch::eiv::PlanungsdatenSendungWorkflow,
+    mako_redispatch::eiv::planungsdaten::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_redispatch_eiv_stammdaten,
+    mako_redispatch::eiv::StammdatenSendungWorkflow,
+    mako_redispatch::eiv::stammdaten::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_redispatch_kaskade,
+    mako_redispatch::ack_forward::KaskadeWorkflow,
+    mako_redispatch::ack_forward::kaskade::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_redispatch_kostenblatt,
+    mako_redispatch::ack_forward::KostenblattWorkflow,
+    mako_redispatch::ack_forward::kostenblatt::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_redispatch_netzengpass,
+    mako_redispatch::ack_forward::NetzengpassWorkflow,
+    mako_redispatch::ack_forward::netzengpass::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_redispatch_planungsdaten,
+    mako_redispatch::ack_forward::PlanungsdatenWorkflow,
+    mako_redispatch::ack_forward::planungsdaten::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_redispatch_stammdaten,
+    mako_redispatch::stammdaten::StammdatenWorkflow,
+    mako_redispatch::stammdaten::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_redispatch_statusanfrage,
+    mako_redispatch::ack_forward::StatusanfrageWorkflow,
+    mako_redispatch::ack_forward::statusanfrage::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_redispatch_verfuegbarkeit,
+    mako_redispatch::ack_forward::VerfuegbarkeitWorkflow,
+    mako_redispatch::ack_forward::verfuegbarkeit::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_wim_ersteinbau,
+    mako_wim::ersteinbau::WimErsteinbauWorkflow,
+    mako_wim::ersteinbau::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_wim_geraeteubernahme_msbn,
+    mako_wim::geraeteubernahme_msbn::WimGeraeteubernahmeMsbnWorkflow,
+    mako_wim::geraeteubernahme_msbn::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_wim_gmsb_commissioning,
+    mako_wim::commissioning::WimCommissioningWorkflow,
+    mako_wim::commissioning::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_wim_insrpt,
+    mako_wim::insrpt::WimInsrptWorkflow,
+    mako_wim::insrpt::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_wim_invoic,
+    mako_wim::invoic::WimInvoicWorkflow,
+    mako_wim::invoic::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_wim_preisanfrage,
+    mako_wim::preisanfrage::WimPreisanfrageWorkflow,
+    mako_wim::preisanfrage::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_wim_preisliste,
+    mako_wim::preisliste::WimPreislisteWorkflow,
+    mako_wim::preisliste::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_wim_rechnungsabwicklung,
+    mako_wim::rechnungsabwicklung::WimRechnungsabwicklungWorkflow,
+    mako_wim::rechnungsabwicklung::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_wim_technik_aenderung,
+    mako_wim::technik_aenderung::WimTechnikAenderungWorkflow,
+    mako_wim::technik_aenderung::WORKFLOW_NAME
+);
+store_scenario!(
+    replay_wim_weiterverpflichtung,
+    mako_wim::weiterverpflichtung::WimWeiterverpflichtungWorkflow,
+    mako_wim::weiterverpflichtung::WORKFLOW_NAME
+);

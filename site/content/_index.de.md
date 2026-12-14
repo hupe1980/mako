@@ -5,11 +5,11 @@ template = "home.html"
 
 [extra]
 translated_from = "templates/index.html"
-source_sha256 = "54d94aaea584b4b04eea48ef046274b8f33dceb7a2cad11d2e8c9f8767d6c5a7"
+source_sha256 = "c64646b08ac47ac160317c0b1abadc5868ccd3e3ba8639968ab1a74748004c08"
 
 eyebrow = "Rust · MIT oder Apache-2.0 · BDEW EDI@Energy"
 hero_title = "Marktkommunikation und Abrechnung<br>für Strom und Gas."
-hero_sub = """Mit mako prüfst du EDI@Energy-Nachrichten gegen BDEW-Profile, automatisierst Lieferantenwechsel und rechnest die Ausfallarbeit im Redispatch 2.0 ab. Im mako Desk verfolgst du einen Wechsel von der Anfrage bis zur Antwort und siehst, welche Regel zu einem Befund führt."""
+hero_sub = "Mit mako prüfst du EDIFACT-Nachrichten gegen BDEW-Profile, automatisierst Lieferantenwechsel und rechnest Ausfallarbeit im Redispatch 2.0 ab. Im mako Desk verfolgst du jeden Wechsel und siehst die Regel hinter einem Befund."
 
 scope_label = "Umfang"
 scope_note = """Welche Prüfidentifikatoren ein Workflow verarbeitet, zeigt dir die [PID-Referenz](@/docs/regulatory/pid-reference.md). Die aktuellen Zahlen findest du auf der [englischen Startseite](@/_index.md)."""
@@ -95,6 +95,14 @@ lang = "en"
 link = "makod — MaBiS-Nachrichten →"
 
 [[extra.roles]]
+abbr = "TK"
+name = "Transportkunde"
+text = "Sendet Gasnominierungen und ordnet jede NOMRES-Bestätigung der ursprünglichen NOMINT zu."
+path = "@/docs/reference/dvgw.md"
+lang = "en"
+link = "makod — Gasnominierungen →"
+
+[[extra.roles]]
 abbr = "EIV"
 name = "Einsatzverantwortlicher"
 text = """Erfasst Planungsdaten, Nichtbeanspruchbarkeiten, Stammdaten und Kostenblätter, die über den Kanal des Betreibers versendet werden. Verfolgt die Quittung des Data Providers. Bei einem Abruf gibt eine Person die Rückmeldung frei."""
@@ -165,7 +173,7 @@ text = "ereignisbasierte Prozesse, wiederherstellbarer Zustand, hashverkettetes 
 
 [[extra.why]]
 title = "Die Marktrollen deiner Installation"
-text = "NB, LF, MSB und ESA antworten nach den veröffentlichten Entscheidungsbäumen, der BKV übernimmt seinen MaBiS-Teil und der EIV seine Prozesse für Redispatch 2.0. Du aktivierst nur die Rollen deiner Installation."
+text = "makod registriert die Prozesse für die Rollen, die du in deiner Installation aktivierst."
 
 [[extra.why]]
 title = "Validierungsbefunde"

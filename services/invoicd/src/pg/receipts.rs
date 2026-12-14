@@ -227,27 +227,39 @@ pub async fn rechnungsnummer_bereits_verwendet(
     Ok(found.is_some())
 }
 
-/// The latest dispatched answer to this sender's invoice for this recipient.
+/// Matches one original between both parties, excluding the cancellation itself.
 pub async fn receipt_outcome(
     pool: &PgPool,
     tenant: &str,
     sender_mp_id: &str,
     receiver_gln: &str,
     rechnungsnummer: &str,
-) -> Result<Option<String>, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT CASE WHEN dispatched_at IS NULL THEN 'Dispute' ELSE outcome END
+    cancellation_process: Uuid,
+) -> Result<mako_pruefung::rechnung::OriginalInvoice, sqlx::Error> {
+    use mako_pruefung::rechnung::{OriginalInvoice, UrsprungsAntwort};
+    let answers: Vec<Option<bool>> = sqlx::query_scalar(
+        "SELECT CASE WHEN dispatched_at IS NOT NULL THEN outcome IN ('Ok', 'Warn', 'AcceptedPartial')
+                     WHEN erste_runde_dispatched_at IS NOT NULL THEN false END
            FROM invoic_receipts
           WHERE tenant = $1 AND sender_mp_id = $2 AND receiver_gln = $3 AND rechnungsnummer = $4
-            AND COALESCE(dispatched_at, erste_runde_dispatched_at) IS NOT NULL
-          ORDER BY COALESCE(dispatched_at, erste_runde_dispatched_at) DESC, id LIMIT 1",
+            AND process_id <> $5 LIMIT 2",
     )
     .bind(tenant)
     .bind(sender_mp_id)
     .bind(receiver_gln)
     .bind(rechnungsnummer)
-    .fetch_optional(pool)
-    .await
+    .bind(cancellation_process)
+    .fetch_all(pool)
+    .await?;
+    Ok(match answers.as_slice() {
+        [] => OriginalInvoice::Missing,
+        [answer] => OriginalInvoice::Matched(match answer {
+            Some(true) => UrsprungsAntwort::Zugestimmt,
+            Some(false) => UrsprungsAntwort::Abgelehnt,
+            None => UrsprungsAntwort::Unbeantwortet,
+        }),
+        _ => OriginalInvoice::Ambiguous,
+    })
 }
 
 /// Conclude a checked receipt: stamp `dispatched_at` when the market answer

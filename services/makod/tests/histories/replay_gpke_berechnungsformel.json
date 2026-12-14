@@ -1,0 +1,362 @@
+[
+  {
+    "workflow_id": {
+      "name": "gpke-berechnungsformel",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "Record": {
+        "obligation_id": "0da195e4-d2a8-4e27-93f8-d17859f3e8c6",
+        "origin_id": "60ed39be-52b8-4010-bb8d-a9de721eb01b",
+        "origin": "formula_change",
+        "anchor": "2026-10-12T10:00:00Z",
+        "formula": {
+          "data": {
+            "vorgangsnummer": "BF0001",
+            "issuer": "9900259000001",
+            "empfaenger": "9900259000002",
+            "periods": [
+              1
+            ],
+            "lokation": "51238696012"
+          },
+          "payload": {
+            "antworten": [],
+            "bestandteile": [],
+            "freitext": null,
+            "lokation": "51238696012",
+            "message_ref": null,
+            "pid": 25001,
+            "receiver": "9900259000002",
+            "referenz": null,
+            "sender": "9900259000001",
+            "vorgangsnummer": "BF0001",
+            "zeitraeume": [
+              {
+                "ab": "202610142200",
+                "bis": null,
+                "ergebnis_schritt": 1,
+                "id": 1,
+                "status": "Z33"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "events": [
+      {
+        "event_id": "80f13c1e-95dd-4bf0-a5db-e692e7bd3765",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/99e107c2-d314-4185-9194-b3ba84c68fbb",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:45:34.624005Z",
+        "deadlines": [
+          {
+            "id": "30476ad3-9ed0-45a6-9698-d2eb5e1d5896",
+            "label": "gpke-berechnungsformel-send",
+            "due_at": "2026-10-15T23:59:59.999999999+02:00",
+            "fired": false
+          }
+        ],
+        "correlation_id": "68328979-64bd-4a48-a237-ab8e77518821",
+        "causation_id": null,
+        "conversation_id": "1cb1e2b5-8d8f-4e33-811c-a92d445635e5",
+        "process_id": "99e107c2-d314-4185-9194-b3ba84c68fbb",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "gpke-berechnungsformel",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "FormulaOwed",
+        "schema_version": 1,
+        "payload": {
+          "type": "FormulaOwed",
+          "obligation": {
+            "obligation_id": "0da195e4-d2a8-4e27-93f8-d17859f3e8c6",
+            "origin_id": "60ed39be-52b8-4010-bb8d-a9de721eb01b",
+            "origin": "formula_change",
+            "anchor": "2026-10-12T10:00:00Z",
+            "formula": {
+              "data": {
+                "vorgangsnummer": "BF0001",
+                "issuer": "9900259000001",
+                "empfaenger": "9900259000002",
+                "periods": [
+                  1
+                ],
+                "lokation": "51238696012"
+              },
+              "payload": {
+                "antworten": [],
+                "bestandteile": [],
+                "freitext": null,
+                "lokation": "51238696012",
+                "message_ref": null,
+                "pid": 25001,
+                "receiver": "9900259000002",
+                "referenz": null,
+                "sender": "9900259000001",
+                "vorgangsnummer": "BF0001",
+                "zeitraeume": [
+                  {
+                    "ab": "202610142200",
+                    "bis": null,
+                    "ergebnis_schritt": 1,
+                    "id": 1,
+                    "status": "Z33"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [
+      {
+        "label": "gpke-berechnungsformel-send",
+        "due_at": "2026-10-15 23:59:59.999999999 +02:00:00"
+      }
+    ],
+    "state": {
+      "status": "Owed",
+      "data": {
+        "obligation_id": "0da195e4-d2a8-4e27-93f8-d17859f3e8c6",
+        "origin_id": "60ed39be-52b8-4010-bb8d-a9de721eb01b",
+        "origin": "formula_change",
+        "anchor": "2026-10-12T10:00:00Z",
+        "formula": {
+          "data": {
+            "vorgangsnummer": "BF0001",
+            "issuer": "9900259000001",
+            "empfaenger": "9900259000002",
+            "periods": [
+              1
+            ],
+            "lokation": "51238696012"
+          },
+          "payload": {
+            "antworten": [],
+            "bestandteile": [],
+            "freitext": null,
+            "lokation": "51238696012",
+            "message_ref": null,
+            "pid": 25001,
+            "receiver": "9900259000002",
+            "referenz": null,
+            "sender": "9900259000001",
+            "vorgangsnummer": "BF0001",
+            "zeitraeume": [
+              {
+                "ab": "202610142200",
+                "bis": null,
+                "ergebnis_schritt": 1,
+                "id": 1,
+                "status": "Z33"
+              }
+            ]
+          }
+        }
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "gpke-berechnungsformel",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "SendFormel": {
+        "sent_at": "2026-10-13 10:00:00.0 +00:00:00"
+      }
+    },
+    "events": [
+      {
+        "event_id": "5357c0d5-6865-41c7-a872-8be71057c1fd",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/99e107c2-d314-4185-9194-b3ba84c68fbb",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:45:34.625182Z",
+        "deadlines": [
+          {
+            "id": "b8726bc5-e805-43f5-9385-42bd88dc4e70",
+            "label": "gpke-berechnungsformel-antwort",
+            "due_at": "2026-10-20T23:59:59.999999999+02:00",
+            "fired": false
+          }
+        ],
+        "correlation_id": "ec321857-1253-45e8-84ff-3ed273ba6607",
+        "causation_id": null,
+        "conversation_id": "514850d2-ec66-4a02-9d0a-d2e1f060aee3",
+        "process_id": "99e107c2-d314-4185-9194-b3ba84c68fbb",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "gpke-berechnungsformel",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "BerechnungsformelGesendet",
+        "schema_version": 1,
+        "payload": {
+          "type": "FormelGesendet",
+          "data": {
+            "vorgangsnummer": "BF0001",
+            "issuer": "9900259000001",
+            "empfaenger": "9900259000002",
+            "periods": [
+              1
+            ],
+            "lokation": "51238696012"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": 25001,
+          "message_ref": "BF0001"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "UTILTS",
+        "recipient": "9900259000002",
+        "payload": {
+          "antworten": [],
+          "bestandteile": [],
+          "freitext": null,
+          "lokation": "51238696012",
+          "message_ref": null,
+          "pid": 25001,
+          "receiver": "9900259000002",
+          "referenz": null,
+          "sender": "9900259000001",
+          "vorgangsnummer": "BF0001",
+          "zeitraeume": [
+            {
+              "ab": "202610142200",
+              "bis": null,
+              "ergebnis_schritt": 1,
+              "id": 1,
+              "status": "Z33"
+            }
+          ]
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [
+      {
+        "label": "gpke-berechnungsformel-antwort",
+        "due_at": "2026-10-20 23:59:59.999999999 +02:00:00"
+      }
+    ],
+    "state": {
+      "status": "Gesendet",
+      "data": {
+        "vorgangsnummer": "BF0001",
+        "issuer": "9900259000001",
+        "empfaenger": "9900259000002",
+        "periods": [
+          1
+        ],
+        "lokation": "51238696012"
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "gpke-berechnungsformel",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveAntwort": {
+        "sender": "9900259000002",
+        "receiver": "9900259000001",
+        "reference": "BF0001",
+        "antworten": [
+          {
+            "code": "A06",
+            "zeitraum_id": 1
+          }
+        ],
+        "message_ref": "ANT1"
+      }
+    },
+    "events": [
+      {
+        "event_id": "7ec05fe4-b9e5-4a80-9f51-de453f3ae594",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/99e107c2-d314-4185-9194-b3ba84c68fbb",
+        "sequence_number": 3,
+        "timestamp": "2026-12-13T20:45:34.626085Z",
+        "correlation_id": "812d6dfc-75d6-42c9-ab43-7bf281160c24",
+        "causation_id": null,
+        "conversation_id": "bf5dc1da-1fcc-4843-90f3-55511ca349ae",
+        "process_id": "99e107c2-d314-4185-9194-b3ba84c68fbb",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "gpke-berechnungsformel",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "BerechnungsformelAntwortErhalten",
+        "schema_version": 1,
+        "payload": {
+          "type": "AntwortErhalten",
+          "antworten": [
+            {
+              "code": "A06",
+              "zeitraum_id": 1
+            }
+          ],
+          "message_ref": "ANT1",
+          "urteil": "Abgelehnt"
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 25010,
+          "message_ref": "ANT1"
+        },
+        "antwort": {
+          "code": "A06",
+          "codeliste": "E_0218"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Abgelehnt",
+      "data": {
+        "data": {
+          "vorgangsnummer": "BF0001",
+          "issuer": "9900259000001",
+          "empfaenger": "9900259000002",
+          "periods": [
+            1
+          ],
+          "lokation": "51238696012"
+        },
+        "antworten": [
+          {
+            "code": "A06",
+            "zeitraum_id": 1
+          }
+        ]
+      }
+    }
+  }
+]

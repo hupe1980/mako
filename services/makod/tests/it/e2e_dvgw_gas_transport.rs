@@ -1274,7 +1274,9 @@ fn a_nomres_only_confirms_the_nomination_it_addresses() {
             reply.replace(MGV_MP, NB_MP),
             reply.replace(NB_MP, MGV_MP),
             reply.replace(GAS_DAY, GAS_DAY_2),
+            reply.replace("BK-CODE-1", "OTHER"),
             reply.replace("BK-CODE-2", "OTHER"),
+            reply.replace("QTY+Z02", "QTY+Z03"),
             reply.replace("ABCD1234", "OTHER"),
         ] {
             assert!(decide(&wrong).is_err(), "{request}/{response}: {wrong}");
@@ -1293,7 +1295,7 @@ fn a_nomres_only_confirms_the_nomination_it_addresses() {
     }
 }
 
-/// Only a filed BKV nomination can receive a deciding NOMRES.
+/// Only a filed Transportkunde nomination can receive a deciding NOMRES.
 #[tokio::test]
 async fn the_filed_nomint_is_the_one_the_nomres_confirms() {
     use mako_engine::{envelope::Akteur, outbox::OutboxStore as _};
@@ -1304,8 +1306,29 @@ async fn the_filed_nomint_is_the_one_the_nomres_confirms() {
         (70032, 70039, "Y2G"),
         (70033, 70036, "08G"),
     ] {
-        let (state, dispatcher) = super::e2e_mabis_listen::state_for(NB_MP, "BKV").await;
+        let (mut state, dispatcher) = super::e2e_mabis_listen::state_for(NB_MP, "TK").await;
+        let party = |role: &str, id: &str, primary| makod::config::PartyConfig {
+            mp_id: id.into(),
+            roles: vec![role.into()],
+            primary,
+            agency: None,
+            as4: None,
+        };
+        let bkv = party("BKV", "9900001000001", true);
+        state.parties = std::sync::Arc::new(
+            makod::party_registry::MpIdRegistry::from_config(std::slice::from_ref(&bkv)).unwrap(),
+        );
         let payload = serde_json::json!({"pruefidentifikator":request,"gastag":"2018-01-01","empfaenger":MGV_MP,"nomination_ref":"NOM001","positionen":[{"ort":"ABCD1234","richtung":"Z02","bilanzkreis_intern":"BK-CODE-1","bilanzkreis_extern":"BK-CODE-2","mengen":[{"von":"2018-01-01T05:00:00Z","bis":"2018-01-02T05:00:00Z","kwh_pro_h":"100"}]}]});
+        let refusal =
+            dispatch_command(&state, Akteur::System, "gabi.nominierung.senden", &payload).await;
+        assert!(refusal.is_err());
+        assert!(state.store.pending_now(10).await.unwrap().is_empty());
+        state.parties = std::sync::Arc::new(
+            makod::party_registry::MpIdRegistry::from_config(&[bkv, party("TK", NB_MP, false)])
+                .unwrap(),
+        );
+        state.configured_marktrollen = state.parties.deployment_role_strings();
+        let dispatcher = dispatcher.with_mp_id_registry(state.parties.clone());
         let DispatchOutcome::Spawned { process_id } =
             dispatch_command(&state, Akteur::System, "gabi.nominierung.senden", &payload)
                 .await
@@ -1316,6 +1339,8 @@ async fn the_filed_nomint_is_the_one_the_nomres_confirms() {
         let pending = state.store.pending_now(10).await.unwrap();
         let actual =
             makod::edifact_renderer::render_to_wire_bytes(&pending[0], &state.parties).unwrap();
+        let wire = std::str::from_utf8(&actual.bytes).unwrap();
+        assert!(wire.contains(&format!("NAD+MS+{NB_MP}::332'")), "{wire}");
         let original = dvgw_edi::DvgwPlatform::default()
             .parse(&actual.bytes)
             .unwrap();
@@ -1399,7 +1424,42 @@ async fn the_filed_nomint_is_the_one_the_nomres_confirms() {
                 Ok(IngestOutcome::Dispatched { .. })
             ));
         }
-        let actual = decide(wire).await;
+        let (notification, kind) = if request == 70031 {
+            (70037, "19G")
+        } else {
+            (70035, "07G")
+        };
+        let matching = wire
+            .replace(&response.to_string(), &notification.to_string())
+            .replace(&format!("{document}::332"), &format!("{kind}::332"));
+        let matching = dvgw_edi::DvgwPlatform::default()
+            .parse(matching.as_bytes())
+            .unwrap();
+        assert!(matches!(
+            dispatcher
+                .dispatch_dvgw(
+                    &matching,
+                    "gabi-gas-nomination",
+                    notification,
+                    time::OffsetDateTime::now_utc(),
+                    None
+                )
+                .await
+                .unwrap(),
+            IngestOutcome::Skipped {
+                reason: "matching_notification_states_no_acceptance",
+                ..
+            }
+        ));
+        let actual = dispatcher
+            .dispatch_dvgw(
+                &message,
+                "gabi-gas-nomination",
+                response,
+                time::OffsetDateTime::now_utc(),
+                None,
+            )
+            .await;
         assert!(
             matches!(actual,Ok(IngestOutcome::Dispatched{process_id:id,..}) if id==process_id),
             "{request}: {actual:?}"

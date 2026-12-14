@@ -43,11 +43,10 @@
 use mako_engine::process::RunOptions;
 use std::any::Any;
 
+use super::{ScenarioStore, replay::Process};
 use edi_energy::{EdiEnergyMessage, Platform};
 use mako_engine::{
-    event_store::InMemoryEventStore,
     ids::TenantId,
-    process::Process,
     types::{MaLo, MarktpartnerCode, Pruefidentifikator},
     version::{FormatVersion, WorkflowId},
 };
@@ -84,19 +83,19 @@ const FV: &str = "FV2025-10-01";
 
 /// Simulates the **Lieferant's ERP** triggering and receiving MaKo commands.
 ///
-/// Owns a single `GpkeLfAnmeldungWorkflow` process backed by an in-memory
+/// Owns a single `GpkeLfAnmeldungWorkflow` process backed by an isolated
 /// store.
-struct MockLfn {
-    process: Process<GpkeLfAnmeldungWorkflow, InMemoryEventStore>,
+struct MockLfn<S: ScenarioStore> {
+    process: Process<GpkeLfAnmeldungWorkflow, S>,
     platform: Platform,
     fv: FormatVersion,
 }
 
-impl MockLfn {
-    fn new() -> Self {
+impl<S: ScenarioStore> MockLfn<S> {
+    async fn new() -> Self {
         Self {
             process: Process::new(
-                InMemoryEventStore::new(),
+                S::fresh().await,
                 TenantId::from_tenant(LFN_ID),
                 WorkflowId::new("gpke-lf-anmeldung", FV),
             ),
@@ -192,19 +191,19 @@ impl MockLfn {
 /// Simulates the **Netzbetreiber's ERP** receiving and responding to the
 /// Lieferende request.
 ///
-/// Owns a single `GpkeSupplierChangeWorkflow` process backed by an in-memory
+/// Owns a single `GpkeSupplierChangeWorkflow` process backed by an isolated
 /// store.
-struct MockNb {
-    process: Process<GpkeSupplierChangeWorkflow, InMemoryEventStore>,
+struct MockNb<S: ScenarioStore> {
+    process: Process<GpkeSupplierChangeWorkflow, S>,
     platform: Platform,
     fv: FormatVersion,
 }
 
-impl MockNb {
-    fn new() -> Self {
+impl<S: ScenarioStore> MockNb<S> {
+    async fn new() -> Self {
         Self {
             process: Process::new(
-                InMemoryEventStore::new(),
+                S::fresh().await,
                 TenantId::from_tenant(NB_ID),
                 WorkflowId::new("gpke-supplier-change", FV),
             ),
@@ -355,6 +354,7 @@ impl MockNb {
 
 // ── Tests ──────────────────────────────────────────────────────────────────────
 
+store_scenario!(e2e_lieferende_strom_happy_path);
 /// Lieferende Strom — acceptance path (PID 55002 → 55005).
 ///
 /// LFN ERP terminates the supply relationship; NB ERP confirms; LFN reaches
@@ -364,10 +364,9 @@ impl MockNb {
 /// Bewegungsdaten is only required when a new supplier takes over (PID 55001).
 /// When supply ends without a new supplier, there are no Bewegungsdaten to
 /// request.
-#[tokio::test]
-async fn e2e_lieferende_strom_happy_path() {
-    let lfn = MockLfn::new();
-    let nb = MockNb::new();
+async fn e2e_lieferende_strom_happy_path<S: ScenarioStore>() {
+    let lfn = MockLfn::<S>::new().await;
+    let nb = MockNb::<S>::new().await;
 
     // ── LFN ERP: submit Lieferende Anmeldung ──────────────────────────────────
     let wire_55002 = lfn.submit_anmeldung(MALO_ID, "20251001").await;
@@ -410,6 +409,7 @@ async fn e2e_lieferende_strom_happy_path() {
     }
 }
 
+store_scenario!(e2e_lieferende_strom_rejection_path);
 /// Lieferende Strom — rejection path (PID 55002 → 55006).
 ///
 /// NB ERP rejects the Lieferende request; both parties end in `Rejected`.
@@ -417,10 +417,9 @@ async fn e2e_lieferende_strom_happy_path() {
 /// Rejection of Lieferende is permitted (e.g. the MaLo is unknown at the NB,
 /// or the data provided is inconsistent).  The LFN must then either correct
 /// the data and re-submit or escalate via a dispute process.
-#[tokio::test]
-async fn e2e_lieferende_strom_rejection_path() {
-    let lfn = MockLfn::new();
-    let nb = MockNb::new();
+async fn e2e_lieferende_strom_rejection_path<S: ScenarioStore>() {
+    let lfn = MockLfn::<S>::new().await;
+    let nb = MockNb::<S>::new().await;
 
     // ── LFN ERP: submit Lieferende Anmeldung ──────────────────────────────────
     let wire_55002 = lfn.submit_anmeldung(MALO_ID, "20251001").await;

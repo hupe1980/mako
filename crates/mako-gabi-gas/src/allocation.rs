@@ -347,6 +347,7 @@ impl AllocationState {
 ///
 /// [`Workflow::handle`] is pure — no I/O.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum AllocationCommand {
     /// An inbound ALOCAT was received from FNB, MGV, or VNB.
     ///

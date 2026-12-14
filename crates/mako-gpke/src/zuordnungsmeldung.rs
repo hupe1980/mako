@@ -147,6 +147,7 @@ pub const ZUORDNUNGSMELDUNG_PIDS: &[u32] = &[
 /// DE 2005 qualifier it takes, and which Gründe the AHB admits — four facts a
 /// caller must not be able to mix across messages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum Zuordnungsmeldung {
     /// 55036 — „zum Zuordnungsbeginn existiert eine Zuordnung zu einem LFA",
     /// addressed to the **LFN**, naming the LFA's identity.
@@ -429,6 +430,7 @@ impl mako_engine::workflow::OccupiesBusinessKey for ZuordnungsmeldungState {
 
 /// Commands for the Zuordnungs-Meldung workflow.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum ZuordnungsmeldungCommand {
     /// Render and queue one Meldung (NB role).
     Senden {

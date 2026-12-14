@@ -1,0 +1,98 @@
+[
+  {
+    "workflow_id": {
+      "name": "gpke-abrechnung",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveInvoic": {
+        "second_answer_due": null,
+        "pid": 31001,
+        "sender": "9900357000004",
+        "recipient": "4012345000023",
+        "invoice_ref": "INVOIC-INVALID-001",
+        "document_date": "2025-01-15",
+        "validation_passed": false,
+        "validation_errors": [
+          "profile rule Z01 violated: missing LIN segment"
+        ],
+        "rechnung": null,
+        "bestellung_ref": null,
+        "rechnungstyp": null
+      }
+    },
+    "events": [
+      {
+        "event_id": "5f23e128-1caf-43ee-945e-ed395fbd7832",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/588ef5b5-ebb0-46ce-8f84-a569a84da915",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:25:48.757692Z",
+        "correlation_id": "ab34806e-6d0b-4eda-9d66-2e4b4ea7860d",
+        "causation_id": null,
+        "conversation_id": "f34ac44d-cc1e-4f22-b9fa-fa5cc1c0ae1c",
+        "process_id": "588ef5b5-ebb0-46ce-8f84-a569a84da915",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "gpke-abrechnung",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "InvoicReceived",
+        "schema_version": 1,
+        "payload": {
+          "type": "InvoicReceived",
+          "data": {
+            "second_answer_due": null,
+            "invoice_ref": "INVOIC-INVALID-001",
+            "sender": "9900357000004",
+            "recipient": "4012345000023",
+            "document_date": "2025-01-15",
+            "pruefidentifikator": 31001
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 31001,
+          "message_ref": "INVOIC-INVALID-001"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      },
+      {
+        "event_id": "66921a1b-d012-4978-a66a-428b6e1d738c",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/588ef5b5-ebb0-46ce-8f84-a569a84da915",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:25:48.757692Z",
+        "correlation_id": "ab34806e-6d0b-4eda-9d66-2e4b4ea7860d",
+        "causation_id": null,
+        "conversation_id": "f34ac44d-cc1e-4f22-b9fa-fa5cc1c0ae1c",
+        "process_id": "588ef5b5-ebb0-46ce-8f84-a569a84da915",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "gpke-abrechnung",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "InvoicRejected",
+        "schema_version": 1,
+        "payload": {
+          "type": "Rejected",
+          "data": {
+            "reason": "profile rule Z01 violated: missing LIN segment"
+          }
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Rejected",
+      "data": {
+        "reason": "profile rule Z01 violated: missing LIN segment"
+      }
+    }
+  }
+]

@@ -682,16 +682,10 @@ pub(crate) static COMMAND_REGISTRY: &[CommandDescriptor] = &[
         workflow: Some("gpke-abrechnung"),
         dispatch: cmd_invoic_mmm_stellen,
     },
-    // PID 31009 is issued **by** the Messstellenbetreiber in all seven of its
-    // Anwendungsfälle (PID overview 4.0), so `MSB` is a permitted role here.
-    // Listing only `NB` made this a single-role command, which silently ignores
-    // the asserted role — and, worse, locked out the one deployment shape that
-    // most needs it: a `--marktrollen MSB` instance failed the licence check on
-    // the invoice it is the only party entitled to send. `NB` stays because the
-    // grundzuständige MSB is commonly the network operator's own arm.
+    // PID overview 4.0, pp. 46–68: the Strom MSB issues every 31009.
     CommandDescriptor {
         name: "wim.msb-rechnung.stellen",
-        permitted_roles: &[Marktrolle::Nb, Marktrolle::Msb],
+        permitted_roles: &[Marktrolle::Msb],
         primary_pid: pid(31009),
         workflow: Some("wim-invoic"),
         dispatch: cmd_wim_msb_rechnung_stellen,
@@ -1595,11 +1589,11 @@ pub(crate) static COMMAND_REGISTRY: &[CommandDescriptor] = &[
     },
     // ── GaBi Gas nomination (DVGW NOMINT/NOMRES) ───────────────────────────────
     // The Transportkunde nominates and the NB/MGV answers, so the two commands
-    // sit on opposite roles: a BKV nominates its gas day, and the operator that
+    // sit on opposite roles: a Transportkunde nominates its gas day, and the operator that
     // received a nomination sends the NOMRES it owes.
     CommandDescriptor {
         name: "gabi.nominierung.senden",
-        permitted_roles: &[Marktrolle::Bkv],
+        permitted_roles: &[Marktrolle::Tk],
         primary_pid: pid(70030),
         workflow: Some("gabi-gas-nomination"),
         dispatch: cmd_gabi_nominierung_senden,
@@ -1914,10 +1908,7 @@ mod tests {
         // PID 31009 — the Messstellenbetreiber is the sender in all seven of
         // its Anwendungsfälle (PID overview 4.0). A `--marktrollen MSB`
         // deployment must be able to send it.
-        assert!(
-            roles("wim.msb-rechnung.stellen").contains(&Marktrolle::Msb),
-            "the MSB issues PID 31009 and must be permitted to send it"
-        );
+        assert_eq!(roles("wim.msb-rechnung.stellen"), &[Marktrolle::Msb]);
 
         // The gas invoices: a gas network operator is licensed as GNB.
         for name in [

@@ -1,0 +1,235 @@
+[
+  {
+    "workflow_id": {
+      "name": "gpke-abrechnungsdaten",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "command": "ReceiveRueckmeldung",
+      "data": {
+        "original_transaction": null,
+        "pid": 55156,
+        "sender": "4012345000023",
+        "receiver": "9900357000004",
+        "location_id": "51238696012",
+        "document_date": "20260304",
+        "message_ref": "ABR-001",
+        "vorgangsnummer": "VG-0815",
+        "validation_passed": true,
+        "validation_errors": []
+      }
+    },
+    "events": [
+      {
+        "event_id": "b776bf3e-618d-4b8c-9f86-d55034ddc5d4",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/51162499-9c63-4c01-a3e2-ccdad725815f",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:45:34.575443Z",
+        "correlation_id": "36303509-5eba-48a3-87df-3a443c678b4c",
+        "causation_id": null,
+        "conversation_id": "dacf6ce8-225c-4e12-aca8-761d1de854c4",
+        "process_id": "51162499-9c63-4c01-a3e2-ccdad725815f",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "gpke-abrechnungsdaten",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "AbrechnungsdatenRueckmeldungErhalten",
+        "schema_version": 1,
+        "payload": {
+          "type": "RueckmeldungErhalten",
+          "data": {
+            "pruefidentifikator": 55156,
+            "sender": "4012345000023",
+            "receiver": "9900357000004",
+            "location_id": "51238696012",
+            "document_date": "20260304",
+            "message_ref": "ABR-001",
+            "vorgangsnummer": "VG-0815",
+            "validation_passed": true,
+            "validation_errors": []
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 55156,
+          "message_ref": "ABR-001"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Eingegangen",
+      "data": {
+        "pruefidentifikator": 55156,
+        "sender": "4012345000023",
+        "receiver": "9900357000004",
+        "location_id": "51238696012",
+        "document_date": "20260304",
+        "message_ref": "ABR-001",
+        "vorgangsnummer": "VG-0815"
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "gpke-abrechnungsdaten",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "command": "TimeoutExpired",
+      "data": {
+        "deadline_id": "a1443a71-d75f-4f96-b537-c6ab12178bf2",
+        "label": "gpke-abrechnungsdaten-bearbeitungsstand"
+      }
+    },
+    "events": [
+      {
+        "event_id": "fb8a291a-5acf-4b94-ad41-b92b11d55c8d",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/51162499-9c63-4c01-a3e2-ccdad725815f",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:45:34.57622Z",
+        "correlation_id": "38255c22-7467-48e1-966c-650def12f3ae",
+        "causation_id": null,
+        "conversation_id": "8b33555c-3b26-48c5-a9e8-99ca2dd507ef",
+        "process_id": "51162499-9c63-4c01-a3e2-ccdad725815f",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "gpke-abrechnungsdaten",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "AbrechnungsdatenDeadlineExpired",
+        "schema_version": 1,
+        "payload": {
+          "type": "DeadlineExpired",
+          "data": {
+            "deadline_id": "a1443a71-d75f-4f96-b537-c6ab12178bf2",
+            "label": "gpke-abrechnungsdaten-bearbeitungsstand"
+          }
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "FristAbgelaufen",
+      "data": {
+        "label": "gpke-abrechnungsdaten-bearbeitungsstand",
+        "offen": {
+          "status": "Eingegangen",
+          "data": {
+            "pruefidentifikator": 55156,
+            "sender": "4012345000023",
+            "receiver": "9900357000004",
+            "location_id": "51238696012",
+            "document_date": "20260304",
+            "message_ref": "ABR-001",
+            "vorgangsnummer": "VG-0815"
+          }
+        }
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "gpke-abrechnungsdaten",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "command": "SendBearbeitungsstand",
+      "data": {
+        "antwort_code": "A01",
+        "codeliste": "E_0595",
+        "sendet_stammdatenaenderung": false,
+        "bemerkung": null
+      }
+    },
+    "events": [
+      {
+        "event_id": "43b1fd8f-6519-47ee-9a85-1c7de6da6129",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/51162499-9c63-4c01-a3e2-ccdad725815f",
+        "sequence_number": 3,
+        "timestamp": "2026-12-13T20:45:34.576654Z",
+        "correlation_id": "ef949c21-5e51-44c6-b98f-fb661abd51ad",
+        "causation_id": null,
+        "conversation_id": "65132790-be06-40a9-97e5-223c0837ed17",
+        "process_id": "51162499-9c63-4c01-a3e2-ccdad725815f",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "gpke-abrechnungsdaten",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "AbrechnungsdatenBearbeitungsstandGesendet",
+        "schema_version": 1,
+        "payload": {
+          "type": "BearbeitungsstandGesendet",
+          "data": {
+            "pid": 21047,
+            "antwort_code": "A01",
+            "codeliste": "E_0595",
+            "sendet_stammdatenaenderung": false,
+            "bemerkung": null
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": 21047,
+          "message_ref": null
+        },
+        "antwort": {
+          "code": "A01",
+          "codeliste": "E_0595"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "IFTSTA",
+        "recipient": "4012345000023",
+        "payload": {
+          "pid": 21047,
+          "sender": "9900357000004",
+          "receiver": "4012345000023",
+          "sts_code": "Z48",
+          "antwort_code": "A01",
+          "antwort_codeliste": "E_0595",
+          "referenz_nachricht": "VG-0815"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "Beantwortet",
+      "data": {
+        "data": {
+          "pruefidentifikator": 55156,
+          "sender": "4012345000023",
+          "receiver": "9900357000004",
+          "location_id": "51238696012",
+          "document_date": "20260304",
+          "message_ref": "ABR-001",
+          "vorgangsnummer": "VG-0815"
+        },
+        "antwort_code": "A01"
+      }
+    }
+  }
+]

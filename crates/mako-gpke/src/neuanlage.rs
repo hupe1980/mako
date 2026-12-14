@@ -49,6 +49,7 @@ use mako_engine::{
     types::{MaLo, MarktpartnerCode, MessageRef},
     workflow::{CommandPayload, EventPayload, Workflow, WorkflowOutput},
 };
+use mako_pruefung::codes::{EBD_NEUANLAGE, lookup};
 
 // ── PID set ───────────────────────────────────────────────────────────────────
 
@@ -98,24 +99,13 @@ pub const NEUANLAGE_ANTWORT_WINDOW_LABEL: &str = "gpke-neuanlage-antwortfrist";
 /// | 55601   | true     | 55603        |
 /// | 55601   | false    | 55605        |
 fn neuanlage_response_pid(anfrage_pid: u32, accepted: bool) -> Option<Pruefidentifikator> {
-    let code: u32 = match anfrage_pid {
-        55600 => {
-            if accepted {
-                55602
-            } else {
-                55604
-            }
-        }
-        55601 => {
-            if accepted {
-                55603
-            } else {
-                55605
-            }
-        }
+    use mako_fristen::antwort::{NEW_CONSUMPTION_ANSWER_PIDS, NEW_GENERATION_ANSWER_PIDS};
+    let (confirmation, refusal) = match anfrage_pid {
+        55600 => NEW_CONSUMPTION_ANSWER_PIDS,
+        NEUANLAGE_ERZEUGEND_PID => NEW_GENERATION_ANSWER_PIDS,
         _ => return None,
     };
-    Pruefidentifikator::new(code).ok()
+    Pruefidentifikator::new(if accepted { confirmation } else { refusal }).ok()
 }
 
 // ── Domain events ─────────────────────────────────────────────────────────────
@@ -376,6 +366,7 @@ impl NeuanlageState {
 
 /// Commands for the GPKE Neuanlage workflow.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum NeuanlageCommand {
     /// Inbound UTILMD Neuanlage Anfrage received from the AS4 layer.
     ReceiveAnmeldung {
@@ -788,7 +779,20 @@ impl Workflow for GpkeNeuanlageWorkflow {
                     }
                     _ => None,
                 };
-                let accepted = antwort.zustimmung;
+                let accepted = lookup(EBD_NEUANLAGE, &antwort.antwort_code)
+                    .and_then(mako_pruefung::AntwortCode::ist_zustimmung)
+                    .ok_or_else(|| {
+                        WorkflowError::rejected(format!(
+                            "unknown Neuanlage answer {} in {EBD_NEUANLAGE}",
+                            antwort.antwort_code
+                        ))
+                    })?;
+                if antwort.ebd.as_deref() != Some(EBD_NEUANLAGE) || antwort.zustimmung != accepted {
+                    return Err(WorkflowError::rejected(format!(
+                        "Neuanlage answer {} must use its published {EBD_NEUANLAGE} cluster",
+                        antwort.antwort_code
+                    )));
+                }
                 let response_pid =
                     neuanlage_response_pid(data.pruefidentifikator.as_u32(), accepted);
                 // Geschäftsvorfall 3 builds a Tranche, and its Bestätigung
@@ -978,6 +982,32 @@ mod tests {
             },
             vorgang: Box::default(),
             produktpaket_id: None,
+        }
+    }
+
+    #[test]
+    fn neuanlage_refuses_a_foreign_tree_or_a_contradictory_cluster() {
+        let start = GpkeNeuanlageWorkflow::handle(&NeuanlageState::New, anmeldung_cmd(55600, true))
+            .unwrap();
+        let state = start.events.iter().fold(NeuanlageState::New, |s, e| {
+            GpkeNeuanlageWorkflow::apply(s, e)
+        });
+        for antwort in [
+            crate::LfAntwort::zustimmung("A09", "E_0623"),
+            crate::LfAntwort::ablehnung("A09", "E_0608"),
+            crate::LfAntwort::zustimmung("unlisted", "E_0608"),
+        ] {
+            let cmd = NeuanlageCommand::SendAntwort {
+                antwort,
+                marktlokation: None,
+                tranche: None,
+            };
+            assert!(
+                GpkeNeuanlageWorkflow::handle(&state, cmd)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("E_0608")
+            );
         }
     }
 

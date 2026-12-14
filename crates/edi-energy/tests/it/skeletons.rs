@@ -84,6 +84,105 @@ fn the_55235_skeleton_assigns_the_ngz_rule_to_its_own_sg8() {
     }
 }
 
+#[cfg(feature = "utilmd")]
+#[test]
+fn the_emob_registration_and_ngz_assignment_require_their_sg8() {
+    for profile in edi_energy::ReleaseRegistry::global()
+        .profiles_for(edi_energy::MessageType::Utilmd)
+        .filter(|p| matches!(p.release().as_str(), "S2.1" | "S2.2"))
+    {
+        for (number, old_trigger, new_trigger) in
+            [(55235, "00399", "00359"), (55238, "00115", "00109")]
+        {
+            let pid = Pruefidentifikator::new(number).unwrap();
+            let case = profile.anwendungsfall(number).unwrap();
+            let mut segments = profile.skeleton(case, &SkeletonParties::default());
+            assert!(
+                !profile
+                    .validate(&segments, Some(pid))
+                    .iter()
+                    .any(bars_sending)
+            );
+            let resolution = profile.structure.resolve(&segments);
+            let ranges: Vec<_> = resolution
+                .instances
+                .iter()
+                .filter(|instance| {
+                    instance.node.and_then(|n| profile.structure.group(n)) == Some("SG8")
+                })
+                .map(|instance| instance.first..instance.last)
+                .collect();
+            assert!(!ranges.is_empty());
+            for range in ranges.into_iter().rev() {
+                segments.drain(range);
+            }
+            let trigger = if profile.release().as_str() == "S2.1" {
+                old_trigger
+            } else {
+                new_trigger
+            };
+            let expected = format!("AHB-{number}-SG8-{trigger}-MISSING");
+            let issues = profile.validate(&segments, Some(pid));
+            assert!(
+                issues
+                    .iter()
+                    .any(|issue| bars_sending(issue) && issue.rule_id() == Some(expected.as_str())),
+                "{number} {}: {issues:?}",
+                profile.release()
+            );
+        }
+    }
+}
+
+#[cfg(feature = "utilmd")]
+#[test]
+fn the_emob_reply_requires_sg8_only_for_its_confirming_decision() {
+    for profile in edi_energy::ReleaseRegistry::global()
+        .profiles_for(edi_energy::MessageType::Utilmd)
+        .filter(|p| matches!(p.release().as_str(), "S2.1" | "S2.2"))
+    {
+        let case = profile.anwendungsfall(55239).unwrap();
+        let pid = Pruefidentifikator::new(55239).unwrap();
+        let mut wire = profile.skeleton(case, &SkeletonParties::default());
+        let res = profile.structure.resolve(&wire);
+        for group in res
+            .instances
+            .iter()
+            .rev()
+            .filter(|g| g.node.and_then(|n| profile.structure.group(n)) == Some("SG8"))
+        {
+            wire.drain(group.first..group.last);
+        }
+        let status = wire
+            .iter()
+            .position(|seg| seg.tag == "STS" && seg.component_str(0, 0) == Some("E01"))
+            .unwrap();
+        for (tree, code, required) in [
+            ("E_0510", "A02", true),
+            ("E_0510", "A01", false),
+            ("E_0510", "A99", false),
+            ("E_0513", "A99", false),
+        ] {
+            wire[status].elements[2] = edifact::Element::of(&[code, tree]).into_owned();
+            let issues = profile.validate(&wire, Some(pid));
+            for trigger in if profile.release().as_str() == "S2.1" {
+                ["00115", "00196"]
+            } else {
+                ["00109", "00183"]
+            } {
+                let rule = format!("AHB-55239-SG8-{trigger}-MISSING");
+                assert_eq!(
+                    issues
+                        .iter()
+                        .any(|issue| bars_sending(issue) && issue.rule_id() == Some(rule.as_str())),
+                    required,
+                    "{tree} {code} {rule}"
+                );
+            }
+        }
+    }
+}
+
 /// UTILMD Strom AHB 2.2 ch. 13.16 pp. 933–934 `[2096]`, `[594]` and `[662]`.
 #[cfg(feature = "utilmd")]
 #[test]

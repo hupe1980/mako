@@ -795,7 +795,7 @@ assert on `InMemoryOutboxStore::pending_now` for the ERP-targeted entry.
 
 ## Why BO4E (not EDIFACT)
 
-[BO4E](https://www.bo4e.de/) is the open German standard for energy-market
+[BO4E](https://github.com/BO4E/BO4E-Schemas) is the open German standard for energy-market
 data models, with MIT-licensed implementations for Python, C#, Go, Kotlin,
 TypeScript and PHP. `makod` absorbs EDIFACT format changes; the ERP receives
 `Marktlokation.marktlokationsId` directly and dispatches on reverse-DNS

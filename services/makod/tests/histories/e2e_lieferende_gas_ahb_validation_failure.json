@@ -1,0 +1,150 @@
+[
+  {
+    "workflow_id": {
+      "name": "geli-gas-supplier-change",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveUtilmd": {
+        "pid": 44004,
+        "sender": "4012345000023",
+        "receiver": "9900357000004",
+        "malo_id": "52695662076",
+        "document_date": "2025-01-15",
+        "process_date": "",
+        "message_ref": "MSG-GAS-003",
+        "validation_passed": false,
+        "validation_errors": [
+          "UTILMD G segment IDE missing mandatory Z18 Marktlokation reference"
+        ],
+        "received_at": "2026-04-15 10:00:00.0 +00:00:00",
+        "bilanzierungsmethode": null,
+        "vorgang": {
+          "transaktionsgrund": null,
+          "transaktionsgrund_ergaenzung": null,
+          "vorgangsnummer": null,
+          "uet_lieferanmeldung": null,
+          "naechstmoeglicher_termin": null,
+          "bilanzierungsbeginn": null,
+          "kunde_name": null,
+          "kunde_namensformat": null,
+          "lfn_mp_id": null,
+          "geraeteausbaudatum": null
+        },
+        "fallgruppe": null,
+        "gasqualitaet": null
+      }
+    },
+    "events": [
+      {
+        "event_id": "bd3c2ab6-d57d-40ae-8593-138e28af6eea",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/d01faffe-e288-4a9b-bf11-953a6288f404",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:25:48.751834Z",
+        "correlation_id": "82921d62-a57f-41c0-854a-f20f33386e70",
+        "causation_id": null,
+        "conversation_id": "1274c895-add3-4aa6-b4db-a0699fe49c9f",
+        "process_id": "d01faffe-e288-4a9b-bf11-953a6288f404",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "geli-gas-supplier-change",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "GasSupplierChangeInitiated",
+        "schema_version": 1,
+        "payload": {
+          "type": "Initiated",
+          "data": {
+            "variant": "LieferendeGas",
+            "sender": "4012345000023",
+            "receiver": "9900357000004",
+            "malo_id": "52695662076",
+            "document_date": "2025-01-15",
+            "process_date": "",
+            "message_ref": "MSG-GAS-003",
+            "pruefidentifikator": 44004,
+            "vorgang": {
+              "transaktionsgrund": null,
+              "transaktionsgrund_ergaenzung": null,
+              "vorgangsnummer": null,
+              "uet_lieferanmeldung": null,
+              "naechstmoeglicher_termin": null,
+              "bilanzierungsbeginn": null,
+              "kunde_name": null,
+              "kunde_namensformat": null,
+              "lfn_mp_id": null,
+              "geraeteausbaudatum": null
+            },
+            "bilanzierungsmethode": null
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 44004,
+          "message_ref": "MSG-GAS-003"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      },
+      {
+        "event_id": "f2ffb646-03af-4e17-b998-b50d884c0647",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/d01faffe-e288-4a9b-bf11-953a6288f404",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:25:48.751834Z",
+        "correlation_id": "82921d62-a57f-41c0-854a-f20f33386e70",
+        "causation_id": null,
+        "conversation_id": "1274c895-add3-4aa6-b4db-a0699fe49c9f",
+        "process_id": "d01faffe-e288-4a9b-bf11-953a6288f404",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "geli-gas-supplier-change",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "GasSupplierChangeRejected",
+        "schema_version": 1,
+        "payload": {
+          "type": "Rejected",
+          "data": {
+            "reason": "UTILMD G segment IDE missing mandatory Z18 Marktlokation reference"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": null,
+          "message_ref": null
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "APERAK",
+        "recipient": "4012345000023",
+        "payload": {
+          "sender": "9900357000004",
+          "receiver": "4012345000023",
+          "orig_message_ref": "MSG-GAS-003",
+          "error_code": "Z29",
+          "reason": "UTILMD G segment IDE missing mandatory Z18 Marktlokation reference"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "Rejected",
+      "data": {
+        "answered": null,
+        "reason": "UTILMD G segment IDE missing mandatory Z18 Marktlokation reference"
+      }
+    }
+  }
+]

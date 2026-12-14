@@ -88,7 +88,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Contracts
 
-- **Stored events.** `Workflow::decode_event` applies the workflow’s versioned reader. The default accepts version 1.
+- **Stored events.** `Workflow::decode_event` applies the workflow’s versioned reader and checks that the decoded event matches the envelope type. Each event type starts at version 1. Append a named conversion to `EventPayload::UPCASTS` for each incompatible change. The engine derives the writer version from that list and replays only the remaining conversions. Pin each conversion in `xtask/src/check_event_readers.rs` with a test that decodes the stored payload.
 - **One write.** An outbox entry or deadline without an event is refused
   (`EngineError::UnrecordedEffect`).
 - **Owned deadlines.** A label outside the workflow's `DEADLINE_LABELS` is
@@ -102,12 +102,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
   adapter covers.
 - **The windows live in `mako-fristen`**, never beside a call site.
 
+The SlateDB adapter waits for object-store durability on each batch and transaction. Outbox and deadline workers read durable entries and check the current due time against the scanned index. An obsolete index entry cannot release a rescheduled item early.
+
+Run `just test-histories` from the workspace to exercise stored event readers, re-run decisions and verify both stores under injected append failures. The inventory includes every driver returned by the production modules, including decisions that refuse a command before persistence.
+
 ## Features
 
 | Feature | Enables |
 |---|---|
 | `slatedb` | `SlateDbStore`, the durable SlateDB event and outbox store — binary crates only |
-| `testing` | the `InMemory*` and `Noop*` stores and `EngineBuilder::new()` — never in production |
+| `testing` | the `InMemory*` and `Noop*` stores, `faulty::Faulty<S>` for one injected failure on the nth append or acknowledgement, and `EngineBuilder::new()` — never in production |
 | `tracing` | `#[instrument]` spans on `Process::run`, `state` and `state_with_snapshot` |
 
 Architecture: [Engine](https://hupe1980.github.io/mako/docs/architecture/engine/) ·

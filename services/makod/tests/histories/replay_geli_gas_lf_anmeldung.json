@@ -1,0 +1,207 @@
+[
+  {
+    "workflow_id": {
+      "name": "geli-gas-lf-anmeldung",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "type": "InitiateAnmeldung",
+      "data": {
+        "document": {
+          "number": "DOC-REQUEST",
+          "transaction": "TX-REQUEST"
+        },
+        "pid": 44001,
+        "sender": "9900000000001",
+        "receiver": "9904234560001",
+        "malo_id": "DE0001234567890",
+        "process_date": "20261001",
+        "transaktionsgrund": null,
+        "bilanzkreis": "9870000000006",
+        "received_at": "2026-12-13T20:43:21.660904Z"
+      }
+    },
+    "events": [
+      {
+        "event_id": "127b4c41-1839-4588-a69d-17ab57b29dba",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/843203e4-2d56-48f0-9d6e-d598d629ae6d",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:45:34.44572Z",
+        "correlation_id": "5219f0b1-7acf-469c-8d41-860920a5a479",
+        "causation_id": null,
+        "conversation_id": "9ddda7d2-7582-4e8e-bbff-7387a6bf4311",
+        "process_id": "843203e4-2d56-48f0-9d6e-d598d629ae6d",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "geli-gas-lf-anmeldung",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "GeliGasLfAnmeldungInitiated",
+        "schema_version": 1,
+        "payload": {
+          "type": "Initiated",
+          "data": {
+            "document": {
+              "number": "DOC-REQUEST",
+              "transaction": "TX-REQUEST"
+            },
+            "pruefidentifikator": 44001,
+            "malo_id": "DE0001234567890",
+            "sender": "9900000000001",
+            "receiver": "9904234560001",
+            "process_date": "20261001"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": 44001,
+          "message_ref": null
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "UTILMD",
+        "recipient": "9904234560001",
+        "payload": {
+          "pid": 44001,
+          "sender": "9900000000001",
+          "receiver": "9904234560001",
+          "malo": "DE0001234567890",
+          "process_date": "20261001",
+          "document_number": "DOC-REQUEST",
+          "vorgangsnummer": "TX-REQUEST",
+          "bilanzkreis": "9870000000006"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      },
+      {
+        "message_type": "ProcessInitiated",
+        "recipient": "9904234560001",
+        "payload": {
+          "pid": 44001,
+          "malo_id": "DE0001234567890"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "Pending": {
+        "document": {
+          "number": "DOC-REQUEST",
+          "transaction": "TX-REQUEST"
+        },
+        "pruefidentifikator": 44001,
+        "malo_id": "DE0001234567890",
+        "sender": "9900000000001",
+        "receiver": "9904234560001",
+        "process_date": "20261001"
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "geli-gas-lf-anmeldung",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "type": "HandleAntwort",
+      "data": {
+        "response_pid": 44003,
+        "accepted": false,
+        "reason": "Z29",
+        "response_ref": "ABLMSG001",
+        "antwort": null
+      }
+    },
+    "events": [
+      {
+        "event_id": "926a8b84-ce5d-4be8-bddc-6ecb1becda6f",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/843203e4-2d56-48f0-9d6e-d598d629ae6d",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:45:34.446601Z",
+        "correlation_id": "2af8beb8-8ad3-473e-8ccd-59fbc4acf0a8",
+        "causation_id": null,
+        "conversation_id": "cb22a4f5-fc40-430f-96a9-33348a10ec16",
+        "process_id": "843203e4-2d56-48f0-9d6e-d598d629ae6d",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "geli-gas-lf-anmeldung",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "GeliGasLfAnmeldungAntwortReceived",
+        "schema_version": 1,
+        "payload": {
+          "type": "AntwortReceived",
+          "data": {
+            "response_pid": 44003,
+            "accepted": false,
+            "reason": "Z29",
+            "response_ref": "ABLMSG001"
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 44003,
+          "message_ref": "ABLMSG001"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "ProcessCompleted",
+        "recipient": "",
+        "payload": {
+          "pid": 44003,
+          "malo_id": "DE0001234567890",
+          "process_date": "20261001",
+          "accepted": false,
+          "outcome": "rejected",
+          "reason": "Z29",
+          "antwortcode": null,
+          "codeliste": null,
+          "new_supplier": "9900000000001"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "Rejected": {
+        "data": {
+          "document": {
+            "number": "DOC-REQUEST",
+            "transaction": "TX-REQUEST"
+          },
+          "pruefidentifikator": 44001,
+          "malo_id": "DE0001234567890",
+          "sender": "9900000000001",
+          "receiver": "9904234560001",
+          "process_date": "20261001"
+        },
+        "reason": "Z29"
+      }
+    }
+  }
+]

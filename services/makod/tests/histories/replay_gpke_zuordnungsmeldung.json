@@ -1,0 +1,102 @@
+[
+  {
+    "workflow_id": {
+      "name": "gpke-zuordnungsmeldung",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "Empfangen": {
+        "pid": 55037,
+        "sender": "9900357000004",
+        "receiver": "9900123456789",
+        "location_id": "51238696781",
+        "transaktionsgrund": "ZC8",
+        "message_ref": "MSG-1",
+        "validation_passed": true,
+        "validation_errors": [],
+        "process_date": "20270401"
+      }
+    },
+    "events": [
+      {
+        "event_id": "813db9af-88e1-49cd-b119-c593f89b6b74",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/d24c2223-579f-4fea-9398-5aee289564b1",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:45:34.865814Z",
+        "correlation_id": "af6b4e26-300a-45e6-81cb-796da8671913",
+        "causation_id": null,
+        "conversation_id": "9a5983bc-e76f-457e-9bff-49830369af16",
+        "process_id": "d24c2223-579f-4fea-9398-5aee289564b1",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "gpke-zuordnungsmeldung",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "ZuordnungsmeldungEmpfangen",
+        "schema_version": 1,
+        "payload": {
+          "type": "Empfangen",
+          "data": {
+            "pruefidentifikator": 55037,
+            "location_id": "51238696781",
+            "sender": "9900357000004",
+            "receiver": "9900123456789",
+            "transaktionsgrund": "ZC8",
+            "message_ref": "MSG-1",
+            "process_date": "20270401"
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 55037,
+          "message_ref": "MSG-1"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "APERAK",
+        "recipient": "9900357000004",
+        "payload": {
+          "sender": "9900123456789",
+          "receiver": "9900357000004",
+          "orig_message_ref": "MSG-1"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      },
+      {
+        "message_type": "ProcessInitiated",
+        "recipient": "9900123456789",
+        "payload": {
+          "pid": 55037,
+          "malo_id": "51238696781",
+          "grid_operator": "9900357000004",
+          "transaktionsgrund": "ZC8",
+          "process_date": "20270401"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "Empfangen",
+      "data": {
+        "pruefidentifikator": 55037,
+        "location_id": "51238696781",
+        "sender": "9900357000004"
+      }
+    }
+  }
+]

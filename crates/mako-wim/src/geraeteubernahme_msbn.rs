@@ -206,6 +206,7 @@ impl mako_engine::workflow::OccupiesBusinessKey for MsbnState {
 
 /// Commands of the MSBN's side.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum MsbnCommand {
     /// Send the ORDERS 17009 or 17001; `payload` carries the column's fields
     /// (`location`, `ausfuehrungsdatum`, `sparte`, `umfang`, `geraete` resp.

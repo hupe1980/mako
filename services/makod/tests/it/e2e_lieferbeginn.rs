@@ -32,12 +32,10 @@
 use mako_engine::process::RunOptions;
 use std::any::Any;
 
+use super::{ScenarioStore, replay::Process};
 use edi_energy::{EdiEnergyMessage, Platform};
 use mako_engine::{
-    event_store::{AtomicAppend, InMemoryEventStore},
     ids::TenantId,
-    process::Process,
-    store_slatedb::SlateDbStore,
     types::{MaLo, MarktpartnerCode, Pruefidentifikator},
     version::{FormatVersion, WorkflowId},
 };
@@ -75,13 +73,13 @@ const FV: &str = "FV2025-10-01";
 /// Simulates the **Lieferant's ERP** triggering and receiving MaKo commands.
 ///
 /// Each action runs on the supplier’s own process and store.
-struct MockLfn<S: AtomicAppend> {
+struct MockLfn<S: ScenarioStore> {
     process: Process<GpkeLfAnmeldungWorkflow, S>,
     platform: Platform,
     fv: FormatVersion,
 }
 
-impl<S: AtomicAppend> MockLfn<S> {
+impl<S: ScenarioStore> MockLfn<S> {
     fn new(store: S) -> Self {
         Self {
             process: Process::new(
@@ -193,13 +191,13 @@ impl<S: AtomicAppend> MockLfn<S> {
 /// supplier-change requests.
 ///
 /// Each network operator has its own process and store.
-struct MockNb<S: AtomicAppend> {
+struct MockNb<S: ScenarioStore> {
     process: Process<GpkeSupplierChangeWorkflow, S>,
     platform: Platform,
     fv: FormatVersion,
 }
 
-impl<S: AtomicAppend> MockNb<S> {
+impl<S: ScenarioStore> MockNb<S> {
     fn new(store: S) -> Self {
         Self {
             process: Process::new(
@@ -367,26 +365,13 @@ impl<S: AtomicAppend> MockNb<S> {
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
+store_scenario!(e2e_lieferbeginn_strom_happy_path);
 /// Lieferbeginn Strom — acceptance path (PID 55001 → 55002).
 ///
 /// LFN ERP initiates a supplier change; NB ERP confirms; LFN reaches `Active`.
-#[tokio::test]
-async fn e2e_lieferbeginn_strom_happy_path() {
-    happy_exchange(InMemoryEventStore::new(), InMemoryEventStore::new()).await;
-}
-
-#[tokio::test]
-async fn slatedb_lieferbeginn_strom_happy_path() {
-    happy_exchange(
-        SlateDbStore::open_in_memory().await.unwrap(),
-        SlateDbStore::open_in_memory().await.unwrap(),
-    )
-    .await;
-}
-
-async fn happy_exchange<S: AtomicAppend>(supplier: S, operator: S) {
-    let lfn = MockLfn::new(supplier);
-    let nb = MockNb::new(operator);
+async fn e2e_lieferbeginn_strom_happy_path<S: ScenarioStore>() {
+    let lfn = MockLfn::new(S::fresh().await);
+    let nb = MockNb::new(S::fresh().await);
 
     // ── LFN ERP: submit Lieferbeginn Anmeldung ────────────────────────────────
     let wire_55001 = lfn.submit_anmeldung(55001, MALO_ID, "20251001").await;
@@ -430,26 +415,13 @@ async fn happy_exchange<S: AtomicAppend>(supplier: S, operator: S) {
     }
 }
 
+store_scenario!(e2e_lieferbeginn_strom_rejection_path);
 /// Lieferbeginn Strom — rejection path (PID 55001 → 55003).
 ///
 /// NB ERP rejects the Anmeldung; both parties end in `Rejected`.
-#[tokio::test]
-async fn e2e_lieferbeginn_strom_rejection_path() {
-    rejection_exchange(InMemoryEventStore::new(), InMemoryEventStore::new()).await;
-}
-
-#[tokio::test]
-async fn slatedb_lieferbeginn_strom_rejection_path() {
-    rejection_exchange(
-        SlateDbStore::open_in_memory().await.unwrap(),
-        SlateDbStore::open_in_memory().await.unwrap(),
-    )
-    .await;
-}
-
-async fn rejection_exchange<S: AtomicAppend>(supplier: S, operator: S) {
-    let lfn = MockLfn::new(supplier);
-    let nb = MockNb::new(operator);
+async fn e2e_lieferbeginn_strom_rejection_path<S: ScenarioStore>() {
+    let lfn = MockLfn::new(S::fresh().await);
+    let nb = MockNb::new(S::fresh().await);
 
     // ── LFN ERP: submit Lieferbeginn Anmeldung ────────────────────────────────
     let wire_55001 = lfn.submit_anmeldung(55001, MALO_ID, "20251001").await;

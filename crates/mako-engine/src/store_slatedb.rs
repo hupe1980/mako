@@ -56,8 +56,10 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use slatedb::config::{DurabilityLevel, ReadOptions, ScanOptions};
 use slatedb::object_store::memory::InMemory;
 use slatedb::{Db, ErrorKind, IsolationLevel, WriteBatch};
+
 use time::OffsetDateTime;
 
 use crate::{
@@ -74,6 +76,37 @@ use crate::{
     registry::{ProcessRegistry, RegistryKey},
     snapshot::{Snapshot, SnapshotStore},
 };
+
+// A successful write is visible locally before its WAL reaches object storage.
+// An outbox worker can settle the delivery only after the latter succeeds.
+#[must_use = "propagate failures from both the write and its durability barrier"]
+async fn write_durable(db: &Db, batch: WriteBatch) -> Result<(), slatedb::Error> {
+    db.write(batch).await?.await_durable().await
+}
+
+#[must_use = "propagate conflicts and durability failures"]
+async fn commit_durable(txn: slatedb::DbTransaction) -> Result<(), slatedb::Error> {
+    if let Some(handle) = txn.commit().await? {
+        handle.await_durable().await?;
+    }
+    Ok(())
+}
+
+// A worker can observe a write between local commit and the durability barrier.
+// Both the queue index and the item must already be recoverable before dispatch.
+fn durable_scan() -> ScanOptions {
+    ScanOptions {
+        durability_filter: DurabilityLevel::Remote,
+        ..Default::default()
+    }
+}
+
+fn durable_read() -> ReadOptions {
+    ReadOptions {
+        durability_filter: DurabilityLevel::Remote,
+        ..Default::default()
+    }
+}
 
 // ── Key helpers ───────────────────────────────────────────────────────────────
 
@@ -169,7 +202,7 @@ async fn read_om_count(db: &Db) -> Result<u64, EngineError> {
 /// and make them permanently invisible to the `pending` scanner.
 fn ot_key(ts: OffsetDateTime, id: &OutboxMessageId) -> String {
     // i128 → u64: clamp pre-epoch (negative) values to 0 instead of wrapping.
-    let nanos = u64::try_from(ts.unix_timestamp_nanos().max(0)).unwrap_or(0);
+    let nanos = u64::try_from(ts.unix_timestamp_nanos().max(0)).unwrap_or(u64::MAX);
     format!("ot/{nanos:016x}/{id}")
 }
 
@@ -740,7 +773,7 @@ impl SlateDbStore {
 
         write_deadlines_txn(&txn, deadlines).await?;
 
-        txn.commit().await.map_err(to_store_err)?;
+        commit_durable(txn).await.map_err(to_store_err)?;
         Ok(())
     }
 
@@ -777,7 +810,7 @@ impl SlateDbStore {
         transaction
             .put(key.as_bytes(), notice.message_id.to_string().as_bytes())
             .map_err(to_store_err)?;
-        transaction.commit().await.map_err(to_store_err)?;
+        commit_durable(transaction).await.map_err(to_store_err)?;
         Ok(())
     }
 
@@ -857,7 +890,7 @@ impl SlateDbStore {
         let key = ns.key(suffix);
         let mut batch = WriteBatch::new();
         batch.put(key.as_bytes(), value);
-        self.db.write(batch).await.map_err(to_store_err).map(|_| ())
+        write_durable(&self.db, batch).await.map_err(to_store_err)
     }
 
     /// Store temporary data until the given lifetime elapses.
@@ -872,17 +905,21 @@ impl SlateDbStore {
         value: &[u8],
         lifetime: std::time::Duration,
     ) -> Result<(), EngineError> {
-        let millis = u64::try_from(lifetime.as_millis())
-            .map_err(|_| EngineError::store("KV lifetime exceeds the storage range"))?;
+        // An overflowing relative TTL can become an unbounded lifetime in storage.
+        let now = OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000;
+        let expires = i64::try_from(lifetime.as_millis())
+            .ok()
+            .and_then(|millis| i64::try_from(now).ok()?.checked_add(millis))
+            .ok_or_else(|| EngineError::store("KV lifetime exceeds the storage range"))?;
         let mut batch = WriteBatch::new();
         batch.put_with_options(
             ns.key(suffix).as_bytes(),
             value,
             &slatedb::config::PutOptions {
-                ttl: slatedb::config::Ttl::ExpireAfter(millis),
+                ttl: slatedb::config::Ttl::ExpireAtMillis(expires),
             },
         );
-        self.db.write(batch).await.map_err(to_store_err).map(|_| ())
+        write_durable(&self.db, batch).await.map_err(to_store_err)
     }
 
     /// Keep the first value for a key, including when writers race.
@@ -932,8 +969,8 @@ impl SlateDbStore {
                 txn.rollback();
                 return Ok(());
             }
-            match txn.commit().await {
-                Ok(_) => return Ok(()),
+            match commit_durable(txn).await {
+                Ok(()) => return Ok(()),
                 Err(e) if e.kind() == ErrorKind::Transaction => {}
                 Err(e) => return Err(to_store_err(e)),
             }
@@ -954,7 +991,7 @@ impl SlateDbStore {
         let key = ns.key(suffix);
         let mut batch = WriteBatch::new();
         batch.delete(key.as_bytes());
-        self.db.write(batch).await.map_err(to_store_err).map(|_| ())
+        write_durable(&self.db, batch).await.map_err(to_store_err)
     }
 
     /// Scan all keys within `ns` and return `(suffix, value)` pairs.
@@ -1451,8 +1488,8 @@ impl AtomicAppend for SlateDbStore {
     /// ## Durability guarantee (WAL)
     ///
     /// SlateDB uses a write-ahead log (WAL) backed by the same object store as
-    /// the SSTable data. The transaction `.commit()` call below does **not**
-    /// return until the WAL entry has been flushed and acknowledged by the
+    /// the SSTable data. `commit_durable` waits for the WAL entry to be
+    /// flushed and acknowledged by the
     /// object store, so once this returns `Ok(_)` the whole batch survives a
     /// process crash and is replayed from the WAL on the next `open*`.
     ///
@@ -1516,7 +1553,7 @@ impl AtomicAppend for SlateDbStore {
                 .map_err(to_registry_err)?;
         }
 
-        txn.commit()
+        commit_durable(txn)
             .await
             .map_err(|e| map_txn_commit_err(e, expected_version, current))?;
 
@@ -1581,7 +1618,7 @@ impl crate::projection::ProjectionCheckpointStore for SlateDbStore {
             let key = cp_cursor_key(name, stream_id);
             batch.put(key.as_bytes(), seq.to_le_bytes().as_slice());
         }
-        self.db.write(batch).await.map_err(to_store_err)?;
+        write_durable(&self.db, batch).await.map_err(to_store_err)?;
         Ok(())
     }
 
@@ -1607,7 +1644,7 @@ impl crate::projection::ProjectionCheckpointStore for SlateDbStore {
         if batch.is_empty() {
             return Ok(());
         }
-        self.db.write(batch).await.map_err(to_store_err)?;
+        write_durable(&self.db, batch).await.map_err(to_store_err)?;
         Ok(())
     }
 }
@@ -1636,7 +1673,7 @@ impl OutboxStore for SlateDbStore {
         txn.put(OM_COUNT_KEY, new_count.to_le_bytes().as_slice())
             .map_err(to_outbox_err)?;
         write_outbox_entries_txn(&txn, messages)?;
-        txn.commit().await.map_err(to_outbox_err)?;
+        commit_durable(txn).await.map_err(to_outbox_err)?;
         Ok(())
     }
 
@@ -1646,7 +1683,7 @@ impl OutboxStore for SlateDbStore {
         now: OffsetDateTime,
     ) -> Result<Vec<OutboxMessage>, EngineError> {
         // Clamp pre-epoch to zero consistent with ot_key.
-        let now_nanos = u64::try_from(now.unix_timestamp_nanos().max(0)).unwrap_or(0);
+        let now_nanos = u64::try_from(now.unix_timestamp_nanos().max(0)).unwrap_or(u64::MAX);
         // Use a bounded range scan up to and including `now_nanos` so the
         // underlying LSM iterator never seeks past the present time boundary
         // even when there are many future-dated (rescheduled) entries.
@@ -1656,7 +1693,7 @@ impl OutboxStore for SlateDbStore {
         let end_key = format!("ot/{now_nanos:016x}/\u{FFFF}");
         let mut iter = self
             .db
-            .scan(b"ot/".as_slice()..end_key.as_bytes())
+            .scan_with_options(b"ot/".as_slice()..end_key.as_bytes(), &durable_scan())
             .await
             .map_err(to_outbox_err)?;
         let mut result = Vec::new();
@@ -1668,26 +1705,26 @@ impl OutboxStore for SlateDbStore {
             // key = "ot/{ts_hex16}/{message_id_uuid}"
             let key =
                 std::str::from_utf8(&kv.key).map_err(|e| EngineError::outbox(e.to_string()))?;
-            let rest = match key.strip_prefix("ot/") {
-                Some(r) if r.len() >= 17 => r,
-                _ => continue,
+            let Some((_, msg_id_str)) = key
+                .strip_prefix("ot/")
+                .and_then(|rest| rest.split_once('/'))
+            else {
+                continue;
             };
-            let entry_nanos = u64::from_str_radix(&rest[..16], 16).unwrap_or(u64::MAX);
-            if entry_nanos > now_nanos {
-                // Belt-and-braces: range bound should have stopped iteration already.
-                break;
-            }
-            let msg_id_str = &rest[17..]; // 16 hex + '/'
             let msg_key = format!("om/{msg_id_str}");
             if let Some(msg_bytes) = self
                 .db
-                .get(msg_key.as_bytes())
+                .get_with_options(msg_key.as_bytes(), &durable_read())
                 .await
                 .map_err(to_outbox_err)?
             {
                 let msg: OutboxMessage = serde_json::from_slice(&msg_bytes)
                     .map_err(|e| EngineError::outbox(e.to_string()))?;
-                result.push(msg);
+                // A reschedule between the scan and lookup invalidates the old index entry.
+                let due = msg.deliver_after.unwrap_or(msg.created_at);
+                if due <= now && key == ot_key(due, &msg.message_id) {
+                    result.push(msg);
+                }
             }
         }
         Ok(result)
@@ -1731,8 +1768,8 @@ impl OutboxStore for SlateDbStore {
             txn.delete(ts_key.as_bytes()).map_err(to_outbox_err)?;
             txn.put(OM_COUNT_KEY, new_count.to_le_bytes().as_slice())
                 .map_err(to_outbox_err)?;
-            match txn.commit().await {
-                Ok(_) => return Ok(()),
+            match commit_durable(txn).await {
+                Ok(()) => return Ok(()),
                 Err(e) if e.kind() == ErrorKind::Transaction => {
                     // Conflict: retry against the freshly-read state.
                 }
@@ -1778,8 +1815,8 @@ impl OutboxStore for SlateDbStore {
             txn.put(msg_key.as_bytes(), new_value.as_slice())
                 .map_err(to_outbox_err)?;
             txn.put(new_ts_key.as_bytes(), b"").map_err(to_outbox_err)?;
-            match txn.commit().await {
-                Ok(_) => return Ok(()),
+            match commit_durable(txn).await {
+                Ok(()) => return Ok(()),
                 Err(e) if e.kind() == ErrorKind::Transaction => {
                     // Conflict: retry with the freshly-read state.
                 }
@@ -1819,8 +1856,8 @@ impl OutboxStore for SlateDbStore {
             let value = serde_json::to_vec(&msg).map_err(|e| EngineError::outbox(e.to_string()))?;
             txn.put(msg_key.as_bytes(), value.as_slice())
                 .map_err(to_outbox_err)?;
-            match txn.commit().await {
-                Ok(_) => return Ok(Some(at)),
+            match commit_durable(txn).await {
+                Ok(()) => return Ok(Some(at)),
                 Err(e) if e.kind() == ErrorKind::Transaction => {}
                 Err(e) => return Err(to_outbox_err(e)),
             }
@@ -1937,8 +1974,8 @@ impl SlateDbDeadlineStore {
                         .map_err(to_deadline_err)?;
                 }
             }
-            match txn.commit().await {
-                Ok(_) => return Ok(()),
+            match commit_durable(txn).await {
+                Ok(()) => return Ok(()),
                 Err(e) if e.kind() == ErrorKind::Transaction => tokio::task::yield_now().await,
                 Err(e) => return Err(to_deadline_err(e)),
             }
@@ -1971,7 +2008,7 @@ impl DeadlineStore for SlateDbDeadlineStore {
         let end_key = format!("dt/{now_nanos:016x}/\u{FFFF}");
         let mut iter = self
             .db
-            .scan(b"dt/".as_slice()..end_key.as_bytes())
+            .scan_with_options(b"dt/".as_slice()..end_key.as_bytes(), &durable_scan())
             .await
             .map_err(to_deadline_err)?;
         let mut deadlines = Vec::new();
@@ -1980,22 +2017,16 @@ impl DeadlineStore for SlateDbDeadlineStore {
             let key =
                 std::str::from_utf8(&kv.key).map_err(|e| EngineError::deadline(e.to_string()))?;
             // key = "dt/{16 hex}/{deadline_id_uuid}"
-            let rest = match key.strip_prefix("dt/") {
-                Some(r) if r.len() >= 17 => r,
-                _ => continue,
+            let Some((_, id_str)) = key
+                .strip_prefix("dt/")
+                .and_then(|rest| rest.split_once('/'))
+            else {
+                continue;
             };
-            let entry_nanos = u64::from_str_radix(&rest[..16], 16).unwrap_or(u64::MAX);
-            if entry_nanos > now_nanos {
-                // Keys are sorted chronologically — no more due entries
-                // (belt-and-braces; the range bound should have stopped iteration).
-
-                break;
-            }
-            let id_str = &rest[17..]; // after "dt/{16hex}/"
             let dl_k = format!("dl/{id_str}");
             if let Some(bytes) = self
                 .db
-                .get(dl_k.as_bytes())
+                .get_with_options(dl_k.as_bytes(), &durable_read())
                 .await
                 .map_err(to_deadline_err)?
             {
@@ -2092,7 +2123,7 @@ impl DeadlineStore for SlateDbDeadlineStore {
         let mut batch = WriteBatch::new();
         batch.put(DL_COUNT_KEY, count.to_le_bytes().as_slice());
         // Best-effort write — len() is a health-check helper; ignore errors.
-        let _ = self.db.write(batch).await;
+        let _ = write_durable(&self.db, batch).await;
         Ok(usize::try_from(count).unwrap_or(usize::MAX))
     }
 }
@@ -2144,7 +2175,7 @@ impl ProcessRegistry for SlateDbProcessRegistry {
         }
         txn.put(k.as_bytes(), v.as_slice())
             .map_err(to_registry_err)?;
-        txn.commit().await.map_err(to_registry_err)?;
+        commit_durable(txn).await.map_err(to_registry_err)?;
         Ok(())
     }
 
@@ -2187,7 +2218,7 @@ impl ProcessRegistry for SlateDbProcessRegistry {
             .map_err(to_registry_err)?;
             txn.delete(k.as_bytes()).map_err(to_registry_err)?;
         }
-        txn.commit().await.map_err(to_registry_err)?;
+        commit_durable(txn).await.map_err(to_registry_err)?;
         Ok(())
     }
 
@@ -2225,7 +2256,7 @@ impl ProcessRegistry for SlateDbProcessRegistry {
         let mut batch = WriteBatch::new();
         batch.put(PR_COUNT_KEY, count.to_le_bytes().as_slice());
         // Best-effort write — len() is a health-check helper; ignore errors.
-        let _ = self.db.write(batch).await;
+        let _ = write_durable(&self.db, batch).await;
         Ok(usize::try_from(count).unwrap_or(usize::MAX))
     }
 
@@ -2245,7 +2276,9 @@ impl ProcessRegistry for SlateDbProcessRegistry {
         let v = serde_json::to_vec(&identity).map_err(|e| EngineError::registry(e.to_string()))?;
         let mut batch = WriteBatch::new();
         batch.put(k.as_bytes(), v.as_slice());
-        self.db.write(batch).await.map_err(to_registry_err)?;
+        write_durable(&self.db, batch)
+            .await
+            .map_err(to_registry_err)?;
         Ok(())
     }
 
@@ -2290,7 +2323,9 @@ impl ProcessRegistry for SlateDbProcessRegistry {
         let k = ci_key(tenant_id, tag, process_id);
         let mut batch = WriteBatch::new();
         batch.delete(k.as_bytes());
-        self.db.write(batch).await.map_err(to_registry_err)?;
+        write_durable(&self.db, batch)
+            .await
+            .map_err(to_registry_err)?;
         Ok(())
     }
 }
@@ -2336,8 +2371,7 @@ impl SnapshotStore for SlateDbSnapshotStore {
             serde_json::to_vec(snapshot).map_err(|e| EngineError::snapshot(e.to_string()))?;
         let mut batch = WriteBatch::new();
         batch.put(key.as_bytes(), value.as_slice());
-        self.db
-            .write(batch)
+        write_durable(&self.db, batch)
             .await
             .map_err(|e| to_snapshot_err(&e))?;
         Ok(())
@@ -2458,8 +2492,7 @@ impl SlateDbInboxStore {
             purged += 1;
             // Flush every 1000 deletions to bound memory usage.
             if purged.is_multiple_of(1000) {
-                self.db
-                    .write(std::mem::replace(&mut batch, WriteBatch::new()))
+                write_durable(&self.db, std::mem::replace(&mut batch, WriteBatch::new()))
                     .await
                     .map_err(to_inbox_err)?;
             }
@@ -2468,7 +2501,7 @@ impl SlateDbInboxStore {
         // `purged % 1000 != 0` to avoid the off-by-one where a final batch that
         // lands on an exact multiple of 1000 is silently skipped.
         if !batch.is_empty() {
-            self.db.write(batch).await.map_err(to_inbox_err)?;
+            write_durable(&self.db, batch).await.map_err(to_inbox_err)?;
         }
         Ok(purged)
     }
@@ -2565,8 +2598,8 @@ impl SlateDbInboxStore {
                 Some(v) => txn.put(ib_k.as_bytes(), v).map_err(to_inbox_err)?,
                 None => txn.delete(ib_k.as_bytes()).map_err(to_inbox_err)?,
             }
-            match txn.commit().await {
-                Ok(_) => return Ok(()),
+            match commit_durable(txn).await {
+                Ok(()) => return Ok(()),
                 // A concurrent claim or settlement of the same key: re-read,
                 // and the fence decides on the state it left.
                 Err(e) if e.kind() == ErrorKind::Transaction => {}
@@ -2624,8 +2657,8 @@ impl InboxStore for SlateDbInboxStore {
             txn.put(time_key.as_bytes(), key.as_bytes())
                 .map_err(to_inbox_err)?;
 
-            match txn.commit().await {
-                Ok(_) => return Ok(InboxClaim::Claimed(id)),
+            match commit_durable(txn).await {
+                Ok(()) => return Ok(InboxClaim::Claimed(id)),
                 Err(e) if e.kind() == ErrorKind::Transaction => {
                     // A competing delivery committed between our read and our
                     // commit. Retry; the next read observes its write.
@@ -2654,7 +2687,7 @@ impl InboxStore for SlateDbInboxStore {
 /// A [`DeadLetterSink`] that writes every rejection to SlateDB before
 /// [`reject`](crate::dead_letter::DeadLetterSink::reject) resolves.
 ///
-/// The write is awaited with SlateDB's default `await_durable`, so an `Ok`
+/// The transaction waits for the write handle's durability signal, so an `Ok`
 /// means the record is in the store. There is no buffer between the caller
 /// and the write: a record held in memory is lost on a crash, a shutdown or an
 /// overflow while its caller has already settled the AS4 claim or deleted the
@@ -2794,8 +2827,8 @@ impl SlateDbDeadLetterSink {
                 .map_err(|e| EngineError::dead_letter(slatedb_error_kind_str(&e)))?;
                 write_outbox_entries_txn(&txn, &entries)?;
             }
-            match txn.commit().await {
-                Ok(_) => return Ok(()),
+            match commit_durable(txn).await {
+                Ok(()) => return Ok(()),
                 Err(e) if e.kind() == ErrorKind::Transaction => tokio::task::yield_now().await,
                 Err(e) => return Err(fail(&e)),
             }
@@ -2993,8 +3026,8 @@ impl crate::partner::PartnerStore for SlateDbPartnerStore {
             txn.put(key.as_bytes(), v.as_slice())
                 .map_err(|e| to_partner_err(&e))?;
 
-            match txn.commit().await {
-                Ok(_) => return Ok(()),
+            match commit_durable(txn).await {
+                Ok(()) => return Ok(()),
                 Err(e) if e.kind() == ErrorKind::Transaction => {}
                 Err(e) => return Err(to_partner_err(&e)),
             }
@@ -3033,7 +3066,9 @@ impl crate::partner::PartnerStore for SlateDbPartnerStore {
         let key = pt_key(tenant_id, mp_id);
         let mut batch = WriteBatch::new();
         batch.delete(key.as_bytes());
-        self.db.write(batch).await.map_err(|e| to_partner_err(&e))?;
+        write_durable(&self.db, batch)
+            .await
+            .map_err(|e| to_partner_err(&e))?;
         Ok(())
     }
 
@@ -3635,10 +3670,13 @@ mod tests {
         let ids: Vec<_> = msgs.iter().map(|m| m.message_id).collect();
         store.enqueue(&msgs).await.unwrap();
 
-        let acks = ids.into_iter().map(|id| {
-            let store = std::sync::Arc::clone(&store);
-            tokio::spawn(async move { store.acknowledge(id).await })
-        });
+        let acks: Vec<_> = ids
+            .into_iter()
+            .map(|id| {
+                let store = std::sync::Arc::clone(&store);
+                tokio::spawn(async move { store.acknowledge(id).await })
+            })
+            .collect();
         for ack in acks {
             ack.await
                 .expect("ack task panicked")

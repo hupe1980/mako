@@ -41,6 +41,21 @@ async fn marktd() -> MarktdClient {
     )
 }
 
+pub(super) const MSB: &str = "9900555000005";
+
+pub(super) fn invoice_parties() -> Arc<crate::party_registry::MpIdRegistry> {
+    let parties = [(NB, "NB"), (MSB, "MSB"), ("9807317000007", "GMSB")].map(|(id, role)| {
+        crate::core::config::PartyConfig {
+            mp_id: id.into(),
+            roles: vec![role.into()],
+            primary: role == "NB",
+            agency: None,
+            as4: None,
+        }
+    });
+    Arc::new(crate::party_registry::MpIdRegistry::from_config(&parties).unwrap())
+}
+
 pub(super) async fn nb_state() -> CommandsApiState {
     let store = mako_engine::store_slatedb::SlateDbStore::open_in_memory()
         .await
@@ -48,7 +63,7 @@ pub(super) async fn nb_state() -> CommandsApiState {
     CommandsApiState {
         tenant_id: mako_engine::ids::TenantId::from_tenant(NB),
         tenant: "stadtwerke-test".to_owned(),
-        parties: crate::party_registry::MpIdRegistry::single(NB),
+        parties: invoice_parties(),
         configured_marktrollen: vec!["NB".into(), "MSB".into()],
         max_body_bytes: 1_048_576,
         snapshot_interval: 100,
@@ -94,20 +109,14 @@ async fn outbox(
 
 /// Render an outbox entry as makod sends it and parse and validate the
 /// interchange against its own AHB column.
-fn wire_valid(msg: &mako_engine::outbox::OutboxMessage) -> String {
-    let registry = crate::core::party_registry::MpIdRegistry::from_config(&[
-        crate::core::config::PartyConfig {
-            mp_id: NB.to_owned(),
-            roles: vec!["NB".to_owned()],
-            primary: true,
-            agency: None,
-            as4: None,
-        },
-    ])
-    .expect("registry");
-    let rendered = crate::orchestrator::edifact_renderer::render_to_wire_bytes(msg, &registry)
+fn wire_valid(
+    state: &CommandsApiState,
+    msg: &mako_engine::outbox::OutboxMessage,
+    sender: &str,
+) -> String {
+    let rendered = crate::orchestrator::edifact_renderer::render_to_wire_bytes(msg, &state.parties)
         .unwrap_or_else(|e| panic!("INVOIC renders: {e}"));
-    assert_eq!(&*rendered.sender_mp_id, NB);
+    assert_eq!(&*rendered.sender_mp_id, sender);
     assert_eq!(&*rendered.receiver_mp_id, LF);
     let wire = String::from_utf8_lossy(&rendered.bytes).into_owned();
     edi_energy::EdiEnergyMessage::validate(&edi_energy::parse(wire.as_bytes()).expect("parse"))
@@ -137,7 +146,7 @@ async fn invoic_nne_stellen_spawns_once_and_sends_one_valid_invoic() {
     };
     let sent = outbox(&state, "INVOIC").await;
     assert_eq!(sent.len(), 1, "{sent:?}");
-    let wire = wire_valid(&sent[0]);
+    let wire = wire_valid(&state, &sent[0], NB);
     assert!(wire.contains("RFF+Z13:31002'"), "{wire}");
     assert!(wire.contains("MOA+203:80'"), "{wire}");
 
@@ -224,7 +233,7 @@ async fn invoic_nne_abschlag_stellen_spawns_and_sends_a_valid_invoic() {
     assert!(matches!(r, Ok(DispatchOutcome::Spawned { .. })), "{r:?}");
     let sent = outbox(&state, "INVOIC").await;
     assert_eq!(sent.len(), 1, "{sent:?}");
-    let wire = wire_valid(&sent[0]);
+    let wire = wire_valid(&state, &sent[0], NB);
     assert!(wire.contains("RFF+Z13:31001'"), "{wire}");
 }
 
@@ -250,7 +259,7 @@ async fn invoic_mmm_stellen_sends_a_mehrmenge_as_31006() {
     assert!(matches!(r, Ok(DispatchOutcome::Spawned { .. })), "{r:?}");
     let sent = outbox(&state, "INVOIC").await;
     assert_eq!(sent.len(), 1, "{sent:?}");
-    let wire = wire_valid(&sent[0]);
+    let wire = wire_valid(&state, &sent[0], NB);
     assert!(wire.contains("BGM+389+MMS-2026-0001+9'"), "{wire}");
     assert!(wire.contains("RFF+Z13:31006'"), "{wire}");
 }
@@ -275,7 +284,7 @@ async fn a_storno_through_invoic_nne_stellen_goes_out_as_31004() {
     };
     let sent = outbox(&state, "INVOIC").await;
     assert_eq!(sent.len(), 1, "{sent:?}");
-    let wire = wire_valid(&sent[0]);
+    let wire = wire_valid(&state, &sent[0], NB);
     assert!(wire.contains("BGM+457+STO-2026-0001+9'"), "{wire}");
     assert!(wire.contains("RFF+Z13:31004'"), "{wire}");
     let ids = state
@@ -295,6 +304,45 @@ async fn a_storno_through_invoic_nne_stellen_goes_out_as_31004() {
     );
 }
 
+#[tokio::test]
+async fn only_the_configured_strom_msb_can_issue_31009() {
+    let state = nb_state().await;
+    for sender in [Some(NB), Some("9807317000007"), Some(LF), None] {
+        let mut command = payload(&nn_rechnung());
+        command["msb_mp_id"] = MSB.into();
+        command["sender_mp_id"] = sender.into();
+        let result = dispatch_command(
+            &state,
+            mako_engine::envelope::Akteur::System,
+            "wim.msb-rechnung.stellen",
+            &command,
+        )
+        .await;
+        assert!(
+            matches!(result, Err(DispatchError::InvalidPayload(_))),
+            "{result:?}"
+        );
+    }
+    for sector in [Some(rubo4e::current::Sparte::Gas), None] {
+        let mut invoice = nn_rechnung();
+        invoice.sparte = sector;
+        let mut command = payload(&invoice);
+        command["sender_mp_id"] = MSB.into();
+        let result = dispatch_command(
+            &state,
+            mako_engine::envelope::Akteur::System,
+            "wim.msb-rechnung.stellen",
+            &command,
+        )
+        .await;
+        assert!(
+            matches!(result, Err(DispatchError::InvalidPayload(_))),
+            "{result:?}"
+        );
+    }
+    assert!(outbox(&state, "INVOIC").await.is_empty());
+}
+
 /// No issuing command answers `process_not_found` for a new
 /// `invoice_ref`. Each reaches the builder: the 31002-shaped Rechnung is a
 /// spawn under its own column or a refusal naming the places the other
@@ -309,11 +357,15 @@ async fn no_issuing_command_answers_process_not_found() {
         "invoic.sonstige-leistung.stellen",
     ] {
         let state = nb_state().await;
+        let mut command_payload = payload(&nn_rechnung());
+        if command == "wim.msb-rechnung.stellen" {
+            command_payload["sender_mp_id"] = MSB.into();
+        }
         let r = dispatch_command(
             &state,
             mako_engine::envelope::Akteur::System,
             command,
-            &payload(&nn_rechnung()),
+            &command_payload,
         )
         .await;
         assert!(
@@ -404,7 +456,7 @@ async fn an_invoice_to_the_own_lf_opens_the_payers_process_beside_the_invoicers(
         panic!("the NB's invoice spawns");
     };
     let sent = outbox(&state, "INVOIC").await;
-    let wire = wire_valid(&sent[0]);
+    let wire = wire_valid(&state, &sent[0], NB);
     let msg = edi_energy::parse(wire.as_bytes()).expect("parses");
 
     let parteien = crate::party_registry::MpIdRegistry::from_config(&[
@@ -479,27 +531,18 @@ async fn refused_invoice() -> (CommandsApiState, rubo4e::current::Rechnung) {
         process::RunOptions,
         types::{MarktpartnerCode, MessageRef, Pruefidentifikator},
     };
-    let mut state = nb_state().await;
-    state.parties = Arc::new(
-        crate::party_registry::MpIdRegistry::from_config(&[crate::core::config::PartyConfig {
-            mp_id: NB.into(),
-            roles: vec!["MSB".into()],
-            primary: true,
-            agency: None,
-            as4: None,
-        }])
-        .unwrap(),
-    );
+    let state = nb_state().await;
     let mut invoice = crate::orchestrator::invoic_ausgang::fixtures::msb_rechnung();
-    invoice.faelligkeitsdatum = Some(mako_fristen::berlin_midnight(
-        mako_fristen::heute() + time::Duration::days(30),
-    ));
+    let due_date = mako_fristen::heute() + time::Duration::days(30);
+    let midnight = mako_fristen::berlin_midnight(due_date).to_offset(time::UtcOffset::UTC);
+    invoice.faelligkeitsdatum = Some(midnight);
     let mut command = payload(&invoice);
     command.as_object_mut().unwrap().remove("preise_mp_id");
     command
         .as_object_mut()
         .unwrap()
         .remove("zugehoeriges_dokument");
+    command["sender_mp_id"] = MSB.into();
     command["payer_role"] = "NB".into();
     command["rechnungstyp"] = "MSB".into();
     let issue = dispatch_command(
@@ -513,6 +556,12 @@ async fn refused_invoice() -> (CommandsApiState, rubo4e::current::Rechnung) {
         matches!(issue, Ok(DispatchOutcome::Spawned { .. })),
         "{issue:?}"
     );
+    let sent = outbox(&state, "INVOIC").await;
+    assert_eq!(sent.len(), 1);
+    let wire = wire_valid(&state, &sent[0], MSB);
+    assert!(wire.contains("RFF+Z13:31009'"), "{wire}");
+    let wire_due = crate::orchestrator::invoic_ausgang::dtm303(midnight).replace('+', "?+");
+    assert!(wire.contains(&format!("DTM+265:{wire_due}:303'")), "{wire}");
     let invoice_ref = invoice.rechnungsnummer.clone().unwrap();
     let key = crate::ingest_dispatcher::rechnungssteller_key(&invoice_ref);
     let id = find_identity(&state, &key, mako_wim::invoic::WORKFLOW_NAME)
@@ -522,6 +571,10 @@ async fn refused_invoice() -> (CommandsApiState, rubo4e::current::Rechnung) {
         Arc::clone(&state.store),
         id,
     );
+    let mako_invoic::InvoicState::InvoicSent(data) = process.state().await.unwrap() else {
+        panic!("issued invoice must retain its terms");
+    };
+    assert_eq!(data.issued_wim.unwrap().due_date, due_date);
     process
         .run(
             InvoicCommand::ReceiveRemadv {
@@ -529,7 +582,7 @@ async fn refused_invoice() -> (CommandsApiState, rubo4e::current::Rechnung) {
                 remadv_ref: MessageRef::new("REM-1"),
                 invoice_ref: MessageRef::new(invoice_ref.as_str()),
                 sender: MarktpartnerCode::new(LF),
-                recipient: MarktpartnerCode::new(NB),
+                recipient: MarktpartnerCode::new(MSB),
             },
             RunOptions::system(),
         )
@@ -570,7 +623,7 @@ async fn correctness_notice_uses_the_retained_invoice_and_refuses_invalid_input(
     );
     let entries = outbox(&state, "COMDIS").await;
     assert_eq!(entries.len(), 1);
-    let wire = wire_valid(&entries[0]);
+    let wire = wire_valid(&state, &entries[0], MSB);
     for segment in [
         "RFF+Z13:29001'",
         "DOC+380+MSB-2026-0001'",
@@ -608,6 +661,7 @@ async fn accepting_a_refusal_sends_one_cancellation_and_discharges_the_original(
             .format(&time::format_description::well_known::Rfc3339)
             .unwrap()
             .into();
+        p["sender_mp_id"] = MSB.into();
         p["payer_role"] = "NB".into();
         p["rechnungstyp"] = "MSB".into();
         p
@@ -651,6 +705,6 @@ async fn accepting_a_refusal_sends_one_cancellation_and_discharges_the_original(
     assert!(
         messages
             .iter()
-            .any(|entry| wire_valid(entry).contains("RFF+OI:MSB-2026-0001'"))
+            .any(|entry| wire_valid(&state, entry, MSB).contains("RFF+OI:MSB-2026-0001'"))
     );
 }

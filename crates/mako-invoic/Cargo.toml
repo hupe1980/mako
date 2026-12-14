@@ -11,6 +11,9 @@ rust-version.workspace = true
 keywords     = ["invoic", "remadv", "comdis", "mako", "bdew"]
 categories   = ["data-structures"]
 
+[features]
+testing = []
+
 [dependencies]
 edifact = { workspace = true }
 edi-energy = { workspace = true, features = ["comdis"] }

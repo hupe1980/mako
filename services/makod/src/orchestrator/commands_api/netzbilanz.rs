@@ -97,30 +97,31 @@ async fn dispatch_wim_msb_send_invoic(
     state: &CommandsApiState,
     payload: &serde_json::Value,
 ) -> Result<DispatchOutcome, DispatchError> {
-    // Sender = MSB invoicer, recipient = NB/LF/ESA payer. netzbilanzd supplies the
-    // party MP-IDs; fall back to the legacy nb/lf fields for compatibility.
-    let sender = payload
-        .get("msb_mp_id")
-        .or_else(|| payload.get("sender_mp_id"))
-        .or_else(|| payload.get("nb_mp_id"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_owned();
-    let recipient = payload
-        .get("recipient_mp_id")
-        .or_else(|| payload.get("lf_mp_id"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_owned();
-    super::e_rechnung::edi_pruefen(state.marktd_client.as_deref(), payload, &recipient).await?;
+    let party = |key: &str| {
+        payload
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .filter(|id| !id.trim().is_empty())
+            .ok_or_else(|| DispatchError::InvalidPayload(format!("missing {key}")))
+    };
+    let sender = party("sender_mp_id")?;
+    let recipient = party("recipient_mp_id")?;
+    if state.parties.ahb_rolle(sender) != Some("MSB")
+        || state.parties.sparte_of(sender) != Some(crate::party_registry::RoleSparte::Strom)
+    {
+        return Err(DispatchError::InvalidPayload(
+            "sender_mp_id must identify a configured Strom MSB".into(),
+        ));
+    }
+    super::e_rechnung::edi_pruefen(state.marktd_client.as_deref(), payload, recipient).await?;
     super::invoic_stellen::invoic_stellen::<WimInvoicWorkflow>(
         state,
         payload,
         super::invoic_stellen::Ausstellung {
             workflow_name: mako_wim::invoic::WORKFLOW_NAME,
             pid: 31009,
-            sender: &sender,
-            recipient: &recipient,
+            sender,
+            recipient,
         },
     )
     .await

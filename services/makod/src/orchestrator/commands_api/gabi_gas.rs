@@ -212,11 +212,18 @@ pub(super) async fn dispatch_gabi_nominierung_senden(
             )
         })?
         .to_owned();
-    // The Transportkunde nominates — in the Rollenmodell the BKV.
-    let sender_eic = state.own_mp_id(&["BKV"], "")?;
+    let sender_eic = state
+        .parties
+        .mp_id_for_role("TK")
+        .ok_or_else(|| {
+            DispatchError::InvalidPayload("Gas nomination requires a configured TK party".into())
+        })?
+        .to_owned();
     let invalid = |s: &str| DispatchError::InvalidPayload(s.into());
-    let response = mako_gabi_gas::nomination::confirmation_pid(pruefidentifikator)
-        .ok_or_else(|| invalid("the BKV can issue NOMINT 70030, 70031, 70032 or 70033"))?;
+    let response =
+        mako_gabi_gas::nomination::confirmation_pid(pruefidentifikator).ok_or_else(|| {
+            invalid("the Transportkunde can issue NOMINT 70030, 70031, 70032 or 70033")
+        })?;
     if payload.get("korrigiert").is_some() {
         return Err(invalid(
             "SG1 RFF+AGO is reserved for 70034 forwarding between network operators",

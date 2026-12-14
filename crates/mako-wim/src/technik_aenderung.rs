@@ -118,10 +118,10 @@ pub const ANTWORT_WINDOW_LABEL: &str = "wim-technik-aenderung-antwort";
 pub const EINGANG_WINDOW_LABEL: &str = "wim-technik-aenderung-eingang";
 
 /// ORDRSP 19005 „Bestätigung Auftrag Änderung Technik", MSB → NB, LF.
-pub const BESTAETIGUNG_PID: u32 = 19_005;
+pub const BESTAETIGUNG_PID: u32 = mako_fristen::antwort::TECHNOLOGY_CHANGE_ANSWER_PIDS.0;
 
 /// ORDRSP 19006 „Ablehnung Auftrag Änderung Technik", MSB → NB, LF.
-pub const ABLEHNUNG_PID: u32 = 19_006;
+pub const ABLEHNUNG_PID: u32 = mako_fristen::antwort::TECHNOLOGY_CHANGE_ANSWER_PIDS.1;
 
 /// `BGM` DE 1001 `Z12` „Änderung der Technik der Lokation" — the direct
 /// Beauftragung of WiM Teil 1 (ORDERS AHB 1.1b Kap. 4.12, Hinweis `[592]`).
@@ -538,6 +538,7 @@ impl TechnikAenderungState {
 
 /// Commands for the WiM Technikänderung workflow.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum TechnikAenderungCommand {
     /// Send an ORDERS technical change request.
     SendAuftrag {

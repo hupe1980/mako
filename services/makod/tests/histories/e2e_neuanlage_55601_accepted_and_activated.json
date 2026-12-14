@@ -1,0 +1,283 @@
+[
+  {
+    "workflow_id": {
+      "name": "gpke-neuanlage",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveAnmeldung": {
+        "pid": 55601,
+        "sender": "4012345000023",
+        "receiver": "9900357000004",
+        "location_id": "51238696781",
+        "document_date": "202501150800+00",
+        "process_date": "20250401",
+        "message_ref": "MSG-NANLG-002",
+        "validation_passed": true,
+        "validation_errors": [],
+        "vorgang": {
+          "transaktionsgrund": null,
+          "transaktionsgrund_ergaenzung": null,
+          "vorgangsnummer": null,
+          "uet_lieferanmeldung": null,
+          "naechstmoeglicher_termin": null,
+          "bilanzierungsbeginn": null,
+          "kunde_name": null,
+          "kunde_namensformat": null,
+          "lfn_mp_id": null,
+          "geraeteausbaudatum": null
+        },
+        "produktpaket_id": null
+      }
+    },
+    "events": [
+      {
+        "event_id": "67474b80-0346-48e0-b3a6-ffd5587d9644",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/7f89fcf8-8c90-4546-b2e2-6593387c6446",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:25:48.749578Z",
+        "correlation_id": "69396bf3-c6dd-4640-9521-2b38b9981149",
+        "causation_id": null,
+        "conversation_id": "6f417208-90f5-475f-b733-5737fbb0fec7",
+        "process_id": "7f89fcf8-8c90-4546-b2e2-6593387c6446",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "gpke-neuanlage",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "NeuanlageAnmeldungErhalten",
+        "schema_version": 1,
+        "payload": {
+          "type": "AnmeldungErhalten",
+          "data": {
+            "location_id": "51238696781",
+            "sender": "4012345000023",
+            "receiver": "9900357000004",
+            "document_date": "202501150800+00",
+            "process_date": "20250401",
+            "message_ref": "MSG-NANLG-002",
+            "pruefidentifikator": 55601,
+            "vorgangsnummer": null,
+            "transaktionsgrund": null
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 55601,
+          "message_ref": "MSG-NANLG-002"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      },
+      {
+        "event_id": "db6a9bb6-dc30-4379-ae53-186f8b81c79c",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/7f89fcf8-8c90-4546-b2e2-6593387c6446",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:25:48.749578Z",
+        "correlation_id": "69396bf3-c6dd-4640-9521-2b38b9981149",
+        "causation_id": null,
+        "conversation_id": "6f417208-90f5-475f-b733-5737fbb0fec7",
+        "process_id": "7f89fcf8-8c90-4546-b2e2-6593387c6446",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "gpke-neuanlage",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "NeuanlageValidationPassed",
+        "schema_version": 1,
+        "payload": {
+          "type": "ValidationPassed",
+          "data": {
+            "message_ref": "MSG-NANLG-002"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": null,
+          "message_ref": null
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "APERAK",
+        "recipient": "4012345000023",
+        "payload": {
+          "sender": "9900357000004",
+          "receiver": "4012345000023",
+          "orig_message_ref": "MSG-NANLG-002"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 1,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "ValidationPassed",
+      "data": {
+        "location_id": "51238696781",
+        "sender": "4012345000023",
+        "receiver": "9900357000004",
+        "document_date": "202501150800+00",
+        "process_date": "20250401",
+        "pruefidentifikator": 55601,
+        "vorgangsnummer": null,
+        "transaktionsgrund": null,
+        "transaktionsgrund_ergaenzung": null,
+        "produktpaket_id": null
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "gpke-neuanlage",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "SendAntwort": {
+        "antwort": {
+          "antwort_code": "A09",
+          "ebd": "E_0608",
+          "zustimmung": true,
+          "bemerkung": null,
+          "termin": null
+        },
+        "marktlokation": null,
+        "tranche": null
+      }
+    },
+    "events": [
+      {
+        "event_id": "74f988a4-021c-4dc2-bb71-fb3f604fb335",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/7f89fcf8-8c90-4546-b2e2-6593387c6446",
+        "sequence_number": 3,
+        "timestamp": "2026-12-13T20:25:48.751022Z",
+        "correlation_id": "cf7b19d1-d5fe-420a-b05e-7ffbc1ef9c16",
+        "causation_id": null,
+        "conversation_id": "f80cb4df-bcbc-491e-b01b-8888109045a3",
+        "process_id": "7f89fcf8-8c90-4546-b2e2-6593387c6446",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "gpke-neuanlage",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "NeuanlageAntwortGesendet",
+        "schema_version": 1,
+        "payload": {
+          "type": "AntwortGesendet",
+          "data": {
+            "response_pid": 55603,
+            "accepted": true,
+            "reason": null
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": 55603,
+          "message_ref": null
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "UTILMD",
+        "recipient": "4012345000023",
+        "payload": {
+          "pid": 55603,
+          "sender": "9900357000004",
+          "receiver": "4012345000023",
+          "malo": "51238696781",
+          "process_date": "20250401",
+          "antwort_code": "A09",
+          "antwort_codeliste": "E_0608"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "AntwortGesendet",
+      "data": {
+        "data": {
+          "location_id": "51238696781",
+          "sender": "4012345000023",
+          "receiver": "9900357000004",
+          "document_date": "202501150800+00",
+          "process_date": "20250401",
+          "pruefidentifikator": 55601,
+          "vorgangsnummer": null,
+          "transaktionsgrund": null,
+          "transaktionsgrund_ergaenzung": null,
+          "produktpaket_id": null
+        },
+        "response_pid": 55603
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "gpke-neuanlage",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": "Aktivieren",
+    "events": [
+      {
+        "event_id": "a5a73f4b-06c9-4cf3-ab77-efffcc331197",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/7f89fcf8-8c90-4546-b2e2-6593387c6446",
+        "sequence_number": 4,
+        "timestamp": "2026-12-13T20:25:48.752434Z",
+        "correlation_id": "9029077f-b4f3-4b28-b778-2f090b5e71ba",
+        "causation_id": null,
+        "conversation_id": "cea3b723-584c-47f3-ab2c-a6aa791b3979",
+        "process_id": "7f89fcf8-8c90-4546-b2e2-6593387c6446",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "gpke-neuanlage",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "NeuanlageAktiviert",
+        "schema_version": 1,
+        "payload": {
+          "type": "Aktiviert"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Aktiviert",
+      "data": {
+        "location_id": "51238696781",
+        "sender": "4012345000023",
+        "receiver": "9900357000004",
+        "document_date": "202501150800+00",
+        "process_date": "20250401",
+        "pruefidentifikator": 55601,
+        "vorgangsnummer": null,
+        "transaktionsgrund": null,
+        "transaktionsgrund_ergaenzung": null,
+        "produktpaket_id": null
+      }
+    }
+  }
+]

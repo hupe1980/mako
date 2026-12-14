@@ -1,0 +1,310 @@
+[
+  {
+    "workflow_id": {
+      "name": "mabis-billing",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveSummenzeitreihe": {
+        "pid": 13003,
+        "zeitreihe": {
+          "familie": "bk_szr",
+          "kategorie": "B"
+        },
+        "mabis_zp": "DE0001111222233334444555566667777",
+        "bilanzierungsmonat": "2026-01",
+        "version": "20260101120003+00",
+        "im_erstaufschlag": true,
+        "clearing_ende": null,
+        "kbka_clearing_ende": null,
+        "absender": "9900357000004",
+        "biko_id": "10YDE-VE-------2",
+        "message_ref": "MSCONS-BK-2026-01-V3"
+      }
+    },
+    "events": [
+      {
+        "event_id": "81dc985f-574a-4021-a199-b0a5888bdd84",
+        "stream_id": "process/689e3cb4-7b0c-58ab-b503-b0ad058cd400/bfae3c3c-b1f9-440f-86e5-acc0509ff323",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:25:48.753077Z",
+        "correlation_id": "8068e060-8f4f-4397-b127-1c91378c649c",
+        "causation_id": null,
+        "conversation_id": "c686e6d2-9c9b-4263-b141-2d3fc420bfac",
+        "process_id": "bfae3c3c-b1f9-440f-86e5-acc0509ff323",
+        "tenant_id": "689e3cb4-7b0c-58ab-b503-b0ad058cd400",
+        "workflow_id": {
+          "name": "mabis-billing",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "MabisSummenzeitreiheReceived",
+        "schema_version": 1,
+        "payload": {
+          "type": "SummenzeitreiheRecorded",
+          "data": {
+            "direction": "eingang",
+            "pid": 13003,
+            "zeitreihe": {
+              "familie": "bk_szr",
+              "kategorie": "B"
+            },
+            "mabis_zp": "DE0001111222233334444555566667777",
+            "bilanzierungsmonat": "2026-01",
+            "version": "20260101120003+00",
+            "im_erstaufschlag": true,
+            "absender": "9900357000004",
+            "biko_id": "10YDE-VE-------2",
+            "message_ref": "MSCONS-BK-2026-01-V3"
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 13003,
+          "message_ref": "MSCONS-BK-2026-01-V3"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Offen",
+      "data": {
+        "zeitreihe": {
+          "familie": "bk_szr",
+          "kategorie": "B"
+        },
+        "mabis_zp": "DE0001111222233334444555566667777",
+        "bilanzierungsmonat": "2026-01",
+        "biko_id": "10YDE-VE-------2",
+        "versionen": [
+          {
+            "version": "20260101120003+00",
+            "direction": "eingang",
+            "message_ref": "MSCONS-BK-2026-01-V3",
+            "im_erstaufschlag": true,
+            "datenstatus": null,
+            "assessment": null,
+            "series_rejection": null,
+            "status_evidence": null
+          }
+        ]
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "mabis-billing",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveSummenzeitreihe": {
+        "pid": 13003,
+        "zeitreihe": {
+          "familie": "bk_szr",
+          "kategorie": "B"
+        },
+        "mabis_zp": "DE0001111222233334444555566667777",
+        "bilanzierungsmonat": "2026-01",
+        "version": "20260101120003+00",
+        "im_erstaufschlag": true,
+        "clearing_ende": null,
+        "kbka_clearing_ende": null,
+        "absender": "9900357000004",
+        "biko_id": "10YDE-VE-------2",
+        "message_ref": "MSCONS-BK-2026-01-V3"
+      }
+    },
+    "refusal": "validation failed: Version 20260101120003+00 ist nicht aufsteigend — zuletzt empfangen 20260101120003+00 (BK6-24-174 Anlage 3 Kap. 3.8.2)",
+    "events": [],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Offen",
+      "data": {
+        "zeitreihe": {
+          "familie": "bk_szr",
+          "kategorie": "B"
+        },
+        "mabis_zp": "DE0001111222233334444555566667777",
+        "bilanzierungsmonat": "2026-01",
+        "biko_id": "10YDE-VE-------2",
+        "versionen": [
+          {
+            "version": "20260101120003+00",
+            "direction": "eingang",
+            "message_ref": "MSCONS-BK-2026-01-V3",
+            "im_erstaufschlag": true,
+            "datenstatus": null,
+            "assessment": null,
+            "series_rejection": null,
+            "status_evidence": null
+          }
+        ]
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "mabis-billing",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveSummenzeitreihe": {
+        "pid": 13003,
+        "zeitreihe": {
+          "familie": "bk_szr",
+          "kategorie": "B"
+        },
+        "mabis_zp": "DE0001111222233334444555566667777",
+        "bilanzierungsmonat": "2026-01",
+        "version": "20260101120002+00",
+        "im_erstaufschlag": true,
+        "clearing_ende": null,
+        "kbka_clearing_ende": null,
+        "absender": "9900357000004",
+        "biko_id": "10YDE-VE-------2",
+        "message_ref": "MSCONS-BK-2026-01-V2"
+      }
+    },
+    "refusal": "validation failed: Version 20260101120002+00 ist nicht aufsteigend — zuletzt empfangen 20260101120003+00 (BK6-24-174 Anlage 3 Kap. 3.8.2)",
+    "events": [],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Offen",
+      "data": {
+        "zeitreihe": {
+          "familie": "bk_szr",
+          "kategorie": "B"
+        },
+        "mabis_zp": "DE0001111222233334444555566667777",
+        "bilanzierungsmonat": "2026-01",
+        "biko_id": "10YDE-VE-------2",
+        "versionen": [
+          {
+            "version": "20260101120003+00",
+            "direction": "eingang",
+            "message_ref": "MSCONS-BK-2026-01-V3",
+            "im_erstaufschlag": true,
+            "datenstatus": null,
+            "assessment": null,
+            "series_rejection": null,
+            "status_evidence": null
+          }
+        ]
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "mabis-billing",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveSummenzeitreihe": {
+        "pid": 13003,
+        "zeitreihe": {
+          "familie": "bk_szr",
+          "kategorie": "B"
+        },
+        "mabis_zp": "DE0001111222233334444555566667777",
+        "bilanzierungsmonat": "2026-01",
+        "version": "20260101120004+00",
+        "im_erstaufschlag": true,
+        "clearing_ende": null,
+        "kbka_clearing_ende": null,
+        "absender": "9900357000004",
+        "biko_id": "10YDE-VE-------2",
+        "message_ref": "MSCONS-BK-2026-01-V4"
+      }
+    },
+    "events": [
+      {
+        "event_id": "be580b29-b1ce-42c3-a3bc-84223b729a9b",
+        "stream_id": "process/689e3cb4-7b0c-58ab-b503-b0ad058cd400/bfae3c3c-b1f9-440f-86e5-acc0509ff323",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:25:48.75409Z",
+        "correlation_id": "11142945-e312-44af-91c2-2905b2a47d9d",
+        "causation_id": null,
+        "conversation_id": "09161a6a-d91f-4b91-b225-ec55f6c6fdef",
+        "process_id": "bfae3c3c-b1f9-440f-86e5-acc0509ff323",
+        "tenant_id": "689e3cb4-7b0c-58ab-b503-b0ad058cd400",
+        "workflow_id": {
+          "name": "mabis-billing",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "MabisSummenzeitreiheReceived",
+        "schema_version": 1,
+        "payload": {
+          "type": "SummenzeitreiheRecorded",
+          "data": {
+            "direction": "eingang",
+            "pid": 13003,
+            "zeitreihe": {
+              "familie": "bk_szr",
+              "kategorie": "B"
+            },
+            "mabis_zp": "DE0001111222233334444555566667777",
+            "bilanzierungsmonat": "2026-01",
+            "version": "20260101120004+00",
+            "im_erstaufschlag": true,
+            "absender": "9900357000004",
+            "biko_id": "10YDE-VE-------2",
+            "message_ref": "MSCONS-BK-2026-01-V4"
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 13003,
+          "message_ref": "MSCONS-BK-2026-01-V4"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Offen",
+      "data": {
+        "zeitreihe": {
+          "familie": "bk_szr",
+          "kategorie": "B"
+        },
+        "mabis_zp": "DE0001111222233334444555566667777",
+        "bilanzierungsmonat": "2026-01",
+        "biko_id": "10YDE-VE-------2",
+        "versionen": [
+          {
+            "version": "20260101120003+00",
+            "direction": "eingang",
+            "message_ref": "MSCONS-BK-2026-01-V3",
+            "im_erstaufschlag": true,
+            "datenstatus": null,
+            "assessment": null,
+            "series_rejection": null,
+            "status_evidence": null
+          },
+          {
+            "version": "20260101120004+00",
+            "direction": "eingang",
+            "message_ref": "MSCONS-BK-2026-01-V4",
+            "im_erstaufschlag": true,
+            "datenstatus": null,
+            "assessment": null,
+            "series_rejection": null,
+            "status_evidence": null
+          }
+        ]
+      }
+    }
+  }
+]

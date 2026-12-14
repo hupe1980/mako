@@ -1,0 +1,233 @@
+[
+  {
+    "workflow_id": {
+      "name": "mabis-billing",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveSummenzeitreihe": {
+        "pid": 13003,
+        "zeitreihe": {
+          "familie": "bk_szr",
+          "kategorie": "B"
+        },
+        "mabis_zp": "DE0001111222233334444555566667777",
+        "bilanzierungsmonat": "2026-01",
+        "version": "20260101120001+00",
+        "im_erstaufschlag": true,
+        "clearing_ende": null,
+        "kbka_clearing_ende": null,
+        "absender": "9900357000004",
+        "biko_id": "10YDE-VE-------2",
+        "message_ref": "MSCONS-BK-2026-01-V1"
+      }
+    },
+    "events": [
+      {
+        "event_id": "87cfc78a-2016-4533-9d61-88f676149dd6",
+        "stream_id": "process/689e3cb4-7b0c-58ab-b503-b0ad058cd400/334c52cb-2067-4c4c-a82e-69fb731e6565",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:25:48.754094Z",
+        "correlation_id": "ebdfc4fb-f06c-4b81-89f3-91481cb5b46d",
+        "causation_id": null,
+        "conversation_id": "3ac72740-13bb-44e0-8e7f-39a2c3cfa46d",
+        "process_id": "334c52cb-2067-4c4c-a82e-69fb731e6565",
+        "tenant_id": "689e3cb4-7b0c-58ab-b503-b0ad058cd400",
+        "workflow_id": {
+          "name": "mabis-billing",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "MabisSummenzeitreiheReceived",
+        "schema_version": 1,
+        "payload": {
+          "type": "SummenzeitreiheRecorded",
+          "data": {
+            "direction": "eingang",
+            "pid": 13003,
+            "zeitreihe": {
+              "familie": "bk_szr",
+              "kategorie": "B"
+            },
+            "mabis_zp": "DE0001111222233334444555566667777",
+            "bilanzierungsmonat": "2026-01",
+            "version": "20260101120001+00",
+            "im_erstaufschlag": true,
+            "absender": "9900357000004",
+            "biko_id": "10YDE-VE-------2",
+            "message_ref": "MSCONS-BK-2026-01-V1"
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 13003,
+          "message_ref": "MSCONS-BK-2026-01-V1"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Offen",
+      "data": {
+        "zeitreihe": {
+          "familie": "bk_szr",
+          "kategorie": "B"
+        },
+        "mabis_zp": "DE0001111222233334444555566667777",
+        "bilanzierungsmonat": "2026-01",
+        "biko_id": "10YDE-VE-------2",
+        "versionen": [
+          {
+            "version": "20260101120001+00",
+            "direction": "eingang",
+            "message_ref": "MSCONS-BK-2026-01-V1",
+            "im_erstaufschlag": true,
+            "datenstatus": null,
+            "assessment": null,
+            "series_rejection": null,
+            "status_evidence": null
+          }
+        ]
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "mabis-billing",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveIftsta": {
+        "evidence": null,
+        "pid": 21000,
+        "version": "20260101120001+00",
+        "datenstatus": "abrechnungsdaten",
+        "abweisungsgrund": null,
+        "message_ref": "IN"
+      }
+    },
+    "refusal": "validation failed: IFTSTA 21000 ist eine ausgehende Prüfmitteilung dieses Teilnehmers und kein Eingang — erwartet 21002, 21003 oder 21004",
+    "events": [],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Offen",
+      "data": {
+        "zeitreihe": {
+          "familie": "bk_szr",
+          "kategorie": "B"
+        },
+        "mabis_zp": "DE0001111222233334444555566667777",
+        "bilanzierungsmonat": "2026-01",
+        "biko_id": "10YDE-VE-------2",
+        "versionen": [
+          {
+            "version": "20260101120001+00",
+            "direction": "eingang",
+            "message_ref": "MSCONS-BK-2026-01-V1",
+            "im_erstaufschlag": true,
+            "datenstatus": null,
+            "assessment": null,
+            "series_rejection": null,
+            "status_evidence": null
+          }
+        ]
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "mabis-billing",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveIftsta": {
+        "evidence": null,
+        "pid": 21001,
+        "version": "20260101120001+00",
+        "datenstatus": "abrechnungsdaten",
+        "abweisungsgrund": null,
+        "message_ref": "IN"
+      }
+    },
+    "refusal": "validation failed: IFTSTA 21001 ist eine ausgehende Prüfmitteilung dieses Teilnehmers und kein Eingang — erwartet 21002, 21003 oder 21004",
+    "events": [],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Offen",
+      "data": {
+        "zeitreihe": {
+          "familie": "bk_szr",
+          "kategorie": "B"
+        },
+        "mabis_zp": "DE0001111222233334444555566667777",
+        "bilanzierungsmonat": "2026-01",
+        "biko_id": "10YDE-VE-------2",
+        "versionen": [
+          {
+            "version": "20260101120001+00",
+            "direction": "eingang",
+            "message_ref": "MSCONS-BK-2026-01-V1",
+            "im_erstaufschlag": true,
+            "datenstatus": null,
+            "assessment": null,
+            "series_rejection": null,
+            "status_evidence": null
+          }
+        ]
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "mabis-billing",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveIftsta": {
+        "evidence": null,
+        "pid": 21005,
+        "version": "20260101120001+00",
+        "datenstatus": "abrechnungsdaten",
+        "abweisungsgrund": null,
+        "message_ref": "IN"
+      }
+    },
+    "refusal": "validation failed: IFTSTA 21005 ist eine ausgehende Prüfmitteilung dieses Teilnehmers und kein Eingang — erwartet 21002, 21003 oder 21004",
+    "events": [],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Offen",
+      "data": {
+        "zeitreihe": {
+          "familie": "bk_szr",
+          "kategorie": "B"
+        },
+        "mabis_zp": "DE0001111222233334444555566667777",
+        "bilanzierungsmonat": "2026-01",
+        "biko_id": "10YDE-VE-------2",
+        "versionen": [
+          {
+            "version": "20260101120001+00",
+            "direction": "eingang",
+            "message_ref": "MSCONS-BK-2026-01-V1",
+            "im_erstaufschlag": true,
+            "datenstatus": null,
+            "assessment": null,
+            "series_rejection": null,
+            "status_evidence": null
+          }
+        ]
+      }
+    }
+  }
+]

@@ -280,6 +280,7 @@ impl GasMsconsDatenState {
 
 /// Commands for the GeLi Gas MSCONS data delivery workflow.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum GasMsconsDatenCommand {
     /// Issue the validated ORDERS together with its business identity.
     Issue {

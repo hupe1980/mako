@@ -24,7 +24,7 @@ taxonomies = []
 
 [languages.de]
 title = "mako — Marktkommunikation und Abrechnung für Strom und Gas"
-description = "Open-Source-Plattform in Rust für die Marktkommunikation von Strom und Gas: EDIFACT-Prüfung und ereignisbasierte MaKo-Prozesse, MCP-Werkzeuge für Agenten, Abrechnung und AS4."
+description = "Open-Source-Software für Strom und Gas. Mit mako prüfst du EDIFACT-Nachrichten, verfolgst Lieferantenwechsel und kontrollierst Abrechnungen."
 generate_feeds = true
 feed_filenames = ["atom.xml"]
 build_search_index = false        # Pagefind owns search; see above

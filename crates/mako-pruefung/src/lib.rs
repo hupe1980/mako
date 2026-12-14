@@ -193,6 +193,71 @@ pub const BKV_DEAKTIVIERUNG: &str = "ZQ7";
 /// Abmeldung wegen fehlender Zuordnungsermächtigung.
 pub const ABMELDUNG_GRUENDE: &[&str] = &[STILLLEGUNG, BKV_DEAKTIVIERUNG, ZRT_AENDERUNG];
 
+#[cfg(feature = "role-nb")]
+fn network_answers() -> impl Iterator<Item = (u32, &'static [&'static str])> {
+    use mako_fristen::antwort::{
+        CONSUMPTION_REGISTRATION_ANSWER_PIDS, DEREGISTRATION_ANSWER_PIDS,
+        GENERATION_REGISTRATION_ANSWER_PIDS, NEW_CONSUMPTION_ANSWER_PIDS,
+        NEW_GENERATION_ANSWER_PIDS,
+    };
+    let confirmation: &[&str] = &[codes::EBD_LIEFERBEGINN];
+    // SG4 STS+Z35 can restate the displaced supplier’s decision on a refusal.
+    let refusal: &[&str] = &[
+        codes::EBD_ANMELDUNG_DIREKT_ABLEHNBAR,
+        codes::EBD_LIEFERBEGINN,
+        codes::EBD_BEENDIGUNG_ZUORDNUNG,
+    ];
+    let deregistration: &[&str] = &[codes::EBD_ABMELDUNG_NB];
+    let (consumption_yes, consumption_no) = CONSUMPTION_REGISTRATION_ANSWER_PIDS;
+    let (generation_yes, generation_no) = GENERATION_REGISTRATION_ANSWER_PIDS;
+    let (deregistration_yes, deregistration_no) = DEREGISTRATION_ANSWER_PIDS;
+    let new_location: &[&str] = &[codes::EBD_NEUANLAGE];
+    [
+        (NEW_CONSUMPTION_ANSWER_PIDS.0, new_location),
+        (NEW_CONSUMPTION_ANSWER_PIDS.1, new_location),
+        (NEW_GENERATION_ANSWER_PIDS.0, new_location),
+        (NEW_GENERATION_ANSWER_PIDS.1, new_location),
+        (consumption_yes, confirmation),
+        (consumption_no, refusal),
+        (generation_yes, confirmation),
+        (generation_no, refusal),
+        (deregistration_yes, deregistration),
+        (deregistration_no, deregistration),
+    ]
+    .into_iter()
+}
+
+#[cfg(feature = "role-msb")]
+fn metering_order_answers() -> impl Iterator<Item = (u32, Vec<&'static str>)> {
+    use codes::{TechnikBeauftragung as Order, TechnikBesteller as Sender};
+    let answers = [(
+        mako_fristen::antwort::WERTE_REFUSAL_PID,
+        vec![codes::EBD_GDA_WERTE_MSB],
+    )]
+    .into_iter();
+    let answers = answers.chain(std::iter::once((
+        mako_fristen::antwort::PRICE_REQUEST_REFUSAL_PID,
+        msb::LF_PRICE_REQUEST_REFUSALS
+            .iter()
+            .chain(msb::NB_PRICE_REQUEST_REFUSALS)
+            .map(|&(_, tree)| tree)
+            .chain(std::iter::once(codes::EBD_ESA_ANFRAGE))
+            .collect(),
+    )));
+
+    let (confirmed, refused) = mako_fristen::antwort::TECHNOLOGY_CHANGE_ANSWER_PIDS;
+    answers.chain([confirmed, refused].map(|pid| {
+        let trees = [Sender::Netzbetreiber, Sender::Lieferant]
+            .into_iter()
+            .flat_map(|sender| {
+                [Order::DirekteBeauftragung, Order::BestellungNachAngebot]
+                    .map(|order| codes::aenderung_der_technik_baum(sender, order))
+            })
+            .collect();
+        (pid, trees)
+    }))
+}
+
 /// Enumerates the decision trees for each covered answer PID in the enabled roles.
 pub fn answer_trees() -> impl Iterator<Item = (u32, Vec<&'static str>)> {
     let answers = std::iter::empty::<(u32, &'static [&'static str])>();
@@ -205,36 +270,66 @@ pub fn answer_trees() -> impl Iterator<Item = (u32, Vec<&'static str>)> {
     #[cfg(feature = "role-msb")]
     let answers = {
         use msb::ersteinbau::{ABLEHNUNG_PID, ZUSTIMMUNG_PID};
+        use msb::technik::{Besteller, durchfuehrung_pid};
+        let failure: &[&str] = &[codes::EBD_TECHNIK_DURCHFUEHRUNG];
         let trees: &[&str] = &[codes::EBD_ERSTEINBAU_IMS];
-        answers.chain([(ZUSTIMMUNG_PID, trees), (ABLEHNUNG_PID, trees)])
+        let (confirmed, refused) = mako_fristen::antwort::MSB_SUSPENSION_ANSWER_PIDS;
+        let suspension: &[&str] = &[
+            codes::EBD_ANFRAGE_SPERRUNG_MSB,
+            codes::EBD_ANFRAGE_SPERRUNG_MSB_GAS,
+        ];
+        answers.chain([
+            (durchfuehrung_pid(Besteller::Lieferant), failure),
+            (durchfuehrung_pid(Besteller::Netzbetreiber), failure),
+            (ZUSTIMMUNG_PID, trees),
+            (ABLEHNUNG_PID, trees),
+            (confirmed, suspension),
+            (refused, suspension),
+        ])
     };
     #[cfg(feature = "role-lf")]
-    let answers = answers.chain([
-        (
-            mako_fristen::antwort::GENERATION_ASSIGNMENT_CONFIRMATION_PID,
-            codes::EBD_ZUORDNUNG_LF,
-        ),
-        (
-            mako_fristen::antwort::GENERATION_ASSIGNMENT_REFUSAL_PID,
-            codes::EBD_ZUORDNUNG_LF,
-        ),
-    ]);
+    let answers = answers.chain(lf::answer_trees());
+    #[cfg(feature = "role-nb")]
+    let answers = answers.chain(network_answers());
     let answers = answers.map(|(answer, trees)| (answer, trees.to_vec()));
+    #[cfg(any(feature = "role-lf", feature = "role-msb"))]
+    let answers = {
+        let (yes, no) = mako_fristen::antwort::RECHNUNGSABWICKLUNG_ANSWER_PIDS;
+        // The recipient of the Beendigung answers with the initiator's tree.
+        answers.chain([yes, no].map(|pid| {
+            (
+                pid,
+                vec![
+                    #[cfg(feature = "role-lf")]
+                    codes::EBD_RECHNUNGSABWICKLUNG_BEENDIGUNG_MSB,
+                    #[cfg(feature = "role-msb")]
+                    codes::EBD_RECHNUNGSABWICKLUNG_BEENDIGUNG_LF,
+                ],
+            )
+        }))
+    };
+    #[cfg(feature = "role-nb")]
+    let answers = answers.chain([(
+        mako_fristen::antwort::STAMMDATEN_REFUSAL_PID,
+        vec![
+            codes::EBD_GDA_STAMMDATEN_LF,
+            codes::EBD_GDA_STAMMDATEN_MSB,
+            codes::EBD_GDA_STAMMDATEN_MSB_GAS,
+        ],
+    )]);
     #[cfg(feature = "role-msb")]
-    let answers = answers.chain(std::iter::once((
-        mako_fristen::antwort::PRICE_REQUEST_REFUSAL_PID,
-        msb::LF_PRICE_REQUEST_REFUSALS
-            .iter()
-            .chain(msb::NB_PRICE_REQUEST_REFUSALS)
-            .map(|&(_, tree)| tree)
-            .chain(std::iter::once(codes::EBD_ESA_ANFRAGE))
-            .collect(),
-    )));
+    let answers = answers.chain(metering_order_answers());
     #[cfg(feature = "role-esa")]
     let answers = answers.chain(
         esa::wertebestellung::ANSWER_TREES
             .iter()
             .map(|&(answer, trees)| (answer, trees.to_vec())),
+    );
+    #[cfg(feature = "role-mabis")]
+    let answers = answers.chain(
+        mabis::codes::SERIES_ASSESSMENTS
+            .iter()
+            .map(|&(pid, trees)| (pid, trees.to_vec())),
     );
     #[cfg(feature = "role-mabis")]
     let answers = answers.chain(mabis::list_families::LISTEN_FAMILIEN.iter().map(|family| {
@@ -245,5 +340,5 @@ pub fn answer_trees() -> impl Iterator<Item = (u32, Vec<&'static str>)> {
             .collect();
         (family.antwort, trees)
     }));
-    answers
+    answers.chain(rechnung::answer_trees())
 }

@@ -186,7 +186,7 @@ pub enum FindingKind {
     TariffDeviation,
     /// No PRICAT tariff exists in the store for this sender GLN.
     TariffNotFound,
-    /// `ist_storno = true` but `original_rechnungsnummer` is absent.
+    /// The cancellation omits its original invoice reference.
     ///
     /// INVOIC AHB 1.0b Kap. 3.1.2 (Stornorechnung 31004, S. 29): `SG1 RFF+OI`,
     /// the Ursprungsrechnungsnummer, is Muss and carries the `BGM` DE1004 of the
@@ -432,7 +432,7 @@ impl CheckReport {
 
 /// Return `true` when `rechnung` is a Stornorechnung (cancellation invoice).
 ///
-/// A Stornorechnung is identified by `ist_storno = Some(true)`.
+/// PID 31004 identifies a Stornorechnung even when the optional BO4E flag is absent.
 /// When true, the tariff check (stage 8) must be skipped — cancellations
 /// do not carry original tariff positions, they carry negated amounts.
 ///
@@ -442,15 +442,15 @@ impl CheckReport {
 /// # Example
 ///
 /// ```rust
-/// use invoic_checker::check::is_stornierung;
+/// use invoic_checker::check::is_cancellation;
 /// use rubo4e::current::Rechnung;
 /// let mut r = Rechnung::default();
 /// r.ist_storno = Some(true);
-/// assert!(is_stornierung(&r));
+/// assert!(is_cancellation(31001, &r));
 /// ```
 #[must_use]
-pub fn is_stornierung(rechnung: &Rechnung) -> bool {
-    rechnung.ist_storno == Some(true)
+pub fn is_cancellation(pid: u32, rechnung: &Rechnung) -> bool {
+    pid == 31004 || rechnung.ist_storno == Some(true)
 }
 
 impl FindingKind {
@@ -537,7 +537,7 @@ impl InvoicCheckEngine {
         config: &CheckConfig,
     ) -> CheckReport {
         let mut findings: Vec<Finding> = Vec::new();
-        let storno = is_stornierung(rechnung);
+        let storno = is_cancellation(pid, rechnung);
         let computed_total =
             Self::document_stages(pid, rechnung, eingangsdatum, config, &mut findings);
 
@@ -574,14 +574,12 @@ impl InvoicCheckEngine {
         findings: &mut Vec<Finding>,
     ) -> Option<EuroAmount> {
         // ── Stage 1: Stornierung reference check ──────────────────────────────
-        // When ist_storno=true, original_rechnungsnummer must be present.
         // Source: INVOIC AHB 1.0b Kap. 3.1.2, S. 29 — `SG1 RFF+OI` is Muss on 31004.
-        if is_stornierung(rechnung)
+        if is_cancellation(pid, rechnung)
             && rechnung
                 .original_rechnungsnummer
                 .as_deref()
-                .unwrap_or("")
-                .is_empty()
+                .is_none_or(|reference| reference.trim().is_empty())
         {
             findings.push(Finding::dispute(
                 FindingKind::StorniertWithoutReference,
@@ -835,7 +833,9 @@ impl InvoicCheckEngine {
         let Some(rechnungs_datum) = rechnungs_datum else {
             return;
         };
-        if !Self::ahb_mindestfrist_gilt(pid, sparte, nicht_negativ) || is_stornierung(rechnung) {
+        if !Self::ahb_mindestfrist_gilt(pid, sparte, nicht_negativ)
+            || is_cancellation(pid, rechnung)
+        {
             return;
         }
         let Some(frueheste) = mako_fristen::checked_add_werktage(rechnungs_datum, mindest_wt, cal)
@@ -944,7 +944,7 @@ impl InvoicCheckEngine {
             pid,
             sparte,
             !crate::rechnung::faelliger_betrag_nicht_negativ(rechnung),
-            is_stornierung(rechnung),
+            is_cancellation(pid, rechnung),
         ) {
             return;
         }
@@ -2180,18 +2180,18 @@ impl InvoicCheckEngine {
     /// is set by `invoicd` when it detects a Storno outcome).
     ///
     /// Call this instead of `check()` when you know the invoice is a Storno
-    /// (either by PID routing — e.g. PID 31004 — or by `is_stornierung()` check).
+    /// as identified by [`is_cancellation`].
     ///
     /// # Example
     ///
     /// ```rust
-    /// use invoic_checker::check::{CheckConfig, CheckOutcome, InvoicCheckEngine, is_stornierung};
+    /// use invoic_checker::check::{CheckConfig, CheckOutcome, InvoicCheckEngine, is_cancellation};
     /// use rubo4e::current::Rechnung;
     ///
     /// let mut r = Rechnung::default();
     /// r.ist_storno = Some(true);
     /// r.original_rechnungsnummer = Some("31001-2026-001".to_owned());
-    /// assert!(is_stornierung(&r));
+    /// assert!(is_cancellation(31001, &r));
     ///
     /// // A Storno still states its own Umsatzsteuer: `TAX` and the header `MOA`
     /// // are Muss for 31004, so a reversal of a 19 % invoice reverses the tax
@@ -2223,8 +2223,7 @@ impl InvoicCheckEngine {
         if rechnung
             .original_rechnungsnummer
             .as_deref()
-            .unwrap_or("")
-            .is_empty()
+            .is_none_or(|reference| reference.trim().is_empty())
         {
             findings.push(Finding::dispute(
                 FindingKind::StorniertWithoutReference,
@@ -4213,37 +4212,43 @@ mod tests {
 
     #[test]
     fn stornierung_without_reference_is_dispute() {
-        // ist_storno=true but original_rechnungsnummer absent → StorniertWithoutReference.
-        let mut r = make_rechnung(vec![], None);
-        r.ist_storno = Some(true);
-        r.original_rechnungsnummer = None;
-
-        let report = InvoicCheckEngine::check(
-            31001,
-            SENDER,
-            &r,
-            &empty_store(),
-            EINGANG,
-            &CheckConfig::default(),
-        );
-        assert!(report.has_dispute());
-        assert!(
-            report
-                .findings
-                .iter()
-                .any(|f| f.kind == FindingKind::StorniertWithoutReference),
-            "Missing original_rechnungsnummer must produce StorniertWithoutReference"
-        );
+        for (pid, flag) in [(31001, Some(true)), (31004, None), (31004, Some(false))] {
+            let mut invoice = make_rechnung(vec![], None);
+            invoice.ist_storno = flag;
+            invoice.original_rechnungsnummer = None;
+            let report = InvoicCheckEngine::check(
+                pid,
+                SENDER,
+                &invoice,
+                &empty_store(),
+                EINGANG,
+                &CheckConfig::default(),
+            );
+            assert!(report.has_dispute());
+            assert!(
+                report
+                    .findings
+                    .iter()
+                    .any(|f| f.kind == FindingKind::StorniertWithoutReference)
+            );
+        }
     }
 
     #[test]
-    fn is_stornierung_predicate() {
+    fn is_cancellation_predicate() {
         let mut r = Rechnung::default();
-        assert!(!is_stornierung(&r), "default Rechnung is not a Storno");
+        assert!(
+            !is_cancellation(31001, &r),
+            "default Rechnung is not a Storno"
+        );
         r.ist_storno = Some(true);
-        assert!(is_stornierung(&r), "ist_storno=true → is Storno");
+        assert!(is_cancellation(31001, &r), "ist_storno=true → is Storno");
         r.ist_storno = Some(false);
-        assert!(!is_stornierung(&r), "ist_storno=false → not Storno");
+        assert!(!is_cancellation(31001, &r), "ist_storno=false → not Storno");
+        for flag in [None, Some(false), Some(true)] {
+            r.ist_storno = flag;
+            assert!(is_cancellation(31004, &r));
+        }
     }
 
     #[test]

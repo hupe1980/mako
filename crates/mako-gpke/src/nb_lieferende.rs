@@ -76,10 +76,10 @@ pub const WORKFLOW_NAME: &str = "gpke-nb-lieferende";
 pub const ANKUENDIGUNG_PID: u32 = 55_007;
 
 /// The LF's Zustimmung.
-pub const BESTAETIGUNG_PID: u32 = 55_008;
+pub const BESTAETIGUNG_PID: u32 = mako_fristen::antwort::END_OF_SUPPLY_ANSWER_PIDS.0;
 
 /// The LF's Ablehnung.
-pub const ABLEHNUNG_PID: u32 = 55_009;
+pub const ABLEHNUNG_PID: u32 = mako_fristen::antwort::END_OF_SUPPLY_ANSWER_PIDS.1;
 
 /// The answers that resume the NB's process (LF → NB).
 pub const ANTWORT_PIDS: &[u32] = &[BESTAETIGUNG_PID, ABLEHNUNG_PID];
@@ -404,6 +404,7 @@ impl NbLieferendeState {
 
 /// Nr. 1 as the NB states it. Every field is read or drawn at the boundary.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub struct Ankuendigung {
     /// The NB's own MP-ID.
     pub sender: MarktpartnerCode,
@@ -427,6 +428,7 @@ pub struct Ankuendigung {
 
 /// Commands of the NB's Lieferende.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum NbLieferendeCommand {
     /// Send Nr. 1.
     Ankuendigen(Box<Ankuendigung>),

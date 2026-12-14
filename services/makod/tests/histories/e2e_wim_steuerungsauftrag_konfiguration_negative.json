@@ -1,0 +1,135 @@
+[
+  {
+    "workflow_id": {
+      "name": "wim-steuerungsauftrag",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveKonfiguration": {
+        "tx_id": "TX-STEU-NEG",
+        "sender_mp_id": "4012345000023",
+        "location_id": {
+          "type": "nelo",
+          "id": "E0000000001"
+        },
+        "execution_time_from": "2025-01-15T06:00:00Z",
+        "max_power_kw": "5.0",
+        "execution_time_until": null,
+        "produkt_code": null
+      }
+    },
+    "events": [
+      {
+        "event_id": "6b41b647-f487-4a2a-94bd-1b667e1a356c",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/908f7925-d733-4dd2-8f27-722e8aed9b65",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:25:48.761462Z",
+        "correlation_id": "d1e9f4f1-db64-4923-9d5f-0e89459bf7ff",
+        "causation_id": null,
+        "conversation_id": "fbfb1af0-aa34-4113-b57c-7e4e66316de0",
+        "process_id": "908f7925-d733-4dd2-8f27-722e8aed9b65",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "wim-steuerungsauftrag",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "WimSteuerungsauftragKonfigurationReceived",
+        "schema_version": 1,
+        "payload": {
+          "type": "KonfigurationReceived",
+          "data": {
+            "tx_id": "TX-STEU-NEG",
+            "sender_mp_id": "4012345000023",
+            "location_id": {
+              "type": "nelo",
+              "id": "E0000000001"
+            },
+            "execution_time_from": "2025-01-15T06:00:00Z",
+            "max_power_kw": "5.0",
+            "execution_time_until": null
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": null,
+          "message_ref": null
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Received",
+      "data": {
+        "tx_id": "TX-STEU-NEG",
+        "sender_mp_id": "4012345000023",
+        "location_id": {
+          "type": "nelo",
+          "id": "E0000000001"
+        },
+        "command_type": "Konfiguration",
+        "execution_time_from": "2025-01-15T06:00:00Z",
+        "max_power_kw": "5.0",
+        "execution_time_until": null
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "wim-steuerungsauftrag",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "SendEndantwortNegativ": {
+        "reason": "iMSB-Gerät DE000LALA1234 nicht erreichbar"
+      }
+    },
+    "events": [
+      {
+        "event_id": "014daa83-5bd7-43e2-82f5-1706ab2891b2",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/908f7925-d733-4dd2-8f27-722e8aed9b65",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:25:48.761973Z",
+        "correlation_id": "aca9c860-8306-4411-93d2-3706a81409e4",
+        "causation_id": null,
+        "conversation_id": "0270c8b3-a217-4697-953a-9c729318d89a",
+        "process_id": "908f7925-d733-4dd2-8f27-722e8aed9b65",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "wim-steuerungsauftrag",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "WimSteuerungsauftragEndantwortNegativ",
+        "schema_version": 1,
+        "payload": {
+          "type": "EndantwortNegativ",
+          "data": {
+            "reason": "iMSB-Gerät DE000LALA1234 nicht erreichbar"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": null,
+          "message_ref": null
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Rejected",
+      "data": {
+        "tx_id": "TX-STEU-NEG",
+        "reason": "iMSB-Gerät DE000LALA1234 nicht erreichbar"
+      }
+    }
+  }
+]

@@ -33,11 +33,10 @@
 use mako_engine::process::RunOptions;
 use std::any::Any;
 
+use super::{ScenarioStore, replay::Process};
 use edi_energy::{EdiEnergyMessage, Platform};
 use mako_engine::{
-    event_store::InMemoryEventStore,
     ids::TenantId,
-    process::Process,
     types::Sparte,
     version::{FormatVersion, WorkflowId},
 };
@@ -80,18 +79,18 @@ UNZ+1+WIM-GT-001'";
 // ── Mock MSBA ERP backend ─────────────────────────────────────────────────────
 
 /// Simulates the **MSBA ERP** receiving a WiM Geräteübernahme Bestellung.
-struct MockMsba {
-    process: Process<WimGeraeteubernahmeWorkflow, InMemoryEventStore>,
+struct MockMsba<S: ScenarioStore> {
+    process: Process<WimGeraeteubernahmeWorkflow, S>,
     platform: Platform,
     fv: FormatVersion,
     sparte: Sparte,
 }
 
-impl MockMsba {
-    fn new(sparte: Sparte) -> Self {
+impl<S: ScenarioStore> MockMsba<S> {
+    async fn new(sparte: Sparte) -> Self {
         Self {
             process: Process::new(
-                InMemoryEventStore::new(),
+                S::fresh().await,
                 TenantId::from_tenant(MSBA_ID),
                 WorkflowId::new("wim-geraeteubernahme", FV),
             ),
@@ -110,7 +109,7 @@ impl MockMsba {
         let unh_ref = raw.message_ref().to_owned();
         assert!(!unh_ref.is_empty(), "UNH message_ref must be non-empty");
 
-        let cmd = wim_geraeteubernahme_registry(time::OffsetDateTime::now_utc(), self.sparte)
+        let cmd = wim_geraeteubernahme_registry(super::replay::RECEIVED_AT, self.sparte)
             .dispatch(&raw as &dyn Any, &self.fv)
             .expect("adapt ORDERS 17001 to GeraeteubernahmeCommand");
 
@@ -209,10 +208,10 @@ impl MockMsba {
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
+store_scenario!(wim_geraeteubernahme_bestellung_is_confirmed);
 /// The happy path: a Bestellung is confirmed with `Z13` on ORDRSP 19001.
-#[tokio::test]
-async fn wim_geraeteubernahme_bestellung_is_confirmed() {
-    let msba = MockMsba::new(Sparte::Strom);
+async fn wim_geraeteubernahme_bestellung_is_confirmed<S: ScenarioStore>() {
+    let msba = MockMsba::<S>::new(Sparte::Strom).await;
 
     msba.receive_bestellung(ORDERS_17001_BYTES).await;
     let state = msba.state().await;
@@ -229,11 +228,11 @@ async fn wim_geraeteubernahme_bestellung_is_confirmed() {
     );
 }
 
+store_scenario!(wim_geraeteubernahme_bestellung_is_refused);
 /// `Z32` „Bestellumfang übersteigt Angebotsumfang" is an Ablehnung, so it rides
 /// 19002 and closes the process — the cluster decides, not the caller.
-#[tokio::test]
-async fn wim_geraeteubernahme_bestellung_is_refused() {
-    let msba = MockMsba::new(Sparte::Strom);
+async fn wim_geraeteubernahme_bestellung_is_refused<S: ScenarioStore>() {
+    let msba = MockMsba::<S>::new(Sparte::Strom).await;
 
     msba.receive_bestellung(ORDERS_17001_BYTES).await;
     msba.antworten("Z32").await;
@@ -245,11 +244,11 @@ async fn wim_geraeteubernahme_bestellung_is_refused() {
     );
 }
 
+store_scenario!(wim_geraeteubernahme_gas_uses_its_own_tree);
 /// The same ORDERS answered in Gas resolves against `E_2011`, and `S_0067` is
 /// not a code list the Gas market publishes.
-#[tokio::test]
-async fn wim_geraeteubernahme_gas_uses_its_own_tree() {
-    let msba = MockMsba::new(Sparte::Gas);
+async fn wim_geraeteubernahme_gas_uses_its_own_tree<S: ScenarioStore>() {
+    let msba = MockMsba::<S>::new(Sparte::Gas).await;
 
     msba.receive_bestellung(&orders_17001("202503010500")).await;
     msba.antworten("Z13").await;
@@ -261,11 +260,11 @@ async fn wim_geraeteubernahme_gas_uses_its_own_tree() {
     );
 }
 
+store_scenario!(wim_geraeteubernahme_refuses_a_foreign_code);
 /// A code from another tree never reaches the wire: `ZB4` belongs to the
 /// Gerätewechselabsicht (`E_0204`), not to the Bestellung.
-#[tokio::test]
-async fn wim_geraeteubernahme_refuses_a_foreign_code() {
-    let msba = MockMsba::new(Sparte::Strom);
+async fn wim_geraeteubernahme_refuses_a_foreign_code<S: ScenarioStore>() {
+    let msba = MockMsba::<S>::new(Sparte::Strom).await;
 
     msba.receive_bestellung(ORDERS_17001_BYTES).await;
     let err = msba
@@ -283,9 +282,9 @@ async fn wim_geraeteubernahme_refuses_a_foreign_code() {
     assert!(err.to_string().contains("E_0247"), "{err}");
 }
 
-#[tokio::test]
-async fn wim_geraeteubernahme_validation_failure_rejects() {
-    let msba = MockMsba::new(Sparte::Strom);
+store_scenario!(wim_geraeteubernahme_validation_failure_rejects);
+async fn wim_geraeteubernahme_validation_failure_rejects<S: ScenarioStore>() {
+    let msba = MockMsba::<S>::new(Sparte::Strom).await;
 
     msba.process
         .run(msba.adapt(ORDERS_17001_BYTES, false), RunOptions::system())

@@ -121,10 +121,7 @@ pub async fn handle_process_initiated(
         "processd Neuanlage: case opened — E_0608 Prüflauf runs to letzter_pruefungstag"
     );
 
-    let fall = neuanlage::fetch_case(pool, id, &cfg.tenant)
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("case {id} vanished between insert and read"))?;
-    evaluate_and_act(&fall, cfg, pool, makod, today).await?;
+    evaluate_and_act(id, cfg, pool, makod, today).await?;
     Ok(true)
 }
 
@@ -149,7 +146,7 @@ pub async fn run_pruflauf(
     let due = neuanlage::due_for_pruefung(pool, &cfg.tenant, today, PRUFLAUF_BATCH).await?;
     let mut evaluated = 0;
     for fall in &due {
-        if let Err(e) = evaluate_and_act(fall, cfg, pool, makod, today).await {
+        if let Err(e) = evaluate_and_act(fall.id, cfg, pool, makod, today).await {
             warn!(id = %fall.id, %e, "processd Neuanlage: Prüfung failed — retried next pass");
             continue;
         }
@@ -166,71 +163,47 @@ pub async fn run_pruflauf(
 
 /// Run `E_0608` for one case and act on the outcome.
 async fn evaluate_and_act(
-    fall: &NeuanlageFall,
+    id: Uuid,
     cfg: &NeuanlageModuleConfig,
     pool: &PgPool,
     makod: &MakodClient,
     today: Date,
 ) -> anyhow::Result<()> {
-    let anfrage = to_anfrage(fall);
-    let identifikation = match &fall.malo_id {
-        Some(malo_id) => Identifikation::Eindeutig {
-            malo_id: malo_id.clone(),
-        },
-        None => Identifikation::Keine,
+    let mut tx = pool.begin().await?;
+    let Some(fall) = neuanlage::lock_due_case(&mut tx, id, &cfg.tenant, today).await? else {
+        return Ok(());
     };
-    // The facts behind Prüfschritte 40–90 and 545 come from the NB's own
-    // registry, and mako only holds them once the Marktlokation exists. A
-    // Marktlokation being commissioned is not in `marktd` yet, so there is
-    // nothing to read: an identified case is answered all-clear on all six,
-    // and the operator's `PUT …/identifikation` is what stands behind that.
-    let befund: Option<NeuanlageBefund> = fall.malo_id.as_ref().map(|_| NeuanlageBefund {
-        nimmt_an_mako_teil: true,
-        erstmalige_inbetriebnahme: true,
-        lf_bereits_zugeordnet: false,
-        im_netzgebiet: true,
-        anforderungen_erfuellt: true,
-        viertelstundenmessung: true,
-    });
-
-    let decision = evaluate_neuanlage(
-        &anfrage,
-        &identifikation,
-        befund.as_ref(),
-        today,
-        &mako_pruefung::NetzCheckConfig::default(),
-    );
-
+    let decision = decision_for(&fall, today);
     match &decision {
         NeuanlageEntscheidung::Vertagen {
             letzter_pruefungstag,
             verbleibende_werktage,
         } => {
-            record_pruefung(pool, fall.id, &cfg.tenant, today).await?;
+            record_pruefung(&mut *tx, fall.id, &cfg.tenant, today).await?;
             info!(
                 id = %fall.id, %letzter_pruefungstag, verbleibende_werktage,
                 "processd Neuanlage: not identified — deferred per E_0608 Prüfschritt 110/590"
             );
         }
         NeuanlageEntscheidung::Escalate { reason } => {
-            escalate_case(pool, fall.id, &cfg.tenant, reason).await?;
+            escalate_case(&mut *tx, fall.id, &cfg.tenant, reason).await?;
             warn!(id = %fall.id, %reason, "processd Neuanlage: escalated");
         }
         NeuanlageEntscheidung::Accept(a) => {
             if cfg.auto_accept {
-                dispatch(makod, fall, &a.antwortcode, a.ebd.as_deref(), true, None).await?;
-                close_case(pool, fall.id, &cfg.tenant, &a.antwortcode, None).await?;
+                dispatch(makod, &fall, &a.antwortcode, a.ebd.as_deref(), true, None).await?;
+                close_case(&mut *tx, fall.id, &cfg.tenant, &a.antwortcode, None).await?;
                 info!(id = %fall.id, antwortcode = %a.antwortcode,
                       "processd Neuanlage: Bestätigung dispatched");
             } else {
-                record_pruefung(pool, fall.id, &cfg.tenant, today).await?;
+                record_pruefung(&mut *tx, fall.id, &cfg.tenant, today).await?;
                 info!(id = %fall.id, "processd Neuanlage: Accept held (auto_accept off)");
             }
         }
         NeuanlageEntscheidung::Reject(r) => {
             dispatch(
                 makod,
-                fall,
+                &fall,
                 &r.antwort.antwortcode,
                 r.antwort.ebd.as_deref(),
                 false,
@@ -238,7 +211,7 @@ async fn evaluate_and_act(
             )
             .await?;
             close_case(
-                pool,
+                &mut *tx,
                 fall.id,
                 &cfg.tenant,
                 &r.antwort.antwortcode,
@@ -249,7 +222,34 @@ async fn evaluate_and_act(
                   "processd Neuanlage: Ablehnung dispatched");
         }
     }
+    tx.commit().await?;
     Ok(())
+}
+
+fn decision_for(fall: &NeuanlageFall, today: Date) -> NeuanlageEntscheidung {
+    let anfrage = to_anfrage(fall);
+    let identifikation = match &fall.malo_id {
+        Some(malo_id) => Identifikation::Eindeutig {
+            malo_id: malo_id.clone(),
+        },
+        None => Identifikation::Keine,
+    };
+    let befund = fall.inspection.as_ref().map(|facts| NeuanlageBefund {
+        nimmt_an_mako_teil: facts.participates_in_market_communication,
+        erstmalige_inbetriebnahme: facts.first_commissioning,
+        lf_bereits_zugeordnet: facts.supplier_already_assigned,
+        im_netzgebiet: facts.in_grid_area,
+        anforderungen_erfuellt: facts.assignment_requirements_met,
+        viertelstundenmessung: facts.quarter_hour_metering,
+    });
+
+    evaluate_neuanlage(
+        &anfrage,
+        &identifikation,
+        befund.as_ref(),
+        today,
+        &mako_pruefung::NetzCheckConfig::default(),
+    )
 }
 
 /// Post the Neuanlage answer to `makod`.
@@ -447,15 +447,10 @@ fn parse_civil_date(raw: &str) -> Option<Date> {
 mod tests {
     use super::*;
 
-    /// The automatic Bestätigung names the Marktlokation the identification
-    /// found: the answer's `SG5 LOC+Z16` is Muss, and an answer that names
-    /// none is refused at makod's door. The Lokationsdaten it leaves to makod,
-    /// which reads them from marktd.
-    #[test]
-    fn the_automatic_bestaetigung_names_the_identified_marktlokation() {
+    fn identified_case() -> NeuanlageFall {
         let now = OffsetDateTime::now_utc();
         let heute = mako_fristen::heute();
-        let fall = NeuanlageFall {
+        NeuanlageFall {
             id: Uuid::new_v4(),
             tenant: "t".to_owned(),
             process_id: Uuid::new_v4(),
@@ -464,10 +459,15 @@ mod tests {
             marktlokationsart: "VERBRAUCHEND".to_owned(),
             veraeusserungsform: None,
             uebertragungstag: heute,
-            zuordnungsbeginn: heute,
+            zuordnungsbeginn: mako_fristen::add_werktage(
+                heute,
+                10,
+                mako_fristen::HolidayCalendar::BdewMaKo,
+            ),
             letzter_pruefungstag: heute,
             status: "OFFEN".to_owned(),
             malo_id: Some("51238696012".to_owned()),
+            inspection: None,
             pruefungen: 0,
             letzte_pruefung_am: None,
             antwortcode: None,
@@ -475,7 +475,39 @@ mod tests {
             beantwortet_at: None,
             created_at: now,
             updated_at: now,
-        };
+        }
+    }
+
+    #[test]
+    fn identified_location_requires_actual_inspection_findings() {
+        let mut case = identified_case();
+        let today = case.uebertragungstag;
+        assert!(matches!(
+            decision_for(&case, today),
+            NeuanlageEntscheidung::Escalate { .. }
+        ));
+        case.inspection = Some(crate::pg::NeuanlageInspection {
+            participates_in_market_communication: true,
+            first_commissioning: false,
+            supplier_already_assigned: false,
+            in_grid_area: true,
+            assignment_requirements_met: true,
+            quarter_hour_metering: None,
+        });
+        assert_eq!(decision_for(&case, today).antwortcode(), Some("A03"));
+        case.inspection.as_mut().unwrap().first_commissioning = true;
+        assert_eq!(decision_for(&case, today).antwortcode(), Some("A09"));
+        case.inspection.as_mut().unwrap().in_grid_area = false;
+        assert_eq!(decision_for(&case, today).antwortcode(), Some("A05"));
+    }
+
+    /// The automatic Bestätigung names the Marktlokation the identification
+    /// found: the answer's `SG5 LOC+Z16` is Muss, and an answer that names
+    /// none is refused at makod's door. The Lokationsdaten it leaves to makod,
+    /// which reads them from marktd.
+    #[test]
+    fn the_automatic_bestaetigung_names_the_identified_marktlokation() {
+        let fall = identified_case();
         let body = antwort_body(&fall, "A09", Some("E_0608"), None);
         assert_eq!(body.malo_id.as_deref(), Some("51238696012"));
         assert_eq!(

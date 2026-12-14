@@ -392,7 +392,7 @@ pub struct DeploymentConfig {
     /// Marktrolle has its own (`[[party]]`).
     pub tenant: String,
     /// Role tokens: `lf-strom`, `lf-gas`, `nb-strom`, `nb-gas`, `msb-strom`,
-    /// `msb-gas`, `esa-strom`, `bkv-strom`.
+    /// `msb-gas`, `esa-strom`, `bkv-strom`, `tk-gas`, `eiv-strom`.
     pub rollen: Vec<crate::deployment::Rolle>,
 }
 

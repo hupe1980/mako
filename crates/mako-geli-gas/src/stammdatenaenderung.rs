@@ -942,6 +942,7 @@ impl GasStammdatenState {
 
 /// Commands for the GeLi Gas Stammdatenänderung workflow.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum GasStammdatenCommand {
     /// Issue the reviewed inquiry and retain its addressed business transaction.
     IssueInquiry {

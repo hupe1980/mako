@@ -1,0 +1,127 @@
+[
+  {
+    "workflow_id": {
+      "name": "geli-gas-mscons",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveMscons": {
+        "original": null,
+        "recipient": "",
+        "pid": 13002,
+        "sender": "9800000000004",
+        "location_id": "51238696012",
+        "message_ref": "MSC-1",
+        "reads": [],
+        "zaehlerstaende": [],
+        "validation_passed": true,
+        "validation_errors": [],
+        "brennwert_kwh_per_m3": null,
+        "zustandszahl": null,
+        "gasqualitaet": null,
+        "nachrichtendatum": ""
+      }
+    },
+    "events": [
+      {
+        "event_id": "107886ef-b5d3-4865-bfb0-dd393581e566",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/d759cc8f-ac7e-4e5f-8eda-063b91e2d7b7",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:45:34.460461Z",
+        "correlation_id": "a61036a1-440b-4868-9bee-7a0d7d5e1587",
+        "causation_id": null,
+        "conversation_id": "fee8d099-b3e7-4ccd-8d9f-f4dbdcba65e6",
+        "process_id": "d759cc8f-ac7e-4e5f-8eda-063b91e2d7b7",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "geli-gas-mscons",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "GasMsconsDatenErhalten",
+        "schema_version": 1,
+        "payload": {
+          "type": "MsconsDatenErhalten",
+          "data": {
+            "pruefidentifikator": 13002,
+            "sender": "9800000000004",
+            "location_id": "51238696012",
+            "message_ref": "MSC-1",
+            "reads": [],
+            "zaehlerstaende": []
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 13002,
+          "message_ref": "MSC-1"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      },
+      {
+        "event_id": "01446fc2-3f6f-4bff-a21c-abc4a8035270",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/d759cc8f-ac7e-4e5f-8eda-063b91e2d7b7",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:45:34.460461Z",
+        "correlation_id": "a61036a1-440b-4868-9bee-7a0d7d5e1587",
+        "causation_id": null,
+        "conversation_id": "fee8d099-b3e7-4ccd-8d9f-f4dbdcba65e6",
+        "process_id": "d759cc8f-ac7e-4e5f-8eda-063b91e2d7b7",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "geli-gas-mscons",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "GasMsconsDatenValidationPassed",
+        "schema_version": 1,
+        "payload": {
+          "type": "ValidationPassed",
+          "data": {
+            "message_ref": "MSC-1"
+          }
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "ProcessCompleted",
+        "recipient": "",
+        "payload": {
+          "pid": 13002,
+          "malo_id": "51238696012",
+          "sender": "9800000000004",
+          "message_ref": "MSC-1",
+          "sparte": "GAS",
+          "mscons_version": null,
+          "brennwert_kwh_per_m3": null,
+          "zustandszahl": null,
+          "gasqualitaet": null,
+          "reads": [],
+          "zaehlerstaende": []
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 1,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "ValidationPassed",
+      "data": {
+        "pruefidentifikator": 13002,
+        "sender": "9800000000004",
+        "location_id": "51238696012",
+        "message_ref": "MSC-1",
+        "reads": [],
+        "zaehlerstaende": []
+      }
+    }
+  }
+]

@@ -1,0 +1,122 @@
+[
+  {
+    "workflow_id": {
+      "name": "wim-invoic",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveInvoic": {
+        "second_answer_due": null,
+        "pid": 31003,
+        "sender": "9900357000004",
+        "recipient": "4012345000023",
+        "invoice_ref": "INV-2026-001",
+        "document_date": "20260601",
+        "validation_passed": true,
+        "validation_errors": [],
+        "rechnung": null,
+        "bestellung_ref": null,
+        "rechnungstyp": null
+      }
+    },
+    "events": [
+      {
+        "event_id": "054e30d8-d9d6-434b-b227-fa815d90c48d",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/a0d0258e-f204-4bd2-820f-3cbeb7ab8d86",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:45:35.196789Z",
+        "correlation_id": "a7602d96-1c0a-4905-9183-093a1bd9a290",
+        "causation_id": null,
+        "conversation_id": "3197780f-5294-45c3-b343-89e66b46b6c7",
+        "process_id": "a0d0258e-f204-4bd2-820f-3cbeb7ab8d86",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "wim-invoic",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "InvoicReceived",
+        "schema_version": 1,
+        "payload": {
+          "type": "InvoicReceived",
+          "data": {
+            "second_answer_due": null,
+            "invoice_ref": "INV-2026-001",
+            "sender": "9900357000004",
+            "recipient": "4012345000023",
+            "document_date": "20260601",
+            "pruefidentifikator": 31003
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 31003,
+          "message_ref": "INV-2026-001"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      },
+      {
+        "event_id": "c96cd585-d466-4db5-a4cc-f50ade8cebbd",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/a0d0258e-f204-4bd2-820f-3cbeb7ab8d86",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:45:35.196789Z",
+        "correlation_id": "a7602d96-1c0a-4905-9183-093a1bd9a290",
+        "causation_id": null,
+        "conversation_id": "3197780f-5294-45c3-b343-89e66b46b6c7",
+        "process_id": "a0d0258e-f204-4bd2-820f-3cbeb7ab8d86",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "wim-invoic",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "InvoicValidationPassed",
+        "schema_version": 1,
+        "payload": {
+          "type": "ValidationPassed",
+          "data": {
+            "invoice_ref": "INV-2026-001"
+          }
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "ProcessInitiated",
+        "recipient": "4012345000023",
+        "payload": {
+          "pid": 31003,
+          "invoice_ref": "INV-2026-001",
+          "sender_mp_id": "9900357000004",
+          "receiver_gln": "4012345000023",
+          "workflow": "wim-invoic",
+          "rechnung": null,
+          "bestellung_ref": null,
+          "rechnungstyp": null
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 1,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "ValidationPassed",
+      "data": {
+        "second_answer_due": null,
+        "second_answered": false,
+        "pruefidentifikator": 31003,
+        "sender": "9900357000004",
+        "recipient": "4012345000023",
+        "document_date": "20260601",
+        "invoice_ref": "INV-2026-001"
+      }
+    }
+  }
+]

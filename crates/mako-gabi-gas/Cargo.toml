@@ -11,6 +11,9 @@ rust-version.workspace = true
 keywords     = ["gabi-gas", "gas", "balancing", "mako", "dvgw"]
 categories   = ["data-structures"]
 
+[features]
+testing = ["mako-engine/testing"]
+
 [dependencies]
 dvgw-edi     = { workspace = true }
 mako-engine  = { workspace = true }

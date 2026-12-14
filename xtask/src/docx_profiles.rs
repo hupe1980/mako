@@ -161,6 +161,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
         (mig_read(&document)?, stamp)
     };
     let mut operand_fields = Vec::new();
+    let mut status_fields = Vec::new();
     let (mut ahb, ahb_stamp) = {
         let (input, stamp) = xml(
             ahb_path,
@@ -173,6 +174,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
                 &document,
                 source["pid_exempt"].as_bool().unwrap_or(false),
                 &mut operand_fields,
+                &mut status_fields,
             )?,
             stamp,
         )
@@ -202,33 +204,38 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
     let mut binding_profiles = BTreeMap::new();
     let word_mig: edi_energy::profile::MigProfile =
         serde::Deserialize::deserialize(&mig).map_err(|e: serde_json::Error| e.to_string())?;
-    // An AHB may print a required group trigger with operands and leave its segment status blank.
-    // INVOIC AHB 1.0a ch. 3.1.1 pp. 18–19, SG27 MOA 00041. The independent MIG supplies its status.
-    let required: BTreeSet<_> = word_mig
+    // A blank segment status with marked elements inherits the Word MIG status.
+    // INVOIC AHB 1.0a ch. 3.1.1 pp. 18–19, 24 and MIG 2.8e Segmentlayout p. 67.
+    let statuses: BTreeMap<_, _> = word_mig
         .segments()
         .into_iter()
-        .filter(|s| matches!(s.status.as_str(), "M" | "R"))
-        .map(|s| s.nr.as_str())
+        .map(|s| {
+            (
+                s.nr.as_str(),
+                if matches!(s.status.as_str(), "M" | "R") {
+                    "Muss"
+                } else {
+                    "Kann"
+                },
+            )
+        })
         .collect();
     for case in ahb["anwendungsfaelle"].as_array_mut().unwrap() {
-        let used: BTreeSet<_> = case["elements"]
+        let used: Vec<_> = case["elements"]
             .as_array()
             .unwrap()
             .iter()
-            .filter_map(|e| e["nr"].as_str())
-            .map(str::to_owned)
+            .filter_map(|e| e["nr"].as_str().map(str::to_owned))
             .collect();
         let rows = case["rows"].as_array_mut().unwrap();
-        let triggers = rows
-            .iter()
-            .filter_map(|r| r["before"].as_str())
-            .filter(|nr| required.contains(nr) && used.contains(*nr))
-            .map(str::to_owned)
-            .collect::<BTreeSet<_>>();
-        for nr in triggers {
-            if !rows.iter().any(|r| r["nr"] == nr) {
-                rows.push(json!({"nr":nr,"status":["Muss"]}));
+        for nr in used {
+            if rows.iter().any(|r| r["nr"] == nr) {
+                continue;
             }
+            let status = statuses
+                .get(nr.as_str())
+                .ok_or_else(|| format!("Word AHB element refers to missing MIG segment {nr}"))?;
+            rows.push(json!({"nr":nr,"status":[status]}));
         }
     }
     let word = edi_energy::profile::Profile::new(
@@ -236,6 +243,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
         serde::Deserialize::deserialize(&ahb).map_err(|e: serde_json::Error| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
+    validate_operand_paths(&ahb, &operand_fields)?;
     let read_binding = |name: &str| {
         std::fs::read_to_string(profiles.join(dir).join(format!("{name}.json")))
             .map_err(|e| e.to_string())
@@ -277,7 +285,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
     write_json(
         &out.join("word-origins.json"),
         &json!({
-            "source": ahb["source"], "part": "word/document.xml", "element_operand_fields": operand_fields
+            "source": ahb["source"], "part": "word/document.xml", "element_operand_fields": operand_fields, "status_fields": status_fields
         }),
     )?;
     let parties = edi_energy::profile::SkeletonParties::default();
@@ -370,6 +378,13 @@ fn diff_field(path: &str, binding: Option<&Value>, word: Option<&Value>, out: &m
         _ => out.push(json!({"path":path,"pdf":binding,"word":word,
             "pdf_present":binding.is_some(),"word_present":word.is_some()})),
     }
+}
+
+// INVOIC MIG 2.8e and AHB 1.0a/b print UNH DE0057 without a code description.
+fn is_unlabelled_association_code(id: &str, value: &str) -> bool {
+    static VERSION: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^[0-9]+\.[0-9]+[a-z]?$").unwrap());
+    id == "0057" && VERSION.is_match(value)
 }
 
 #[must_use = "handle Word extraction or scratch-output errors"]
@@ -529,7 +544,11 @@ fn mig_read(doc: &roxmltree::Document<'_>) -> Result<Value, String> {
                 element["codes"] = json!(codes);
             }
             if !note.is_empty() {
-                element["note"] = json!(note);
+                if codes.is_empty() && is_unlabelled_association_code(id, &note) {
+                    element["codes"] = json!([{"code":note,"name":""}]);
+                } else {
+                    element["note"] = json!(note);
+                }
             }
             if id.bytes().all(|b| b.is_ascii_digit())
                 && attr_number(cell_nodes[0], "ind", "left").is_some_and(|n| n < 100)
@@ -683,6 +702,8 @@ fn column_text<'a>(row: &'a [Cell], column: &Cell) -> &'a str {
 #[derive(Debug, serde::Serialize)]
 struct WordText {
     xml: [usize; 2],
+    // Start bytes of the physical table, row, cell and paragraph.
+    ancestors: [Option<usize>; 4],
     text: String,
 }
 
@@ -690,6 +711,11 @@ impl WordText {
     fn new(node: Node<'_, '_>) -> Self {
         Self {
             xml: [node.range().start, node.range().end],
+            ancestors: ["tbl", "tr", "tc", "p"].map(|tag| {
+                node.ancestors()
+                    .find(|n| is(*n, tag))
+                    .map(|n| n.range().start)
+            }),
             text: node.text().unwrap_or_default().into(),
         }
     }
@@ -700,6 +726,62 @@ fn text_nodes(cell: Node<'_, '_>) -> Vec<WordText> {
         .filter(|n| is(*n, "t"))
         .map(WordText::new)
         .collect()
+}
+
+/// Check the final scratch addresses before reserving the output directory.
+#[must_use = "refuse missing or ambiguous Word evidence"]
+fn validate_operand_paths(ahb: &Value, fields: &[Value]) -> Result<(), String> {
+    let mut remaining = BTreeSet::new();
+    for (case, column) in ahb["anwendungsfaelle"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+    {
+        for (index, element) in column["elements"].as_array().unwrap().iter().enumerate() {
+            for operand in 0..element["operands"].as_array().unwrap().len() {
+                remaining.insert(format!(
+                    "/anwendungsfaelle/{case}/elements/{index}/operands/{operand}"
+                ));
+            }
+        }
+    }
+    for field in fields {
+        let invalid = || {
+            format!(
+                "invalid Word operand attribution at XML byte {}",
+                field["row_xml"]
+            )
+        };
+        let paths = field["operand_paths"].as_array().ok_or_else(invalid)?;
+        let first = field["first_operand"].as_u64().ok_or_else(invalid)?;
+        let owner = format!(
+            "/anwendungsfaelle/{}/elements/{}",
+            field["case_index"], field["element_index"]
+        );
+        let element = ahb.pointer(&owner).ok_or_else(invalid)?;
+        if paths.is_empty()
+            || field["operand_count"] != paths.len()
+            || field["operand_spans"].as_array().map(Vec::len) != Some(paths.len())
+            || field["nr"] != element["nr"]
+            || field["de"] != element["de"]
+            || field["occurrence"] != element["occurrence"].as_u64().unwrap_or_default()
+        {
+            return Err(invalid());
+        }
+        for (offset, path) in paths.iter().enumerate() {
+            let path = path.as_str().ok_or_else(invalid)?;
+            if path != format!("{owner}/operands/{}", first + offset as u64)
+                || !remaining.remove(path)
+            {
+                return Err(invalid());
+            }
+        }
+    }
+    if let Some(path) = remaining.first() {
+        return Err(format!("missing Word source for {path}"));
+    }
+    Ok(())
 }
 
 /// Locate each alternative in the decoded source text, allowing layout whitespace between runs.
@@ -980,6 +1062,24 @@ fn tab_header(cell: Node<'_, '_>, offset: u32) -> Result<Vec<Vec<Cell>>, String>
     Ok(rows)
 }
 
+fn continuation_fits(header: &[Cell], [left, body, conditions]: [u32; 3]) -> bool {
+    let Some((heading, fields)) = header.split_last() else {
+        return false;
+    };
+    let Some(boundary) = left.checked_add(body) else {
+        return false;
+    };
+    let Some(end) = boundary.checked_add(conditions) else {
+        return false;
+    };
+    heading.text == "Bedingung"
+        && (boundary..end).contains(&heading.x)
+        && fields
+            .iter()
+            .skip(1)
+            .all(|c| (left..boundary).contains(&(c.x + c.width / 2)))
+}
+
 fn append_tab_body(
     cell: Node<'_, '_>,
     offset: u32,
@@ -997,7 +1097,16 @@ fn append_tab_body(
             .iter()
             .take_while(|field| field.x.saturating_add(32) < columns[0].x)
             .count();
-        if body.is_empty() || description_fields >= 2 {
+        // A wrapped code can continue beside a description that repeats the full code
+        // (IFTSTA AHB 2.0h, SG15 STS DE1131). Require that independent printed witness.
+        let continued_code = description_fields == 2
+            && fields.len() == 2
+            && body.last().and_then(|row| row.first()).is_some_and(|code| {
+                code.width == 1
+                    && fields[0].x.abs_diff(code.x) <= 32
+                    && fields[1].value.strip_prefix(&code.text) == Some(fields[0].value.as_str())
+            });
+        if body.is_empty() || (description_fields >= 2 && !continued_code) {
             body.push(Vec::new());
         }
         let row = body.last_mut().unwrap();
@@ -1025,7 +1134,10 @@ fn append_tab_body(
             {
                 if width != 1 && starts_alternative(&value) {
                     field.text.push('\n');
-                } else if !(description_fields == 1 && row_has_code && field.x == code_x) {
+                } else if !((description_fields == 1 || continued_code)
+                    && row_has_code
+                    && field.x == code_x)
+                {
                     field.text.push(' ');
                 }
                 field.text.push_str(&value);
@@ -1043,9 +1155,64 @@ fn append_tab_body(
     Ok(())
 }
 
+fn read_definitions(
+    condition_text: &str,
+    reference: &regex::Regex,
+    conditions: &mut BTreeMap<String, String>,
+    continuation: bool,
+    last_definition: &mut Option<String>,
+) {
+    // An inline reference belongs to its enclosing definition. A second
+    // sentence in the same cell can still introduce a new definition.
+    let refs: Vec<_> = reference
+        .captures_iter(condition_text)
+        .filter(|capture| {
+            let before = condition_text[..capture.get(0).unwrap().start()]
+                .split_whitespace()
+                .next_back();
+            !matches!(
+                before,
+                Some("Bedingung" | "Bedingungen" | "∧" | "∨" | "⊻" | "und" | "oder")
+            )
+        })
+        .collect();
+    // REMADV AHB 1.0a pp. 15–16 continues [517] before the next definition.
+    let prefix_end = refs
+        .first()
+        .map_or(condition_text.len(), |c| c.get(0).unwrap().start());
+    let prefix = condition_text[..prefix_end].trim();
+    if continuation
+        && !prefix.is_empty()
+        && let Some(previous) = last_definition
+            .as_ref()
+            .and_then(|id| conditions.get_mut(id))
+    {
+        previous.push(' ');
+        previous.push_str(prefix);
+    }
+    *last_definition = None;
+    for (i, c) in refs.iter().enumerate() {
+        let end = refs
+            .get(i + 1)
+            .map_or(condition_text.len(), |c| c.get(0).unwrap().start());
+        let value = condition_text[c.get(0).unwrap().end()..end].trim();
+        if !value.is_empty() {
+            if let std::collections::btree_map::Entry::Vacant(entry) = conditions.entry(c[1].into())
+            {
+                entry.insert(value.into());
+                *last_definition = Some(c[1].to_owned());
+            } else {
+                *last_definition = None;
+            }
+        }
+    }
+}
+
 fn read_package_rows(
     rows: &[Node<'_, '_>],
     packages: &mut BTreeMap<String, String>,
+    conditions: &mut BTreeMap<String, String>,
+    reference: &regex::Regex,
 ) -> Result<(), String> {
     for row in rows {
         let mut cells = children(*row, "tc").map(text);
@@ -1075,6 +1242,11 @@ fn read_package_rows(
                 .map_err(|e| format!("invalid Word prerequisite for {id}: {e}"))?;
             expression
         };
+        // The prerequisite cites conditions. Only the third column defines them
+        // (MSCONS AHB 3.2 ch. 3 p. 8).
+        if let Some(definitions) = cells.next() {
+            read_definitions(&definitions, reference, conditions, false, &mut None);
+        }
         if let Some(previous) = packages.insert(id.to_owned(), expression.to_owned())
             && previous != expression
         {
@@ -1082,6 +1254,25 @@ fn read_package_rows(
         }
     }
     Ok(())
+}
+
+fn case_header(cell: Node<'_, '_>, offset: u32) -> Result<Vec<Vec<Cell>>, String> {
+    if children(cell, "tbl").next().is_some() {
+        Ok(content_rows(cell, offset))
+    } else {
+        tab_header(cell, offset)
+    }
+}
+
+/// XML origins differ across pages. Column positions and case identities must agree.
+fn header_layout(rows: &[Vec<Cell>]) -> Vec<Vec<(u32, u32, &str)>> {
+    rows.iter()
+        .map(|row| {
+            row.iter()
+                .map(|c| (c.x, c.width, c.text.as_str()))
+                .collect()
+        })
+        .collect()
 }
 
 fn has_paragraph_style(paragraph: Node<'_, '_>, prefix: &str) -> bool {
@@ -1096,7 +1287,7 @@ fn has_paragraph_style(paragraph: Node<'_, '_>, prefix: &str) -> bool {
 #[must_use = "handle Word extraction or scratch-output errors"]
 #[cfg(test)]
 fn ahb_read(doc: &roxmltree::Document<'_>, pid_exempt: bool) -> Result<Value, String> {
-    ahb_read_with_origins(doc, pid_exempt, &mut Vec::new())
+    ahb_read_with_origins(doc, pid_exempt, &mut Vec::new(), &mut Vec::new())
 }
 
 #[must_use = "handle Word extraction or scratch-output errors"]
@@ -1104,6 +1295,7 @@ fn ahb_read_with_origins(
     doc: &roxmltree::Document<'_>,
     pid_exempt: bool,
     operand_fields: &mut Vec<Value>,
+    status_fields: &mut Vec<Value>,
 ) -> Result<Value, String> {
     let mut cases = Vec::new();
     let mut packages = BTreeMap::new();
@@ -1154,13 +1346,41 @@ fn ahb_read_with_origins(
             && text(header_cells[0]) == "Paket"
             && text(header_cells[1]) == "Paketvoraussetzung(en)"
         {
-            read_package_rows(&rows[1..], &mut packages)?;
+            if header_cells
+                .get(2)
+                .is_none_or(|c| text(*c) != "Bedingungen")
+            {
+                return Err(format!(
+                    "Word package table at XML byte {} lacks its condition heading",
+                    table.range().start
+                ));
+            }
+            read_package_rows(&rows[1..], &mut packages, &mut conditions, &reference)?;
             continue;
         }
-        if header_cells.len() != 2 || text(header_cells[0]) != "EDIFACT Struktur" {
+        if header_cells
+            .first()
+            .is_none_or(|cell| text(*cell) != "EDIFACT Struktur")
+        {
             continue;
         }
-        let offset = attr_number(header_cells[0], "tcW", "w").unwrap_or(0);
+        let invalid_header = |reason: &str| {
+            format!(
+                "Word case table at XML byte {}: {reason}",
+                table.range().start
+            )
+        };
+        if header_cells.len() != 2 {
+            return Err(invalid_header("expected two outer header cells"));
+        }
+        let offset = attr_number(header_cells[0], "tcW", "w")
+            .filter(|width| *width > 0)
+            .ok_or_else(|| invalid_header("missing or zero structure-column width"))?;
+        let headers =
+            case_header(header_cells[1], offset).map_err(|error| invalid_header(&error))?;
+        let header = headers
+            .first()
+            .ok_or_else(|| invalid_header("empty case header"))?;
         let positioned = children(header_cells[1], "tbl").next().is_none();
         if positioned {
             // A logical case table may continue in adjacent physical tables, one
@@ -1184,26 +1404,24 @@ fn ahb_read_with_origins(
                 {
                     break;
                 }
+                // Equal structure widths alone cannot identify the case grid.
+                // Each case centre must remain in the body and the condition
+                // heading must still point into the separate definition cell.
+                let widths =
+                    std::array::from_fn(|i| attr_number(first_cells[i], "tcW", "w").unwrap_or(0));
+                if !continuation_fits(header, widths) {
+                    return Err(format!(
+                        "Word continuation table at XML byte {}: incompatible case columns",
+                        next.range().start
+                    ));
+                }
                 rows.extend(continuation);
             }
         }
-        let headers = if positioned {
-            tab_header(header_cells[1], offset).map_err(|error| {
-                format!(
-                    "Word case table at XML byte {}: {error}",
-                    table.range().start
-                )
-            })?
-        } else {
-            content_rows(header_cells[1], offset)
-        };
-        let Some(header) = headers.first() else {
-            continue;
-        };
         let description = header
             .iter()
             .find(|c| c.text == "Beschreibung")
-            .ok_or("unsupported AHB header: no Beschreibung")?;
+            .ok_or_else(|| invalid_header("no Beschreibung"))?;
         // Some editions leave the title above the separate condition cell blank.
         let condition_heading = header.iter().find(|c| c.text == "Bedingung");
         let condition_x = condition_heading
@@ -1224,13 +1442,13 @@ fn ahb_read_with_origins(
                         .then_some(boundary)
                 })
             })
-            .ok_or("unsupported AHB header: no condition column")?;
+            .ok_or_else(|| invalid_header("no condition column"))?;
         let columns: Vec<_> = header
             .iter()
             .filter(|c| c.x > description.x && c.x < condition_x && !c.text.is_empty())
             .collect();
         if columns.is_empty() {
-            return Err("unsupported AHB header: no case columns".into());
+            return Err(invalid_header("no case columns"));
         }
         let start = cases.len();
         for column in &columns {
@@ -1274,18 +1492,31 @@ fn ahb_read_with_origins(
         let mut rows = rows.iter().copied().skip(1);
         while let Some(row) = rows.next() {
             let tc: Vec<_> = children(row, "tc").collect();
-            if tc.len() < 2 {
-                continue;
-            }
-            let left = text(tc[0]);
+            let Some(first) = tc.first() else { continue };
+            let left = text(*first);
             if left == "EDIFACT Struktur" {
-                if positioned && text(tc[1]) != header_signature {
-                    return Err(format!(
+                let error = || {
+                    format!(
                         "changed case header inside Word table at XML byte {}",
                         row.range().start
-                    ));
+                    )
+                };
+                if tc.len() != 2 || attr_number(tc[0], "tcW", "w") != Some(offset) {
+                    return Err(error());
+                }
+                let repeated = case_header(tc[1], offset).map_err(|_| error())?;
+                if header_layout(&repeated) != header_layout(&headers) {
+                    return Err(error());
                 }
                 after_header = true;
+                continue;
+            }
+            let invalid_row =
+                |reason: &str| format!("Word case row at XML byte {}: {reason}", row.range().start);
+            if tc.len() < 2 {
+                if !left.is_empty() {
+                    return Err(invalid_row("missing case cells"));
+                }
                 continue;
             }
             let raw_tokens: Vec<_> = left.split_whitespace().collect();
@@ -1294,57 +1525,34 @@ fn ahb_read_with_origins(
                 .copied()
                 .filter(|s| !s.starts_with("SG"))
                 .collect();
-            let mut x = 0;
+            let mut x = 0_u32;
             let mut condition_text = String::new();
             for (i, c) in tc.iter().enumerate() {
                 let width = attr_number(*c, "tcW", "w").unwrap_or(0);
+                let end = x
+                    .checked_add(width)
+                    .ok_or_else(|| invalid_row("column widths overflow"))?;
                 // The right-hand definition cell may start left of its inset heading (ORDCHG AHB 1.1).
                 let covers_heading = i == 2
                     && tc.len() == 3
                     && condition_heading.is_some_and(|h| {
                         let center = h.x + h.width / 2;
-                        (x..x + width).contains(&center)
+                        (x..end).contains(&center)
                     });
                 if i > 1 && (x >= condition_x.saturating_sub(100) || covers_heading) {
                     condition_text.push_str(&text(*c));
                     condition_text.push(' ');
                 }
-                x += width;
+                x = end;
             }
-            let refs: Vec<_> = reference.captures_iter(&condition_text).collect();
-            // REMADV AHB 1.0a pp. 15–16 continues [517] before the next definition.
-            let prefix_end = refs
-                .first()
-                .map_or(condition_text.len(), |c| c.get(0).unwrap().start());
-            let prefix = condition_text[..prefix_end].trim();
-            if after_header
-                && left.is_empty()
-                && !prefix.is_empty()
-                && let Some(previous) = last_definition
-                    .as_ref()
-                    .and_then(|id| conditions.get_mut(id))
-            {
-                previous.push(' ');
-                previous.push_str(prefix);
-            }
+            read_definitions(
+                &condition_text,
+                &reference,
+                &mut conditions,
+                after_header && left.is_empty(),
+                &mut last_definition,
+            );
             after_header = false;
-            last_definition = None;
-            for (i, c) in refs.iter().enumerate() {
-                let end = refs
-                    .get(i + 1)
-                    .map_or(condition_text.len(), |c| c.get(0).unwrap().start());
-                let value = condition_text[c.get(0).unwrap().end()..end].trim();
-                if !value.is_empty() {
-                    if let std::collections::btree_map::Entry::Vacant(entry) =
-                        conditions.entry(c[1].into())
-                    {
-                        entry.insert(value.into());
-                        last_definition = Some(c[1].to_owned());
-                    } else {
-                        last_definition = None;
-                    }
-                }
-            }
             let body_offset = attr_number(tc[0], "tcW", "w").unwrap_or(0);
             let mut body = if positioned {
                 let mut body = Vec::new();
@@ -1411,55 +1619,79 @@ fn ahb_read_with_origins(
                 }
             }
             if group_row {
+                if pending_group.is_some() {
+                    return Err(invalid_row("group without a numbered trigger"));
+                }
                 pending_group = Some((
                     raw_tokens.last().unwrap().to_string(),
-                    body.iter()
-                        .map(|r| {
-                            columns
-                                .iter()
-                                .map(|c| column_text(r, c).to_owned())
-                                .collect::<Vec<_>>()
-                        })
-                        .collect::<Vec<_>>(),
+                    body,
+                    row.range().start,
                 ));
                 continue;
             }
-            if tokens.len() != 2 {
+            let numbered = tokens.len() == 2
+                && tokens[1].len() == 5
+                && tokens[1].bytes().all(|b| b.is_ascii_digit());
+            if !numbered && !element_row {
+                if !left.is_empty()
+                    && body.iter().any(|r| {
+                        columns.iter().any(|col| {
+                            let value = column_text(r, col);
+                            starts_alternative(value) || value.starts_with('[')
+                        })
+                    })
+                {
+                    return Err(invalid_row(&format!(
+                        "unsupported populated structure {left}"
+                    )));
+                }
                 continue;
             }
             let id = tokens[1];
-            if id.len() == 5 && id.bytes().all(|b| b.is_ascii_digit()) {
+            if numbered {
                 nr = id.into();
                 occurrences.clear();
-                if let Some((group, statuses)) = pending_group.take() {
-                    for (i, case) in cases[start..].iter_mut().enumerate() {
-                        let status: Vec<_> = statuses
-                            .iter()
-                            .flat_map(|r| r[i].lines().map(str::to_owned))
-                            .collect();
-                        if !status.is_empty() {
-                            case["rows"]
-                                .as_array_mut()
-                                .unwrap()
-                                .push(json!({"group":group,"before":nr,"status":status}));
-                        }
-                    }
-                }
+                let group = pending_group.take();
                 for (i, case) in cases[start..].iter_mut().enumerate() {
-                    let status: Vec<_> = body
-                        .iter()
-                        .flat_map(|r| column_text(r, columns[i]).lines())
-                        .collect();
-                    if !status.is_empty() {
-                        case["rows"]
-                            .as_array_mut()
-                            .unwrap()
-                            .push(json!({"nr":nr,"status":status}));
+                    let rows = case["rows"].as_array_mut().unwrap();
+                    let mut append = |body: &[Vec<Cell>],
+                                      offset: usize,
+                                      mut entry: Value|
+                     -> Result<(), String> {
+                        let mut statuses = Vec::new();
+                        for field in body
+                            .iter()
+                            .filter_map(|r| column_cell(r, columns[i]))
+                            .filter(|f| !f.text.is_empty())
+                        {
+                            let spans = operand_spans(field, offset)?;
+                            let paths: Vec<_> = (statuses.len()..statuses.len() + spans.len())
+                                .map(|index| {
+                                    format!(
+                                        "/anwendungsfaelle/{}/rows/{}/status/{index}",
+                                        start + i,
+                                        rows.len()
+                                    )
+                                })
+                                .collect();
+                            status_fields.push(json!({"row_xml":offset,"column_x":columns[i].x,
+                                "status_paths":paths,"text_nodes":field.text_nodes,"status_spans":spans}));
+                            statuses.extend(field.text.lines().map(str::to_owned));
+                        }
+                        if !statuses.is_empty() {
+                            entry["status"] = json!(statuses);
+                            rows.push(entry);
+                        }
+                        Ok(())
+                    };
+                    if let Some((name, fields, offset)) = &group {
+                        append(fields, *offset, json!({"group":name,"before":nr}))?;
                     }
+                    append(&body, row.range().start, json!({"nr":nr}))?;
                 }
-            } else if id.len() == 4 && id.bytes().all(|b| b.is_ascii_digit()) {
-                if nr.is_empty() {
-                    return Err("Word AHB element precedes a numbered segment".into());
+            } else {
+                if nr.is_empty() || pending_group.is_some() {
+                    return Err(invalid_row("element precedes a numbered segment"));
                 }
                 // Occurrence belongs to the printed layout, including rows blank in this case.
                 let next = occurrences.entry(id.to_owned()).or_default();
@@ -1490,18 +1722,32 @@ fn ahb_read_with_origins(
                                 column = columns[0]
                             ));
                         }
+                        let case_index = start + i;
+                        let element_index = case["elements"].as_array().unwrap().len();
+                        let paths: Vec<_> = (operands.len()..operands.len()+operand.lines().count())
+                            .map(|index| format!("/anwendungsfaelle/{case_index}/elements/{element_index}/operands/{index}"))
+                            .collect();
                         let mut origin = json!({
-                            "case_index":start + i, "element_index":case["elements"].as_array().unwrap().len(),
+                            "case_index":case_index, "element_index":element_index,
+                            "row_xml":row.range().start, "column_x":columns[i].x,
+                            "nr":nr, "de":id, "occurrence":occurrence, "operand_paths":paths,
                             "first_operand":operands.len(), "operand_count":operand.lines().count(),
                             "text_nodes":field.text_nodes, "operand_spans":operand_spans(field,row.range().start)?
                         });
-                        if desc.len() == 2 {
+                        // INVOIC AHB 1.0a/b prints the UNH association code without a description.
+                        let has_code = desc.len() == 2
+                            || (tokens[0] == "UNH"
+                                && is_unlabelled_association_code(id, &desc[0].text));
+                        if has_code {
+                            let spans = operand_spans(desc[0], row.range().start)?;
+                            origin["code_spans"] =
+                                json!(spans.into_iter().flatten().collect::<Vec<_>>());
                             origin["code_nodes"] = json!(desc[0].text_nodes);
                         }
                         operand_fields.push(origin);
                         for value in operand.lines() {
                             let mut item = json!({"operand":value});
-                            if desc.len() == 2 {
+                            if has_code {
                                 item["code"] = json!(desc[0].text);
                             }
                             operands.push(item);
@@ -1516,6 +1762,11 @@ fn ahb_read_with_origins(
                     }
                 }
             }
+        }
+        if let Some((group, _, offset)) = pending_group {
+            return Err(format!(
+                "Word group {group} at XML byte {offset} lacks a numbered trigger"
+            ));
         }
     }
     if cases.is_empty()
@@ -1559,6 +1810,27 @@ mod tests {
         field.text = "X [91]\nX [91]".into();
         field.text_nodes.swap(0, 1);
         assert!(operand_spans(&field, 17).unwrap_err().contains("reordered"));
+    }
+
+    #[test]
+    fn continuation_preserves_the_case_and_condition_columns() {
+        let field = |x, width, text: &str| Cell {
+            x,
+            width,
+            text: text.into(),
+            text_nodes: vec![],
+        };
+        let header = [
+            field(100, 100, "Beschreibung"),
+            field(200, 100, "A"),
+            field(300, 100, "B"),
+            field(400, 1, "Bedingung"),
+        ];
+        assert!(continuation_fits(&header, [100, 300, 100]));
+        // The outer width is unchanged, but B or the heading crosses the divider.
+        assert!(!continuation_fits(&header, [100, 245, 155]));
+        assert!(!continuation_fits(&header, [100, 345, 55]));
+        assert!(!continuation_fits(&header, [100, u32::MAX, 100]));
     }
 
     #[test]
@@ -1727,6 +1999,39 @@ mod tests {
     }
 
     #[test]
+    fn package_conditions_keep_cited_numbers_in_their_sentence() {
+        let xml = format!(
+            r#"<w:tr xmlns:w="{W}">{}{}{}</w:tr>"#,
+            cell(20, "[1P]"),
+            cell(60, "[11] ⊻ [15]"),
+            cell(
+                200,
+                "[11] Wenn die Bedingungen [3] ∧ [4] erfüllt sind [15] Sonst"
+            )
+        );
+        let doc = roxmltree::Document::parse(&xml).unwrap();
+        let mut definitions = BTreeMap::new();
+        let reference = regex::Regex::new(r"\[([0-9]+|UB[0-9]+)\]").unwrap();
+        read_package_rows(
+            &[doc.root_element()],
+            &mut BTreeMap::new(),
+            &mut definitions,
+            &reference,
+        )
+        .unwrap();
+        assert_eq!(
+            definitions,
+            BTreeMap::from([
+                (
+                    "11".into(),
+                    "Wenn die Bedingungen [3] ∧ [4] erfüllt sind".into()
+                ),
+                ("15".into(), "Sonst".into())
+            ])
+        );
+    }
+
+    #[test]
     fn package_definitions_require_an_explicit_prerequisite_and_agree_across_tables() {
         let read = |label: &str, value: &str, packages: &mut BTreeMap<String, String>| {
             let xml = format!(
@@ -1735,7 +2040,12 @@ mod tests {
                 cell(60, value)
             );
             let doc = roxmltree::Document::parse(&xml).unwrap();
-            read_package_rows(&[doc.root_element()], packages)
+            read_package_rows(
+                &[doc.root_element()],
+                packages,
+                &mut BTreeMap::new(),
+                &regex::Regex::new(r"\[([0-9]+)\]").unwrap(),
+            )
         };
         let mut packages = BTreeMap::new();
         read("[1P]", "--", &mut packages).unwrap();
@@ -1817,7 +2127,8 @@ mod tests {
         );
         let document = roxmltree::Document::parse(&body).unwrap();
         let mut fields = Vec::new();
-        let reading = ahb_read_with_origins(&document, false, &mut fields).unwrap();
+        let reading =
+            ahb_read_with_origins(&document, false, &mut fields, &mut Vec::new()).unwrap();
         let offsets = |markup: &str| {
             body.match_indices(markup)
                 .map(|(offset, _)| offset)
@@ -1851,6 +2162,24 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(inventory(&fields), expected);
+        check_origins(&reading, &fields);
+        validate_operand_paths(&reading, &fields).unwrap();
+        assert!(
+            validate_operand_paths(&reading, &fields[1..])
+                .unwrap_err()
+                .contains("missing Word source")
+        );
+        let mut duplicate = fields.clone();
+        duplicate.push(fields[0].clone());
+        assert!(
+            validate_operand_paths(&reading, &duplicate)
+                .unwrap_err()
+                .contains("XML byte")
+        );
+        let mut shifted = fields.clone();
+        shifted[0]["operand_paths"][0] = fields[1]["operand_paths"][0].clone();
+        assert!(validate_operand_paths(&reading, &shifted).is_err());
+        assert_eq!(fields[0]["code_spans"], json!([[0, 0, 3]]));
         let mut wrong = fields.clone();
         wrong[0]["text_nodes"] = fields[2]["text_nodes"].clone();
         assert_ne!(inventory(&wrong), expected);
@@ -1860,6 +2189,87 @@ mod tests {
         assert_ne!(inventory(&wrong), expected);
         assert_eq!(reading["anwendungsfaelle"][1]["chapter"], "3.1 Requests");
         assert!(reading["anwendungsfaelle"][2].get("chapter").is_none());
+        for malformed in ["SG2 RFF 115", "SG2 RFF 11X3", "SG2 RFF 1153 extra", "SG3"] {
+            let input = body.replace("SG2 RFF 1153", malformed);
+            let doc = roxmltree::Document::parse(&input).unwrap();
+            let reason = ahb_read(&doc, false).unwrap_err();
+            assert!(reason.contains("XML byte"), "{reason}");
+        }
+        // A readable table must not hide a second case table whose columns are unreadable.
+        for (cells, reason) in [
+            (
+                cell(100, "EDIFACT Struktur"),
+                "expected two outer header cells",
+            ),
+            (
+                format!("{}{}", cell(100, "EDIFACT Struktur"), nested(400, "")),
+                "empty case header",
+            ),
+            (
+                format!("{}{}", cell(0, "EDIFACT Struktur"), nested(400, &header)),
+                "missing or zero structure-column width",
+            ),
+        ] {
+            let broken = format!("<w:tbl><w:tr>{cells}</w:tr></w:tbl>");
+            let document = xml.replace("</w:document>", &format!("{broken}</w:document>"));
+            let position = document.find(&broken).unwrap();
+            let document = roxmltree::Document::parse(&document).unwrap();
+            assert_eq!(
+                ahb_read(&document, false).unwrap_err(),
+                format!("Word case table at XML byte {position}: {reason}")
+            );
+        }
+        for (invalid, reason) in [
+            (header.replace("Beschreibung", "unknown"), "no Beschreibung"),
+            (
+                header.replace("Bedingung", "unknown"),
+                "no condition column",
+            ),
+            (
+                header.replace("Case A", "").replace("Case B", ""),
+                "no case columns",
+            ),
+        ] {
+            let document = xml.replace(&header, &invalid);
+            let position = document.find("<w:tbl>").unwrap();
+            let document = roxmltree::Document::parse(&document).unwrap();
+            assert_eq!(
+                ahb_read(&document, false).unwrap_err(),
+                format!("Word case table at XML byte {position}: {reason}")
+            );
+        }
+        for (cells, reason) in [
+            (cell(100, "SG2 RFF 00004"), "missing case cells"),
+            (
+                format!("{}{}", cell(100, "SG2"), cell(u32::MAX, "Muss")),
+                "column widths overflow",
+            ),
+        ] {
+            let row = format!("<w:tr>{cells}</w:tr>");
+            let broken = xml.replace(
+                "</w:tbl></w:document>",
+                &format!("{row}</w:tbl></w:document>"),
+            );
+            let position = broken.find(&row).unwrap();
+            let document = roxmltree::Document::parse(&broken).unwrap();
+            assert_eq!(
+                ahb_read(&document, false).unwrap_err(),
+                format!("Word case row at XML byte {position}: {reason}")
+            );
+        }
+        let shifted = header.replacen(r#"w:w="100""#, r#"w:w="125""#, 1);
+        let repeated = format!(
+            "<w:tr>{}{}</w:tr>",
+            cell(100, "EDIFACT Struktur"),
+            nested(400, &format!("{shifted}{pids}"))
+        );
+        let document = xml.replace(&rows, &format!("{rows}{repeated}"));
+        let position = document.find(&repeated).unwrap();
+        let document = roxmltree::Document::parse(&document).unwrap();
+        assert_eq!(
+            ahb_read(&document, false).unwrap_err(),
+            format!("changed case header inside Word table at XML byte {position}")
+        );
         let missing = xml.replace("Prüfidentifikator", "");
         let missing = roxmltree::Document::parse(&missing).unwrap();
         assert!(ahb_read(&missing, false).is_err());
@@ -1986,6 +2396,7 @@ mod tests {
                 &document,
                 source["pid_exempt"].as_bool().unwrap_or(false),
                 &mut origins,
+                &mut Vec::new(),
             )
             .unwrap();
             let binding = read_json(&profiles.join(edition).join("ahb.json")).unwrap();
@@ -1999,6 +2410,35 @@ mod tests {
                 );
             }
             let actual = reading["anwendungsfaelle"].as_array().unwrap();
+            if edition == "iftsta/fv20251001" {
+                let case = actual.iter().find(|c| c["pid"] == 21011).unwrap();
+                let reason_list = case["elements"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|e| e["nr"] == "00021" && e["de"] == "1131")
+                    .unwrap();
+                assert_eq!(
+                    reason_list["operands"],
+                    json!([
+                        {"code":"G_0055","operand":"X [493]"}, {"code":"S_0057","operand":"X [492]"}
+                    ])
+                );
+            }
+            if edition == "invoic/fv20260401" {
+                for case in actual {
+                    let association = case["elements"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|e| e["nr"] == "00003" && e["de"] == "0057")
+                        .unwrap();
+                    assert_eq!(
+                        association["operands"],
+                        json!([{"code":"2.8e","operand":"X"}])
+                    );
+                }
+            }
             if edition == "remadv/fv20260401" {
                 // REMADV AHB 1.0a ch. 3.1.2 p. 17. Both editions must retain the entire XOR.
                 use edi_energy::profile::conditions::Status;
@@ -2015,9 +2455,11 @@ mod tests {
                     .descendants()
                     .filter(|n| is(*n, "t"))
                     .skip(1)
-                    .map(
-                        |n| json!({"xml":[n.range().start,n.range().end],"text":n.text().unwrap()}),
-                    )
+                    .map(|n| {
+                        json!({"xml":[n.range().start,n.range().end],"text":n.text().unwrap(),
+                            "ancestors":[table.range().start,row.range().start,cell.range().start,
+                                n.ancestors().find(|p| is(*p,"p")).unwrap().range().start]})
+                    })
                     .collect();
                 assert_eq!(printed.len(), 8);
                 let case = actual.iter().position(|c| c["pid"] == 33003).unwrap();
@@ -2130,30 +2572,169 @@ mod tests {
         }
     }
 
+    fn reconstruct(nodes: &Value, spans: &Value) -> String {
+        let mut value = String::new();
+        for span in spans.as_array().unwrap() {
+            let [node, start, end]: [usize; 3] = serde_json::from_value(span.clone()).unwrap();
+            let text = nodes[node]["text"].as_str().unwrap();
+            assert!(start < end && end <= text.chars().count());
+            value.extend(
+                text.chars()
+                    .take(end)
+                    .skip(start)
+                    .filter(|c| !c.is_whitespace()),
+            );
+        }
+        value
+    }
+
+    fn check_status_origins(ahb: &Value, fields: &[Value]) {
+        let mut paths = BTreeSet::new();
+        for field in fields {
+            let origins = field["status_paths"].as_array().unwrap();
+            assert_eq!(
+                field["status_spans"].as_array().unwrap().len(),
+                origins.len()
+            );
+            for (i, path) in origins.iter().enumerate() {
+                let path = path.as_str().unwrap();
+                assert!(paths.insert(path));
+                let status = ahb.pointer(path).unwrap().as_str().unwrap();
+                assert_eq!(
+                    reconstruct(&field["text_nodes"], &field["status_spans"][i]),
+                    status.split_whitespace().collect::<String>(),
+                    "{path}"
+                );
+            }
+        }
+        // Single Muss/Kann rows can come from the Word MIG. Only the AHB
+        // supplies predicates or several alternatives at one position.
+        for (case, column) in ahb["anwendungsfaelle"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+        {
+            for (row, entry) in column["rows"].as_array().unwrap().iter().enumerate() {
+                let statuses = entry["status"].as_array().unwrap();
+                for (i, value) in statuses.iter().enumerate() {
+                    if statuses.len() > 1 || (value != "Muss" && value != "Kann") {
+                        assert!(paths.contains(
+                            format!("/anwendungsfaelle/{case}/rows/{row}/status/{i}").as_str()
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    fn check_origins(ahb: &Value, fields: &[Value]) {
+        let cases = ahb["anwendungsfaelle"].as_array().unwrap();
+        let mut paths = BTreeSet::new();
+        for field in fields {
+            let origins = field["operand_paths"].as_array().unwrap();
+            assert_eq!(field["operand_count"], origins.len());
+            assert_eq!(
+                field["operand_spans"].as_array().unwrap().len(),
+                origins.len()
+            );
+            for (alternative, path) in origins.iter().enumerate() {
+                let path = path.as_str().unwrap();
+                assert!(paths.insert(path), "duplicate Word origin {path}");
+                let index = field["first_operand"].as_u64().unwrap() as usize + alternative;
+                let owner = format!(
+                    "/anwendungsfaelle/{}/elements/{}",
+                    field["case_index"], field["element_index"]
+                );
+                assert_eq!(path, format!("{owner}/operands/{index}"));
+                let element = ahb.pointer(&owner).unwrap();
+                assert_eq!(field["nr"], element["nr"]);
+                assert_eq!(field["de"], element["de"]);
+                assert_eq!(
+                    field["occurrence"],
+                    element["occurrence"].as_u64().unwrap_or_default()
+                );
+                let operand = ahb.pointer(path).unwrap();
+                let compact = |text: &str| text.split_whitespace().collect::<String>();
+                assert_eq!(
+                    reconstruct(&field["text_nodes"], &field["operand_spans"][alternative]),
+                    compact(operand["operand"].as_str().unwrap()),
+                    "{path}"
+                );
+                if let Some(code) = operand["code"].as_str() {
+                    assert_eq!(
+                        reconstruct(&field["code_nodes"], &field["code_spans"]),
+                        compact(code),
+                        "{path}"
+                    );
+                } else {
+                    assert!(field.get("code_nodes").is_none() && field.get("code_spans").is_none());
+                }
+            }
+        }
+        let count: usize = cases
+            .iter()
+            .flat_map(|case| case["elements"].as_array().unwrap())
+            .map(|element| element["operands"].as_array().unwrap().len())
+            .sum();
+        assert_eq!(paths.len(), count, "every operand needs exactly one origin");
+    }
+
+    // A snapshot pins structural drift only. PDF review is a separate decision.
+    fn baselines() -> BTreeMap<String, (usize, String)> {
+        serde_json::from_str(include_str!("docx_profiles/differences.json")).unwrap()
+    }
+
+    fn fingerprint(differences: &[Value]) -> (usize, String) {
+        use sha2::{Digest as _, Sha256};
+        let digest = Sha256::digest(serde_json::to_vec(differences).unwrap());
+        (differences.len(), hex::encode(digest))
+    }
+
+    #[test]
+    fn word_comparison_covers_every_edition_and_detects_replaced_differences() {
+        let sources = read_json(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../crates/edi-energy/profiles/sources.json"),
+        )
+        .unwrap();
+        let editions = sources["profiles"].as_object().unwrap();
+        let pins = baselines();
+        assert_eq!(
+            pins.keys().collect::<BTreeSet<_>>(),
+            editions.keys().collect::<BTreeSet<_>>()
+        );
+        let delta = json!({"path":"/ahb/conditions/1","pdf":"a","word":"b"});
+        assert_ne!(fingerprint(&[]), fingerprint(std::slice::from_ref(&delta)));
+        let replacement = json!({"path":"/ahb/conditions/1","pdf":"a","word":"c"});
+        assert_ne!(fingerprint(&[delta]), fingerprint(&[replacement]));
+    }
+
     #[test]
     #[ignore = "requires the local BDEW Word mirror"]
     fn mirrored_word_inputs_write_typed_profiles_and_report_differences() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let temp = tempfile::tempdir().unwrap();
-        for (profile, kind, mig_version, ahb_version) in [
-            ("aperak/fv20261001", "APERAK", "2.2", "1.1"),
-            ("comdis/fv20260401", "COMDIS", "1.0g", "1.0h"),
-            ("ordchg/fv20261001", "ORDCHG", "1.2", "1.1"),
-            ("iftsta/fv20261001", "IFTSTA", "2.1", "2.1"),
-            ("mscons/fv20261001", "MSCONS", "2.5", "3.2"),
-            ("remadv/fv20260401", "REMADV", "2.9e", "1.0a"),
-        ] {
+        let sources = read_json(&root.join("crates/edi-energy/profiles/sources.json")).unwrap();
+        let mirror = root.join("regulatories/bdew-mako");
+        let pins = baselines();
+        for (key, source) in sources["profiles"].as_object().unwrap() {
+            let profile = key.as_str();
+            let kind = crate::import_profiles::profile_directory(profile)
+                .unwrap()
+                .0
+                .to_ascii_uppercase();
             let binding = root.join("crates/edi-energy/profiles").join(profile);
             let before =
                 ["mig.json", "ahb.json"].map(|name| std::fs::read(binding.join(name)).unwrap());
-            let mirror = root.join("regulatories/bdew-mako");
-            let mig = mirror.join(format!(
-                "{kind}_MIG_{mig_version}_-_informatorische_Lesefassung.docx"
-            ));
-            let ahb = mirror.join(format!(
-                "{kind}_AHB_{ahb_version}_-_informatorische_Lesefassung.docx"
-            ));
-            let out = temp.path().join(kind);
+            let [mig, ahb] = ["mig", "ahb"].map(|kind| {
+                let pdf = source[kind].as_str().unwrap();
+                let (name, _) =
+                    crate::sync_regulatories::word_edition(&mirror.join("manifest.json"), pdf)
+                        .unwrap();
+                mirror.join(name)
+            });
+            let out = temp.path().join(profile.replace('/', "-"));
             let args = [
                 "--from-docx".to_owned(),
                 "--profile".into(),
@@ -2169,6 +2750,10 @@ mod tests {
             assert!(out.join("diff.json").exists(), "{profile}: {result:?}");
             let mig = read_json(&out.join("mig.json")).unwrap();
             let ahb = read_json(&out.join("ahb.json")).unwrap();
+            let origins = read_json(&out.join("word-origins.json")).unwrap();
+            assert_eq!(origins["source"], ahb["source"]);
+            check_status_origins(&ahb, origins["status_fields"].as_array().unwrap());
+            check_origins(&ahb, origins["element_operand_fields"].as_array().unwrap());
             if kind == "MSCONS" {
                 let binding: Value = serde_json::from_slice(&before[0]).unwrap();
                 assert_eq!(mig["envelope"], binding["envelope"]);
@@ -2199,29 +2784,47 @@ mod tests {
             );
             let report = read_json(&out.join("diff.json")).unwrap();
             assert_eq!(result.is_ok(), report["difference_count"] == 0);
-            // Pin paths and both readings. An equal count can hide one new discrepancy.
-            let reviewed = match profile {
-                // APERAK MIG 2.2 p. 14 and AHB 1.1 pp. 26–27: two code names and a case name.
-                "aperak/fv20261001" => {
-                    Some("f9181d1562f4061f0062126126625823969b3c3945ab5b8507220d5e6ec4c5e0")
+            assert_eq!(report["verdict_differences"], json!([]), "{profile}");
+            assert_eq!(report["incomplete_cases"], json!([]), "{profile}");
+            assert_eq!(
+                report["generated_cases"],
+                expected.anwendungsfaelle.len(),
+                "{profile}"
+            );
+            let differences = report["differences"].as_array().unwrap();
+            assert_eq!(
+                fingerprint(differences),
+                pins[profile],
+                "{profile}: {differences:#?}"
+            );
+            if kind == "MSCONS" {
+                for id in ["95", "96"] {
+                    assert_eq!(ahb.conditions.get(id), Some(&expected.conditions[id]));
                 }
-                // ORDCHG AHB 1.1 ch. 3.1 pp. 6–7 wraps the 39000 column label.
-                "ordchg/fv20261001" => {
-                    Some("faf6489556551e812a98908e8348c702c9e8643ac16bccd37e030a44537d6954")
-                }
-                _ => None,
-            };
-            if let Some(reviewed) = reviewed {
-                use sha2::{Digest as _, Sha256};
-                let differences = &report["differences"];
-                let digest = Sha256::digest(serde_json::to_vec(differences).unwrap());
-                assert_eq!(hex::encode(digest), reviewed, "{profile}: {differences:#}");
+            }
+            if profile == "invoic/fv20260401" {
+                let row = ahb.anwendungsfaelle[1]
+                    .rows
+                    .iter()
+                    .find(|r| r.nr.as_deref() == Some("00059"))
+                    .expect("the optional MOA has marked elements");
+                assert_eq!(row.status, ["Kann"]);
+            }
+            if kind == "INVOIC" {
+                assert!(report["differences"].as_array().unwrap().iter().all(|d| {
+                    !d["path"]
+                        .as_str()
+                        .unwrap()
+                        .starts_with("/mig/structure/0/elements/1/components/4/")
+                }));
+            }
+            if matches!(profile, "comdis/fv20260401" | "ordchg/fv20250401") {
+                assert_eq!(report["differences"], json!([]), "{profile}");
             }
             if kind == "COMDIS" {
-                assert_eq!(report["differences"], json!([]));
                 assert_eq!(ahb.packages.get("1P").map(String::as_str), Some(""));
             }
-            if kind == "APERAK" {
+            if profile == "aperak/fv20261001" {
                 // MIG 2.2 pp. 12 and 16 print two NAD alternatives and a single FTX before the commentary.
                 let expected: edi_energy::profile::model::MigProfile =
                     serde_json::from_slice(&before[0]).unwrap();

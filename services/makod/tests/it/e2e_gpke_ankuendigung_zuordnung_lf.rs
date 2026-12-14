@@ -38,11 +38,10 @@
 use mako_engine::process::RunOptions;
 use std::any::Any;
 
+use super::{ScenarioStore, replay::Process};
 use edi_energy::{EdiEnergyMessage, Platform};
 use mako_engine::{
-    event_store::InMemoryEventStore,
     ids::TenantId,
-    process::Process,
     types::MessageRef,
     version::{FormatVersion, WorkflowId},
 };
@@ -84,18 +83,18 @@ UNZ+1+ZUORD-2025-001'";
 /// Ankündigung Zuordnung LF (PID 55607).
 ///
 /// Owns a single `GpkeAnkuendigungZuordnungLfWorkflow` process backed by an
-/// in-memory event store.
-struct MockLfn {
-    process: Process<GpkeAnkuendigungZuordnungLfWorkflow, InMemoryEventStore>,
+/// isolated event store.
+struct MockLfn<S: ScenarioStore> {
+    process: Process<GpkeAnkuendigungZuordnungLfWorkflow, S>,
     platform: Platform,
     fv: FormatVersion,
 }
 
-impl MockLfn {
-    fn new() -> Self {
+impl<S: ScenarioStore> MockLfn<S> {
+    async fn new() -> Self {
         Self {
             process: Process::new(
-                InMemoryEventStore::new(),
+                S::fresh().await,
                 TenantId::from_tenant(LFN_ID),
                 WorkflowId::new(mako_gpke::ankuendigung_zuordnung_lf::WORKFLOW_NAME, FV),
             ),
@@ -231,15 +230,15 @@ impl MockLfn {
 
 // ── Tests ──────────────────────────────────────────────────────────────────────
 
+store_scenario!(e2e_ankuendigung_zuordnung_lf_accepted_and_zugeordnet);
 /// GPKE Ankündigung Zuordnung LF PID 55607 — accept path → Zugeordnet.
 ///
 /// NB sends UTILMD 55607; LFN receives the announcement, confirms acceptance
 /// (→ 55608 Bestätigung), and acknowledges the assignment as complete.
 ///
 /// Per BK6-24-174 GPKE Teil 2 Kap. 2.4.2, the LFN answers by 15:00 Uhr am ÜT.
-#[tokio::test]
-async fn e2e_ankuendigung_zuordnung_lf_accepted_and_zugeordnet() {
-    let lfn = MockLfn::new();
+async fn e2e_ankuendigung_zuordnung_lf_accepted_and_zugeordnet<S: ScenarioStore>() {
+    let lfn = MockLfn::<S>::new().await;
 
     // ── LFN: receive 55607 Ankündigung ────────────────────────────────────────
     lfn.receive_ankuendigung(UTILMD_55607_BYTES).await;
@@ -280,13 +279,13 @@ async fn e2e_ankuendigung_zuordnung_lf_accepted_and_zugeordnet() {
     }
 }
 
+store_scenario!(e2e_ankuendigung_zuordnung_lf_rejected);
 /// GPKE Ankündigung Zuordnung LF PID 55607 — rejection path → Rejected.
 ///
 /// LFN cannot accept the assignment (e.g. incorrect MaLo, contractual issue)
 /// and responds with 55609 Ablehnung.
-#[tokio::test]
-async fn e2e_ankuendigung_zuordnung_lf_rejected() {
-    let lfn = MockLfn::new();
+async fn e2e_ankuendigung_zuordnung_lf_rejected<S: ScenarioStore>() {
+    let lfn = MockLfn::<S>::new().await;
 
     lfn.receive_ankuendigung(UTILMD_55607_BYTES).await;
     assert!(
@@ -308,15 +307,15 @@ async fn e2e_ankuendigung_zuordnung_lf_rejected() {
     );
 }
 
+store_scenario!(e2e_ankuendigung_zuordnung_lf_validation_failure_rejects);
 /// GPKE Ankündigung Zuordnung LF — AHB validation failure → Rejected immediately.
 ///
 /// If the EDIFACT validator rejects the incoming 55607 (e.g. missing mandatory
 /// segment), the workflow must reject without waiting for SendAntwort.
-#[tokio::test]
-async fn e2e_ankuendigung_zuordnung_lf_validation_failure_rejects() {
+async fn e2e_ankuendigung_zuordnung_lf_validation_failure_rejects<S: ScenarioStore>() {
     use mako_engine::types::{MaLo, MarktpartnerCode, Pruefidentifikator};
 
-    let lfn = MockLfn::new();
+    let lfn = MockLfn::<S>::new().await;
 
     let cmd = AnkuendigungZuordnungLfCommand::ReceiveAnkuendigung {
         pid: Pruefidentifikator::new(55607).unwrap(),
@@ -345,18 +344,18 @@ async fn e2e_ankuendigung_zuordnung_lf_validation_failure_rejects() {
     );
 }
 
+store_scenario!(e2e_ankuendigung_zuordnung_lf_timeout_is_a_frist_breach);
 /// GPKE Ankündigung Zuordnung LF — the LFN's own answer window lapses →
 /// `FristAbgelaufen`.
 ///
 /// GPKE Teil 2 Kap. 2.4.2 has the NB assign the LFN „aufgrund fehlender
 /// Antwort" when the LFN misses its window — an act of the NB, not of the
 /// lapse — so the LFN's process records the breach and stays open.
-#[tokio::test]
-async fn e2e_ankuendigung_zuordnung_lf_timeout_is_a_frist_breach() {
+async fn e2e_ankuendigung_zuordnung_lf_timeout_is_a_frist_breach<S: ScenarioStore>() {
     use mako_engine::ids::DeadlineId;
     use mako_gpke::ANKUENDIGUNG_ZUORDNUNG_ANTWORT_WINDOW_LABEL;
 
-    let lfn = MockLfn::new();
+    let lfn = MockLfn::<S>::new().await;
 
     lfn.receive_ankuendigung(UTILMD_55607_BYTES).await;
     assert!(

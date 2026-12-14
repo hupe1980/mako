@@ -12,7 +12,11 @@ readme       = "README.md"
 keywords     = ["emob", "nzr-emob", "bilanzierungsgebiet", "energy", "bdew"]
 categories   = ["data-structures"]
 
+[features]
+testing = ["mako-engine/testing"]
+
 [dependencies]
+hex          = { workspace = true }
 mako-engine  = { workspace = true }
 mako-fristen = { workspace = true }
 mako-mabis   = { workspace = true }

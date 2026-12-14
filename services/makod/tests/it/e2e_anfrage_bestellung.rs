@@ -35,11 +35,10 @@
 use mako_engine::process::RunOptions;
 use std::any::Any;
 
+use super::{ScenarioStore, replay::Process};
 use edi_energy::{EdiEnergyMessage, Platform};
 use mako_engine::{
-    event_store::InMemoryEventStore,
     ids::TenantId,
-    process::Process,
     types::MessageRef,
     version::{FormatVersion, WorkflowId},
 };
@@ -79,17 +78,17 @@ UNZ+1+ANFRAGE-2025-001'";
 // ── Mock NB ERP backend ───────────────────────────────────────────────────────
 
 /// Simulates the **NB ERP** receiving and processing a GPKE Anfrage 55555.
-struct MockNb {
-    process: Process<GpkeAnfrageBestellungWorkflow, InMemoryEventStore>,
+struct MockNb<S: ScenarioStore> {
+    process: Process<GpkeAnfrageBestellungWorkflow, S>,
     platform: Platform,
     fv: FormatVersion,
 }
 
-impl MockNb {
-    fn new() -> Self {
+impl<S: ScenarioStore> MockNb<S> {
+    async fn new() -> Self {
         Self {
             process: Process::new(
-                InMemoryEventStore::new(),
+                S::fresh().await,
                 TenantId::from_tenant(NB_ID),
                 WorkflowId::new("gpke-anfrage-bestellung", FV),
             ),
@@ -202,6 +201,7 @@ impl MockNb {
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
+store_scenario!(e2e_anfrage_bestellung_data_provided);
 /// Anfrage Bestellung — data provided path (UTILMD PID 55555 → ResponseDispatched).
 ///
 /// LFN sends UTILMD 55555 querying Vorgang data; NB receives the Anfrage,
@@ -209,9 +209,8 @@ impl MockNb {
 ///
 /// Per GPKE Teil 4 Kap. 1.4.4 the MSB answers with an IFTSTA 21047
 /// Bearbeitungsstand within 2 Werktage.
-#[tokio::test]
-async fn e2e_anfrage_bestellung_data_provided() {
-    let nb = MockNb::new();
+async fn e2e_anfrage_bestellung_data_provided<S: ScenarioStore>() {
+    let nb = MockNb::<S>::new().await;
 
     // ── NB ERP: receive LFN UTILMD 55555 ─────────────────────────────────────
     nb.receive_anfrage(UTILMD_55555_BYTES).await;
@@ -240,13 +239,13 @@ async fn e2e_anfrage_bestellung_data_provided() {
     }
 }
 
+store_scenario!(e2e_anfrage_bestellung_rejected_by_nb);
 /// Anfrage Bestellung — rejection path (UTILMD PID 55555 → Rejected).
 ///
 /// LFN sends UTILMD 55555; NB receives the Anfrage but cannot provide the
 /// requested data (e.g. Vorgang not found or access denied).
-#[tokio::test]
-async fn e2e_anfrage_bestellung_rejected_by_nb() {
-    let nb = MockNb::new();
+async fn e2e_anfrage_bestellung_rejected_by_nb<S: ScenarioStore>() {
+    let nb = MockNb::<S>::new().await;
 
     nb.receive_anfrage(UTILMD_55555_BYTES).await;
     assert!(
@@ -272,13 +271,13 @@ async fn e2e_anfrage_bestellung_rejected_by_nb() {
     }
 }
 
+store_scenario!(e2e_anfrage_bestellung_validation_failure);
 /// Anfrage Bestellung — validation failure path (UTILMD PID 55555, malformed).
 ///
 /// If the received UTILMD 55555 fails AHB validation, the workflow must
 /// immediately transition to `Rejected` without requiring a `DispatchResponse`.
-#[tokio::test]
-async fn e2e_anfrage_bestellung_validation_failure() {
-    let nb = MockNb::new();
+async fn e2e_anfrage_bestellung_validation_failure<S: ScenarioStore>() {
+    let nb = MockNb::<S>::new().await;
 
     nb.process
         .run(

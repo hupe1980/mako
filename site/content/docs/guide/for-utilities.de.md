@@ -5,7 +5,7 @@ weight = 1
 
 [extra]
 translated_from = "content/docs/guide/for-utilities.md"
-source_sha256 = "3875cb271643825ff9478563256eb16358268186b4db5d88b128e0c57c78c29b"
+source_sha256 = "c0be7bf664eb355b4ea1e797c690541532a6dd2166294891324593d96318bf45"
 
 +++
 Ein Stadtwerk spielt mehrere Marktrollen zugleich — Netzbetreiber, Lieferant,
@@ -48,6 +48,7 @@ und keine anderen:
 | Messstellenbetreiber (MSB) | `msb-strom` · `msb-gas` |
 | Energieserviceanbieter (ESA) | `esa-strom` |
 | Bilanzkreisverantwortlicher (BKV) | `bkv-strom` |
+| Transportkunde (Gas) | `tk-gas` |
 | Einsatzverantwortlicher (EIV, Redispatch 2.0) | `eiv-strom` |
 
 Jede Rolle wird unter genau einer MP-ID je Sparte gespielt — „Für jede Sparte

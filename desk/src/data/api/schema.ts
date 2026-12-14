@@ -27366,6 +27366,7 @@ export interface Api {
       "processd.KuendigungGasRequest": ProcessdKuendigungGasRequest;
       "processd.KuendigungRequest": ProcessdKuendigungRequest;
       "processd.NeuanlageIdentifikationRequest": ProcessdNeuanlageIdentifikationRequest;
+      "processd.NeuanlageInspection": ProcessdNeuanlageInspection1;
       "processd.NextAction": ProcessdNextAction;
       "processd.Occurrence": ProcessdOccurrence;
       "processd.OperatorAnswer": ProcessdOperatorAnswer;
@@ -34491,10 +34492,25 @@ export interface ProcessdKuendigungGasRequest {
  * `PUT /api/v1/neuanlage/{id}/identifikation`.
  */
 export interface ProcessdNeuanlageIdentifikationRequest {
+  inspection?: null | ProcessdNeuanlageInspection;
   /**
    * The Marktlokation the NB identified for this Neuanlage.
    */
   malo_id: string;
+}
+/**
+ * Findings for the identified location from the NB’s records.
+ */
+export interface ProcessdNeuanlageInspection {
+  assignment_requirements_met: boolean;
+  first_commissioning: boolean;
+  in_grid_area: boolean;
+  participates_in_market_communication: boolean;
+  /**
+   * E_0608 step 545 applies to generating locations.
+   */
+  quarter_hour_metering?: boolean | null;
+  supplier_already_assigned: boolean;
 }
 /**
  * The answer an operator states on approve or reject.
@@ -37057,6 +37073,20 @@ export interface ProcessdDelivery {
    */
   ordering_key?: string | null;
   status: ProcessdDeliveryStatus1;
+}
+/**
+ * Findings recorded by the Netzbetreiber for an identified Neuanlage.
+ */
+export interface ProcessdNeuanlageInspection1 {
+  assignment_requirements_met: boolean;
+  first_commissioning: boolean;
+  in_grid_area: boolean;
+  participates_in_market_communication: boolean;
+  /**
+   * E_0608 step 545 applies to generating locations.
+   */
+  quarter_hour_metering?: boolean | null;
+  supplier_already_assigned: boolean;
 }
 /**
  * A count bounded at [`COUNT_CAP`]: a list over a million rows reports

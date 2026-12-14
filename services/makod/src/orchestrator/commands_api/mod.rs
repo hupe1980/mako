@@ -621,8 +621,12 @@ fn current_workflow_id() -> WorkflowId {
 /// stamped with the next release before its Stichtag is refused by the
 /// counterparty — the registry is filtered to `valid_from <= heute()` first.
 pub(crate) fn latest_format_version() -> mako_engine::version::FormatVersion {
+    format_version_on(mako_fristen::heute())
+}
+
+fn format_version_on(date: time::Date) -> mako_engine::version::FormatVersion {
     edi_energy::registry::ReleaseRegistry::global()
-        .format_versions_in_force_on(mako_fristen::heute())
+        .format_versions_in_force_on(date)
         .into_iter()
         .filter_map(|s| mako_engine::version::FormatVersion::parse(&s).ok())
         .max()

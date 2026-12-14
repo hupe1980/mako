@@ -1,0 +1,131 @@
+[
+  {
+    "workflow_id": {
+      "name": "gpke-sperrung",
+      "format_version": "FV2026-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveSperrung": {
+        "document_number": "DOK17115",
+        "content_digest": "8351ae85b7ab657b862e1d3f09fef92e179b3fea201c8708808903aedf8a426a",
+        "pid": 17115,
+        "sender": "4012345000023",
+        "receiver": "9900357000004",
+        "location_id": "",
+        "document_date": "202609302200+00",
+        "message_ref": "1",
+        "validation_passed": false,
+        "validation_errors": [
+          "[ERROR] LOC (Nr 00029): DE 3227 „Ortsangabe, Qualifier“ is \"7\"; the MIG admits 172",
+          "[ERROR] LOC (Nr 00029): DE 3227 „Ortsangabe, Qualifier“ is \"7\"; the Prüfschablone of 17115 admits 172"
+        ]
+      }
+    },
+    "events": [
+      {
+        "event_id": "98cd21bb-f9da-499f-9f88-201de7debc7e",
+        "stream_id": "process/ee60e9f0-b839-58bc-a321-59e05f22beb5/b1fd1e26-ec7c-4491-bcd1-56b71c722ccb",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:25:48.760999Z",
+        "correlation_id": "ab78c54c-cdd3-4e46-aef7-79abd362cac5",
+        "causation_id": null,
+        "conversation_id": "36c08641-1357-4cf8-b6b7-90200652efcf",
+        "process_id": "b1fd1e26-ec7c-4491-bcd1-56b71c722ccb",
+        "tenant_id": "ee60e9f0-b839-58bc-a321-59e05f22beb5",
+        "workflow_id": {
+          "name": "gpke-sperrung",
+          "format_version": "FV2026-10-01"
+        },
+        "event_type": "SperrungAnweisungErhalten",
+        "schema_version": 1,
+        "payload": {
+          "type": "AnweisungErhalten",
+          "data": {
+            "document_number": "DOK17115",
+            "content_digest": "8351ae85b7ab657b862e1d3f09fef92e179b3fea201c8708808903aedf8a426a",
+            "receiver": "9900357000004",
+            "location_id": "",
+            "sender": "4012345000023",
+            "document_date": "202609302200+00",
+            "message_ref": "1",
+            "pruefidentifikator": 17115
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 17115,
+          "message_ref": "1"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      },
+      {
+        "event_id": "824732c5-112b-4bc7-b47d-f496c3ad5473",
+        "stream_id": "process/ee60e9f0-b839-58bc-a321-59e05f22beb5/b1fd1e26-ec7c-4491-bcd1-56b71c722ccb",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:25:48.760999Z",
+        "correlation_id": "ab78c54c-cdd3-4e46-aef7-79abd362cac5",
+        "causation_id": null,
+        "conversation_id": "36c08641-1357-4cf8-b6b7-90200652efcf",
+        "process_id": "b1fd1e26-ec7c-4491-bcd1-56b71c722ccb",
+        "tenant_id": "ee60e9f0-b839-58bc-a321-59e05f22beb5",
+        "workflow_id": {
+          "name": "gpke-sperrung",
+          "format_version": "FV2026-10-01"
+        },
+        "event_type": "SperrungRejected",
+        "schema_version": 1,
+        "payload": {
+          "type": "Rejected",
+          "data": {
+            "reason": "[ERROR] LOC (Nr 00029): DE 3227 „Ortsangabe, Qualifier“ is \"7\"; the MIG admits 172; [ERROR] LOC (Nr 00029): DE 3227 „Ortsangabe, Qualifier“ is \"7\"; the Prüfschablone of 17115 admits 172"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": null,
+          "message_ref": null
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "APERAK",
+        "recipient": "4012345000023",
+        "payload": {
+          "sender": "9900357000004",
+          "receiver": "4012345000023",
+          "orig_message_ref": "1",
+          "error_code": "Z29",
+          "reason": "[ERROR] LOC (Nr 00029): DE 3227 „Ortsangabe, Qualifier“ is \"7\"; the MIG admits 172; [ERROR] LOC (Nr 00029): DE 3227 „Ortsangabe, Qualifier“ is \"7\"; the Prüfschablone of 17115 admits 172"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "Rejected",
+      "data": {
+        "order": {
+          "document_number": "DOK17115",
+          "content_digest": "8351ae85b7ab657b862e1d3f09fef92e179b3fea201c8708808903aedf8a426a",
+          "receiver": "9900357000004",
+          "location_id": "",
+          "sender": "4012345000023",
+          "document_date": "202609302200+00",
+          "pruefidentifikator": 17115
+        },
+        "reason": "[ERROR] LOC (Nr 00029): DE 3227 „Ortsangabe, Qualifier“ is \"7\"; the MIG admits 172; [ERROR] LOC (Nr 00029): DE 3227 „Ortsangabe, Qualifier“ is \"7\"; the Prüfschablone of 17115 admits 172"
+      }
+    }
+  }
+]

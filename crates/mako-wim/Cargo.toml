@@ -11,6 +11,9 @@ rust-version.workspace = true
 keywords     = ["wim", "edifact", "energy", "mako", "bdew"]
 categories   = ["data-structures"]
 
+[features]
+testing = []
+
 [dependencies]
 edi-energy = { workspace = true, features = ["iftsta", "insrpt", "quotes", "reqote"] }
 mako-fristen  = { workspace = true }

@@ -312,6 +312,28 @@ mod tests {
     }
 
     #[test]
+    fn only_a_transportkunde_can_file_a_gas_nomination() {
+        for role in Rolle::ALLE {
+            let parties = [party(
+                if role.sparte() == mako_service::setup::interview::Sparte::Gas {
+                    "9800001000001"
+                } else {
+                    "9900001000001"
+                },
+                &[role.kuerzel()],
+            )];
+            validate_rollen(&[role], &parties).unwrap();
+            let registry = crate::party_registry::MpIdRegistry::from_config(&parties).unwrap();
+            let licensed = crate::commands_api::validate_command(
+                "gabi.nominierung.senden",
+                Some("TK"),
+                &registry.deployment_role_strings(),
+            );
+            assert_eq!(licensed.is_ok(), role == Rolle::TkGas, "{role}");
+        }
+    }
+
+    #[test]
     fn one_mp_id_may_hold_several_roles() {
         let set = validate_rollen(
             &[Rolle::NbStrom, Rolle::LfStrom, Rolle::MsbStrom],

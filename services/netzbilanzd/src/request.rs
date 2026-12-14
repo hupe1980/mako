@@ -384,7 +384,7 @@ pub struct MsbRequest {
     pub empfaenger_rolle: MsbEmpfaengerRolle,
     /// MP-ID of the billed party.
     pub empfaenger_mp_id: String,
-    /// Sparte of the metering point.
+    /// Metering sector. PID 31009 requires Strom.
     pub sparte: Sparte,
     /// Grundgebühr Messstellenbetrieb in EUR per month (`PreisblattMessung`).
     /// Zero, or omitted, when the Preisblatt prices per day

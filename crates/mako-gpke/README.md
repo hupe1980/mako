@@ -9,6 +9,8 @@ and MSB roles. `GpkeModule` registers 27 workflows. The crate does no I/O and
 parses no EDIFACT: the host extracts a message's facts into a command at the
 transport boundary and runs it through `Process::run` — `makod` is that host.
 
+Supplier rejections persist each finding separately. Replay converts a version 1 rejection into one finding and preserves its full text, including semicolons. New rejections use version 2. Other supplier change events use version 1.
+
 ## Example
 
 ```rust

@@ -1,0 +1,130 @@
+[
+  {
+    "workflow_id": {
+      "name": "wim-steuerungsauftrag",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveInitialZustand": {
+        "tx_id": "TX-INIT-NEG",
+        "sender_mp_id": "4012345000023",
+        "location_id": {
+          "type": "nelo",
+          "id": "E0000000001"
+        },
+        "execution_time_from": "2025-01-15T06:00:00Z"
+      }
+    },
+    "events": [
+      {
+        "event_id": "cd7a7a48-c1b1-44e7-b6dd-92346e3d834d",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/80dfb79d-576d-4fcb-92f1-2b987359ee5a",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:25:48.76129Z",
+        "correlation_id": "3ac7b7a3-a585-4680-baf6-6706d7de39ac",
+        "causation_id": null,
+        "conversation_id": "87d80fe8-445d-47e2-bf5c-c2606a1a714a",
+        "process_id": "80dfb79d-576d-4fcb-92f1-2b987359ee5a",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "wim-steuerungsauftrag",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "WimSteuerungsauftragInitialZustandReceived",
+        "schema_version": 1,
+        "payload": {
+          "type": "InitialZustandReceived",
+          "data": {
+            "tx_id": "TX-INIT-NEG",
+            "sender_mp_id": "4012345000023",
+            "location_id": {
+              "type": "nelo",
+              "id": "E0000000001"
+            },
+            "execution_time_from": "2025-01-15T06:00:00Z"
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": null,
+          "message_ref": null
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Received",
+      "data": {
+        "tx_id": "TX-INIT-NEG",
+        "sender_mp_id": "4012345000023",
+        "location_id": {
+          "type": "nelo",
+          "id": "E0000000001"
+        },
+        "command_type": "InitialZustand",
+        "execution_time_from": "2025-01-15T06:00:00Z",
+        "max_power_kw": null,
+        "execution_time_until": null
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "wim-steuerungsauftrag",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "SendEndantwortNegativ": {
+        "reason": null
+      }
+    },
+    "events": [
+      {
+        "event_id": "6bc78efb-596b-4f8c-a060-51c0c5133a0d",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/80dfb79d-576d-4fcb-92f1-2b987359ee5a",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:25:48.761542Z",
+        "correlation_id": "4a5f787c-0c9c-4eca-b25b-1c5f66022a08",
+        "causation_id": null,
+        "conversation_id": "61a58049-5a51-4b42-ba30-a1a88947a488",
+        "process_id": "80dfb79d-576d-4fcb-92f1-2b987359ee5a",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "wim-steuerungsauftrag",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "WimSteuerungsauftragEndantwortNegativ",
+        "schema_version": 1,
+        "payload": {
+          "type": "EndantwortNegativ",
+          "data": {
+            "reason": null
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": null,
+          "message_ref": null
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Rejected",
+      "data": {
+        "tx_id": "TX-INIT-NEG",
+        "reason": "negative response"
+      }
+    }
+  }
+]

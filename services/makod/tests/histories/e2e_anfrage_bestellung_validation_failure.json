@@ -1,0 +1,100 @@
+[
+  {
+    "workflow_id": {
+      "name": "gpke-anfrage-bestellung",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveAnfrage": {
+        "original_transaction": null,
+        "pid": 55555,
+        "sender": "4012345000023",
+        "receiver": "9900357000004",
+        "vorgang_id": "DE0000000000000000000000000012345",
+        "bearbeitungsstatus": "E07",
+        "document_date": "20250115",
+        "message_ref": "MSG-ANF-002",
+        "validation_passed": false,
+        "validation_errors": [
+          "IDE segment missing mandatory Vorgangsnummer"
+        ]
+      }
+    },
+    "events": [
+      {
+        "event_id": "8e989659-3608-4255-bc58-b7eb474ddf77",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/baaf8fc1-f8e8-4012-bb8d-e9490cd80fd9",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:25:48.739668Z",
+        "correlation_id": "0c6dc5c1-8018-4b82-9c2e-34bec4199c0e",
+        "causation_id": null,
+        "conversation_id": "a69142bf-81e7-4c82-8716-f6ae51894b24",
+        "process_id": "baaf8fc1-f8e8-4012-bb8d-e9490cd80fd9",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "gpke-anfrage-bestellung",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "AnfrageBestellungErhalten",
+        "schema_version": 1,
+        "payload": {
+          "type": "AnfrageErhalten",
+          "data": {
+            "pruefidentifikator": 55555,
+            "sender": "4012345000023",
+            "receiver": "9900357000004",
+            "vorgang_id": "DE0000000000000000000000000012345",
+            "bearbeitungsstatus": "E07",
+            "document_date": "20250115",
+            "message_ref": "MSG-ANF-002"
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 55555,
+          "message_ref": "MSG-ANF-002"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      },
+      {
+        "event_id": "339ce673-74de-4f3f-a2bb-d2d528c4cdce",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/baaf8fc1-f8e8-4012-bb8d-e9490cd80fd9",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:25:48.739668Z",
+        "correlation_id": "0c6dc5c1-8018-4b82-9c2e-34bec4199c0e",
+        "causation_id": null,
+        "conversation_id": "a69142bf-81e7-4c82-8716-f6ae51894b24",
+        "process_id": "baaf8fc1-f8e8-4012-bb8d-e9490cd80fd9",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "gpke-anfrage-bestellung",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "AnfrageBestellungValidationFailed",
+        "schema_version": 1,
+        "payload": {
+          "type": "ValidationFailed",
+          "data": {
+            "errors": [
+              "IDE segment missing mandatory Vorgangsnummer"
+            ]
+          }
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Rejected",
+      "data": {
+        "reason": "IDE segment missing mandatory Vorgangsnummer"
+      }
+    }
+  }
+]

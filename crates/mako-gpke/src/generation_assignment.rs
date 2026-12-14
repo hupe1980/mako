@@ -106,6 +106,7 @@ pub struct Confirmation {
 
 /// Inputs verified at the wire, register or receipt boundary.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum Command {
     /// Initiate from a complete message and a confirmed roster.
     Announce {

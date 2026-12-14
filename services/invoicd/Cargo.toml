@@ -49,8 +49,7 @@ utoipa-axum        = { workspace = true }
 
 [dev-dependencies]
 mako-service = { workspace = true, features = ["testing"] }
-testcontainers = { workspace = true }
-testcontainers-modules = { workspace = true }
+mako-test-support.workspace = true
 tower = { workspace = true }
 [lints]
 workspace = true

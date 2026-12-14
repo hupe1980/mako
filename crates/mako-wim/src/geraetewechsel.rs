@@ -666,6 +666,7 @@ fn handle_answer(
     bemerkung: Option<String>,
     abweichender_termin: Option<String>,
     master_data: Option<mako_engine::payload::Stammdaten>,
+    closure_includes_malo: Option<bool>,
 ) -> Result<WorkflowOutput<DeviceChangeEvent>, WorkflowError> {
     let data = match state {
         DeviceChangeState::ValidationPassed(d) | DeviceChangeState::AperakSent(d) => d,
@@ -741,6 +742,11 @@ fn handle_answer(
         .transaktionsgrund
         .clone()
         .unwrap_or_else(|| TRANSAKTIONSGRUND_WECHSEL.to_owned());
+    if closure_includes_malo.is_some() && (antwort_pid != 55052 || grund != "Z33") {
+        return Err(WorkflowError::rejected(
+            "closure_includes_malo requires a 55052 confirmation of Z33",
+        ));
+    }
     if !transaktionsgruende(request_pid).contains(&grund.as_str()) {
         return Err(WorkflowError::rejected(format!(
             "Transaktionsgrund {grund:?} is not published for PID {request_pid} \
@@ -797,6 +803,8 @@ fn handle_answer(
         melo: Some(data.melo_id.as_str().to_owned()),
         process_date: Some(process_date.clone()),
         transaktionsgrund: Some(grund),
+        transaktionsgrund_ergaenzung: closure_includes_malo
+            .map(|included| if included { "ZZB" } else { "ZZC" }.to_owned()),
         antwort_code: Some(code.code.to_owned()),
         antwort_codeliste: Some(codeliste.to_owned()),
         // `SG6 RFF+TN` „Referenz Vorgangsnummer (aus
@@ -836,6 +844,7 @@ fn handle_answer(
         antwort_ebd: ebd.to_owned(),
         bemerkung,
         abweichender_termin,
+        closure_includes_malo,
     }];
     if let Some(opened) = duty {
         events.extend(
@@ -979,6 +988,9 @@ pub enum DeviceChangeEvent {
         /// one (`Z01` „Zustimmung mit Terminänderung", `Z12` nächstmöglicher
         /// Kündigungstermin).
         abweichender_termin: Option<String>,
+        /// The scope stated on a 55052 closure, when supplied.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        closure_includes_malo: Option<bool>,
     },
     /// The MSBN reported the outcome of the Gesamtvorgang (IFTSTA 21009/21010).
     ///
@@ -1221,8 +1233,6 @@ impl EventPayload for DeviceChangeEvent {
             _ => None,
         }
     }
-    // schema_version defaults to 1; increment and add an upcast arm on next
-    // backward-incompatible payload layout change.
 }
 
 // ── Domain state ──────────────────────────────────────────────────────────────
@@ -1465,6 +1475,7 @@ impl DeviceChangeState {
 /// parsing, no external calls. See the crate-level doc for a construction
 /// example.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum DeviceChangeCommand {
     /// Confirm the assignment identified by the Messlokation master data on 55169/44169.
     ConfirmGmsbAssignment {
@@ -1633,6 +1644,8 @@ pub enum DeviceChangeCommand {
         /// — `Z01` „Zustimmung mit Terminänderung" and `Z12` (nächstmöglicher
         /// Kündigungstermin) both require it.
         abweichender_termin: Option<String>,
+        /// For a confirmed Z33 closure, whether its MaLo also closes (UTILMD AHB Strom ch. 10.4).
+        closure_includes_malo: Option<bool>,
     },
     /// Report the outcome of the Gesamtvorgang as the **MSBN**
     /// (IFTSTA 21010 erfolgreich / 21009 gescheitert, Kap. 2.3.2 Nr. 7).
@@ -2454,6 +2467,7 @@ impl Workflow for WimDeviceChangeWorkflow {
                 antwort_code,
                 bemerkung,
                 abweichender_termin,
+                closure_includes_malo,
             } => handle_answer(
                 state,
                 bestaetigt,
@@ -2461,12 +2475,21 @@ impl Workflow for WimDeviceChangeWorkflow {
                 bemerkung,
                 abweichender_termin,
                 None,
+                closure_includes_malo,
             ),
             DeviceChangeCommand::ConfirmGmsbAssignment {
                 answer_code,
                 note,
                 master_data,
-            } => handle_answer(state, true, &answer_code, note, None, Some(master_data)),
+            } => handle_answer(
+                state,
+                true,
+                &answer_code,
+                note,
+                None,
+                Some(master_data),
+                None,
+            ),
             DeviceChangeCommand::RecordEquipmentStart {
                 child,
                 request,
@@ -3389,6 +3412,7 @@ mod tests {
                 bestaetigt: true,
                 antwort_code: "E15".to_owned(),
                 bemerkung: None,
+                closure_includes_malo: None,
                 abweichender_termin: None,
             },
         )
@@ -3514,6 +3538,7 @@ mod tests {
                 bestaetigt: false,
                 antwort_code: "A02".to_owned(),
                 bemerkung: None,
+                closure_includes_malo: None,
                 abweichender_termin: None,
             },
         )
@@ -3531,6 +3556,7 @@ mod tests {
                 bestaetigt: false,
                 antwort_code: "Z12".to_owned(),
                 bemerkung: None,
+                closure_includes_malo: None,
                 abweichender_termin: None,
             },
         )
@@ -3543,6 +3569,7 @@ mod tests {
                 bestaetigt: false,
                 antwort_code: "Z12".to_owned(),
                 bemerkung: Some("Vertragsbindung bis 30.06.".to_owned()),
+                closure_includes_malo: None,
                 abweichender_termin: Some("20260630".to_owned()),
             },
         )
@@ -3773,6 +3800,7 @@ mod tests {
                 bestaetigt: true,
                 antwort_code: "E15".to_owned(),
                 bemerkung: None,
+                closure_includes_malo: None,
                 abweichender_termin: None,
             },
         )
@@ -3840,6 +3868,7 @@ mod tests {
                 bestaetigt: true,
                 antwort_code: "E15".to_owned(),
                 bemerkung: None,
+                closure_includes_malo: None,
                 abweichender_termin: None,
             },
         )
@@ -3905,6 +3934,7 @@ mod tests {
                     bestaetigt: true,
                     antwort_code: "E15".to_owned(),
                     bemerkung: None,
+                    closure_includes_malo: None,
                     abweichender_termin: None,
                 },
             )
@@ -3991,6 +4021,7 @@ mod tests {
                 bestaetigt: true,
                 antwort_code: "E15".to_owned(),
                 bemerkung: None,
+                closure_includes_malo: None,
                 abweichender_termin: None,
             },
         )
@@ -4044,6 +4075,7 @@ mod tests {
                     bestaetigt: true,
                     antwort_code: "E15".to_owned(),
                     bemerkung: None,
+                    closure_includes_malo: None,
                     abweichender_termin: None,
                 },
             )
@@ -4194,6 +4226,7 @@ mod tests {
                 bestaetigt: true,
                 antwort_code: "Z01".to_owned(),
                 bemerkung: None,
+                closure_includes_malo: None,
                 abweichender_termin: Some("20250501".to_owned()),
             },
         )
@@ -4294,6 +4327,7 @@ mod tests {
                 bestaetigt: true,
                 antwort_code: "E15".to_owned(),
                 bemerkung: None,
+                closure_includes_malo: None,
                 abweichender_termin: None,
             },
         )
@@ -4430,6 +4464,7 @@ mod verlauf_tests {
             antwort_ebd: mako_pruefung::codes::EBD_KUENDIGUNG_MSB.into(),
             bemerkung: None,
             abweichender_termin: None,
+            closure_includes_malo: None,
         };
         assert_eq!(
             gesendet.antwort(),

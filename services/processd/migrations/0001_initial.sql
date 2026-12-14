@@ -336,6 +336,7 @@ CREATE TABLE neuanlage_faelle (
     -- Written by the operator or an NIS integration once the Marktlokation is
     -- identified. Until it is, the daily run defers.
     malo_id               TEXT,
+    inspection            JSONB CHECK (inspection IS NULL OR (malo_id IS NOT NULL AND jsonb_typeof(inspection) = 'object')),
     -- How many daily Prüfläufe have run. Operator-visible evidence that the
     -- obligation was met, not just a counter.
     pruefungen            INTEGER     NOT NULL DEFAULT 0,

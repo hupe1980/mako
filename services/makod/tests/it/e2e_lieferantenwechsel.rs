@@ -62,11 +62,10 @@
 use mako_engine::process::RunOptions;
 use std::any::Any;
 
+use super::{ScenarioStore, replay::Process};
 use edi_energy::{EdiEnergyMessage, Platform};
 use mako_engine::{
-    event_store::InMemoryEventStore,
     ids::TenantId,
-    process::Process,
     types::{MaLo, MarktpartnerCode, Pruefidentifikator},
     version::{FormatVersion, WorkflowId},
 };
@@ -109,26 +108,26 @@ const FV: &str = "FV2025-10-01";
 /// - `lfa_leg`: `GpkeLfAnmeldungWorkflow` for the LFA-directed Kündigung (PID 55016).
 ///
 /// Each leg is an entirely independent event-sourced process backed by its own
-/// `InMemoryEventStore`.  They share no state and no event log.
-struct MockLfn {
+/// event store. They share no state and no event log.
+struct MockLfn<S: ScenarioStore> {
     /// LFN → NB leg: Anmeldung verb. MaLo (55001 → 55002 accept / 55003 reject).
-    nb_leg: Process<GpkeLfAnmeldungWorkflow, InMemoryEventStore>,
+    nb_leg: Process<GpkeLfAnmeldungWorkflow, S>,
     /// LFN → LFA leg: Kündigung Lieferbeginn (55016 → 55017 accepted).
-    lfa_leg: Process<GpkeLfAnmeldungWorkflow, InMemoryEventStore>,
+    lfa_leg: Process<GpkeLfAnmeldungWorkflow, S>,
     platform: Platform,
     fv: FormatVersion,
 }
 
-impl MockLfn {
-    fn new() -> Self {
+impl<S: ScenarioStore> MockLfn<S> {
+    async fn new() -> Self {
         Self {
             nb_leg: Process::new(
-                InMemoryEventStore::new(),
+                S::fresh().await,
                 TenantId::from_tenant(LFN_ID),
                 WorkflowId::new("gpke-lf-anmeldung", FV),
             ),
             lfa_leg: Process::new(
-                InMemoryEventStore::new(),
+                S::fresh().await,
                 TenantId::from_tenant(LFN_ID),
                 WorkflowId::new("gpke-lf-anmeldung", FV),
             ),
@@ -320,17 +319,17 @@ impl MockLfn {
 
 /// Simulates the **Netzbetreiber's ERP** receiving and responding to the new
 /// supplier's Anfrage Lieferbeginn (PID 55001).
-struct MockNb {
-    process: Process<GpkeSupplierChangeWorkflow, InMemoryEventStore>,
+struct MockNb<S: ScenarioStore> {
+    process: Process<GpkeSupplierChangeWorkflow, S>,
     platform: Platform,
     fv: FormatVersion,
 }
 
-impl MockNb {
-    fn new() -> Self {
+impl<S: ScenarioStore> MockNb<S> {
+    async fn new() -> Self {
         Self {
             process: Process::new(
-                InMemoryEventStore::new(),
+                S::fresh().await,
                 TenantId::from_tenant(NB_ID),
                 WorkflowId::new("gpke-supplier-change", FV),
             ),
@@ -494,17 +493,17 @@ impl MockNb {
 /// It runs `gpke-kuendigung`, not `gpke-supplier-change`: both are keyed by
 /// Marktlokation, and an integrated NB+LF deployment would otherwise have the
 /// NB's Anmeldung and this Kündigung contending for the same key.
-struct MockLfa {
-    process: Process<mako_gpke::GpkeKuendigungWorkflow, InMemoryEventStore>,
+struct MockLfa<S: ScenarioStore> {
+    process: Process<mako_gpke::GpkeKuendigungWorkflow, S>,
     platform: Platform,
     fv: FormatVersion,
 }
 
-impl MockLfa {
-    fn new() -> Self {
+impl<S: ScenarioStore> MockLfa<S> {
+    async fn new() -> Self {
         Self {
             process: Process::new(
-                InMemoryEventStore::new(),
+                S::fresh().await,
                 TenantId::from_tenant(LFA_ID),
                 WorkflowId::new(mako_gpke::kuendigung::WORKFLOW_NAME, FV),
             ),
@@ -630,6 +629,7 @@ impl MockLfa {
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
+store_scenario!(e2e_lieferantenwechsel_strom_happy_path);
 /// Lieferantenwechsel Strom — happy path (55001→55002, 55016→55017).
 ///
 /// Both GPKE legs complete successfully:
@@ -641,11 +641,10 @@ impl MockLfa {
 /// - LFN `lfa_leg` → `Active`           (received 55017 Bestätigung from LFA)
 /// - NB             → `AntwortGesendet`
 /// - LFA            → `AntwortGesendet`
-#[tokio::test]
-async fn e2e_lieferantenwechsel_strom_happy_path() {
-    let lfn = MockLfn::new();
-    let nb = MockNb::new();
-    let lfa = MockLfa::new();
+async fn e2e_lieferantenwechsel_strom_happy_path<S: ScenarioStore>() {
+    let lfn = MockLfn::<S>::new().await;
+    let nb = MockNb::<S>::new().await;
+    let lfa = MockLfa::<S>::new().await;
 
     // ── LFN: submit both legs (parallel in real systems; sequential here) ─────
     let wire_55001 = lfn.submit_lieferbeginn(MALO_ID, "20251001").await;
@@ -724,6 +723,7 @@ async fn e2e_lieferantenwechsel_strom_happy_path() {
     }
 }
 
+store_scenario!(e2e_lieferantenwechsel_strom_nb_rejects);
 /// Lieferantenwechsel Strom — NB rejects the Anfrage (55001 → 55004).
 ///
 /// The NB rejection closes the `nb_leg`, but the `lfa_leg` Kündigung runs
@@ -736,11 +736,10 @@ async fn e2e_lieferantenwechsel_strom_happy_path() {
 /// - LFN `lfa_leg` → `Active`           (received 55017 Bestätigung from LFA)
 /// - NB             → `Rejected`
 /// - LFA            → `AntwortGesendet`
-#[tokio::test]
-async fn e2e_lieferantenwechsel_strom_nb_rejects() {
-    let lfn = MockLfn::new();
-    let nb = MockNb::new();
-    let lfa = MockLfa::new();
+async fn e2e_lieferantenwechsel_strom_nb_rejects<S: ScenarioStore>() {
+    let lfn = MockLfn::<S>::new().await;
+    let nb = MockNb::<S>::new().await;
+    let lfa = MockLfa::<S>::new().await;
 
     // ── LFN: submit both legs ─────────────────────────────────────────────────
     let wire_55001 = lfn.submit_lieferbeginn(MALO_ID, "20251001").await;

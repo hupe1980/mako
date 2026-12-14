@@ -1,0 +1,976 @@
+[
+  {
+    "workflow_id": {
+      "name": "mabis-billing",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveSummenzeitreihe": {
+        "pid": 13003,
+        "zeitreihe": {
+          "familie": "bk_szr",
+          "kategorie": "B"
+        },
+        "mabis_zp": "DE0001111222233334444555566667777",
+        "bilanzierungsmonat": "2026-01",
+        "version": "20260101120001+00",
+        "im_erstaufschlag": true,
+        "clearing_ende": null,
+        "kbka_clearing_ende": null,
+        "absender": "9900357000004",
+        "biko_id": "10YDE-VE-------2",
+        "message_ref": "MSCONS-BK-2026-01-V1"
+      }
+    },
+    "events": [
+      {
+        "event_id": "e475f8fa-0aab-4f6e-be61-0a041154a043",
+        "stream_id": "process/689e3cb4-7b0c-58ab-b503-b0ad058cd400/6b6355c5-319e-417c-ba24-4b1593f9830c",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:25:48.754864Z",
+        "correlation_id": "d9bf872e-7b6b-49ae-bece-f6c73a1e0ec4",
+        "causation_id": null,
+        "conversation_id": "c9a7aede-b5a6-482b-af6b-ae54d3d21217",
+        "process_id": "6b6355c5-319e-417c-ba24-4b1593f9830c",
+        "tenant_id": "689e3cb4-7b0c-58ab-b503-b0ad058cd400",
+        "workflow_id": {
+          "name": "mabis-billing",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "MabisSummenzeitreiheReceived",
+        "schema_version": 1,
+        "payload": {
+          "type": "SummenzeitreiheRecorded",
+          "data": {
+            "direction": "eingang",
+            "pid": 13003,
+            "zeitreihe": {
+              "familie": "bk_szr",
+              "kategorie": "B"
+            },
+            "mabis_zp": "DE0001111222233334444555566667777",
+            "bilanzierungsmonat": "2026-01",
+            "version": "20260101120001+00",
+            "im_erstaufschlag": true,
+            "absender": "9900357000004",
+            "biko_id": "10YDE-VE-------2",
+            "message_ref": "MSCONS-BK-2026-01-V1"
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 13003,
+          "message_ref": "MSCONS-BK-2026-01-V1"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Offen",
+      "data": {
+        "zeitreihe": {
+          "familie": "bk_szr",
+          "kategorie": "B"
+        },
+        "mabis_zp": "DE0001111222233334444555566667777",
+        "bilanzierungsmonat": "2026-01",
+        "biko_id": "10YDE-VE-------2",
+        "versionen": [
+          {
+            "version": "20260101120001+00",
+            "direction": "eingang",
+            "message_ref": "MSCONS-BK-2026-01-V1",
+            "im_erstaufschlag": true,
+            "datenstatus": null,
+            "assessment": null,
+            "series_rejection": null,
+            "status_evidence": null
+          }
+        ]
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "mabis-billing",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveIftsta": {
+        "evidence": null,
+        "pid": 21003,
+        "version": "20260101120001+00",
+        "datenstatus": "abrechnungsdaten",
+        "abweisungsgrund": null,
+        "message_ref": "IFTSTA-DS-V1"
+      }
+    },
+    "events": [
+      {
+        "event_id": "6248289a-563c-4d7c-b57c-314e3b5b5700",
+        "stream_id": "process/689e3cb4-7b0c-58ab-b503-b0ad058cd400/6b6355c5-319e-417c-ba24-4b1593f9830c",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:25:48.755161Z",
+        "correlation_id": "6685b908-a6cf-450f-ad20-d1c572158a01",
+        "causation_id": null,
+        "conversation_id": "d6778648-f4c8-48b6-81e0-8c50140def3e",
+        "process_id": "6b6355c5-319e-417c-ba24-4b1593f9830c",
+        "tenant_id": "689e3cb4-7b0c-58ab-b503-b0ad058cd400",
+        "workflow_id": {
+          "name": "mabis-billing",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "MabisDatenstatusReceived",
+        "schema_version": 1,
+        "payload": {
+          "type": "DatenstatusReceived",
+          "data": {
+            "evidence": null,
+            "version": "20260101120001+00",
+            "datenstatus": "abrechnungsdaten",
+            "pid": 21003,
+            "message_ref": "IFTSTA-DS-V1"
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 21003,
+          "message_ref": "IFTSTA-DS-V1"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Offen",
+      "data": {
+        "zeitreihe": {
+          "familie": "bk_szr",
+          "kategorie": "B"
+        },
+        "mabis_zp": "DE0001111222233334444555566667777",
+        "bilanzierungsmonat": "2026-01",
+        "biko_id": "10YDE-VE-------2",
+        "versionen": [
+          {
+            "version": "20260101120001+00",
+            "direction": "eingang",
+            "message_ref": "MSCONS-BK-2026-01-V1",
+            "im_erstaufschlag": true,
+            "datenstatus": "abrechnungsdaten",
+            "assessment": null,
+            "series_rejection": null,
+            "status_evidence": null
+          }
+        ]
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "mabis-billing",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "AssessVersion": {
+        "role": "BKV",
+        "axis": null,
+        "assessment": {
+          "pid": 21005,
+          "version": "20260101120001+00",
+          "at": "20260210120000+00",
+          "status": {
+            "category": "Z03",
+            "result": "Z08",
+            "code": "A02",
+            "tree": "E_0064"
+          }
+        },
+        "wire": {
+          "nachricht": "UNH+IFTSTA-PM-V1+IFTSTA:D:18A:UN:2.1'BGM+Z03+IFTSTA-PM-V1'DTM+137:202602101300?+00:303'NAD+MR+9900357000004::293'NAD+MS+9900000000003::293'EQD+Z01+1'RFF+Z13:21005'RFF+AUU:20260101120001?+00'LOC+172+DE0001111222233334444555566667777'DTM+492:202601:610'DTM+334:20260210120000?+00:304'STS+Z03+Z08+A02:E_0064'UNT+13+IFTSTA-PM-V1'",
+          "sender": "9900000000003",
+          "receiver": "9900357000004"
+        },
+        "message_ref": "IFTSTA-PM-V1"
+      }
+    },
+    "events": [
+      {
+        "event_id": "1642c01d-a957-417a-bc9b-14565b3e28e9",
+        "stream_id": "process/689e3cb4-7b0c-58ab-b503-b0ad058cd400/6b6355c5-319e-417c-ba24-4b1593f9830c",
+        "sequence_number": 3,
+        "timestamp": "2026-12-13T20:25:48.75555Z",
+        "correlation_id": "15044c4b-3996-481b-bebe-bc20a2edc4a3",
+        "causation_id": null,
+        "conversation_id": "5609407d-140d-4b94-b6fe-f8b000b40870",
+        "process_id": "6b6355c5-319e-417c-ba24-4b1593f9830c",
+        "tenant_id": "689e3cb4-7b0c-58ab-b503-b0ad058cd400",
+        "workflow_id": {
+          "name": "mabis-billing",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "MabisSeriesAssessed",
+        "schema_version": 1,
+        "payload": {
+          "type": "SeriesAssessed",
+          "data": {
+            "direction": "ausgang",
+            "assessment": {
+              "pid": 21005,
+              "version": "20260101120001+00",
+              "at": "20260210120000+00",
+              "status": {
+                "category": "Z03",
+                "result": "Z08",
+                "code": "A02",
+                "tree": "E_0064"
+              }
+            },
+            "message_ref": "IFTSTA-PM-V1"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": 21005,
+          "message_ref": "IFTSTA-PM-V1"
+        },
+        "antwort": {
+          "code": "A02",
+          "codeliste": "E_0064"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "IFTSTA",
+        "recipient": "9900357000004",
+        "payload": {
+          "nachricht": "UNH+IFTSTA-PM-V1+IFTSTA:D:18A:UN:2.1'BGM+Z03+IFTSTA-PM-V1'DTM+137:202602101300?+00:303'NAD+MR+9900357000004::293'NAD+MS+9900000000003::293'EQD+Z01+1'RFF+Z13:21005'RFF+AUU:20260101120001?+00'LOC+172+DE0001111222233334444555566667777'DTM+492:202601:610'DTM+334:20260210120000?+00:304'STS+Z03+Z08+A02:E_0064'UNT+13+IFTSTA-PM-V1'",
+          "sender": "9900000000003",
+          "receiver": "9900357000004"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "Offen",
+      "data": {
+        "zeitreihe": {
+          "familie": "bk_szr",
+          "kategorie": "B"
+        },
+        "mabis_zp": "DE0001111222233334444555566667777",
+        "bilanzierungsmonat": "2026-01",
+        "biko_id": "10YDE-VE-------2",
+        "versionen": [
+          {
+            "version": "20260101120001+00",
+            "direction": "eingang",
+            "message_ref": "MSCONS-BK-2026-01-V1",
+            "im_erstaufschlag": true,
+            "datenstatus": "abrechnungsdaten",
+            "assessment": {
+              "pid": 21005,
+              "version": "20260101120001+00",
+              "at": "20260210120000+00",
+              "status": {
+                "category": "Z03",
+                "result": "Z08",
+                "code": "A02",
+                "tree": "E_0064"
+              }
+            },
+            "series_rejection": null,
+            "status_evidence": null
+          }
+        ]
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "mabis-billing",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveSummenzeitreihe": {
+        "pid": 13003,
+        "zeitreihe": {
+          "familie": "bk_szr",
+          "kategorie": "B"
+        },
+        "mabis_zp": "DE0001111222233334444555566667777",
+        "bilanzierungsmonat": "2026-01",
+        "version": "20260101120002+00",
+        "im_erstaufschlag": false,
+        "clearing_ende": null,
+        "kbka_clearing_ende": null,
+        "absender": "9900357000004",
+        "biko_id": "10YDE-VE-------2",
+        "message_ref": "MSCONS-BK-2026-01-V2"
+      }
+    },
+    "events": [
+      {
+        "event_id": "94cc41b0-b50b-4282-8e0a-8ae338d3ec3f",
+        "stream_id": "process/689e3cb4-7b0c-58ab-b503-b0ad058cd400/6b6355c5-319e-417c-ba24-4b1593f9830c",
+        "sequence_number": 4,
+        "timestamp": "2026-12-13T20:25:48.756312Z",
+        "correlation_id": "98e1c3dd-4b9a-47e4-a5a4-eed306830e7a",
+        "causation_id": null,
+        "conversation_id": "bcc6b9b4-2b7c-43a7-bc62-bd1bfb93bc8a",
+        "process_id": "6b6355c5-319e-417c-ba24-4b1593f9830c",
+        "tenant_id": "689e3cb4-7b0c-58ab-b503-b0ad058cd400",
+        "workflow_id": {
+          "name": "mabis-billing",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "MabisSummenzeitreiheReceived",
+        "schema_version": 1,
+        "payload": {
+          "type": "SummenzeitreiheRecorded",
+          "data": {
+            "direction": "eingang",
+            "pid": 13003,
+            "zeitreihe": {
+              "familie": "bk_szr",
+              "kategorie": "B"
+            },
+            "mabis_zp": "DE0001111222233334444555566667777",
+            "bilanzierungsmonat": "2026-01",
+            "version": "20260101120002+00",
+            "im_erstaufschlag": false,
+            "absender": "9900357000004",
+            "biko_id": "10YDE-VE-------2",
+            "message_ref": "MSCONS-BK-2026-01-V2"
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 13003,
+          "message_ref": "MSCONS-BK-2026-01-V2"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Offen",
+      "data": {
+        "zeitreihe": {
+          "familie": "bk_szr",
+          "kategorie": "B"
+        },
+        "mabis_zp": "DE0001111222233334444555566667777",
+        "bilanzierungsmonat": "2026-01",
+        "biko_id": "10YDE-VE-------2",
+        "versionen": [
+          {
+            "version": "20260101120001+00",
+            "direction": "eingang",
+            "message_ref": "MSCONS-BK-2026-01-V1",
+            "im_erstaufschlag": true,
+            "datenstatus": "abrechnungsdaten",
+            "assessment": {
+              "pid": 21005,
+              "version": "20260101120001+00",
+              "at": "20260210120000+00",
+              "status": {
+                "category": "Z03",
+                "result": "Z08",
+                "code": "A02",
+                "tree": "E_0064"
+              }
+            },
+            "series_rejection": null,
+            "status_evidence": null
+          },
+          {
+            "version": "20260101120002+00",
+            "direction": "eingang",
+            "message_ref": "MSCONS-BK-2026-01-V2",
+            "im_erstaufschlag": false,
+            "datenstatus": null,
+            "assessment": null,
+            "series_rejection": null,
+            "status_evidence": null
+          }
+        ]
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "mabis-billing",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveIftsta": {
+        "evidence": null,
+        "pid": 21003,
+        "version": "20260101120002+00",
+        "datenstatus": "pruefdaten",
+        "abweisungsgrund": null,
+        "message_ref": "IFTSTA-DS-V2"
+      }
+    },
+    "events": [
+      {
+        "event_id": "e82cd48f-34c8-4ed8-ae83-7d853966daa7",
+        "stream_id": "process/689e3cb4-7b0c-58ab-b503-b0ad058cd400/6b6355c5-319e-417c-ba24-4b1593f9830c",
+        "sequence_number": 5,
+        "timestamp": "2026-12-13T20:25:48.757093Z",
+        "correlation_id": "944898ef-0b00-43ec-8480-46806dcfecc7",
+        "causation_id": null,
+        "conversation_id": "018c64b0-0b20-4bc9-a61b-d5f6b3b9ead6",
+        "process_id": "6b6355c5-319e-417c-ba24-4b1593f9830c",
+        "tenant_id": "689e3cb4-7b0c-58ab-b503-b0ad058cd400",
+        "workflow_id": {
+          "name": "mabis-billing",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "MabisDatenstatusReceived",
+        "schema_version": 1,
+        "payload": {
+          "type": "DatenstatusReceived",
+          "data": {
+            "evidence": null,
+            "version": "20260101120002+00",
+            "datenstatus": "pruefdaten",
+            "pid": 21003,
+            "message_ref": "IFTSTA-DS-V2"
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 21003,
+          "message_ref": "IFTSTA-DS-V2"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Offen",
+      "data": {
+        "zeitreihe": {
+          "familie": "bk_szr",
+          "kategorie": "B"
+        },
+        "mabis_zp": "DE0001111222233334444555566667777",
+        "bilanzierungsmonat": "2026-01",
+        "biko_id": "10YDE-VE-------2",
+        "versionen": [
+          {
+            "version": "20260101120001+00",
+            "direction": "eingang",
+            "message_ref": "MSCONS-BK-2026-01-V1",
+            "im_erstaufschlag": true,
+            "datenstatus": "abrechnungsdaten",
+            "assessment": {
+              "pid": 21005,
+              "version": "20260101120001+00",
+              "at": "20260210120000+00",
+              "status": {
+                "category": "Z03",
+                "result": "Z08",
+                "code": "A02",
+                "tree": "E_0064"
+              }
+            },
+            "series_rejection": null,
+            "status_evidence": null
+          },
+          {
+            "version": "20260101120002+00",
+            "direction": "eingang",
+            "message_ref": "MSCONS-BK-2026-01-V2",
+            "im_erstaufschlag": false,
+            "datenstatus": "pruefdaten",
+            "assessment": null,
+            "series_rejection": null,
+            "status_evidence": null
+          }
+        ]
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "mabis-billing",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "AssessVersion": {
+        "role": "BKV",
+        "axis": null,
+        "assessment": {
+          "pid": 21005,
+          "version": "20260101120002+00",
+          "at": "20260210120000+00",
+          "status": {
+            "category": "Z03",
+            "result": "Z07",
+            "code": "A03",
+            "tree": "E_0064"
+          }
+        },
+        "wire": {
+          "nachricht": "UNH+IFTSTA-PM-V2+IFTSTA:D:18A:UN:2.1'BGM+Z03+IFTSTA-PM-V2'DTM+137:202602101300?+00:303'NAD+MR+9900357000004::293'NAD+MS+9900000000003::293'EQD+Z01+1'RFF+Z13:21005'RFF+AUU:20260101120002?+00'LOC+172+DE0001111222233334444555566667777'DTM+492:202601:610'DTM+334:20260210120000?+00:304'STS+Z03+Z07+A03:E_0064'UNT+13+IFTSTA-PM-V2'",
+          "sender": "9900000000003",
+          "receiver": "9900357000004"
+        },
+        "message_ref": "IFTSTA-PM-V2"
+      }
+    },
+    "events": [
+      {
+        "event_id": "e3bc3420-3aa2-40de-9f08-134cef831fa4",
+        "stream_id": "process/689e3cb4-7b0c-58ab-b503-b0ad058cd400/6b6355c5-319e-417c-ba24-4b1593f9830c",
+        "sequence_number": 6,
+        "timestamp": "2026-12-13T20:25:48.757971Z",
+        "correlation_id": "9616d9fd-e9a5-4f4d-98f4-e9e33d105823",
+        "causation_id": null,
+        "conversation_id": "06c38f0b-53ac-4c2a-b644-714f914e514c",
+        "process_id": "6b6355c5-319e-417c-ba24-4b1593f9830c",
+        "tenant_id": "689e3cb4-7b0c-58ab-b503-b0ad058cd400",
+        "workflow_id": {
+          "name": "mabis-billing",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "MabisSeriesAssessed",
+        "schema_version": 1,
+        "payload": {
+          "type": "SeriesAssessed",
+          "data": {
+            "direction": "ausgang",
+            "assessment": {
+              "pid": 21005,
+              "version": "20260101120002+00",
+              "at": "20260210120000+00",
+              "status": {
+                "category": "Z03",
+                "result": "Z07",
+                "code": "A03",
+                "tree": "E_0064"
+              }
+            },
+            "message_ref": "IFTSTA-PM-V2"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": 21005,
+          "message_ref": "IFTSTA-PM-V2"
+        },
+        "antwort": {
+          "code": "A03",
+          "codeliste": "E_0064"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "IFTSTA",
+        "recipient": "9900357000004",
+        "payload": {
+          "nachricht": "UNH+IFTSTA-PM-V2+IFTSTA:D:18A:UN:2.1'BGM+Z03+IFTSTA-PM-V2'DTM+137:202602101300?+00:303'NAD+MR+9900357000004::293'NAD+MS+9900000000003::293'EQD+Z01+1'RFF+Z13:21005'RFF+AUU:20260101120002?+00'LOC+172+DE0001111222233334444555566667777'DTM+492:202601:610'DTM+334:20260210120000?+00:304'STS+Z03+Z07+A03:E_0064'UNT+13+IFTSTA-PM-V2'",
+          "sender": "9900000000003",
+          "receiver": "9900357000004"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "Offen",
+      "data": {
+        "zeitreihe": {
+          "familie": "bk_szr",
+          "kategorie": "B"
+        },
+        "mabis_zp": "DE0001111222233334444555566667777",
+        "bilanzierungsmonat": "2026-01",
+        "biko_id": "10YDE-VE-------2",
+        "versionen": [
+          {
+            "version": "20260101120001+00",
+            "direction": "eingang",
+            "message_ref": "MSCONS-BK-2026-01-V1",
+            "im_erstaufschlag": true,
+            "datenstatus": "abrechnungsdaten",
+            "assessment": {
+              "pid": 21005,
+              "version": "20260101120001+00",
+              "at": "20260210120000+00",
+              "status": {
+                "category": "Z03",
+                "result": "Z08",
+                "code": "A02",
+                "tree": "E_0064"
+              }
+            },
+            "series_rejection": null,
+            "status_evidence": null
+          },
+          {
+            "version": "20260101120002+00",
+            "direction": "eingang",
+            "message_ref": "MSCONS-BK-2026-01-V2",
+            "im_erstaufschlag": false,
+            "datenstatus": "pruefdaten",
+            "assessment": {
+              "pid": 21005,
+              "version": "20260101120002+00",
+              "at": "20260210120000+00",
+              "status": {
+                "category": "Z03",
+                "result": "Z07",
+                "code": "A03",
+                "tree": "E_0064"
+              }
+            },
+            "series_rejection": null,
+            "status_evidence": null
+          }
+        ]
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "mabis-billing",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveIftsta": {
+        "evidence": null,
+        "pid": 21003,
+        "version": "20260101120002+00",
+        "datenstatus": "abrechnungsdaten",
+        "abweisungsgrund": null,
+        "message_ref": "IFTSTA-DS-V2"
+      }
+    },
+    "events": [
+      {
+        "event_id": "53e4261f-5b39-4570-bacb-3273afd194be",
+        "stream_id": "process/689e3cb4-7b0c-58ab-b503-b0ad058cd400/6b6355c5-319e-417c-ba24-4b1593f9830c",
+        "sequence_number": 7,
+        "timestamp": "2026-12-13T20:25:48.75909Z",
+        "correlation_id": "6144406d-8706-4872-8c4e-ba5e8546e5f3",
+        "causation_id": null,
+        "conversation_id": "f2f46c58-7848-4b6a-be7f-26353f4dae73",
+        "process_id": "6b6355c5-319e-417c-ba24-4b1593f9830c",
+        "tenant_id": "689e3cb4-7b0c-58ab-b503-b0ad058cd400",
+        "workflow_id": {
+          "name": "mabis-billing",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "MabisDatenstatusReceived",
+        "schema_version": 1,
+        "payload": {
+          "type": "DatenstatusReceived",
+          "data": {
+            "evidence": null,
+            "version": "20260101120002+00",
+            "datenstatus": "abrechnungsdaten",
+            "pid": 21003,
+            "message_ref": "IFTSTA-DS-V2"
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 21003,
+          "message_ref": "IFTSTA-DS-V2"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Offen",
+      "data": {
+        "zeitreihe": {
+          "familie": "bk_szr",
+          "kategorie": "B"
+        },
+        "mabis_zp": "DE0001111222233334444555566667777",
+        "bilanzierungsmonat": "2026-01",
+        "biko_id": "10YDE-VE-------2",
+        "versionen": [
+          {
+            "version": "20260101120001+00",
+            "direction": "eingang",
+            "message_ref": "MSCONS-BK-2026-01-V1",
+            "im_erstaufschlag": true,
+            "datenstatus": "abrechnungsdaten",
+            "assessment": {
+              "pid": 21005,
+              "version": "20260101120001+00",
+              "at": "20260210120000+00",
+              "status": {
+                "category": "Z03",
+                "result": "Z08",
+                "code": "A02",
+                "tree": "E_0064"
+              }
+            },
+            "series_rejection": null,
+            "status_evidence": null
+          },
+          {
+            "version": "20260101120002+00",
+            "direction": "eingang",
+            "message_ref": "MSCONS-BK-2026-01-V2",
+            "im_erstaufschlag": false,
+            "datenstatus": "abrechnungsdaten",
+            "assessment": {
+              "pid": 21005,
+              "version": "20260101120002+00",
+              "at": "20260210120000+00",
+              "status": {
+                "category": "Z03",
+                "result": "Z07",
+                "code": "A03",
+                "tree": "E_0064"
+              }
+            },
+            "series_rejection": null,
+            "status_evidence": null
+          }
+        ]
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "mabis-billing",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "CloseClearing": {
+        "lauf": "bka"
+      }
+    },
+    "events": [
+      {
+        "event_id": "a1a329a2-4828-4f91-9060-4fea2f4f8fae",
+        "stream_id": "process/689e3cb4-7b0c-58ab-b503-b0ad058cd400/6b6355c5-319e-417c-ba24-4b1593f9830c",
+        "sequence_number": 8,
+        "timestamp": "2026-12-13T20:25:48.760282Z",
+        "correlation_id": "ccdda410-b453-4988-9a35-e8198e5cfec6",
+        "causation_id": null,
+        "conversation_id": "6199a693-a614-45d5-9dde-8ff985e363e0",
+        "process_id": "6b6355c5-319e-417c-ba24-4b1593f9830c",
+        "tenant_id": "689e3cb4-7b0c-58ab-b503-b0ad058cd400",
+        "workflow_id": {
+          "name": "mabis-billing",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "MabisClearingGeschlossen",
+        "schema_version": 1,
+        "payload": {
+          "type": "ClearingGeschlossen",
+          "data": {
+            "lauf": "bka"
+          }
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "KbkaOffen",
+      "data": {
+        "zeitreihe": {
+          "familie": "bk_szr",
+          "kategorie": "B"
+        },
+        "mabis_zp": "DE0001111222233334444555566667777",
+        "bilanzierungsmonat": "2026-01",
+        "biko_id": "10YDE-VE-------2",
+        "versionen": [
+          {
+            "version": "20260101120001+00",
+            "direction": "eingang",
+            "message_ref": "MSCONS-BK-2026-01-V1",
+            "im_erstaufschlag": true,
+            "datenstatus": "abrechnungsdaten",
+            "assessment": {
+              "pid": 21005,
+              "version": "20260101120001+00",
+              "at": "20260210120000+00",
+              "status": {
+                "category": "Z03",
+                "result": "Z08",
+                "code": "A02",
+                "tree": "E_0064"
+              }
+            },
+            "series_rejection": null,
+            "status_evidence": null
+          },
+          {
+            "version": "20260101120002+00",
+            "direction": "eingang",
+            "message_ref": "MSCONS-BK-2026-01-V2",
+            "im_erstaufschlag": false,
+            "datenstatus": "abrechnungsdaten",
+            "assessment": {
+              "pid": 21005,
+              "version": "20260101120002+00",
+              "at": "20260210120000+00",
+              "status": {
+                "category": "Z03",
+                "result": "Z07",
+                "code": "A03",
+                "tree": "E_0064"
+              }
+            },
+            "series_rejection": null,
+            "status_evidence": null
+          }
+        ]
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "mabis-billing",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "CloseClearing": {
+        "lauf": "kbka"
+      }
+    },
+    "events": [
+      {
+        "event_id": "66eaf8cb-8a81-4e89-afc9-c5d3f47b2a95",
+        "stream_id": "process/689e3cb4-7b0c-58ab-b503-b0ad058cd400/6b6355c5-319e-417c-ba24-4b1593f9830c",
+        "sequence_number": 9,
+        "timestamp": "2026-12-13T20:25:48.761526Z",
+        "correlation_id": "e35bc1b4-5220-4630-8b82-4de9cecfaa51",
+        "causation_id": null,
+        "conversation_id": "606c9e33-9709-4c61-abfc-23f9b4660e07",
+        "process_id": "6b6355c5-319e-417c-ba24-4b1593f9830c",
+        "tenant_id": "689e3cb4-7b0c-58ab-b503-b0ad058cd400",
+        "workflow_id": {
+          "name": "mabis-billing",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "MabisClearingGeschlossen",
+        "schema_version": 1,
+        "payload": {
+          "type": "ClearingGeschlossen",
+          "data": {
+            "lauf": "kbka"
+          }
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Geschlossen",
+      "data": {
+        "zeitreihe": {
+          "familie": "bk_szr",
+          "kategorie": "B"
+        },
+        "mabis_zp": "DE0001111222233334444555566667777",
+        "bilanzierungsmonat": "2026-01",
+        "biko_id": "10YDE-VE-------2",
+        "versionen": [
+          {
+            "version": "20260101120001+00",
+            "direction": "eingang",
+            "message_ref": "MSCONS-BK-2026-01-V1",
+            "im_erstaufschlag": true,
+            "datenstatus": "abrechnungsdaten",
+            "assessment": {
+              "pid": 21005,
+              "version": "20260101120001+00",
+              "at": "20260210120000+00",
+              "status": {
+                "category": "Z03",
+                "result": "Z08",
+                "code": "A02",
+                "tree": "E_0064"
+              }
+            },
+            "series_rejection": null,
+            "status_evidence": null
+          },
+          {
+            "version": "20260101120002+00",
+            "direction": "eingang",
+            "message_ref": "MSCONS-BK-2026-01-V2",
+            "im_erstaufschlag": false,
+            "datenstatus": "abrechnungsdaten",
+            "assessment": {
+              "pid": 21005,
+              "version": "20260101120002+00",
+              "at": "20260210120000+00",
+              "status": {
+                "category": "Z03",
+                "result": "Z07",
+                "code": "A03",
+                "tree": "E_0064"
+              }
+            },
+            "series_rejection": null,
+            "status_evidence": null
+          }
+        ]
+      }
+    }
+  }
+]

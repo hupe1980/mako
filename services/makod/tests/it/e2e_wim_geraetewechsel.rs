@@ -50,12 +50,11 @@ use mako_engine::payload::OutboundPayload as _;
 use mako_engine::process::RunOptions;
 use std::any::Any;
 
+use super::{ScenarioStore, replay::Process};
 use edi_energy::{EdiEnergyMessage, Platform};
 use mako_engine::{
-    event_store::InMemoryEventStore,
     ids::TenantId,
     outbox::OutboxMessage,
-    process::Process,
     types::{DeviceId, MarktpartnerCode, MeLo, MessageRef, Pruefidentifikator},
     version::{FormatVersion, WorkflowId},
 };
@@ -115,18 +114,18 @@ UNZ+1+WIM-2025-001'";
 /// Simulates the **Netzbetreiber's ERP** receiving and processing a WiM
 /// Gerätewechsel Anmeldung.
 ///
-/// Owns a single `WimDeviceChangeWorkflow` process backed by an in-memory store.
-struct MockNb {
-    process: Process<WimDeviceChangeWorkflow, InMemoryEventStore>,
+/// Owns a single `WimDeviceChangeWorkflow` process backed by an isolated store.
+struct MockNb<S: ScenarioStore> {
+    process: Process<WimDeviceChangeWorkflow, S>,
     platform: Platform,
     fv: FormatVersion,
 }
 
-impl MockNb {
-    fn new() -> Self {
+impl<S: ScenarioStore> MockNb<S> {
+    async fn new() -> Self {
         Self {
             process: Process::new(
-                InMemoryEventStore::new(),
+                S::fresh().await,
                 TenantId::from_tenant(NB_ID),
                 WorkflowId::new("wim-device-change", FV),
             ),
@@ -157,7 +156,7 @@ impl MockNb {
             "UNH message_ref must not be empty; got: {unh_ref:?}",
         );
 
-        let cmd = wim_registry(time::OffsetDateTime::now_utc())
+        let cmd = wim_registry(super::replay::RECEIVED_AT)
             .dispatch(&raw as &dyn Any, &self.fv)
             .expect("NB: adapt UTILMD 55042 to DeviceChangeCommand");
 
@@ -211,7 +210,7 @@ impl MockNb {
                     process_date: Some("20260401".to_owned()),
                     validation_passed: true,
                     validation_errors: vec![],
-                    received_at: time::OffsetDateTime::now_utc(),
+                    received_at: super::replay::RECEIVED_AT,
                 }
             }
             _ => panic!("expected DeviceChangeCommand::ReceiveUtilmd"),
@@ -260,6 +259,7 @@ impl MockNb {
                     bestaetigt,
                     antwort_code: code.to_owned(),
                     bemerkung: None,
+                    closure_includes_malo: None,
                     abweichender_termin: None,
                 },
                 RunOptions::system(),
@@ -294,6 +294,7 @@ impl MockNb {
 
 // ── Tests ──────────────────────────────────────────────────────────────────────
 
+store_scenario!(e2e_wim_geraetewechsel_positive_aperak);
 /// WiM Gerätewechsel — the happy path in full
 /// (PID 55042 → AperakSent → AntwortGesendet → Completed).
 ///
@@ -307,9 +308,8 @@ impl MockNb {
 /// The MSB-Wechsel windows are 3 / 5 / 7 / 1 Werktage per Prüfidentifikator —
 /// distinct from GPKE, which states a wall-clock instant on the 1. Werktag nach
 /// dem ÜT, and from GeLi Gas, which runs to the Ablauf des 4. / 3. / 2. Werktags.
-#[tokio::test]
-async fn e2e_wim_geraetewechsel_positive_aperak() {
-    let nb = MockNb::new();
+async fn e2e_wim_geraetewechsel_positive_aperak<S: ScenarioStore>() {
+    let nb = MockNb::<S>::new().await;
 
     // ── NB ERP: receive UTILMD 55042 ──────────────────────────────────────────
     nb.receive_utilmd(UTILMD_55042_BYTES).await;
@@ -409,15 +409,15 @@ async fn e2e_wim_geraetewechsel_positive_aperak() {
     }
 }
 
+store_scenario!(e2e_wim_geraetewechsel_negative_aperak);
 /// WiM Gerätewechsel — negative APERAK path (PID 55042 → Rejected).
 ///
 /// NB receives the UTILMD 55042 but rejects the Anmeldung (e.g. the Messlokation
 /// is unknown at the NB, or the nMSB is not authorized for this grid area).
 ///
 /// The negative answer runs on the same per-PID window as the positive one.
-#[tokio::test]
-async fn e2e_wim_geraetewechsel_negative_aperak() {
-    let nb = MockNb::new();
+async fn e2e_wim_geraetewechsel_negative_aperak<S: ScenarioStore>() {
+    let nb = MockNb::<S>::new().await;
 
     // ── NB ERP: receive UTILMD 55042 ──────────────────────────────────────────
     nb.receive_utilmd(UTILMD_55042_BYTES).await;
@@ -467,6 +467,7 @@ async fn e2e_wim_geraetewechsel_negative_aperak() {
     );
 }
 
+store_scenario!(e2e_wim_geraetewechsel_ahb_validation_failure);
 /// WiM Gerätewechsel — AHB validation failure (PID 55042, malformed UTILMD).
 ///
 /// If the received UTILMD 55042 fails AHB validation (e.g. missing mandatory
@@ -476,9 +477,8 @@ async fn e2e_wim_geraetewechsel_negative_aperak() {
 /// This is the built-in validation failure path in `ReceiveUtilmd`: when
 /// `validation_passed = false` the workflow emits `Initiated` followed by
 /// `Rejected` in a single batch.
-#[tokio::test]
-async fn e2e_wim_geraetewechsel_ahb_validation_failure() {
-    let nb = MockNb::new();
+async fn e2e_wim_geraetewechsel_ahb_validation_failure<S: ScenarioStore>() {
+    let nb = MockNb::<S>::new().await;
 
     // Construct the ReceiveUtilmd command directly with validation_passed=false
     // to simulate a malformed UTILMD 55042 that failed AHB profile checks.
@@ -497,7 +497,7 @@ async fn e2e_wim_geraetewechsel_ahb_validation_failure() {
                 process_date: Some("20260401".to_owned()),
                 validation_passed: false,
                 validation_errors: vec!["UTILMD WiM missing RFF+Z13 Prüfidentifikator".to_owned()],
-                received_at: time::OffsetDateTime::now_utc(),
+                received_at: super::replay::RECEIVED_AT,
             },
             RunOptions::system(),
         )

@@ -530,6 +530,7 @@ impl StammdatenState {
 
 /// Commands for the GPKE Stammdatenänderung workflow.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum StammdatenCommand {
     /// Berechtigter: inbound UTILMD Änderung received from the AS4 layer.
     ReceiveAenderung {

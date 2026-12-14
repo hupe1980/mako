@@ -23,7 +23,7 @@
 //! makes the ordinary evolution of a payload a non-event.
 //!
 //! Both halves matter because the cheap one is what keeps the expensive one
-//! rare: with tolerant payloads, `Workflow::upcast` is reserved for the changes
+//! rare: with tolerant payloads, `EventPayload::UPCASTS` is reserved for the changes
 //! tolerance genuinely cannot absorb — a split, a merge, a rename that changes
 //! meaning — rather than being owed on every field.
 //!
@@ -316,6 +316,11 @@ fn strip_test_modules(src: &str) -> String {
 /// `deny_unknown_fields`.
 #[must_use]
 pub fn run(workspace_root: &Path) -> bool {
+    check(workspace_root, crate::check_event_readers::HISTORY)
+}
+
+fn check(workspace_root: &Path, history: &[(&str, &str, &str)]) -> bool {
+    let mut readers = crate::check_event_readers::Readers::default();
     let crates_dir = workspace_root.join("crates");
     let Ok(entries) = std::fs::read_dir(&crates_dir) else {
         eprintln!("check-event-payloads: crates/ is not readable");
@@ -377,6 +382,7 @@ pub fn run(workspace_root: &Path) -> bool {
                     .unwrap_or(&p)
                     .display()
                     .to_string();
+                readers.scan(&rel, &text);
                 for (n, ty) in untyped_enqueues(&body) {
                     findings.push(format!(
                         "{rel}:{n}: a {ty} outbox entry built by hand — construct its typed \
@@ -401,6 +407,7 @@ pub fn run(workspace_root: &Path) -> bool {
         }
     }
 
+    findings.extend(readers.findings(history));
     let mut strict_payloads: Vec<String> = Vec::new();
     for rel in PAYLOAD_FILES {
         let p = workspace_root.join(rel);
@@ -573,7 +580,7 @@ mod tests {
             "#[derive(serde::Deserialize)]\n#[serde(deny_unknown_fields)]\npub struct D { pub a: u8 }\n",
         )
         .unwrap();
-        assert!(!run(&dir), "a strict event payload must be refused");
+        assert!(!check(&dir, &[]), "a strict event payload must be refused");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -596,7 +603,7 @@ mod tests {
             }
             std::fs::create_dir_all(dir.join("crates/mako-engine/src")).unwrap();
             std::fs::write(dir.join("crates/mako-engine/src/payload.rs"), payload).unwrap();
-            let ok = run(&dir);
+            let ok = check(&dir, &[]);
             let _ = std::fs::remove_dir_all(&dir);
             ok
         };
@@ -655,7 +662,7 @@ mod tests {
             "#[serde(deny_unknown_fields)]\npub struct Body {}\n",
         )
         .unwrap();
-        assert!(run(&dir), "a tolerant tree must pass");
+        assert!(check(&dir, &[]), "a tolerant tree must pass");
         for name in ["types.rs", "lf_vorgang.rs"] {
             let file = dir.join("crates/mako-engine/src").join(name);
             std::fs::write(
@@ -664,7 +671,7 @@ mod tests {
             )
             .unwrap();
             assert!(
-                !run(&dir),
+                !check(&dir, &[]),
                 "nested replay data in {name} must remain readable"
             );
             std::fs::remove_file(file).unwrap();
@@ -685,7 +692,10 @@ mod tests {
         let dir = std::env::temp_dir().join("mako-check-event-payloads-empty");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("crates")).unwrap();
-        assert!(!run(&dir), "a tree with no workflow crates must be refused");
+        assert!(
+            !check(&dir, &[]),
+            "a tree with no workflow crates must be refused"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1,0 +1,294 @@
+[
+  {
+    "workflow_id": {
+      "name": "gpke-nb-lieferende",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "Ankuendigen": {
+        "sender": "9900000000003",
+        "receiver": "9900000000010",
+        "location_id": "51238696012",
+        "zuordnungsende": "20260401",
+        "transaktionsgrund": "ZQ7",
+        "transaktionsgrund_ergaenzung": "ZW4",
+        "vorgangsnummer": "VG-1",
+        "beendigung_vorgangsnummer": "VG-3",
+        "stilllegung": null
+      }
+    },
+    "events": [
+      {
+        "event_id": "d435bfd9-d12b-4a56-b04d-66242a65ab12",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/f18f1766-1277-4cf6-9822-4fd50d5abac4",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:45:34.762549Z",
+        "correlation_id": "c0989a11-3e3c-416a-aa3a-36ae78d360cb",
+        "causation_id": null,
+        "conversation_id": "b056ce33-9170-43d5-a3c6-e403e21bd942",
+        "process_id": "f18f1766-1277-4cf6-9822-4fd50d5abac4",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "gpke-nb-lieferende",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "NbLieferendeAngekuendigt",
+        "schema_version": 1,
+        "payload": {
+          "type": "Angekuendigt",
+          "data": {
+            "location_id": "51238696012",
+            "sender": "9900000000003",
+            "receiver": "9900000000010",
+            "zuordnungsende": "20260401",
+            "transaktionsgrund": "ZQ7",
+            "transaktionsgrund_ergaenzung": "ZW4",
+            "vorgangsnummer": "VG-1",
+            "beendigung_vorgangsnummer": "VG-3"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": 55007,
+          "message_ref": null
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "UTILMD",
+        "recipient": "9900000000010",
+        "payload": {
+          "pid": 55007,
+          "sender": "9900000000003",
+          "receiver": "9900000000010",
+          "malo": "51238696012",
+          "process_date": "20260401",
+          "document_code": "E02",
+          "vorgangsnummer": "VG-1",
+          "transaktionsgrund": "ZQ7",
+          "transaktionsgrund_ergaenzung": "ZW4",
+          "lokationstyp": "Z16"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "Angekuendigt",
+      "data": {
+        "location_id": "51238696012",
+        "sender": "9900000000003",
+        "receiver": "9900000000010",
+        "zuordnungsende": "20260401",
+        "transaktionsgrund": "ZQ7",
+        "transaktionsgrund_ergaenzung": "ZW4",
+        "vorgangsnummer": "VG-1",
+        "beendigung_vorgangsnummer": "VG-3",
+        "delivered_at": null,
+        "stilllegung": null
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "gpke-nb-lieferende",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "RecordDelivery": {
+        "recipient": "9900000000010",
+        "reference": "VG-1",
+        "at": "2026-03-02 10:00:00.0 +00:00:00"
+      }
+    },
+    "events": [
+      {
+        "event_id": "0eaec9f2-68df-4893-bf92-3f3a1e9abeb8",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/f18f1766-1277-4cf6-9822-4fd50d5abac4",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:45:34.763245Z",
+        "deadlines": [
+          {
+            "id": "600c8fe6-c17f-4194-ba90-82daa5dec429",
+            "label": "gpke-nb-lieferende-lf-antwort",
+            "due_at": "2026-03-03T05:00:00+01:00",
+            "fired": false
+          },
+          {
+            "id": "6ef4bb3f-712a-4abc-a425-209b39e1f085",
+            "label": "gpke-nb-lieferende-beendigung-spaetestens",
+            "due_at": "2026-03-03T06:00:00+01:00",
+            "fired": false
+          }
+        ],
+        "correlation_id": "3bb9f9b3-f7c9-41ad-bcfb-1fe0c82a7bf0",
+        "causation_id": null,
+        "conversation_id": "3760ccf2-6f42-4115-9e7f-34cd67877e82",
+        "process_id": "f18f1766-1277-4cf6-9822-4fd50d5abac4",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "gpke-nb-lieferende",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "NbLieferendeAnnouncementDelivered",
+        "schema_version": 1,
+        "payload": {
+          "type": "AnnouncementDelivered",
+          "data": {
+            "at": "2026-03-02T10:00:00Z"
+          }
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [
+      {
+        "label": "gpke-nb-lieferende-lf-antwort",
+        "due_at": "2026-03-03 05:00:00.0 +01:00:00"
+      },
+      {
+        "label": "gpke-nb-lieferende-beendigung-spaetestens",
+        "due_at": "2026-03-03 06:00:00.0 +01:00:00"
+      }
+    ],
+    "state": {
+      "status": "Angekuendigt",
+      "data": {
+        "location_id": "51238696012",
+        "sender": "9900000000003",
+        "receiver": "9900000000010",
+        "zuordnungsende": "20260401",
+        "transaktionsgrund": "ZQ7",
+        "transaktionsgrund_ergaenzung": "ZW4",
+        "vorgangsnummer": "VG-1",
+        "beendigung_vorgangsnummer": "VG-3",
+        "delivered_at": "2026-03-02T10:00:00Z",
+        "stilllegung": null
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "gpke-nb-lieferende",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "OhneAntwortBeenden": {
+        "at": "2026-03-03 04:00:00.0 +00:00:00",
+        "label": "gpke-nb-lieferende-lf-antwort"
+      }
+    },
+    "events": [
+      {
+        "event_id": "576d75a8-0ae1-49a7-a2af-213348c9be7a",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/f18f1766-1277-4cf6-9822-4fd50d5abac4",
+        "sequence_number": 3,
+        "timestamp": "2026-12-13T20:45:34.763724Z",
+        "correlation_id": "3d25246d-4e44-40bc-a411-7729ee8115e1",
+        "causation_id": null,
+        "conversation_id": "dc652e38-ebf9-4d0c-9f47-39af59a704cd",
+        "process_id": "f18f1766-1277-4cf6-9822-4fd50d5abac4",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "gpke-nb-lieferende",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "NbLieferendeBeendigungGesendet",
+        "schema_version": 1,
+        "payload": {
+          "type": "BeendigungGesendet",
+          "data": {
+            "ausgeloest_durch": "gpke-nb-lieferende-lf-antwort"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": 55007,
+          "message_ref": null
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "UTILMD",
+        "recipient": "9900000000010",
+        "payload": {
+          "pid": 55007,
+          "sender": "9900000000003",
+          "receiver": "9900000000010",
+          "malo": "51238696012",
+          "process_date": "20260401",
+          "document_code": "Z90",
+          "vorgangsnummer": "VG-3",
+          "referenz_vorgangsnummer": "VG-1",
+          "transaktionsgrund": "ZQ7",
+          "transaktionsgrund_ergaenzung": "ZW4",
+          "lokationstyp": "Z16"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      },
+      {
+        "message_type": "ProcessCompleted",
+        "recipient": "",
+        "payload": {
+          "pid": 55007,
+          "malo_id": "51238696012",
+          "process_date": "20260401",
+          "old_supplier": "9900000000010",
+          "grid_operator": "9900000000003",
+          "accepted": true,
+          "outcome": "accepted",
+          "ohne_antwort": true,
+          "reason": null,
+          "antwortcode": null,
+          "codeliste": null
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "Beendet",
+      "data": {
+        "data": {
+          "location_id": "51238696012",
+          "sender": "9900000000003",
+          "receiver": "9900000000010",
+          "zuordnungsende": "20260401",
+          "transaktionsgrund": "ZQ7",
+          "transaktionsgrund_ergaenzung": "ZW4",
+          "vorgangsnummer": "VG-1",
+          "beendigung_vorgangsnummer": "VG-3",
+          "delivered_at": "2026-03-02T10:00:00Z",
+          "stilllegung": null
+        },
+        "ohne_antwort": true
+      }
+    }
+  }
+]

@@ -1,0 +1,269 @@
+[
+  {
+    "workflow_id": {
+      "name": "geli-gas-stammdatenaenderung",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveAnfrage": {
+        "forwarded_data": null,
+        "pid": 44139,
+        "sender": "9800357000011",
+        "receiver": "9800357000004",
+        "location_id": "51238696781",
+        "aenderungsdatum": "20260801",
+        "vertragsbeginn": "20260101",
+        "transaktionsgrund": "ZF4",
+        "vorgangsnummer": "ANF-VG-1",
+        "angefragt": [
+          "MARKTGEBIET",
+          "GEMEINDERABATT"
+        ],
+        "message_ref": "GSA-001",
+        "validation_passed": true,
+        "validation_errors": [],
+        "received_at": "2026-07-01 10:00:00.0 +00:00:00"
+      }
+    },
+    "events": [
+      {
+        "event_id": "79a345b6-3562-46aa-bb8e-ce3610d8951d",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/56fdb995-2474-44ef-9ce9-3d7bf7562497",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:45:34.54471Z",
+        "deadlines": [
+          {
+            "id": "eea33ec3-19e4-4d16-9304-e913842398ec",
+            "label": "geli-gas-stammdaten-antwort-window",
+            "due_at": "2026-07-15T23:59:59.999999999+02:00",
+            "fired": false
+          }
+        ],
+        "correlation_id": "0880e509-8a94-406d-a8a0-17bd36558c66",
+        "causation_id": null,
+        "conversation_id": "0aa766d7-73df-4d7a-8156-29a8cbe453a4",
+        "process_id": "56fdb995-2474-44ef-9ce9-3d7bf7562497",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "geli-gas-stammdatenaenderung",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "GasStammdatenAnfrageErhalten",
+        "schema_version": 1,
+        "payload": {
+          "type": "AnfrageErhalten",
+          "data": {
+            "anfrage": {
+              "forwarded_data": null,
+              "location_id": "51238696781",
+              "requester": "9800357000011",
+              "owner": "9800357000004",
+              "anfrage_pid": 44139,
+              "antwort_pid": 44142,
+              "aenderungsdatum": "20260801",
+              "vertragsbeginn": "20260101",
+              "transaktionsgrund": "ZF4",
+              "vorgangsnummer": "ANF-VG-1",
+              "angefragt": [
+                "MARKTGEBIET",
+                "GEMEINDERABATT"
+              ]
+            },
+            "message_ref": "GSA-001"
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 44139,
+          "message_ref": "GSA-001"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [
+      {
+        "label": "geli-gas-stammdaten-antwort-window",
+        "due_at": "2026-07-15 23:59:59.999999999 +02:00:00"
+      }
+    ],
+    "state": {
+      "status": "AnfrageOffen",
+      "data": {
+        "forwarded_data": null,
+        "location_id": "51238696781",
+        "requester": "9800357000011",
+        "owner": "9800357000004",
+        "anfrage_pid": 44139,
+        "antwort_pid": 44142,
+        "aenderungsdatum": "20260801",
+        "vertragsbeginn": "20260101",
+        "transaktionsgrund": "ZF4",
+        "vorgangsnummer": "ANF-VG-1",
+        "angefragt": [
+          "MARKTGEBIET",
+          "GEMEINDERABATT"
+        ]
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "geli-gas-stammdatenaenderung",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "TimeoutExpired": {
+        "deadline_id": "cfcc554b-f7a5-4b54-ba93-b0e3de242577",
+        "label": "geli-gas-stammdaten-antwort-window"
+      }
+    },
+    "events": [
+      {
+        "event_id": "9906de50-b02a-424b-ad04-2045503061a8",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/56fdb995-2474-44ef-9ce9-3d7bf7562497",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:45:34.54535Z",
+        "correlation_id": "272e90ec-70e2-470f-ac2d-487bc36af9d6",
+        "causation_id": null,
+        "conversation_id": "7512ec09-6e4a-492f-8e89-c47751ec7a72",
+        "process_id": "56fdb995-2474-44ef-9ce9-3d7bf7562497",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "geli-gas-stammdatenaenderung",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "GasStammdatenDeadlineExpired",
+        "schema_version": 1,
+        "payload": {
+          "type": "DeadlineExpired",
+          "data": {
+            "deadline_id": "cfcc554b-f7a5-4b54-ba93-b0e3de242577",
+            "label": "geli-gas-stammdaten-antwort-window"
+          }
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "FristAbgelaufen",
+      "data": {
+        "label": "geli-gas-stammdaten-antwort-window",
+        "offen": {
+          "status": "AnfrageOffen",
+          "data": {
+            "forwarded_data": null,
+            "location_id": "51238696781",
+            "requester": "9800357000011",
+            "owner": "9800357000004",
+            "anfrage_pid": 44139,
+            "antwort_pid": 44142,
+            "aenderungsdatum": "20260801",
+            "vertragsbeginn": "20260101",
+            "transaktionsgrund": "ZF4",
+            "vorgangsnummer": "ANF-VG-1",
+            "angefragt": [
+              "MARKTGEBIET",
+              "GEMEINDERABATT"
+            ]
+          }
+        }
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "geli-gas-stammdatenaenderung",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "SendAnfrageAntwort": {
+        "antwort_code": "ZG0",
+        "stammdaten": {}
+      }
+    },
+    "events": [
+      {
+        "event_id": "c4b1ec6f-351e-4e7e-af3f-7c191217522a",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/56fdb995-2474-44ef-9ce9-3d7bf7562497",
+        "sequence_number": 3,
+        "timestamp": "2026-12-13T20:45:34.545796Z",
+        "correlation_id": "4a31a5e9-77dc-4b2b-97df-f2cd519d0ea8",
+        "causation_id": null,
+        "conversation_id": "81c789b8-809a-4d5a-a0cf-08d19a25f8fa",
+        "process_id": "56fdb995-2474-44ef-9ce9-3d7bf7562497",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "geli-gas-stammdatenaenderung",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "GasStammdatenAnfrageBeantwortet",
+        "schema_version": 1,
+        "payload": {
+          "type": "AnfrageBeantwortet",
+          "data": {
+            "location_id": "51238696781",
+            "anfrage_pid": 44139,
+            "antwort_pid": 44142,
+            "antwort_code": "ZG0",
+            "antwort_codeliste": "G_0031"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": 44142,
+          "message_ref": null
+        },
+        "antwort": {
+          "code": "ZG0",
+          "codeliste": "G_0031"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "UTILMD",
+        "recipient": "9800357000011",
+        "payload": {
+          "pid": 44142,
+          "sender": "9800357000004",
+          "receiver": "9800357000011",
+          "malo": "51238696781",
+          "process_date": "20260801",
+          "vertragsbeginn": "20260101",
+          "referenz_vorgangsnummer": "ANF-VG-1",
+          "transaktionsgrund": "ZF4",
+          "antwort_code": "ZG0",
+          "antwort_codeliste": "G_0031"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "AnfrageBeantwortet",
+      "data": {
+        "location_id": "51238696781",
+        "anfrage_pid": 44139,
+        "antwort_pid": 44142,
+        "antwort_code": "ZG0"
+      }
+    }
+  }
+]

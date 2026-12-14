@@ -10,7 +10,7 @@ documents and embedded at build time. Stateless — no async, no I/O — on
 standalone for gateways, converters and test harnesses; transport (AS4) and
 process state are not here.
 
-REQOTE and QUOTES contact builders select the COM qualifier from the address. An international telephone number uses TE and an email address uses EM.
+REQOTE and QUOTES contact builders select the COM qualifier from the address. An international telephone number uses TE and an email address uses EM. For repeated contacts, validation reads the channel from the same COM as the address (PARTIN AHB 1.1, ch. 5.1, p. 16).
 
 See the [builder guide](https://hupe1980.github.io/mako/docs/reference/builders/) for typed messages, wire output and diagnostic byte positions.
 
@@ -70,6 +70,8 @@ with a made-up value — the places to refuse rather than send.
 
 REQOTE and UTILMD carry SM-PKI issuer and subject names as free text. Serialization preserves each name across up to five FTX components and returns an error if it cannot fit.
 
+For a Modell 2 registration reply (55239), SG8 is required when the decision is E_0510 A02. A refusal under E_0510 or E_0513 does not require the confirmation groups.
+
 ## What it covers
 
 - **Profiles** — one MIG + AHB per format version
@@ -91,9 +93,24 @@ REQOTE and UTILMD carry SM-PKI issuer and subject names as free text. Serializat
 
 In a profile, each AHB status or code operand carries its own condition. Preserve the order when inspecting alternatives for a case.
 
-Run `cargo test -p edi-energy --all-features --test it generated_corpus` for a sample of binding columns. Add `-- --ignored` for the full weekly sweep. To compare send decisions for identical generated messages, case chapters, packages and message structure from the independent Word reading with a binding profile, follow the [release guide](../../site/content/docs/compliance/annual-release-workflow.md#cross-check-a-word-reading). Each mutation must produce the expected rule ID for its missing field, segment or group, forbidden code or invalid format. The scratch report’s `word-origins.json` locates each element operand field in the original Word XML.
+## Verify a profile
 
-To compare answer PIDs and decision-tree IDs with an independent edition, run `cargo xtask check-oracle /path/to/FV2610` from the workspace. The report lists documented omissions and entries outside the binding profiles. [Edition directories](https://github.com/Hochfrequenz/machine-readable_entscheidungsbaumdiagramme)
+Run these commands from the workspace. The sample runs in CI. The weekly audit exercises every binding column.
+
+```sh
+cargo test -p edi-energy --all-features --test it generated_corpus
+cargo test -p edi-energy --all-features --test it generated_corpus::all_binding_columns -- --ignored --nocapture
+```
+
+Each accepted mutation must block sending at the expected place. The same finding must disappear when the test disables the corresponding requirement or field occurrence. The report lists excluded places separately. A position absent from the message needs another witness before it can count as covered.
+
+- Segment and group tests remove every occurrence of the required position in one parent. A segment deletion must preserve each survivor’s content, order, MIG position and group ancestry. A discriminator change must preserve ownership.
+- The sweep evaluates compound conditions from the printed BGM and transaction predicates. It counts per-transaction requirements separately (UTILMD AHB Strom 2.2, ch. 8.1, pp. 61–62).
+- Review the edition and class before changing [the coverage bounds](tests/it/mutation_coverage.json). Only the rejected-deletion counter is an upper bound.
+
+With the local mirror, run `just test-word-profiles` to compare send decisions on identical messages and reconstruct each operand and code from the recorded Word text spans. The [release guide](../../site/content/docs/compliance/annual-release-workflow.md#cross-check-a-word-reading) explains how to inspect case chapters, packages, structures and the XML locations in `word-origins.json`.
+
+To compare answer PIDs and decision-tree IDs with an independent edition, run `cargo xtask check-oracle /path/to/FV2610` from the workspace. For MaBiS Zählpunkt replies it checks every tree selected by series and direction. The report lists documented omissions and entries outside the binding profiles. [Edition directories](https://github.com/Hochfrequenz/machine-readable_entscheidungsbaumdiagramme)
 
 ## Features
 

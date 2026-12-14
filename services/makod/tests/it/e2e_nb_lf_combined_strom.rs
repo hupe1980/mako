@@ -46,11 +46,16 @@ struct Combined {
 }
 
 async fn combined() -> Combined {
+    combined_with_clock(mako_engine::clock::BusinessClock::Real).await
+}
+
+async fn combined_with_clock(clock: mako_engine::clock::BusinessClock) -> Combined {
     use makod::config::PartyConfig;
     let store = Arc::new(
         SlateDbStore::open_in_memory()
             .await
-            .expect("in-memory store"),
+            .expect("in-memory store")
+            .with_business_clock(clock),
     );
     // One tenant for the deployment, both roles inside it.
     let tenant_id = TenantId::from_tenant(NB_MP);
@@ -477,8 +482,9 @@ async fn a_55013_payload_without_its_ergaenzung_does_not_render() {
 }
 
 /// The NB's 55013 as `gpke.eog.anmelden` writes it from marktd's record.
-pub(crate) async fn rendered_55013() -> mako_engine::outbox::OutboxMessage {
-    let c = combined().await;
+pub(crate) async fn rendered_55013(day: time::Date) -> mako_engine::outbox::OutboxMessage {
+    let (_, clock) = tokio::sync::watch::channel(mako_fristen::berlin_midnight(day));
+    let c = combined_with_clock(mako_engine::clock::BusinessClock::Simulated(clock)).await;
     dispatch_command(
         &c.state,
         mako_engine::envelope::Akteur::System,

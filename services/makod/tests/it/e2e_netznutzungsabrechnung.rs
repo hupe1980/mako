@@ -46,11 +46,10 @@
 //!   ─────────────────────────────────────────────────────────────────
 //! ```
 
+use super::{ScenarioStore, replay::Process};
 use mako_engine::process::RunOptions;
 use mako_engine::{
-    event_store::InMemoryEventStore,
     ids::{DeadlineId, TenantId},
-    process::Process,
     types::{MarktpartnerCode, MessageRef, Pruefidentifikator},
     version::WorkflowId,
 };
@@ -70,15 +69,15 @@ const FV: &str = "FV2025-10-01";
 /// The NB dispatches an INVOIC to the LF and waits for the LF's
 /// acknowledgement (CONTRL). This workflow records the outcome — settled
 /// (positive CONTRL), disputed (negative CONTRL / APERAK), or timed out.
-struct MockNb {
-    process: Process<GpkeAbrechnungWorkflow, InMemoryEventStore>,
+struct MockNb<S: ScenarioStore> {
+    process: Process<GpkeAbrechnungWorkflow, S>,
 }
 
-impl MockNb {
-    fn new() -> Self {
+impl<S: ScenarioStore> MockNb<S> {
+    async fn new() -> Self {
         Self {
             process: Process::new(
-                InMemoryEventStore::new(),
+                S::fresh().await,
                 TenantId::from_tenant(NB_ID),
                 WorkflowId::new("gpke-abrechnung", FV),
             ),
@@ -160,13 +159,13 @@ impl MockNb {
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
+store_scenario!(e2e_gpke_abrechnung_31001_settle);
 /// GPKE Abrechnung — happy path: Abschlagsrechnung (PID 31001) received and
 /// settled.
 ///
 /// Lifecycle: New → ValidationPassed → Settled.
-#[tokio::test]
-async fn e2e_gpke_abrechnung_31001_settle() {
-    let nb = MockNb::new();
+async fn e2e_gpke_abrechnung_31001_settle<S: ScenarioStore>() {
+    let nb = MockNb::<S>::new().await;
 
     nb.receive_invoic(31001, "INVOIC-AB-2025-001", true).await;
 
@@ -195,12 +194,12 @@ async fn e2e_gpke_abrechnung_31001_settle() {
     }
 }
 
+store_scenario!(e2e_gpke_abrechnung_31002_settle);
 /// GPKE Abrechnung — happy path: NN-Rechnung (PID 31002) received and settled.
 ///
 /// PID 31002 is the annual Netznutzungsabrechnung (network-use invoice).
-#[tokio::test]
-async fn e2e_gpke_abrechnung_31002_settle() {
-    let nb = MockNb::new();
+async fn e2e_gpke_abrechnung_31002_settle<S: ScenarioStore>() {
+    let nb = MockNb::<S>::new().await;
 
     nb.receive_invoic(31002, "INVOIC-NN-2025-001", true).await;
 
@@ -218,13 +217,13 @@ async fn e2e_gpke_abrechnung_31002_settle() {
     );
 }
 
+store_scenario!(e2e_gpke_abrechnung_31005_mmm_settle);
 /// GPKE Abrechnung — happy path: MMM-Rechnung (PID 31005).
 ///
 /// PID 31005 covers Mehr-/Mindermengensaldo billing.  The state machine is
 /// identical to 31001/31002 — only the PID embedded in the process differs.
-#[tokio::test]
-async fn e2e_gpke_abrechnung_31005_mmm_settle() {
-    let nb = MockNb::new();
+async fn e2e_gpke_abrechnung_31005_mmm_settle<S: ScenarioStore>() {
+    let nb = MockNb::<S>::new().await;
 
     nb.receive_invoic(31005, "INVOIC-MMM-2025-001", true).await;
 
@@ -239,16 +238,16 @@ async fn e2e_gpke_abrechnung_31005_mmm_settle() {
     assert!(matches!(nb.state().await, InvoicState::Settled(_)));
 }
 
+store_scenario!(e2e_gpke_abrechnung_all_pids_accepted);
 /// GPKE Abrechnung — all active INVOIC PIDs are accepted by the workflow.
 ///
 /// Validates that `GPKE_INVOIC_PIDS` = {31001, 31002, 31005, 31006, 31007,
 /// 31008, 31009} all produce `ValidationPassed` (no PID-guard rejections).
 /// PID 31004 is excluded here — it is the Sparte-neutral universal Storno
 /// (INVOIC AHB Kap. 3.1.2), checked generically by `invoicd`, not a GPKE billing PID.
-#[tokio::test]
-async fn e2e_gpke_abrechnung_all_pids_accepted() {
+async fn e2e_gpke_abrechnung_all_pids_accepted<S: ScenarioStore>() {
     for &pid in GPKE_INVOIC_PIDS {
-        let nb = MockNb::new();
+        let nb = MockNb::<S>::new().await;
         nb.receive_invoic(pid, &format!("INVOIC-{pid}-2025"), true)
             .await;
 
@@ -260,14 +259,14 @@ async fn e2e_gpke_abrechnung_all_pids_accepted() {
     }
 }
 
+store_scenario!(e2e_gpke_abrechnung_dispute);
 /// GPKE Abrechnung — dispute path: NN-Rechnung (PID 31002) received and
 /// disputed.
 ///
 /// The LF raises a billing dispute (APERAK / negative CONTRL).  State
 /// transitions: New → ValidationPassed → Disputed.
-#[tokio::test]
-async fn e2e_gpke_abrechnung_dispute() {
-    let nb = MockNb::new();
+async fn e2e_gpke_abrechnung_dispute<S: ScenarioStore>() {
+    let nb = MockNb::<S>::new().await;
 
     nb.receive_invoic(31002, "INVOIC-NN-DISPUTE-001", true)
         .await;
@@ -288,14 +287,14 @@ async fn e2e_gpke_abrechnung_dispute() {
     }
 }
 
+store_scenario!(e2e_gpke_abrechnung_validation_failure_rejected);
 /// GPKE Abrechnung — validation failure: INVOIC with profile errors is rejected
 /// immediately without requiring an ERP action.
 ///
 /// `validation_passed = false` → `Rejected` (no `SettleInvoice` needed).
 /// This models the case where the incoming INVOIC fails AHB profile validation.
-#[tokio::test]
-async fn e2e_gpke_abrechnung_validation_failure_rejected() {
-    let nb = MockNb::new();
+async fn e2e_gpke_abrechnung_validation_failure_rejected<S: ScenarioStore>() {
+    let nb = MockNb::<S>::new().await;
 
     nb.receive_invoic(31001, "INVOIC-INVALID-001", false).await;
 
@@ -311,13 +310,13 @@ async fn e2e_gpke_abrechnung_validation_failure_rejected() {
     }
 }
 
+store_scenario!(e2e_gpke_abrechnung_invalid_pid_rejected);
 /// GPKE Abrechnung — guard: non-GPKE PID rejected before any event.
 ///
 /// PID 31003 (WiM-Rechnung) does not belong to this workflow and must return
 /// a `WorkflowError` without emitting events.  State must remain `New`.
-#[tokio::test]
-async fn e2e_gpke_abrechnung_invalid_pid_rejected() {
-    let nb = MockNb::new();
+async fn e2e_gpke_abrechnung_invalid_pid_rejected<S: ScenarioStore>() {
+    let nb = MockNb::<S>::new().await;
 
     let result = nb
         .process
@@ -350,13 +349,13 @@ async fn e2e_gpke_abrechnung_invalid_pid_rejected() {
     );
 }
 
+store_scenario!(e2e_gpke_abrechnung_duplicate_receive_rejected);
 /// GPKE Abrechnung — guard: `ReceiveInvoic` on a non-New process is rejected.
 ///
 /// Ensures idempotency is enforced: a second INVOIC for the same process must
 /// return an error and leave state unchanged.
-#[tokio::test]
-async fn e2e_gpke_abrechnung_duplicate_receive_rejected() {
-    let nb = MockNb::new();
+async fn e2e_gpke_abrechnung_duplicate_receive_rejected<S: ScenarioStore>() {
+    let nb = MockNb::<S>::new().await;
 
     nb.receive_invoic(31001, "INVOIC-DUP-001", true).await;
     assert!(matches!(nb.state().await, InvoicState::ValidationPassed(_)));
@@ -392,15 +391,15 @@ async fn e2e_gpke_abrechnung_duplicate_receive_rejected() {
     );
 }
 
+store_scenario!(e2e_gpke_abrechnung_timeout_is_a_frist_breach);
 /// GPKE Abrechnung — deadline: the settlement window expires.
 ///
 /// If neither `SettleInvoice` nor `DisputeInvoice` is dispatched within the
 /// window, the deadline fires and the process records `FristAbgelaufen`: no
 /// Festlegung gives the payer's silence an outcome, so the invoice still
 /// awaits its REMADV.
-#[tokio::test]
-async fn e2e_gpke_abrechnung_timeout_is_a_frist_breach() {
-    let nb = MockNb::new();
+async fn e2e_gpke_abrechnung_timeout_is_a_frist_breach<S: ScenarioStore>() {
+    let nb = MockNb::<S>::new().await;
 
     nb.receive_invoic(31001, "INVOIC-TIMEOUT-001", true).await;
 
@@ -428,13 +427,13 @@ async fn e2e_gpke_abrechnung_timeout_is_a_frist_breach() {
     }
 }
 
+store_scenario!(e2e_gpke_abrechnung_late_timeout_absorbed_on_settled);
 /// GPKE Abrechnung — late deadline absorbed on Settled process.
 ///
 /// A late-firing deadline on an already-Settled process must be a no-op:
 /// the event is absorbed and the state remains `Settled`.
-#[tokio::test]
-async fn e2e_gpke_abrechnung_late_timeout_absorbed_on_settled() {
-    let nb = MockNb::new();
+async fn e2e_gpke_abrechnung_late_timeout_absorbed_on_settled<S: ScenarioStore>() {
+    let nb = MockNb::<S>::new().await;
 
     nb.receive_invoic(31001, "INVOIC-LATE-001", true).await;
     nb.settle_invoice().await;
@@ -458,12 +457,12 @@ async fn e2e_gpke_abrechnung_late_timeout_absorbed_on_settled() {
     );
 }
 
+store_scenario!(e2e_gpke_abrechnung_late_timeout_absorbed_on_disputed);
 /// GPKE Abrechnung — late deadline absorbed on Disputed process.
 ///
 /// Same absorption guarantee as the Settled case — terminals are immune.
-#[tokio::test]
-async fn e2e_gpke_abrechnung_late_timeout_absorbed_on_disputed() {
-    let nb = MockNb::new();
+async fn e2e_gpke_abrechnung_late_timeout_absorbed_on_disputed<S: ScenarioStore>() {
+    let nb = MockNb::<S>::new().await;
 
     nb.receive_invoic(31002, "INVOIC-DISP-LATE-001", true).await;
     nb.dispute_invoice("Rechnungsbetrag nicht nachvollziehbar")

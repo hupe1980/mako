@@ -398,6 +398,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 bestaetigt: true,
                 antwort_code: "E15".to_owned(),
                 bemerkung: None,
+                closure_includes_malo: None,
                 abweichender_termin: None,
             },
             RunOptions::system(),

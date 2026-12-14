@@ -306,6 +306,7 @@ pub(super) struct Eog55013 {
 pub(super) fn strom_55013(
     sd: &MaloUtilmdStammdaten,
     transaktionsgrund: &str,
+    issue_date: time::Date,
 ) -> Result<Eog55013, DispatchError> {
     let mut f = Fehlend::default();
     let melos = &sd.messlokationen;
@@ -387,7 +388,21 @@ pub(super) fn strom_55013(
     // `SG10 CCI+++Z83` Messtechnische Einordnung: `Z52` iMS when every
     // Messlokation is equipped with one, `Z53` kME/mME when at least one is
     // not, `Z68` keine Messung for a Pauschale-Marktlokation.
-    if let Some(code) = messtechnische_einordnung(melos, &mut f) {
+    let column = edi_energy::ReleaseRegistry::global()
+        .profile_for_date_and_track(
+            edi_energy::MessageType::Utilmd,
+            issue_date,
+            edi_energy::ReleaseTrack::Strom,
+        )
+        .and_then(|profile| profile.anwendungsfall(mako_gpke::EOG_ANMELDUNG_PID))
+        .ok_or_else(|| {
+            DispatchError::InvalidPayload(format!("no Strom 55013 profile on {issue_date}"))
+        })?;
+    let states_metering_class = column
+        .elements
+        .iter()
+        .any(|e| e.de == "7037" && e.operands.iter().any(|o| o.code.as_deref() == Some("Z83")));
+    if states_metering_class && let Some(code) = messtechnische_einordnung(melos, &mut f) {
         z98.push(seg("CCI", vec![vec![], vec![], vec!["Z83"]]));
         z98.push(seg("CAV", vec![vec![code]]));
     }

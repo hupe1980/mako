@@ -745,6 +745,8 @@ pub(crate) mod rest {
     pub struct NeuanlageIdentifikationRequest {
         /// The Marktlokation the NB identified for this Neuanlage.
         pub malo_id: String,
+        /// Findings for the identified location from the NB’s records.
+        pub inspection: Option<crate::pg::NeuanlageInspection>,
     }
 
     /// `POST /api/v1/start-supply` — GPKE Lieferbeginn (Strom, 55001).
@@ -1679,7 +1681,7 @@ pub(crate) mod rest {
             (status = 204, description = "Recorded; the next Prüflauf walks `E_0608` with it"),
             (status = 403, description = "Cedar `identify-neuanlage` refused", body = ApiError),
             (status = 404, description = "No open case with that id", body = ApiError),
-            (status = 422, description = "`MISSING_MALO_ID`", body = ApiError),
+            (status = 422, description = "Invalid MaLo-ID or incomplete inspection fields", body = ApiError),
             (status = 501, description = "This build carries no NB role", body = ApiError),
         ),
     )]
@@ -1702,10 +1704,22 @@ pub(crate) mod rest {
                      for this Neuanlage",
                 ));
             }
+            if malo_id.parse::<mako_markt::domain::MaloId>().is_err() {
+                return Err(refuse(
+                    "INVALID_MALO_ID",
+                    "malo_id must be a valid Marktlokation identifier",
+                ));
+            }
             // No open case with that id in this tenant: absent or already decided.
-            if crate::pg::neuanlage::set_identifikation(&pool, id, &state.tenant, malo_id)
-                .await
-                .map_err(ApiError::internal)?
+            if crate::pg::neuanlage::set_identifikation(
+                &pool,
+                id,
+                &state.tenant,
+                malo_id,
+                body.inspection.as_ref(),
+            )
+            .await
+            .map_err(ApiError::internal)?
             {
                 Ok(StatusCode::NO_CONTENT)
             } else {
@@ -1714,7 +1728,7 @@ pub(crate) mod rest {
         }
         #[cfg(not(any(feature = "role-nb-strom", feature = "role-nb-gas")))]
         {
-            let _ = (pool, state, id, body.malo_id);
+            let _ = (pool, state, id, body.malo_id, body.inspection);
             Err(nb_role_not_compiled_in())
         }
     }

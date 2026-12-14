@@ -1,10 +1,10 @@
 //! The NB receives the LF's 17115 under the binding ORDERS profile.
 
+use super::{ScenarioStore, replay::Process};
 use edi_energy::EdiEnergyMessage as _;
 use mako_engine::{
-    event_store::InMemoryEventStore,
     ids::TenantId,
-    process::{Process, RunOptions},
+    process::RunOptions,
     version::{FormatVersion, WorkflowId},
 };
 use mako_gpke::{GpkeSperrungWorkflow, SperrungCommand, SperrungState, sperrung::FieldOutcome};
@@ -19,7 +19,7 @@ fn wire() -> String {
     super::support::profile_wire(edi_energy::MessageType::Orders, 17115, LF, NB)
 }
 
-async fn receive(wire: &str) -> Process<GpkeSperrungWorkflow, InMemoryEventStore> {
+async fn receive<S: ScenarioStore>(wire: &str) -> Process<GpkeSperrungWorkflow, S> {
     let order = edi_energy::parse(wire.as_bytes()).unwrap();
     let command = gpke_sperrung_registry()
         .dispatch(&order, &FormatVersion::new(FV))
@@ -37,7 +37,7 @@ async fn receive(wire: &str) -> Process<GpkeSperrungWorkflow, InMemoryEventStore
     assert_eq!(receiver.as_str(), NB);
     assert_eq!(message_ref.as_str(), order.message_ref());
     let process = Process::new(
-        InMemoryEventStore::new(),
+        S::fresh().await,
         TenantId::from_tenant("stadtwerk"),
         WorkflowId::new("gpke-sperrung", FV),
     );
@@ -45,9 +45,9 @@ async fn receive(wire: &str) -> Process<GpkeSperrungWorkflow, InMemoryEventStore
     process
 }
 
-#[tokio::test]
-async fn e2e_sperrung_execution_success() {
-    let process = receive(&wire()).await;
+store_scenario!(e2e_sperrung_execution_success);
+async fn e2e_sperrung_execution_success<S: ScenarioStore>() {
+    let process = receive::<S>(&wire()).await;
     assert!(matches!(
         process.state().await.unwrap(),
         SperrungState::ValidationPassed(_)
@@ -72,9 +72,9 @@ async fn e2e_sperrung_execution_success() {
     assert_eq!(order.pruefidentifikator.as_u32(), 17115);
 }
 
-#[tokio::test]
-async fn e2e_sperrung_execution_failure() {
-    let process = receive(&wire()).await;
+store_scenario!(e2e_sperrung_execution_failure);
+async fn e2e_sperrung_execution_failure<S: ScenarioStore>() {
+    let process = receive::<S>(&wire()).await;
     let outcome = FieldOutcome::Failed {
         code: "A01".into(),
         reason: "Meter inaccessible".into(),
@@ -91,10 +91,10 @@ async fn e2e_sperrung_execution_failure() {
     );
 }
 
-#[tokio::test]
-async fn e2e_sperrung_validation_failure() {
+store_scenario!(e2e_sperrung_validation_failure);
+async fn e2e_sperrung_validation_failure<S: ScenarioStore>() {
     let malformed = wire().replace("LOC+172+", "LOC+7+");
-    let process = receive(&malformed).await;
+    let process = receive::<S>(&malformed).await;
     assert!(matches!(
         process.state().await.unwrap(),
         SperrungState::Rejected { .. }

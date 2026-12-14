@@ -46,6 +46,8 @@ INVOICD_CONFIG=deploy/demo/invoicd.toml cargo run -p invoicd -- --check-config
 | `/api/v1/webhooks/endpoints/**` · `GET /api/v1/events` | webhook endpoints, deliveries, replay, the event feed |
 | `GET /api/v1/openapi.json` | the OpenAPI document; `openapi.json` here is its committed copy |
 
+For an ESA cancellation, a missing original refuses at step 10. Several matching receipts hold it for review.
+
 Automatic and manual payment decisions use the receipt’s makod process ID, including when two suppliers use the same invoice number.
 
 Each route's Cedar action is in the guide's

@@ -299,7 +299,7 @@ mod tests {
         CommandsApiState {
             tenant_id: mako_engine::ids::TenantId::from_tenant("9900357000004"),
             tenant: "stadtwerke-test".to_owned(),
-            parties: crate::party_registry::MpIdRegistry::single("9900357000004"),
+            parties: super::super::invoic_stellen_tests::invoice_parties(),
             configured_marktrollen: vec!["NB".into(), "LF".into(), "MSB".into()],
             max_body_bytes: 1_048_576,
             snapshot_interval: 100,
@@ -325,7 +325,13 @@ mod tests {
         let p = |pid: u32| {
             let mut p = payload("2026-01-01", "2026-01-31", "2026-02-05T00:00:00Z");
             p["pid"] = pid.into();
-            p["sender_mp_id"] = "9900357000004".into();
+            p["rechnung"]["sparte"] = "STROM".into();
+            p["sender_mp_id"] = if pid == 31009 {
+                super::super::invoic_stellen_tests::MSB
+            } else {
+                "9900357000004"
+            }
+            .into();
             p["nb_mp_id"] = LF.into();
             p
         };

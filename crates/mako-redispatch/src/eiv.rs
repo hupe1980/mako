@@ -269,6 +269,7 @@ impl EventPayload for SendungEvent {
 
 /// Commands of an EIV sending.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum SendungCommand {
     /// Record the document handed over for sending — built and validated at
     /// the transport boundary before this command exists.
@@ -839,6 +840,7 @@ impl EventPayload for AbrufEvent {
 
 /// Commands of an activation at the EIV.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum AbrufCommand {
     /// The `ActivationDocument` arrived.
     Empfangen(AbrufEingang),

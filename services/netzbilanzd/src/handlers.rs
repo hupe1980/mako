@@ -913,40 +913,27 @@ async fn beteiligte(marktd: &MarktdClient, row: &pg::DraftRow) -> ApiResult<bill
 
 /// The `makod` command that carries a given Prüfidentifikator.
 ///
-/// The INVOIC commands are Sparte-neutral, like the PIDs they carry: 31001,
-/// 31002 and 31005 are the same Prüfidentifikatoren in Strom and Gas, and the
-/// command is permitted to `NB` and `GNB` alike. `sparte` still selects the
-/// asserted **role** — see [`makod_marktrolle`].
-fn makod_command(pid: u32, _sparte: &str) -> ApiResult<&'static str> {
-    match (pid, ()) {
+/// Shared invoice PIDs use the same command in both sectors.
+fn makod_command(pid: u32, sparte: &str) -> ApiResult<&'static str> {
+    match (pid, sparte) {
         // A payment on account. The Abschlag prices no energy, so nothing about
         // it is Sparte-specific.
-        (31001, ()) => Ok(mako_markt::commands::INVOIC_NNE_ABSCHLAG_STELLEN),
-        (31002, ()) => Ok(mako_markt::commands::INVOIC_NNE_STELLEN),
+        (31001, _) => Ok(mako_markt::commands::INVOIC_NNE_ABSCHLAG_STELLEN),
+        (31002, _) => Ok(mako_markt::commands::INVOIC_NNE_STELLEN),
         // The Mindermenge (31005) and the Mehrmenge (31006, selbst
         // ausgestellt) are both the NB's MMM-Rechnung to the LF.
-        (31005 | 31006, ()) => Ok(mako_markt::commands::INVOIC_MMM_STELLEN),
-        (31009, ()) => Ok(mako_markt::commands::WIM_MSB_RECHNUNG_STELLEN),
+        (31005 | 31006, _) => Ok(mako_markt::commands::INVOIC_MMM_STELLEN),
+        (31009, "STROM") => Ok(mako_markt::commands::WIM_MSB_RECHNUNG_STELLEN),
         // BK7-24-01-009 Kap. 5.4 — the GNB bills the LFG for abrechnungswürdige
         // Handlungen performed during the Sperrprozess.
-        (31011, ()) => Ok(mako_markt::commands::INVOIC_SONSTIGE_LEISTUNG_STELLEN),
-        (other, ()) => Err(ApiError::Internal(anyhow::anyhow!(
-            "no makod command for Prüfidentifikator {other}"
+        (31011, "GAS") => Ok(mako_markt::commands::INVOIC_SONSTIGE_LEISTUNG_STELLEN),
+        (other, _) => Err(ApiError::Internal(anyhow::anyhow!(
+            "no makod command for Prüfidentifikator {other} in {sparte}"
         ))),
     }
 }
 
-/// Which market role issues a given Prüfidentifikator and Sparte.
-///
-/// For a command permitted to more than one role, `makod` checks the assertion
-/// against the deployment's licensed roles. Three of the six here are permitted
-/// to `NB` **and** `GNB` (Abschlag, NN-Rechnung Gas, GeLi Gas AWH), so a gas
-/// invoice asserts `GNB`: a `--marktrollen GNB` deployment is the only kind that
-/// issues those three, and asserting `NB` fails its licence check. Picking the
-/// Gas *command* is only half of it; the role follows the Sparte too.
-///
-/// PID 31009 is the other direction: the Messstellenbetreiber issues it in all
-/// seven of its Anwendungsfälle, so the assertion is `MSB` regardless of Sparte.
+/// Market role for a dispatchable PID and sector.
 fn marktrolle_for(pid: u32, sparte: &str) -> &'static str {
     match (pid, sparte) {
         (31009, _) => "MSB",
@@ -2227,9 +2214,10 @@ mod tests {
     /// network operator out of the gas invoices it alone issues.
     #[test]
     fn the_marktrolle_follows_the_pid_and_the_sparte() {
-        // 31009 is inverted: the MSB issues it, in either Sparte.
+        // All seven 31009 cases name the Strom MSB.
         assert_eq!(marktrolle_for(31009, "STROM"), "MSB");
-        assert_eq!(marktrolle_for(31009, "GAS"), "MSB");
+        assert!(makod_command(31009, "GAS").is_err());
+        assert!(makod_command(31011, "STROM").is_err());
         // Abschlag and NN-Rechnung carry both Sparten; the role follows.
         assert_eq!(marktrolle_for(31001, "STROM"), "NB");
         assert_eq!(marktrolle_for(31001, "GAS"), "GNB");
@@ -2356,13 +2344,7 @@ mod tests {
         assert_eq!(next_cursor(&[], 10), None);
     }
 
-    /// NN-Rechnung Strom and Gas share PID 31002 **and** the makod command:
-    /// `makod_command` ignores its Sparte argument, because one command name
-    /// serves a business process across both Sparten.
-    ///
-    /// What does follow the Sparte is the asserted `marktrolle` — a gas invoice
-    /// asserts `GNB`, and only a `--marktrollen GNB` deployment passes makod's
-    /// licence check. See `marktrolle_for`.
+    /// Shared PIDs use the same dispatch command in both sectors.
     #[test]
     fn the_makod_command_follows_the_pid_and_the_sparte() {
         assert_eq!(

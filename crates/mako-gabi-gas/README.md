@@ -40,6 +40,8 @@ assert!(ctx.registered_workflows().contains(&mako_gabi_gas::allocation::WORKFLOW
 INVOIC 31011 (Rechnung sonstige Leistung, Sperrprozesse Gas) belongs to
 `mako-geli-gas`.
 
+Configure `tk-gas` with the Transportkunde’s `TK` party identity to issue a NOMINT. The Transportkunde receives NOMRES 70035–70039 (DVGW NOMRES 4.7, application matrix pp. 24–27).
+
 A NOMRES confirmation matches its NOMINT by parties, gas day and every
 position’s point, direction and balancing accounts. Matching notices 70035
 and 70037 report information. A forwarded NOMINT 70034 carries the original

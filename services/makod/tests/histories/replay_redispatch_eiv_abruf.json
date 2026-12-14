@@ -1,0 +1,341 @@
+[
+  {
+    "workflow_id": {
+      "name": "redispatch-eiv-abruf",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "Empfangen": {
+        "mrid": "ACO-1",
+        "version": 1,
+        "digest": "activation",
+        "sender": "9900000000010",
+        "empfaenger": "9900000000003",
+        "ressourcen": [
+          "C1234567890"
+        ],
+        "zeitraum": "2026-11-21T10:00Z/2026-11-21T11:00Z",
+        "eingegangen_at": "2026-11-21T09:30:00Z"
+      }
+    },
+    "events": [
+      {
+        "event_id": "304e6693-4ad5-49c3-927f-ab3f9429652d",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/8fe5b209-8da1-49fa-980a-ef26fc07e03d",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:45:34.962033Z",
+        "correlation_id": "38c41489-938f-478c-b509-5d7125cb9b4e",
+        "causation_id": null,
+        "conversation_id": "98541861-7a3b-4321-90e9-1f5a52d021f0",
+        "process_id": "8fe5b209-8da1-49fa-980a-ef26fc07e03d",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "redispatch-eiv-abruf",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "EivAbrufEmpfangen",
+        "schema_version": 1,
+        "payload": {
+          "type": "AbrufEmpfangen",
+          "data": {
+            "mrid": "ACO-1",
+            "version": 1,
+            "digest": "activation",
+            "sender": "9900000000010",
+            "empfaenger": "9900000000003",
+            "ressourcen": [
+              "C1234567890"
+            ],
+            "zeitraum": "2026-11-21T10:00Z/2026-11-21T11:00Z",
+            "eingegangen_at": "2026-11-21T09:30:00Z"
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": null,
+          "message_ref": "ACO-1"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "EntscheidungOffen",
+      "data": {
+        "eingang": {
+          "mrid": "ACO-1",
+          "version": 1,
+          "digest": "activation",
+          "sender": "9900000000010",
+          "empfaenger": "9900000000003",
+          "ressourcen": [
+            "C1234567890"
+          ],
+          "zeitraum": "2026-11-21T10:00Z/2026-11-21T11:00Z",
+          "eingegangen_at": "2026-11-21T09:30:00Z"
+        },
+        "freigabe": null
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "redispatch-eiv-abruf",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "TimeoutExpired": {
+        "deadline_id": "081e9d5b-0047-4fcf-a35c-f32a15118dca",
+        "label": "redispatch-eiv-abruf-antwortfenster"
+      }
+    },
+    "events": [
+      {
+        "event_id": "9c349f96-f7d1-4862-96f3-2c097cfd715c",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/8fe5b209-8da1-49fa-980a-ef26fc07e03d",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:45:34.962531Z",
+        "correlation_id": "2a498572-0328-4fb8-80ee-c3285c873d06",
+        "causation_id": null,
+        "conversation_id": "867f11cd-caa4-42d2-a65b-907223681987",
+        "process_id": "8fe5b209-8da1-49fa-980a-ef26fc07e03d",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "redispatch-eiv-abruf",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "EivAbrufDeadlineExpired",
+        "schema_version": 1,
+        "payload": {
+          "type": "DeadlineExpired",
+          "data": {
+            "deadline_id": "081e9d5b-0047-4fcf-a35c-f32a15118dca",
+            "label": "redispatch-eiv-abruf-antwortfenster"
+          }
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "FristAbgelaufen",
+      "data": {
+        "label": "redispatch-eiv-abruf-antwortfenster",
+        "offen": {
+          "status": "EntscheidungOffen",
+          "data": {
+            "eingang": {
+              "mrid": "ACO-1",
+              "version": 1,
+              "digest": "activation",
+              "sender": "9900000000010",
+              "empfaenger": "9900000000003",
+              "ressourcen": [
+                "C1234567890"
+              ],
+              "zeitraum": "2026-11-21T10:00Z/2026-11-21T11:00Z",
+              "eingegangen_at": "2026-11-21T09:30:00Z"
+            },
+            "freigabe": null
+          }
+        }
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "redispatch-eiv-abruf",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "Freigeben": {
+        "rueckmeldung_mrid": "ACR-1",
+        "freigegeben_von": "disponent",
+        "freigegeben_at": "2026-11-21T09:35:00Z",
+        "digest": "response"
+      }
+    },
+    "events": [
+      {
+        "event_id": "ae306b36-d6eb-472c-b330-a830a2203be9",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/8fe5b209-8da1-49fa-980a-ef26fc07e03d",
+        "sequence_number": 3,
+        "timestamp": "2026-12-13T20:45:34.962823Z",
+        "correlation_id": "ffaecb11-a9d9-4d96-9ff1-f396eb68715e",
+        "causation_id": null,
+        "conversation_id": "96da5954-ce10-44be-b746-10d1580788eb",
+        "process_id": "8fe5b209-8da1-49fa-980a-ef26fc07e03d",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "redispatch-eiv-abruf",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "EivAbrufRueckmeldungGesendet",
+        "schema_version": 1,
+        "payload": {
+          "type": "RueckmeldungGesendet",
+          "data": {
+            "rueckmeldung_mrid": "ACR-1",
+            "freigegeben_von": "disponent",
+            "freigegeben_at": "2026-11-21T09:35:00Z",
+            "digest": "response"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": null,
+          "message_ref": "ACR-1"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Freigegeben",
+      "data": {
+        "eingang": {
+          "mrid": "ACO-1",
+          "version": 1,
+          "digest": "activation",
+          "sender": "9900000000010",
+          "empfaenger": "9900000000003",
+          "ressourcen": [
+            "C1234567890"
+          ],
+          "zeitraum": "2026-11-21T10:00Z/2026-11-21T11:00Z",
+          "eingegangen_at": "2026-11-21T09:30:00Z"
+        },
+        "freigabe": {
+          "rueckmeldung_mrid": "ACR-1",
+          "freigegeben_von": "disponent",
+          "freigegeben_at": "2026-11-21T09:35:00Z",
+          "digest": "response"
+        }
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "redispatch-eiv-abruf",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "QuittungEmpfangen": {
+        "ack_mrid": "ACK-2",
+        "quittierte_mrid": "ACR-1",
+        "angenommen": false,
+        "gruende": [
+          {
+            "code": "Z16",
+            "text": null
+          }
+        ]
+      }
+    },
+    "events": [
+      {
+        "event_id": "418b57d9-dd51-42d1-bf27-b3cfb8c8a803",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/8fe5b209-8da1-49fa-980a-ef26fc07e03d",
+        "sequence_number": 4,
+        "timestamp": "2026-12-13T20:45:34.963232Z",
+        "correlation_id": "73222cf7-0ed3-42d9-8395-ee47dab6a110",
+        "causation_id": null,
+        "conversation_id": "1591d865-1089-4aa7-a504-6c62692e0e0d",
+        "process_id": "8fe5b209-8da1-49fa-980a-ef26fc07e03d",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "redispatch-eiv-abruf",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "EivAbrufQuittungEmpfangen",
+        "schema_version": 1,
+        "payload": {
+          "type": "QuittungEmpfangen",
+          "data": {
+            "ack_mrid": "ACK-2",
+            "angenommen": false,
+            "gruende": [
+              {
+                "code": "Z16",
+                "text": null
+              }
+            ]
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": null,
+          "message_ref": "ACK-2"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "ProcessFailed",
+        "recipient": "9900000000010",
+        "payload": {
+          "reason": "ActivationDocument (Rückmeldung zur Umsetzbarkeit) ACR-1 abgelehnt: AcknowledgementDocument ACK-2 mit Z16 — der Empfänger verarbeitet die Übertragungsdatei nicht (AcknowledgementDocument FB 1.0g S. 14)",
+          "undelivered_message_type": "ActivationDocument (Rückmeldung zur Umsetzbarkeit)",
+          "recipient": "9900000000010"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "Klaerfall",
+      "data": {
+        "akte": {
+          "eingang": {
+            "mrid": "ACO-1",
+            "version": 1,
+            "digest": "activation",
+            "sender": "9900000000010",
+            "empfaenger": "9900000000003",
+            "ressourcen": [
+              "C1234567890"
+            ],
+            "zeitraum": "2026-11-21T10:00Z/2026-11-21T11:00Z",
+            "eingegangen_at": "2026-11-21T09:30:00Z"
+          },
+          "freigabe": {
+            "rueckmeldung_mrid": "ACR-1",
+            "freigegeben_von": "disponent",
+            "freigegeben_at": "2026-11-21T09:35:00Z",
+            "digest": "response"
+          }
+        },
+        "klaerung": {
+          "art": "abgelehnt",
+          "ack_mrid": "ACK-2",
+          "gruende": [
+            {
+              "code": "Z16",
+              "text": null
+            }
+          ]
+        }
+      }
+    }
+  }
+]

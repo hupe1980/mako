@@ -316,6 +316,7 @@ impl GasSperrungLfState {
 
 /// Commands for the GeLi Gas LF-side Gas Sperrung workflow.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum GasSperrungLfCommand {
     /// ERP instructs the LF to issue a Gas-Sperrauftrag (17115) or Gas-Entsperrauftrag (17117).
     ///

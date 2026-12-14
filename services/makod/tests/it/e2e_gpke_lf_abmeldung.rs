@@ -36,11 +36,10 @@
 use mako_engine::process::RunOptions;
 use std::any::Any;
 
+use super::{ScenarioStore, replay::Process};
 use edi_energy::{EdiEnergyMessage, Platform};
 use mako_engine::{
-    event_store::InMemoryEventStore,
     ids::TenantId,
-    process::Process,
     types::MessageRef,
     version::{FormatVersion, WorkflowId},
 };
@@ -78,18 +77,18 @@ UNZ+1+LFSEG-2025-001'";
 /// Simulates the **Lieferant ERP** receiving and responding to an NB-initiated
 /// supply-end announcement.
 ///
-/// Owns a single `GpkeLfAbmeldungWorkflow` process backed by an in-memory store.
-struct MockLf {
-    process: Process<GpkeLfAbmeldungWorkflow, InMemoryEventStore>,
+/// Owns a single `GpkeLfAbmeldungWorkflow` process backed by an isolated store.
+struct MockLf<S: ScenarioStore> {
+    process: Process<GpkeLfAbmeldungWorkflow, S>,
     platform: Platform,
     fv: FormatVersion,
 }
 
-impl MockLf {
-    fn new() -> Self {
+impl<S: ScenarioStore> MockLf<S> {
+    async fn new() -> Self {
         Self {
             process: Process::new(
-                InMemoryEventStore::new(),
+                S::fresh().await,
                 TenantId::from_tenant(LF_ID),
                 WorkflowId::new("gpke-lf-abmeldung", FV),
             ),
@@ -213,6 +212,7 @@ impl MockLf {
 
 // ── Tests ──────────────────────────────────────────────────────────────────────
 
+store_scenario!(e2e_lf_abmeldung_accepted_and_beendet);
 /// NB-initiated Lieferende PID 55007 — accept path → Beendet.
 ///
 /// NB sends UTILMD 55007; LF receives the announcement, confirms acceptance
@@ -220,9 +220,8 @@ impl MockLf {
 ///
 /// Per BK6-24-174 GPKE Teil 2 Kap. 2.5.2.2 Nr. 2, the LF answers by 05:00 Uhr des
 /// 1. Werktags nach dem ÜT.
-#[tokio::test]
-async fn e2e_lf_abmeldung_accepted_and_beendet() {
-    let lf = MockLf::new();
+async fn e2e_lf_abmeldung_accepted_and_beendet<S: ScenarioStore>() {
+    let lf = MockLf::<S>::new().await;
 
     // ── LF: receive 55007 Ankündigung ─────────────────────────────────────────
     lf.receive_ankuendigung(UTILMD_55007_BYTES).await;
@@ -257,14 +256,14 @@ async fn e2e_lf_abmeldung_accepted_and_beendet() {
     }
 }
 
+store_scenario!(e2e_lf_abmeldung_rejected);
 /// NB-initiated Lieferende PID 55007 — rejection path → Rejected.
 ///
 /// NB sends UTILMD 55007; LF receives the announcement but cannot accept
 /// the supply end (e.g. contractual dispute, incorrect MaLo).
 /// LF responds with 55009 Ablehnung.
-#[tokio::test]
-async fn e2e_lf_abmeldung_rejected() {
-    let lf = MockLf::new();
+async fn e2e_lf_abmeldung_rejected<S: ScenarioStore>() {
+    let lf = MockLf::<S>::new().await;
 
     lf.receive_ankuendigung(UTILMD_55007_BYTES).await;
     assert!(
@@ -283,15 +282,15 @@ async fn e2e_lf_abmeldung_rejected() {
     );
 }
 
+store_scenario!(e2e_lf_abmeldung_validation_failure_rejects);
 /// NB-initiated Lieferende — validation failure → Rejected immediately.
 ///
 /// The AHB validator rejects the incoming message (e.g. missing mandatory
 /// segment); the workflow must reject without waiting for SendAntwort.
-#[tokio::test]
-async fn e2e_lf_abmeldung_validation_failure_rejects() {
+async fn e2e_lf_abmeldung_validation_failure_rejects<S: ScenarioStore>() {
     use mako_engine::types::{MaLo, MarktpartnerCode, Pruefidentifikator};
 
-    let lf = MockLf::new();
+    let lf = MockLf::<S>::new().await;
 
     let cmd = LfAbmeldungCommand::ReceiveAnkuendigung {
         pid: Pruefidentifikator::new(55007).unwrap(),

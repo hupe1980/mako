@@ -499,6 +499,7 @@ impl EventPayload for ModellwechselEvent {
 
 /// Commands for one leg.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum ModellwechselCommand {
     /// Render and queue the request.
     Senden {

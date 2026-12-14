@@ -1,0 +1,107 @@
+[
+  {
+    "workflow_id": {
+      "name": "mabis-anforderung",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveAnforderung": {
+        "document": "order",
+        "angaben": {
+          "ausfuehrungsdatum": null,
+          "zeitintervall": null,
+          "version": null,
+          "meldepunkt": null,
+          "bilanzkreis": null,
+          "bilanzierungsgebiet": null,
+          "regelzone": null,
+          "list_issuer_role": null,
+          "profilgruppe": null
+        },
+        "pid": 17205,
+        "vorgang": "bestellung",
+        "sender": "9900123456789",
+        "receiver": "9900987654321",
+        "message_ref": "MSG-1",
+        "validation_passed": true,
+        "validation_errors": []
+      }
+    },
+    "events": [
+      {
+        "event_id": "41463c0d-3c7d-4380-b1db-34f4fcf5dcf6",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/c4d4c411-a707-421f-afbf-68555e86feae",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:45:34.87942Z",
+        "correlation_id": "88204350-d164-46c2-92de-b3060b478986",
+        "causation_id": null,
+        "conversation_id": "802f9bf1-9717-48a3-93a6-10bba7ac922c",
+        "process_id": "c4d4c411-a707-421f-afbf-68555e86feae",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "mabis-anforderung",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "MabisAnforderungErhalten",
+        "schema_version": 1,
+        "payload": {
+          "type": "AnforderungErhalten",
+          "data": {
+            "document": "order",
+            "angaben": {
+              "ausfuehrungsdatum": null,
+              "zeitintervall": null,
+              "version": null,
+              "meldepunkt": null,
+              "bilanzkreis": null,
+              "bilanzierungsgebiet": null,
+              "regelzone": null,
+              "list_issuer_role": null,
+              "profilgruppe": null
+            },
+            "pruefidentifikator": 17205,
+            "kind": "clearingliste_dzr",
+            "vorgang": "bestellung",
+            "sender": "9900123456789",
+            "receiver": "9900987654321",
+            "message_ref": "MSG-1"
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 17205,
+          "message_ref": "MSG-1"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Erhalten",
+      "data": {
+        "document": "order",
+        "angaben": {
+          "ausfuehrungsdatum": null,
+          "zeitintervall": null,
+          "version": null,
+          "meldepunkt": null,
+          "bilanzkreis": null,
+          "bilanzierungsgebiet": null,
+          "regelzone": null,
+          "list_issuer_role": null,
+          "profilgruppe": null
+        },
+        "pruefidentifikator": 17205,
+        "kind": "clearingliste_dzr",
+        "vorgang": "bestellung",
+        "sender": "9900123456789",
+        "receiver": "9900987654321",
+        "message_ref": "MSG-1"
+      }
+    }
+  }
+]

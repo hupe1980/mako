@@ -1,0 +1,124 @@
+[
+  {
+    "workflow_id": {
+      "name": "redispatch-verfuegbarkeit",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "Receive": {
+        "mrid": "m1",
+        "doc_type": "Unavailability",
+        "sender": "s",
+        "receiver": "r",
+        "received_at": "2025-10-15T10:00:00Z"
+      }
+    },
+    "events": [
+      {
+        "event_id": "2d2249ec-903c-449b-86b9-bc32126e9215",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/903cca6f-07ec-4c7d-bda3-b0861631577d",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:45:35.118251Z",
+        "correlation_id": "450db9f4-5c71-4b7b-9000-8a7fab4f1021",
+        "causation_id": null,
+        "conversation_id": "8b79c9e7-035c-45cd-83bc-4d843ad83e02",
+        "process_id": "903cca6f-07ec-4c7d-bda3-b0861631577d",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "redispatch-verfuegbarkeit",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "VerfuegbarkeitReceived",
+        "schema_version": 1,
+        "payload": {
+          "type": "Received",
+          "data": {
+            "mrid": "m1",
+            "doc_type": "Unavailability",
+            "sender": "s",
+            "receiver": "r",
+            "received_at": "2025-10-15T10:00:00Z"
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": null,
+          "message_ref": "m1"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Received",
+      "data": {
+        "mrid": "m1",
+        "doc_type": "Unavailability",
+        "sender": "s",
+        "receiver": "r",
+        "received_at": "2025-10-15T10:00:00Z"
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "redispatch-verfuegbarkeit",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "Acknowledge": {
+        "ack_mrid": "ack-1"
+      }
+    },
+    "events": [
+      {
+        "event_id": "bd5a823f-be93-4d9b-8bea-7290ac7ed608",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/903cca6f-07ec-4c7d-bda3-b0861631577d",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:45:35.118681Z",
+        "correlation_id": "a16776d3-2090-4cfb-ab25-88539ef90625",
+        "causation_id": null,
+        "conversation_id": "899e5134-3ed7-4001-b97f-2288acdadcce",
+        "process_id": "903cca6f-07ec-4c7d-bda3-b0861631577d",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "redispatch-verfuegbarkeit",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "VerfuegbarkeitAcknowledged",
+        "schema_version": 1,
+        "payload": {
+          "type": "Acknowledged",
+          "data": {
+            "ack_mrid": "ack-1"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": null,
+          "message_ref": "ack-1"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Acknowledged",
+      "data": {
+        "mrid": "m1",
+        "doc_type": "Unavailability",
+        "sender": "s",
+        "receiver": "r",
+        "received_at": "2025-10-15T10:00:00Z"
+      }
+    }
+  }
+]

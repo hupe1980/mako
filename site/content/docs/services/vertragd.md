@@ -381,11 +381,23 @@ For a multi-point contract, `product.id` identifies the contract. A component ev
 
 Set `[konto].url` to the HTTPS kontod base URL and `[konto].token` to its creditor-scoped mako producer credential. Subscribe kontod to `de.mako.contract.suspension-order.changed`. Vertragd pulls orders once per minute and reports each `order@1` item through the webhook outbox.
 
-For a multi-point product, send `items[].site.component` as the contract component UUID. An optional `site.contract` names `mako:vertrag/<contract number or UUID>`. Vertragd verifies the creditor, account, product and active supply-site binding against kontod, then reads the MaLo from its contract. It rejects a feed-in site. A single-component product can omit `site`.
+For a multi-point product, send the contract component UUID in `items[].site.component`. The optional `site.contract` names `mako:vertrag/<contract number or UUID>`. A single-component product can omit `site`.
+
+Vertragd checks the creditor, account, product and active supply site against kontod. It rejects feed-in sites. If `extensions.energy.marktlokation` is missing or differs from the component’s MaLo, the item fails with `order.invalid`.
 
 Vertragd ignores additional fields in an `order@1` request. A replay must carry the same document, including those fields.
 
-Vertragd reads the creditor-scoped `/v1/orders/claims` snapshot. A missing, incomplete, duplicate or untraced claim, or a mismatch with the order’s account, contract, decision date or evidence digest, leaves the item `held` with `case_ownership_unverified`. A complete matching snapshot stays held with `local_claim_match_required` pending independent local evidence. A component with no kontod binding stays `held` with `binding_missing`.
+Vertragd checks the creditor-scoped `/v1/orders/claims` snapshot against the order’s account, contract, decision date and evidence digest. The count must cover the entire list, including any credits.
+
+Each bill can appear only once for the reviewed contract. Its `bill#posting` key must name that bill and a decimal posting index from 0 to 65535 without signs or leading zeros. Every claim needs matching contract sources, a valid due date and a nonzero signed balance in whole cents.
+
+| Hold reason | What to check |
+|---|---|
+| `binding_missing` | Check the active supply site in kontod for this component. |
+| `case_ownership_unverified` | Check the decision identity and every reviewed posting, including the last entry in a large snapshot. A malformed claim cannot establish ownership. |
+| `local_claim_match_required` | Reconcile the reviewed postings with local records for this supply point. Contract references can span multiple sites. The order stays held. |
+
+A failed request to kontod awaits retry. A successful response containing invalid claim evidence produces a hold.
 
 Set `items[].lifts` on a resume to `{"client_reference":"konto:suspend/1","item":"first"}`, using the actual suspension order reference and item ID. Vertragd verifies the creditor, account, product and site against that item, including after binding revocation. A missing or unmatched target stays held with `original_suspension_unverified`. Submit a corrected request with a fresh order reference.
 

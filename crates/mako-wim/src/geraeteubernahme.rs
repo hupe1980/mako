@@ -618,6 +618,7 @@ pub struct Lieferadresse {
 
 /// Commands for the WiM Geräteübernahme workflow.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum GeraeteubernahmeCommand {
     /// An inbound ORDERS 17001 or 17009 accepted from the AS4 layer.
     ///

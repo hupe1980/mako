@@ -277,7 +277,7 @@ smoke-roles:
     for row in "nb-strom:NB:9900001000001" "lf-strom:LF:9900001000001" \
                "msb-strom:MSB:9900001000001" "esa-strom:ESA:9900001000001" \
                "nb-gas:GNB:9800001000001" "lf-gas:LFG:9800001000001" \
-               "msb-gas:GMSB:9800001000001" "bkv-strom:BKV:9900001000001" \
+               "msb-gas:GMSB:9800001000001" "bkv-strom:BKV:9900001000001" "tk-gas:TK:9800001000001" \
                "eiv-strom:EIV:9900001000001"; do
         IFS=: read -r rolle role mp_id <<< "$row"
         echo "==> rollen = [\"$rolle\"] (party role $role)"
@@ -440,6 +440,23 @@ specs:
     cargo xtask check-specs
 
 # ── Tests ─────────────────────────────────────────────────────────────────────
+
+# Replay each committed workflow history on both stores and check driver coverage.
+[group('tests')]
+test-histories:
+    cargo test -p makod --all-features --test it -- ::memory ::slatedb replay::histories
+
+# Replace one scenario's reviewed expectations, then exercise the durable backend.
+[group('tests')]
+record-history $name:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    [[ "$name" =~ ^[a-zA-Z0-9_]+$ ]] || { echo "Expected a scenario name" >&2; exit 1; }
+    tests=$(cargo test -p makod --all-features --test it -- --list)
+    grep -Fq "::${name}::memory: test" <<<"$tests" || { echo "Unknown scenario $name" >&2; exit 1; }
+    MAKO_RECORD_HISTORY="$name" cargo test -p makod --all-features --test it -- "::${name}::memory"
+    test -s "services/makod/tests/histories/$name.json"
+    cargo test -p makod --all-features --test it -- "::${name}::slatedb"
 
 # Run tests for a specific crate (e.g. `just test-crate mako-engine`)
 [group('tests')]
@@ -720,6 +737,11 @@ check-behg-prices:
 [group('guards')]
 check-referenzreihen:
     cargo xtask check-referenzreihen
+
+# Compare all editions against the local BDEW Word mirror and verify source spans
+[group('test')]
+test-word-profiles:
+    cargo test -p xtask docx_profiles -- --include-ignored
 
 # The committed profiles are consistent: sources.json, dates and continuity
 # per track, Prüfidentifikatoren, AHB rows against the MIG structure, and

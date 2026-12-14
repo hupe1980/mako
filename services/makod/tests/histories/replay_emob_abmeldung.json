@@ -1,0 +1,108 @@
+[
+  {
+    "workflow_id": {
+      "name": "emob-abmeldung",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveAnfrage": {
+        "data": {
+          "balancing_area": null,
+          "ngz": null,
+          "malo": "51238696012",
+          "sender": "9900123456789",
+          "receiver": "9900987654321",
+          "process_date": "20270101",
+          "pruefidentifikator": 55242,
+          "vorgangsnummer": "LPB-0001",
+          "document_number": "DOC-0001",
+          "received_digest": null
+        },
+        "message_ref": "MSG2",
+        "validation_passed": true,
+        "validation_errors": []
+      }
+    },
+    "events": [
+      {
+        "event_id": "999877d3-7684-4647-bfb6-87566645ad0e",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/2d5229ab-3608-4cd2-80e4-d92dd809fb55",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:45:34.278857Z",
+        "correlation_id": "2d7ae4e9-1841-4952-bbb4-c9c7e517da3f",
+        "causation_id": null,
+        "conversation_id": "5f56251f-d74a-4416-95ba-a223cea6127e",
+        "process_id": "2d5229ab-3608-4cd2-80e4-d92dd809fb55",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "emob-abmeldung",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "EmobAnfrageErhalten",
+        "schema_version": 1,
+        "payload": {
+          "type": "AnfrageErhalten",
+          "data": {
+            "balancing_area": null,
+            "ngz": null,
+            "malo": "51238696012",
+            "sender": "9900123456789",
+            "receiver": "9900987654321",
+            "process_date": "20270101",
+            "pruefidentifikator": 55242,
+            "vorgangsnummer": "LPB-0001",
+            "document_number": "DOC-0001",
+            "received_digest": null
+          },
+          "message_ref": "MSG2"
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 55242,
+          "message_ref": "MSG2"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "ProcessInitiated",
+        "recipient": "",
+        "payload": {
+          "pid": 55242,
+          "sparte": "STROM",
+          "malo_id": "51238696012",
+          "own_mp_id": "9900987654321",
+          "partner_mp_id": "9900123456789",
+          "answer_context": "owed",
+          "document_number": "DOC-0001",
+          "vorgangsnummer": "LPB-0001"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "Erhalten",
+      "data": {
+        "balancing_area": null,
+        "ngz": null,
+        "malo": "51238696012",
+        "sender": "9900123456789",
+        "receiver": "9900987654321",
+        "process_date": "20270101",
+        "pruefidentifikator": 55242,
+        "vorgangsnummer": "LPB-0001",
+        "document_number": "DOC-0001",
+        "received_digest": null
+      }
+    }
+  }
+]

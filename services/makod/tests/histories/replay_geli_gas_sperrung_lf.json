@@ -1,0 +1,168 @@
+[
+  {
+    "workflow_id": {
+      "name": "geli-gas-sperrung-lf",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "InitiateSperrung": {
+        "pid": 17115,
+        "gnb_gln": "4012345678901",
+        "location_id": "50MALO000000001G",
+        "message_ref": "MSG-T",
+        "gesendet_am": "1970-01-01 00:00:00.0 +00:00:00"
+      }
+    },
+    "events": [
+      {
+        "event_id": "fc9b8376-7fb8-4d08-9f72-c62befc02d69",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/c5ab695f-0db6-4e69-9fc4-431218c6bc42",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:45:34.500966Z",
+        "deadlines": [
+          {
+            "id": "c381f6ef-79a8-41cc-82ae-35c32b05bd1e",
+            "label": "geli-gas-sperrung-lf-antwort",
+            "due_at": "1970-01-02T23:59:59.999999999+01:00",
+            "fired": false
+          }
+        ],
+        "correlation_id": "d7c3d277-62a1-456d-a9d3-7b693ed4e03a",
+        "causation_id": null,
+        "conversation_id": "a176081d-83ba-4945-a525-00a524b57dd4",
+        "process_id": "c5ab695f-0db6-4e69-9fc4-431218c6bc42",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "geli-gas-sperrung-lf",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "GasSperrungLfAuftragInitiiert",
+        "schema_version": 1,
+        "payload": {
+          "type": "AuftragInitiiert",
+          "data": {
+            "location_id": "50MALO000000001G",
+            "gnb_gln": "4012345678901",
+            "pruefidentifikator": 17115,
+            "message_ref": "MSG-T"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": 17115,
+          "message_ref": "MSG-T"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "ORDERS",
+        "recipient": "4012345678901",
+        "payload": {
+          "pid": 17115,
+          "sparte": "gas",
+          "message_ref": "MSG-T",
+          "document_id": "MSG-T",
+          "location": "50MALO000000001G"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [
+      {
+        "label": "geli-gas-sperrung-lf-antwort",
+        "due_at": "1970-01-02 23:59:59.999999999 +01:00:00"
+      }
+    ],
+    "state": {
+      "status": "AuftragGesendet",
+      "data": {
+        "location_id": "50MALO000000001G",
+        "gnb_gln": "4012345678901",
+        "pruefidentifikator": 17115,
+        "message_ref": "MSG-T"
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "geli-gas-sperrung-lf",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "SendStornierung": {
+        "message_ref": "CHG-T"
+      }
+    },
+    "events": [
+      {
+        "event_id": "24978ff6-5136-4639-94c7-15df513997a0",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/c5ab695f-0db6-4e69-9fc4-431218c6bc42",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:45:34.501891Z",
+        "correlation_id": "1bc2457b-a6b6-4826-b061-4a28c3476e0b",
+        "causation_id": null,
+        "conversation_id": "f7f6d01b-cc48-4d6d-bd83-fc813ed2a81c",
+        "process_id": "c5ab695f-0db6-4e69-9fc4-431218c6bc42",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "geli-gas-sperrung-lf",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "GasSperrungLfStornierungGesendet",
+        "schema_version": 1,
+        "payload": {
+          "type": "StornierungGesendet",
+          "data": {
+            "pid": 39000,
+            "message_ref": "CHG-T"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": 39000,
+          "message_ref": "CHG-T"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "ORDCHG",
+        "recipient": "4012345678901",
+        "payload": {
+          "pid": 39000,
+          "message_ref": "CHG-T",
+          "order_reference": "MSG-T",
+          "sparte": "gas"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "StornierungGesendet",
+      "data": {
+        "location_id": "50MALO000000001G",
+        "gnb_gln": "4012345678901",
+        "pruefidentifikator": 17115,
+        "message_ref": "MSG-T"
+      }
+    }
+  }
+]

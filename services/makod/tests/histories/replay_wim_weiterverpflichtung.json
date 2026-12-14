@@ -1,0 +1,171 @@
+[
+  {
+    "workflow_id": {
+      "name": "wim-weiterverpflichtung",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveAuftrag": {
+        "pid": 17002,
+        "nb": "9900357000004",
+        "msba": "4012345000023",
+        "melo_id": "DE0000000001234567890000000000001",
+        "verschobenes_zuordnungsende": "20260501",
+        "message_ref": "ORD-17002-1",
+        "dokumentennummer": "ORD-17002-1",
+        "content_digest": "order-content",
+        "validation_passed": true,
+        "validation_errors": [],
+        "sparte": "gas"
+      }
+    },
+    "events": [
+      {
+        "event_id": "77e89bd9-fe4d-4c97-ad1a-e432f29449d6",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/9baf5917-6a99-4f7a-87cd-c4bad5ef77eb",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:45:35.271059Z",
+        "correlation_id": "dd9f0ff5-5bff-4ceb-8288-5fb8afdfa49a",
+        "causation_id": null,
+        "conversation_id": "d1c99b13-5ed0-4f27-9fab-b90ca4f267aa",
+        "process_id": "9baf5917-6a99-4f7a-87cd-c4bad5ef77eb",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "wim-weiterverpflichtung",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "WimWeiterverpflichtungAuftragEmpfangen",
+        "schema_version": 1,
+        "payload": {
+          "type": "AuftragEmpfangen",
+          "data": {
+            "melo_id": "DE0000000001234567890000000000001",
+            "nb": "9900357000004",
+            "msba": "4012345000023",
+            "verschobenes_zuordnungsende": "20260501",
+            "message_ref": "ORD-17002-1",
+            "dokumentennummer": "ORD-17002-1",
+            "content_digest": "order-content",
+            "sparte": "gas"
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 17002,
+          "message_ref": "ORD-17002-1"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "AuftragEmpfangen",
+      "data": {
+        "melo_id": "DE0000000001234567890000000000001",
+        "nb": "9900357000004",
+        "msba": "4012345000023",
+        "verschobenes_zuordnungsende": "20260501",
+        "message_ref": "ORD-17002-1",
+        "dokumentennummer": "ORD-17002-1",
+        "content_digest": "order-content",
+        "sparte": "gas"
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "wim-weiterverpflichtung",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "DispatchAntwort": {
+        "antwort_code": "Z22",
+        "abweichender_termin": "20260601"
+      }
+    },
+    "events": [
+      {
+        "event_id": "27a03a5f-3432-4b0c-b298-1fe5c15b7393",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/9baf5917-6a99-4f7a-87cd-c4bad5ef77eb",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:45:35.271608Z",
+        "correlation_id": "5fc03c45-6947-4441-badd-c006c544c98b",
+        "causation_id": null,
+        "conversation_id": "2584eb15-0939-4f2a-b3e8-c9e10076ad8a",
+        "process_id": "9baf5917-6a99-4f7a-87cd-c4bad5ef77eb",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "wim-weiterverpflichtung",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "WimWeiterverpflichtungAntwortGesendet",
+        "schema_version": 1,
+        "payload": {
+          "type": "AntwortGesendet",
+          "data": {
+            "nb": "9900357000004",
+            "msba": "4012345000023",
+            "dokumentennummer": "ORD-17002-1",
+            "pruefidentifikator": 19004,
+            "antwort_code": "Z22",
+            "antwort_ebd": "E_2004",
+            "abweichender_termin": "20260601"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": 19004,
+          "message_ref": null
+        },
+        "antwort": {
+          "code": "Z22",
+          "codeliste": "E_2004"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "ORDRSP",
+        "recipient": "9900357000004",
+        "payload": {
+          "pid": 19004,
+          "sender": "4012345000023",
+          "receiver": "9900357000004",
+          "document_code": "Z11",
+          "order_reference": "ORD-17002-1",
+          "antwort_code": "Z22",
+          "antwort_codeliste": "G_0073",
+          "abmeldetermin": "20260601",
+          "sparte": "gas"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "Beantwortet",
+      "data": {
+        "melo_id": "DE0000000001234567890000000000001",
+        "nb": "9900357000004",
+        "msba": "4012345000023",
+        "verschobenes_zuordnungsende": "20260501",
+        "message_ref": "ORD-17002-1",
+        "dokumentennummer": "ORD-17002-1",
+        "content_digest": "order-content",
+        "sparte": "gas"
+      }
+    }
+  }
+]

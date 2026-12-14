@@ -61,6 +61,23 @@ pub const EBD_AAUEZ_MONATLICH_A: &str = "E_0098";
 /// See [`EBD_AAUEZ_MONATLICH_A`].
 pub const EBD_AAUEZ_MONATLICH_B: &str = "E_0099";
 
+/// IFTSTA Prüfmitteilungen by series family (IFTSTA AHB 2.1 ch. 5.1 p. 7 and 5.3 p. 12).
+pub const SERIES_ASSESSMENTS: &[(u32, &[&str])] = &[
+    (21_000, &[EBD_LF_SZR_A, EBD_LF_SZR_B, EBD_LF_AASZR]),
+    (21_001, &[EBD_NZR]),
+    (
+        21_005,
+        &[
+            EBD_BG_SZR_B,
+            EBD_BK_SZR_A,
+            EBD_BK_SZR_B,
+            EBD_DZUE,
+            EBD_AAUEZ_MONATLICH_A,
+            EBD_AAUEZ_MONATLICH_B,
+        ],
+    ),
+];
+
 /// Build the six-code „Zeitreihe prüfen" Codeliste for `ebd`.
 ///
 /// `E_0007`, `E_0040`, `E_0041` and `E_0093` publish the identical code

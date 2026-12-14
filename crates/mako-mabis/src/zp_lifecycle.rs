@@ -754,17 +754,7 @@ pub fn all_pids() -> Vec<u32> {
     v
 }
 
-/// Whether the Antwortcode `code`, read against the Entscheidungsbaum `ebd`,
-/// agrees with the Anfrage.
-///
-/// `None` when `ebd` is a tree this workspace has not catalogued, or when the
-/// tree publishes no such code. Both mean the same thing to a caller: the
-/// Cluster is **unknown**, and it must not be assumed. The code alone cannot
-/// supply it — `A01` is an Ablehnung in `E_0071` and a Zustimmung elsewhere —
-/// so a caller that reads `None` as „Ablehnung" refuses answers that agreed.
-///
-/// Of the sixteen trees [`ZP_FAMILIEN`] names, `mako_pruefung::mabis` publishes
-/// `E_0010`, `E_0020`, `E_0102` and `E_0103`.
+/// Resolves the reply code within the request’s decision tree. An unknown pair has no verdict.
 #[must_use]
 pub fn antwort_ist_zustimmung(ebd: &str, code: &str) -> Option<bool> {
     mako_pruefung::mabis::codes::lookup(ebd, code).and_then(|c| c.ist_zustimmung())
@@ -1167,6 +1157,7 @@ pub fn zuordnungsermaechtigung_payload(
 ///
 /// `Workflow::handle()` is pure — no I/O, no EDIFACT parsing, no store access.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum ZpLifecycleCommand {
     /// Inbound Anfrage received from the AS4 layer.
     ReceiveAnfrage {
@@ -2164,6 +2155,14 @@ mod tests {
                 f.serie.label(),
                 f.vorgang
             );
+            if let Some(tree) = f.antwort_ebd {
+                assert!(
+                    mako_pruefung::mabis::MABIS_TREES
+                        .iter()
+                        .any(|(id, codes)| *id == tree && !codes.is_empty()),
+                    "{tree} has no reply codes"
+                );
+            }
         }
     }
 

@@ -28,7 +28,32 @@ MaBiS-Hub Anwendungsfälle in EDIFACT.
 
 ---
 
-To cross-check the decision-tree references, run `cargo xtask check-oracle /path/to/FV2610` on a local edition directory from [the independent decision-tree index](https://github.com/Hochfrequenz/machine-readable_entscheidungsbaumdiagramme). It compares each binding PID and decision tree with the independent index. For Modell 2, iMS-Ersteinbau, generating LF assignment and the four MaBiS list corrections, it also checks the trees the runtime can select.
+## Check the generated messages
+
+```sh
+cargo test -p edi-energy --all-features --test it generated_corpus::all_binding_columns -- --ignored --nocapture
+```
+
+Start with the edition and case in the report. Each accepted mutation must produce a blocking finding at the expected place. Disabling that requirement or field occurrence must remove the finding.
+
+| Report entry | How to read it |
+|---|---|
+| Blocking rule ID | A field suffix such as `#0` identifies the first occurrence of that data element in the layout. |
+| Rejected segment candidates | A survivor moved to another MIG position or parent. Exclude these from successful mutations, even if the expected error fired. |
+| Preserved ownership | A discriminator changed and every segment kept its owner. These mutations already count in their field classes. |
+| Excluded positions | The reason is specific to the generated message. A code check can succeed while the format branch still needs a witness. |
+
+Review changes to `crates/edi-energy/tests/it/mutation_coverage.json` by edition and class. Every class has a minimum except rejected deletions, which have a maximum. Inspect the affected rules before changing a bound.
+
+The per-transaction counts include standalone requirements for each SG4 IDE (UTILMD AHB Strom 2.2, ch. 8.1, pp. 61–62). Compound conditions have their own counters. The PARTIN regression checks missing and mismatched addresses in a message with both telephone and email entries. Each finding must identify the affected COM occurrence (PARTIN AHB 1.1, ch. 5.1, p. 16).
+
+## Compare the decision trees
+
+Run `cargo xtask check-oracle /path/to/FV2610` with an edition from the [independent decision-tree index](https://github.com/Hochfrequenz/machine-readable_entscheidungsbaumdiagramme). The report counts binding PID/tree pairs, verified runtime reply PIDs and documented omissions separately. The weekly audit checks FV2510, FV2604 and FV2610 against the pinned index revision.
+
+It requires the 41 audited reply PIDs shared by all three editions and 25 additional replies in both 2026 editions. The counts include four COMDIS and REMADV columns scoped to 18 bindings across the three supported invoice families. Other invoice relationships can use the same columns.
+
+For 21047 the audit reports five Abrechnungsdaten request paths separately and checks which recipient each tree permits (IFTSTA AHB 2.0h ch. 7.7 p. 96 and 2.1 ch. 7.7 p. 62). A missing runtime answer fails the audit even if all the remaining mappings agree.
 
 ## Step 0 — See what changed upstream
 
@@ -167,7 +192,9 @@ segments between versions. Put it in the PR summary.
 
 ### Cross-check a Word reading
 
-Run the independent reader on the matching MIG and AHB from the local mirror. For example:
+If the reader reports a case row or continuation table at an XML byte offset, inspect that position in the uncompressed `word/document.xml`. Check that the row has case cells and that each case centre remains inside the case area, with the condition heading over the definition cell. A matching first-column width alone cannot establish continuity.
+
+Read the public Word editions of the MIG and AHB independently, then resolve differences against the binding PDFs. Use matching editions from the local mirror:
 
 ```bash
 mirror=regulatories/bdew-mako
@@ -181,15 +208,27 @@ For a numbered case, the MIG must identify an RFF segment and the AHB must admit
 
 Check differing condition cells against their PDF page. For REMADV 33003, AJT 00017 DE4465 must retain both [91] and [92] in its XOR (AHB 1.0a ch. 3.1.2, p. 17).
 
-The report keeps case names and communication roles separate, including wrapped role lists. It reads nested tables, positioned tab columns and condition definitions continued across a repeated page header. The chapter on each case comes from its heading and linked contents entry. An unmatched heading leaves the chapter empty. The reader verifies both file digests against the mirror manifest. A nonzero exit with a `diff.json` means the extracted fields differ. Check the named fields against the binding PDF. An unsupported layout stops extraction before it writes a report.
+The reader verifies both file digests against the mirror manifest. It matches case headings to the contents and leaves unmatched chapters empty. It reads nested tables, tab columns and wrapped roles and conditions.
+
+If the command fails with `diff.json`, compare the named fields with the binding PDF. For an incomplete `EDIFACT Struktur` header, use the reported byte offset in `word/document.xml`.
 
 Read an AHB status or operand list in its printed order. Each alternative has its own predicate, including when several alternatives share a code. An incomplete predicate or ambiguous boundary reports the Word XML row for inspection. A group predicate can continue below a page header.
 
-To inspect an element operand, open `word-origins.json` in the scratch output. Its zero-based case, element and operand indices address the Word `ahb.json`. Each field lists its first operand, operand count and ordered byte ranges in the named AHB archive’s `word/document.xml`. Each text node carries its decoded text and a half-open XML byte range including its tags. For each alternative, `operand_spans` lists triples of node index, first character and exclusive end in Unicode scalar values. Coded operands also carry the source nodes of their printed code.
+Use `word-origins.json` to trace a field from the scratch `ahb.json` to the AHB archive’s `word/document.xml`. Case, element and operand indices start at zero.
+
+| Source detail | Where to look |
+|---|---|
+| Repeated alternatives | Follow `operand_paths` in JSON Pointer order. Fields give the first operand, count and ordered byte ranges. |
+| Text | Each node stores decoded text and a half-open XML byte range including tags. The four `ancestors` offsets locate the table, row, cell and paragraph. |
+| Operand | Each `operand_spans` triple gives a node index, start and exclusive end in Unicode scalar values. Alternatives can share a node. |
+| Printed status | Check `status_fields`, `status_paths` and `status_spans`. An inferred MIG status has no printed AHB field. |
+| Printed code | Combine `code_spans` with `code_nodes`. |
 
 In `diff.json`, `case_verdicts` records whether each reading lets the same generated message be sent and identifies that message by SHA-256. Start with `verdict_differences` for conflicting decisions and `incomplete_cases` for unmatched columns. For an AHB blocker, `ahb_segment_pages` lists pages of the binding PDF that print the PID and segment number. An empty list means the page needs manual lookup. Equal verdicts cover only the generated messages tested.
 
-With the mirror present, run `cargo test -p xtask mirrored_word_inputs -- --ignored` to check the reviewed APERAK FV2610 and COMDIS FV2604 differences. A changed value or path requires a fresh comparison with the cited PDF page.
+With the mirror present, run `just test-word-profiles`. It checks every profile in `sources.json` and reconstructs the printed alternatives from the source spans. For each edition, `xtask/src/docx_profiles/differences.json` pins the count and a digest of every differing path and both values. This catches substitutions even when the count stays unchanged.
+
+When the check fails, rerun the comparison above for the reported edition. Find the changed paths in `diff.json`, inspect the binding PDF pages and correct any extraction error before updating the fingerprint. A matching fingerprint establishes that the differences are unchanged. Each difference still needs a source review.
 
 ## Step 3 — Prove it
 

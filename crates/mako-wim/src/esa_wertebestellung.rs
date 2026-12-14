@@ -572,6 +572,7 @@ impl EsaWertebestellungState {
 
 /// `SG14 CTA+IC` name and its `COM` address on the REQOTE 35003.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub struct Ansprechpartner {
     /// `CTA` DE 3412.
     pub name: String,
@@ -581,6 +582,7 @@ pub struct Ansprechpartner {
 
 /// Original REQOTE identified by either the addressed 15003 or 21033 answer.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub struct QuotedRequest {
     /// Recipient of the answer.
     pub esa: MarktpartnerCode,
@@ -618,6 +620,7 @@ impl QuotedRequest {
 
 /// Commands for the ESA-origination workflow.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum EsaWertebestellungCommand {
     /// Originate REQOTE 35003 (UC 4.1 Nr. 1). Consent-gated at the makod
     /// boundary (`esa_outbound`) before it reaches this workflow.

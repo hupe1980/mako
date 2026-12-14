@@ -127,8 +127,7 @@ names which kind. Two properties cost money when missed:
   states its `sparte`. It decides whether the Arbeit position cites StromNEV §21 or GasNEV §15,
   whether the EnFG levies are billed, and what `Rechnung.sparte` says on the wire.
 - **PID 31009 runs MSB → NB / LF / ESA** in all seven Anwendungsfälle (*Anwendungsübersicht der
-  Prüfidentifikatoren* 4.0). The draft stores the MSB as `sender_mp_id`; dispatch declares
-  `marktrolle: MSB`.
+  Prüfidentifikatoren* 4.0, pp. 46–68). Use the configured Strom MSB’s MP-ID as `sender_mp_id`.
 
 makod builds the INVOIC from the dispatched `Rechnung` and refuses one the AHB cannot carry —
 `422 invoic_nicht_darstellbar`, the MIG places in `places` ([makod: Issuing the

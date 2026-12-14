@@ -455,14 +455,9 @@ mod tests {
         );
     }
 
-    /// A loaded `bkv-strom` deployment survives the interview: the answers it
-    /// pre-fills name the role and its `BKV` MP-ID, and the makod.toml they
-    /// propose declares `rollen = ["bkv-strom"]` and the `BKV` party, and
-    /// passes makod's own identity checks. A role the interview cannot name
-    /// would drop out of the proposal, and the operator who pastes it loses
-    /// the deployment's only role.
+    /// A proposal must preserve each sector’s party identity through a TOML round trip.
     #[test]
-    fn a_loaded_bkv_deployment_keeps_its_role_and_mp_id_in_the_proposal() {
+    fn the_setup_proposal_preserves_bkv_and_transportkunde_identities() {
         use mako_service::findings::Bereich;
 
         use crate::config::{As4Config, ConfigFile, EinrichtungConfig, MakodPolicy, PartyConfig};
@@ -486,58 +481,63 @@ mod tests {
                 redispatch_eiv: &crate::config::RedispatchEivConfig::default(),
             })
         };
-        let geladen = [PartyConfig {
-            mp_id: "9900001000001".to_owned(),
-            roles: vec!["BKV".to_owned()],
-            primary: true,
-            agency: None,
-            as4: None,
-        }];
-        let rollen: Vec<crate::deployment::Rolle> = toml::from_str::<ConfigFile>(
-            "[deployment]\ntenant = \"t\"\nrollen = [\"bkv-strom\"]\n",
-        )
-        .expect("bkv-strom is a deployment role")
-        .deployment
-        .expect("[deployment]")
-        .rollen;
-        let bericht = pruefe(&geladen, &rollen);
-        let berichte = berichte(&bericht.einrichtung, Vec::new());
+        for (role, token, id) in [
+            ("BKV", "bkv-strom", "9900001000001"),
+            ("TK", "tk-gas", "9800001000001"),
+        ] {
+            let geladen = [PartyConfig {
+                mp_id: id.to_owned(),
+                roles: vec![role.to_owned()],
+                primary: true,
+                agency: None,
+                as4: None,
+            }];
+            let rollen: Vec<crate::deployment::Rolle> = toml::from_str::<ConfigFile>(&format!(
+                "[deployment]\ntenant = \"t\"\nrollen = [\"{token}\"]\n"
+            ))
+            .expect("declared deployment role")
+            .deployment
+            .expect("[deployment]")
+            .rollen;
+            let bericht = pruefe(&geladen, &rollen);
+            let berichte = berichte(&bericht.einrichtung, Vec::new());
 
-        let vorbelegt = vorschlag(&Antworten::default(), &berichte).vorbelegt;
-        let vorbelegt_json = serde_json::to_value(&vorbelegt).unwrap();
-        assert_eq!(
-            vorbelegt_json["rollen"],
-            serde_json::json!([{ "rolle": "bkv-strom", "mp_id": "9900001000001" }]),
-            "{vorbelegt_json:#}"
-        );
+            let vorbelegt = vorschlag(&Antworten::default(), &berichte).vorbelegt;
+            let vorbelegt_json = serde_json::to_value(&vorbelegt).unwrap();
+            assert_eq!(
+                vorbelegt_json["rollen"],
+                serde_json::json!([{ "rolle": token, "mp_id": id }]),
+                "{vorbelegt_json:#}"
+            );
 
-        let v = vorschlag(&vorbelegt, &berichte);
-        let makod = v.dateien.iter().find(|d| d.dienst == "makod").unwrap();
-        assert!(
-            makod.toml.contains("rollen = [\"bkv-strom\"]"),
-            "{}",
-            makod.toml
-        );
-        assert!(
-            makod.toml.contains("mp_id = \"9900001000001\"\n")
-                && makod.toml.contains("roles = [\"BKV\"]"),
-            "{}",
-            makod.toml
-        );
-        assert!(!makod.diff.contains("\n-"), "{}", makod.diff);
+            let v = vorschlag(&vorbelegt, &berichte);
+            let makod = v.dateien.iter().find(|d| d.dienst == "makod").unwrap();
+            assert!(
+                makod.toml.contains(&format!("rollen = [\"{token}\"]")),
+                "{}",
+                makod.toml
+            );
+            assert!(
+                makod.toml.contains(&format!("mp_id = \"{id}\"\n"))
+                    && makod.toml.contains(&format!("roles = [\"{role}\"]")),
+                "{}",
+                makod.toml
+            );
+            assert!(!makod.diff.contains("\n-"), "{}", makod.diff);
 
-        let cfg: ConfigFile =
-            toml::from_str(&makod.toml).expect("the proposal parses as makod.toml");
-        let parties = cfg.party.expect("[[party]]");
-        let rollen = cfg.deployment.expect("[deployment]").rollen;
-        let nachher = pruefe(&parties, &rollen);
-        let identitaet: Vec<_> = nachher
-            .einrichtung
-            .befunde
-            .iter()
-            .filter(|b| b.bereich == Bereich::Identitaeten)
-            .collect();
-        assert!(identitaet.is_empty(), "{identitaet:#?}\n{}", makod.toml);
+            let cfg: ConfigFile =
+                toml::from_str(&makod.toml).expect("the proposal parses as makod.toml");
+            let parties = cfg.party.expect("[[party]]");
+            let rollen = cfg.deployment.expect("[deployment]").rollen;
+            let nachher = pruefe(&parties, &rollen);
+            let identitaet: Vec<_> = nachher
+                .einrichtung
+                .befunde
+                .iter()
+                .filter(|b| b.bereich == Bereich::Identitaeten)
+                .collect();
+            assert!(identitaet.is_empty(), "{identitaet:#?}\n{}", makod.toml);
+        }
     }
 
     /// makod's own report is a line of the checklist, beside the daemons it

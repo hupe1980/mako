@@ -68,6 +68,7 @@ use crate::{
 /// [`Deadline`]: crate::deadline::Deadline
 /// [`CommandContext`]: crate::workflow::CommandContext
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub struct PendingDeadline {
     /// Deadline label (matches the `on_deadline` match arm in the workflow).
     pub label: String,
@@ -215,6 +216,16 @@ impl<'a, E: EventPayload> IntoIterator for &'a WorkflowOutput<E> {
 
 // ── EventPayload ──────────────────────────────────────────────────────────────
 
+/// A pure conversion to the next schema of one stable event type.
+pub type EventUpcast = (
+    &'static str,
+    fn(serde_json::Value) -> Result<serde_json::Value, EngineError>,
+);
+
+fn readers<E: EventPayload>(name: &str) -> impl Iterator<Item = &'static EventUpcast> {
+    E::UPCASTS.iter().filter(move |(event, _)| *event == name)
+}
+
 /// Marker trait for domain event types.
 ///
 /// Implementors must be JSON-serializable and carry a stable `event_type`
@@ -247,16 +258,14 @@ pub trait EventPayload:
     /// refactors (e.g. `"SupplierChangeInitiated"`, not `"Initiated"`).
     fn event_type(&self) -> &'static str;
 
-    /// Schema version of this event's payload layout.
-    ///
-    /// Increment when the serialized payload structure changes in a
-    /// backward-incompatible way. The engine stamps this value into
-    /// [`EventEnvelope::schema_version`] so replay and upcasting tooling
-    /// can identify which decoder to use.
-    ///
-    /// Defaults to `1`.
+    /// Append one conversion per incompatible revision, starting with v1 to v2.
+    /// The order for each event type defines both its writer version and its replay path.
+    const UPCASTS: &'static [EventUpcast] = &[];
+
+    /// The schema stamped on new events of this variant.
     fn schema_version(&self) -> u32 {
-        1
+        u32::try_from(readers::<Self>(self.event_type()).count() + 1)
+            .expect("event schema count fits in u32")
     }
 
     /// The market message this event is — its direction, PID and reference —
@@ -414,64 +423,35 @@ pub trait Workflow: Send + Sync + 'static {
         1
     }
 
-    /// Upcast a stored event payload from an older schema version.
-    ///
-    /// The engine calls this during state reconstruction for every loaded
-    /// event, *before* deserializing the payload into `Self::Event`. The
-    /// returned [`serde_json::Value`] is passed to the standard JSON
-    /// deserializer.
-    ///
-    /// Override this when you bump [`EventPayload::schema_version`] on a
-    /// variant — return a `Value` compatible with the new schema so old
-    /// events replay correctly without a data migration.
-    ///
-    /// # Example
-    ///
-    /// ```rust,ignore
-    /// fn upcast(
-    ///     event_type: &str,
-    ///     from_version: u32,
-    ///     mut payload: serde_json::Value,
-    /// ) -> Result<serde_json::Value, EngineError> {
-    ///     // v2 of SupplierChangeInitiated added a `document_type` field.
-    ///     if event_type == "SupplierChangeInitiated" && from_version == 1 {
-    ///         payload["document_type"] = serde_json::json!("E01");
-    ///     }
-    ///     Ok(payload)
-    /// }
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// Return [`EngineError::Deserialization`] when the payload cannot be
-    /// migrated to the current schema.
-    fn upcast(
-        event_type: &str,
-        from_version: u32,
-        payload: serde_json::Value,
-    ) -> Result<serde_json::Value, EngineError> {
-        if from_version != 1 {
-            return Err(EngineError::Deserialization(format!(
-                "unsupported {event_type} schema version {from_version}"
-            )));
-        }
-        Ok(payload)
-    }
-
     /// Decode a stored event through the workflow's versioned reader.
     ///
     /// # Errors
     ///
-    /// Returns an error when the stored version is unsupported or its payload cannot be decoded.
+    /// Returns an error for an unsupported version, an invalid payload or a mismatched event type.
     #[must_use = "handle the stored event or report its decoding error"]
     fn decode_event(
         event_type: &str,
         version: u32,
         payload: serde_json::Value,
     ) -> Result<Self::Event, EngineError> {
-        let payload = Self::upcast(event_type, version, payload)?;
-        serde_json::from_value(payload)
-            .map_err(|error| EngineError::Deserialization(error.to_string()))
+        let mut steps = readers::<Self::Event>(event_type);
+        // Consume only the revisions already reflected in the stored payload.
+        // Advancing the iterator bounds work by the registered readers even for u32::MAX.
+        if version == 0 || (version > 1 && steps.nth((version - 2) as usize).is_none()) {
+            return Err(EngineError::Deserialization(format!(
+                "unsupported {event_type} schema version {version}"
+            )));
+        }
+        let payload = steps.try_fold(payload, |value, (_, upgrade)| upgrade(value))?;
+        let event: Self::Event = serde_json::from_value(payload)
+            .map_err(|error| EngineError::Deserialization(error.to_string()))?;
+        if event.event_type() != event_type {
+            return Err(EngineError::Deserialization(format!(
+                "stored event {event_type} decodes as {}",
+                event.event_type()
+            )));
+        }
+        Ok(event)
     }
 
     /// Map a fired deadline to a compensating command.

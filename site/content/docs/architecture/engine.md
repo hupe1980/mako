@@ -219,12 +219,11 @@ enqueued none.
 `EventEnvelope::payload` is `serde_json::Value` at rest; `apply()` works on the
 typed `*Event` enum the engine deserialises it into.
 
-Event payloads, including nested meter readings and supplier application facts, are **tolerant readers**: a field added later carries
-`#[serde(default)]`, so older events still fold, and no event payload denies
-unknown fields — `cargo xtask check-event-payloads` refuses one, because an
-event is read back years later and a removed field must not make a § 147 AO
-record unfoldable. A change that cannot be expressed that way is an `upcast`
-(`Workflow::upcast`, keyed on `EventPayload::schema_version`). Use `Workflow::decode_event` when a projection or receipt reader opens a stored workflow event. It applies the same version conversion as process replay. The default reader accepts schema version 1. A workflow with another version supplies its reader. A format migration saves a snapshot only when replaying the stream with the target workflow produces the same state.
+Event payloads and their nested fields tolerate unknown keys. Give an added field a default so earlier records still decode. For an incompatible change, append a named conversion to `EventPayload::UPCASTS` and pin its position in `xtask/src/check_event_readers.rs`. Add a replay test with the original payload. Run `cargo xtask check-event-payloads` to check the reader inventory and payload attributes.
+
+Each stable event type starts at version 1. With two conversions, writers stamp version 3. Replay runs both conversions for a version 1 record, only the second for version 2 and neither for version 3. A zero or future version stops replay. A failed conversion stops the fold before applying that event.
+
+Use `Workflow::decode_event` for projections and receipt readers. It checks that the decoded event type matches the envelope. A format migration saves a snapshot only when replaying the stream with the target workflow produces the same state.
 
 ---
 
@@ -631,6 +630,17 @@ let ctx = EngineBuilder::new()
 
 Each test builds its own `EngineBuilder`; in-memory stores share no global
 state.
+
+### Verify recorded histories
+
+Run `just test-histories`. The `makod` integration suite runs each recorded scenario with a separate store per participant, in memory and on SlateDB. A failure identifies the JSON file and command position. Each step carries the exact command, any refusal, stamped events, outbox intents, deadlines and expected state.
+
+1. Reconstruct the participant's prior state with the registered event readers.
+2. Run `handle` with the saved command. Compare its events, serialized outbox intents and deadlines with the fixture. The renderer can assign fresh wire references during the live exchange.
+3. Fold the saved events through `apply` and compare the resulting state. A refusal must leave the stream and outbox intact.
+4. For an intentional change, run `just record-history e2e_lieferbeginn_strom_happy_path` with the relevant scenario name and review that file. Keep historical schema examples when introducing new readers.
+
+Every production driver needs a history. CI rejects missing, empty, duplicate or unreferenced histories. The workflow identity belongs to each step so even a refusal with no persisted events identifies the decision under test. For example, an incomplete NB configuration order must leave both the stream and the outbox empty.
 
 ### Bilateral E2E tests
 

@@ -17,7 +17,7 @@
 //! - `SlateDbDeadLetterSink::list_recent` returns records in reverse-chronological order
 //! - Dead-letter `dr/` keys do not interfere with `ot/`, `dt/`, `it/` key spaces
 //!
-//! All tests use `SlateDbStore::open_in_memory()` for isolation.
+//! Each test owns an isolated object store.
 
 #![cfg(feature = "slatedb")]
 
@@ -32,7 +32,7 @@ use mako_engine::{
     inbox::{InboxStore, MAX_INBOX_KEY_LEN},
     outbox::{OutboxStore, PendingOutbox},
     registry::{MAX_REGISTRY_KEY_LEN, ProcessRegistry, RegistryKey},
-    store_slatedb::SlateDbStore,
+    store_slatedb::{KvNamespace, SlateDbStore},
     version::WorkflowId,
 };
 use time::OffsetDateTime;
@@ -859,4 +859,89 @@ async fn a_dead_letter_on_a_closed_store_is_an_error() {
         r.is_err(),
         "a closed store must refuse the dead letter, got {r:?}"
     );
+}
+
+#[tokio::test]
+async fn acknowledged_writes_are_readable_at_remote_durability() {
+    // An independent reader has no access to the writer's buffers. Neither
+    // closing nor flushing the writer may be necessary to see a success.
+    let objects = std::sync::Arc::new(slatedb::object_store::memory::InMemory::new());
+    let store = SlateDbStore::open("durability", objects.clone())
+        .await
+        .unwrap();
+    let ns = KvNamespace::new("durability/");
+    store.kv_put(ns, "batch", b"saved").await.unwrap();
+    let reader = slatedb::DbReader::builder("durability", objects.clone())
+        .build()
+        .await
+        .unwrap();
+    let value = reader.get(ns.key("batch")).await.unwrap();
+    assert_eq!(value.as_deref(), Some(b"saved".as_slice()));
+    reader.close().await.unwrap();
+    let stream = StreamId::new("test/txn");
+    let committed = store
+        .append(AppendBatch::new(
+            &stream,
+            ExpectedVersion::NoStream,
+            &[new_event()],
+        ))
+        .await
+        .unwrap();
+    let reader = slatedb::DbReader::builder("durability", objects)
+        .build()
+        .await
+        .unwrap();
+    let bytes = reader
+        .get(format!("e/{stream}/{:016x}", 1))
+        .await
+        .unwrap()
+        .unwrap();
+    let event: mako_engine::envelope::EventEnvelope = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(event.event_id, committed.events[0].event_id);
+    reader.close().await.unwrap();
+    store.close_owned().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_overflowing_lifetime_cannot_create_a_permanent_record() {
+    let store = open().await;
+    let ns = KvNamespace::new("expiry/");
+    for millis in [i64::MAX as u64, u64::MAX] {
+        let ttl = std::time::Duration::from_millis(millis);
+        assert!(
+            store
+                .kv_put_expiring(ns, "temporary", b"value", ttl)
+                .await
+                .is_err()
+        );
+        assert!(store.kv_get(ns, "temporary").await.unwrap().is_none());
+    }
+}
+
+#[tokio::test]
+async fn stale_outbox_index_cannot_advance_or_duplicate_a_retry() {
+    let store = open().await;
+    let stream = StreamId::new("test/reschedule");
+    let due = OffsetDateTime::now_utc() + time::Duration::hours(1);
+    let batch = store
+        .append(
+            AppendBatch::new(&stream, ExpectedVersion::NoStream, &[new_event()])
+                .outbox(&[pending_outbox().with_deliver_after(due)]),
+        )
+        .await
+        .unwrap();
+    let id = batch.outbox[0].message_id;
+    // Reproduce the index snapshot held by a reader racing reschedule.
+    store
+        .kv_put(
+            KvNamespace::new("ot/"),
+            &format!("0000000000000000/{id}"),
+            b"",
+        )
+        .await
+        .unwrap();
+    assert!(store.pending_now(1).await.unwrap().is_empty());
+    let ready = store.pending(2, due).await.unwrap();
+    assert_eq!(ready.len(), 1);
+    assert_eq!(ready[0].message_id, id);
 }

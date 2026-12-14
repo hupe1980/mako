@@ -551,7 +551,7 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "edi-energy"
-version = "0.55.0"
+version = "0.56.0"
 dependencies = [
  "edifact",
  "rubo4e",
@@ -621,7 +621,7 @@ dependencies = [
 
 [[package]]
 name = "energy-billing"
-version = "0.55.0"
+version = "0.56.0"
 dependencies = [
  "abgaben",
  "billing",
@@ -817,7 +817,7 @@ dependencies = [
 
 [[package]]
 name = "grid-billing"
-version = "0.55.0"
+version = "0.56.0"
 dependencies = [
  "abgaben",
  "bilarem",
@@ -1108,7 +1108,7 @@ dependencies = [
 
 [[package]]
 name = "mako-engine"
-version = "0.55.0"
+version = "0.56.0"
 dependencies = [
  "hex",
  "mako-fristen",
@@ -1127,7 +1127,7 @@ dependencies = [
 
 [[package]]
 name = "mako-fristen"
-version = "0.55.0"
+version = "0.56.0"
 dependencies = [
  "time",
  "time-tz",

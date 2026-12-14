@@ -42,13 +42,12 @@
 use mako_engine::process::RunOptions;
 use std::any::Any;
 
+use super::{ScenarioStore, replay::Process};
 use edi_energy::{EdiEnergyMessage, Platform};
 use mako_engine::{
     error::EngineError,
-    event_store::InMemoryEventStore,
     ids::TenantId,
     outbox::OutboxMessage,
-    process::Process,
     version::{FormatVersion, WorkflowId},
 };
 use mako_geli_gas::{
@@ -88,19 +87,19 @@ UNZ+1+GAS-2025-001'";
 /// Simulates the **Gasnetzbetreiber's ERP** receiving and processing a GeLi Gas
 /// Lieferbeginn request.
 ///
-/// Owns a single `GeliGasSupplierChangeWorkflow` process backed by an in-memory
+/// Owns a single `GeliGasSupplierChangeWorkflow` process backed by an isolated
 /// store.
-struct MockGnb {
-    process: Process<GeliGasSupplierChangeWorkflow, InMemoryEventStore>,
+struct MockGnb<S: ScenarioStore> {
+    process: Process<GeliGasSupplierChangeWorkflow, S>,
     platform: Platform,
     fv: FormatVersion,
 }
 
-impl MockGnb {
-    fn new() -> Self {
+impl<S: ScenarioStore> MockGnb<S> {
+    async fn new() -> Self {
         Self {
             process: Process::new(
-                InMemoryEventStore::new(),
+                S::fresh().await,
                 TenantId::from_tenant(GNB_ID),
                 WorkflowId::new("geli-gas-supplier-change", FV),
             ),
@@ -130,7 +129,7 @@ impl MockGnb {
             "UNH message_ref must be non-empty; got: {unh_ref:?}",
         );
 
-        let cmd = geli_gas_registry(time::OffsetDateTime::now_utc())
+        let cmd = geli_gas_registry(super::replay::RECEIVED_AT)
             .dispatch(&raw as &dyn Any, &self.fv)
             .expect("GNB: adapt UTILMD G 44001 to GasSupplierChangeCommand");
 
@@ -186,7 +185,7 @@ impl MockGnb {
                     gasqualitaet: None,
                     validation_passed: true, // bypass AHB profile check
                     validation_errors: vec![],
-                    received_at: time::OffsetDateTime::now_utc(),
+                    received_at: super::replay::RECEIVED_AT,
                 }
             }
             _ => panic!("expected GasSupplierChangeCommand::ReceiveUtilmd"),
@@ -245,6 +244,7 @@ impl MockGnb {
 
 // ── Tests ──────────────────────────────────────────────────────────────────────
 
+store_scenario!(e2e_lieferbeginn_gas_positive_aperak);
 /// GeLi Gas Lieferbeginn — positive Antwort path (PID 44001 → AntwortGesendet → Active).
 ///
 /// GNB receives the UTILMD G 44001 from the LFN, dispatches a positive APERAK,
@@ -252,9 +252,8 @@ impl MockGnb {
 ///
 /// BNetzA BK7 GeLi Gas: APERAK must be sent within **10 Werktage**.
 /// Saturdays, Sundays and federal holidays are not Werktage.
-#[tokio::test]
-async fn e2e_lieferbeginn_gas_positive_aperak() {
-    let gnb = MockGnb::new();
+async fn e2e_lieferbeginn_gas_positive_aperak<S: ScenarioStore>() {
+    let gnb = MockGnb::<S>::new().await;
 
     // ── GNB ERP: receive UTILMD G 44001 ───────────────────────────────────────
     gnb.receive_utilmd(UTILMD_44001_BYTES).await;
@@ -322,6 +321,7 @@ async fn e2e_lieferbeginn_gas_positive_aperak() {
     }
 }
 
+store_scenario!(e2e_lieferbeginn_gas_negative_aperak);
 /// GeLi Gas Lieferbeginn — negative APERAK path (PID 44001 → Rejected).
 ///
 /// GNB receives the UTILMD G 44001 from the LFN but the data validation fails
@@ -329,9 +329,8 @@ async fn e2e_lieferbeginn_gas_positive_aperak() {
 /// negative APERAK and the workflow transitions to `Rejected`.
 ///
 /// BNetzA BK7 GeLi Gas: negative APERAK must also be sent within 10 Werktage.
-#[tokio::test]
-async fn e2e_lieferbeginn_gas_negative_aperak() {
-    let gnb = MockGnb::new();
+async fn e2e_lieferbeginn_gas_negative_aperak<S: ScenarioStore>() {
+    let gnb = MockGnb::<S>::new().await;
 
     // ── GNB ERP: receive UTILMD G 44001 ───────────────────────────────────────
     gnb.receive_utilmd(UTILMD_44001_BYTES).await;
@@ -380,6 +379,7 @@ async fn e2e_lieferbeginn_gas_negative_aperak() {
     );
 }
 
+store_scenario!(e2e_lieferbeginn_gas_ahb_validation_failure);
 /// GeLi Gas Lieferbeginn — validation failure (AHB check fails, PID 44001).
 ///
 /// If the received UTILMD G 44001 fails AHB validation, the workflow
@@ -388,9 +388,8 @@ async fn e2e_lieferbeginn_gas_negative_aperak() {
 ///
 /// This simulates a malformed EDIFACT message (e.g. missing mandatory segments)
 /// reaching the GNB adapter in production.
-#[tokio::test]
-async fn e2e_lieferbeginn_gas_ahb_validation_failure() {
-    let gnb = MockGnb::new();
+async fn e2e_lieferbeginn_gas_ahb_validation_failure<S: ScenarioStore>() {
+    let gnb = MockGnb::<S>::new().await;
 
     // Construct the ReceiveUtilmd command directly with validation_passed=false.
     gnb.process
@@ -411,7 +410,7 @@ async fn e2e_lieferbeginn_gas_ahb_validation_failure() {
                 validation_errors: vec![
                     "UTILMD G segment IDE missing mandatory Z18 Marktlokation reference".to_owned(),
                 ],
-                received_at: time::OffsetDateTime::now_utc(),
+                received_at: super::replay::RECEIVED_AT,
             },
             RunOptions::system(),
         )
@@ -425,14 +424,14 @@ async fn e2e_lieferbeginn_gas_ahb_validation_failure() {
     );
 }
 
+store_scenario!(e2e_lieferbeginn_gas_duplicate_message_rejected);
 /// GeLi Gas Lieferbeginn — duplicate message rejected (PID 44001 idempotency guard).
 ///
 /// The engine must reject a second `ReceiveUtilmd` with an `InvalidState` error
 /// once the workflow has already left `New`, preserving the original state.
 /// This guards against double-delivery at the AS4 / ingest boundary.
-#[tokio::test]
-async fn e2e_lieferbeginn_gas_duplicate_message_rejected() {
-    let gnb = MockGnb::new();
+async fn e2e_lieferbeginn_gas_duplicate_message_rejected<S: ScenarioStore>() {
+    let gnb = MockGnb::<S>::new().await;
 
     // ── First delivery (accepted) ─────────────────────────────────────────────
     gnb.receive_utilmd(UTILMD_44001_BYTES).await;
@@ -463,7 +462,7 @@ async fn e2e_lieferbeginn_gas_duplicate_message_rejected() {
                 gasqualitaet: None,
                 validation_passed: true,
                 validation_errors: vec![],
-                received_at: time::OffsetDateTime::now_utc(),
+                received_at: super::replay::RECEIVED_AT,
             },
             RunOptions::system(),
         )

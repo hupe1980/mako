@@ -69,6 +69,7 @@ pub enum AckForwardEvent {
 
 /// Commands shared by all acknowledge-and-forward workflows.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum AckForwardCommand {
     /// Inbound document received.
     Receive {

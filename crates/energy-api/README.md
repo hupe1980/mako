@@ -59,7 +59,13 @@ UTILTS bleibt damit erhalten". The `2.0.0` tag of `EDI-Energy/api-electricity`
 
 Use `client::control_measures::ControlMeasuresClient` to send a signed limit or restore the regular state. Keep the first attempt’s UUID. Pass it to `RequestMeta::new(Some(first_id))` on each retry. A 202 acknowledges receipt. The asynchronous answer uses `meta.reference_id()`, the original UUID. [BDEW API-Guideline 1.0b §3.4.1, pp. 11–12](https://www.bdew-mako.de/api/downloadFile/12338#page=12)
 
-Mount `server::control_measures::verified_router` with the public HTTPS origin, trust anchors and intermediate certificates in DER. It authenticates the signed URI and attempt headers before dispatch and rejects nonempty bodies with 413. Configure mutual TLS, partner authorisation and revocation checking at the deployment boundary. Content signatures use brainpoolP256r1 and SHA-256. [BSI TR-03116-3 §9.1, table 24](https://www.bsi.bund.de/SharedDocs/Downloads/DE/BSI/Publikationen/TechnischeRichtlinien/TR03116/BSI-TR-03116-3.pdf?__blob=publicationFile&v=10#page=27)
+A transport error leaves delivery unconfirmed. Its diagnostic omits the signed URL and order. Each `TlsConfig::root_ca_pems` entry accepts a PEM bundle of trusted certificates.
+
+Mount `server::control_measures::verified_router` with the public HTTPS origin, trust anchors and intermediate certificates in DER. It authenticates the signed URI and attempt headers before dispatch and rejects nonempty bodies with 413.
+
+The router imposes no callback age limit. Deduplicate by authenticated sender and `meta.reference_id()` before applying the callback.
+
+Configure mutual TLS, partner authorisation and revocation checking at the deployment boundary. Content signatures use brainpoolP256r1 and SHA-256. [BSI TR-03116-3 §9.1, table 24](https://www.bsi.bund.de/SharedDocs/Downloads/DE/BSI/Publikationen/TechnischeRichtlinien/TR03116/BSI-TR-03116-3.pdf?__blob=publicationFile&v=10#page=27)
 
 For Control Measures v1 models alone, use `cargo add energy-api`. Enable `client`, `server` or `websocket` for the transports you use.
 

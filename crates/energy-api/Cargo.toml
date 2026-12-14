@@ -13,7 +13,7 @@ categories   = ["web-programming", "api-bindings"]
 
 [features]
 default   = []
-client    = ["dep:reqwest"]
+client    = ["dep:reqwest", "dep:rustls"]
 server    = ["dep:axum", "dep:webpki", "dep:pki-types", "dep:bp384"]
 websocket = ["dep:tokio-tungstenite", "dep:futures-util", "dep:tokio"]
 
@@ -28,6 +28,7 @@ uuid       = { version = "1", features = ["v4", "serde"] }
 url        = { version = "2", features = ["serde"] }
 
 # ── client feature ───────────────────────────────────────────────────────────
+rustls = { version = "0.23", default-features = false, optional = true }
 reqwest = { version = "0.13", features = ["json", "rustls", "query"], default-features = false, optional = true }
 
 # ── server feature ───────────────────────────────────────────────────────────

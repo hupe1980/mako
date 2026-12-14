@@ -235,6 +235,7 @@ impl MesswerteLieferungState {
 
 /// Commands for the MSCONS data delivery workflow.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum MesswerteLieferungCommand {
     /// Inbound MSCONS received from NB or MSB.
     ReceiveMscons {

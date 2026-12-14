@@ -138,6 +138,8 @@ pub enum Rolle {
     /// Bilanzkreisverantwortlicher Strom — the BKV side of MaBiS (BK6-24-174
     /// Anlage 3).
     BkvStrom,
+    /// Gas Transportkunde for DVGW nominations.
+    TkGas,
     /// Einsatzverantwortlicher — the plant side of Redispatch 2.0 (BK6-23-241,
     /// Anlage `BilAReM` Kap. 6), Strom only.
     EivStrom,
@@ -145,7 +147,7 @@ pub enum Rolle {
 
 impl Rolle {
     /// Every Rolle, in the order a proposal lists them.
-    pub const ALLE: [Self; 9] = [
+    pub const ALLE: [Self; 10] = [
         Self::LfStrom,
         Self::LfGas,
         Self::NbStrom,
@@ -154,6 +156,7 @@ impl Rolle {
         Self::MsbGas,
         Self::EsaStrom,
         Self::BkvStrom,
+        Self::TkGas,
         Self::EivStrom,
     ];
 
@@ -169,6 +172,7 @@ impl Rolle {
             Self::MsbGas => "msb-gas",
             Self::EsaStrom => "esa-strom",
             Self::BkvStrom => "bkv-strom",
+            Self::TkGas => "tk-gas",
             Self::EivStrom => "eiv-strom",
         }
     }
@@ -189,6 +193,7 @@ impl Rolle {
             Self::MsbGas => &["GMSB"],
             Self::EsaStrom => &["ESA"],
             Self::BkvStrom => &["BKV"],
+            Self::TkGas => &["TK"],
             Self::EivStrom => &["EIV"],
         }
     }
@@ -220,7 +225,7 @@ impl Rolle {
     #[must_use]
     pub const fn sparte(self) -> Sparte {
         match self {
-            Self::LfGas | Self::NbGas | Self::MsbGas => Sparte::Gas,
+            Self::LfGas | Self::NbGas | Self::MsbGas | Self::TkGas => Sparte::Gas,
             Self::LfStrom
             | Self::NbStrom
             | Self::MsbStrom

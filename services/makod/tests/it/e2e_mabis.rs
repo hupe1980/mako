@@ -38,12 +38,11 @@ mod checked_assessment {
         "/../../crates/mako-mabis/examples/support/assessment.rs"
     ));
 }
+use super::{ScenarioStore, replay::Process};
 use checked_assessment::assessment;
 use mako_engine::process::RunOptions;
 use mako_engine::{
-    event_store::InMemoryEventStore,
     ids::TenantId,
-    process::Process,
     types::{BikoId, BillingPeriod, MarktpartnerCode, MessageRef, Pruefidentifikator},
     version::WorkflowId,
 };
@@ -78,15 +77,15 @@ fn version(n: u32) -> SzrVersion {
 // ── Mock participant ─────────────────────────────────────────────────────────
 
 /// The BKV's settlement stream for one MaBiS-Zählpunkt and Bilanzierungsmonat.
-struct MockBkv {
-    process: Process<MabisBillingWorkflow, InMemoryEventStore>,
+struct MockBkv<S: ScenarioStore> {
+    process: Process<MabisBillingWorkflow, S>,
 }
 
-impl MockBkv {
-    fn new() -> Self {
+impl<S: ScenarioStore> MockBkv<S> {
+    async fn new() -> Self {
         Self {
             process: Process::new(
-                InMemoryEventStore::new(),
+                S::fresh().await,
                 TenantId::from_tenant(BKV_ID),
                 WorkflowId::new("mabis-billing", FV),
             ),
@@ -174,10 +173,10 @@ impl MockBkv {
 
 // ── Tests ────────────────────────────────────────────────────────────────────
 
+store_scenario!(full_settlement_lifecycle);
 /// Erstaufschlag → negative check → correction → promotion → close.
-#[tokio::test]
-async fn full_settlement_lifecycle() {
-    let bkv = MockBkv::new();
+async fn full_settlement_lifecycle<S: ScenarioStore>() {
+    let bkv = MockBkv::<S>::new().await;
     let m = monat();
 
     // ── Erstaufschlag (1.–12. WT for a BK-SZR) ───────────────────────────────
@@ -250,10 +249,10 @@ async fn the_erstaufschlag_window_differs_per_summenzeitreihe() {
     assert_eq!(m.phase(bk, m.werktag(13)), Phase::Clearing);
 }
 
+store_scenario!(a_repeated_version_is_refused);
 /// Kap. 3.8.2 — versions ascend across the whole BKA.
-#[tokio::test]
-async fn a_repeated_version_is_refused() {
-    let bkv = MockBkv::new();
+async fn a_repeated_version_is_refused<S: ScenarioStore>() {
+    let bkv = MockBkv::<S>::new().await;
     let m = monat();
     bkv.receive(3, m.werktag(4)).await.expect("V3");
     assert!(bkv.receive(3, m.werktag(5)).await.is_err());
@@ -261,10 +260,10 @@ async fn a_repeated_version_is_refused() {
     bkv.receive(4, m.werktag(6)).await.expect("V4");
 }
 
+store_scenario!(an_outbound_pruefmitteilung_cannot_arrive);
 /// 21000, 21001 and 21005 are this participant's own outbound Prüfmitteilungen.
-#[tokio::test]
-async fn an_outbound_pruefmitteilung_cannot_arrive() {
-    let bkv = MockBkv::new();
+async fn an_outbound_pruefmitteilung_cannot_arrive<S: ScenarioStore>() {
+    let bkv = MockBkv::<S>::new().await;
     bkv.receive(1, monat().werktag(4)).await.expect("V1");
     for pid in [21_000_u32, 21_001, 21_005] {
         let err = bkv
@@ -285,11 +284,11 @@ async fn an_outbound_pruefmitteilung_cannot_arrive() {
     }
 }
 
+store_scenario!(both_datenstatus_pids_are_accepted);
 /// Both Datenstatus PIDs are accepted; which one arrives follows from the role.
-#[tokio::test]
-async fn both_datenstatus_pids_are_accepted() {
+async fn both_datenstatus_pids_are_accepted<S: ScenarioStore>() {
     for pid in [21_003_u32, 21_004] {
-        let bkv = MockBkv::new();
+        let bkv = MockBkv::<S>::new().await;
         bkv.receive(1, monat().werktag(20)).await.expect("V1");
         bkv.datenstatus(pid, 1, Datenstatus::Pruefdaten)
             .await
@@ -307,9 +306,9 @@ async fn both_datenstatus_pids_are_accepted() {
     }
 }
 
-#[tokio::test]
-async fn a_series_rejection_requires_an_outgoing_version() {
-    let bkv = MockBkv::new();
+store_scenario!(a_series_rejection_requires_an_outgoing_version);
+async fn a_series_rejection_requires_an_outgoing_version<S: ScenarioStore>() {
+    let bkv = MockBkv::<S>::new().await;
     bkv.receive(1, monat().werktag(4)).await.expect("V1");
     bkv.pruefmitteilung(1, "A03").await.expect("check sent");
     bkv.process
@@ -333,12 +332,12 @@ async fn a_series_rejection_requires_an_outgoing_version() {
     assert!(rec.series_rejection.is_none());
 }
 
+store_scenario!(a_closed_settlement_refuses_versions_and_checks);
 /// After the BKA window a later version enters the KBKA Clearingphase
 /// (Kap. 9.7.1, S. 112); after the KBKA window nothing can change the
 /// settlement (Kap. 3.10 Tabelle 2).
-#[tokio::test]
-async fn a_closed_settlement_refuses_versions_and_checks() {
-    let bkv = MockBkv::new();
+async fn a_closed_settlement_refuses_versions_and_checks<S: ScenarioStore>() {
+    let bkv = MockBkv::<S>::new().await;
     bkv.receive(1, monat().werktag(4)).await.expect("V1");
     bkv.close(Abrechnungslauf::Bka).await.expect("BKA closed");
     bkv.receive(2, monat().werktag(31))

@@ -1,0 +1,122 @@
+[
+  {
+    "workflow_id": {
+      "name": "gabi-gas-invoic",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveInvoic": {
+        "second_answer_due": null,
+        "pid": 31010,
+        "sender": "9900357000004",
+        "recipient": "4012345000023",
+        "invoice_ref": "INV-2026-001",
+        "document_date": "20260601",
+        "validation_passed": true,
+        "validation_errors": [],
+        "rechnung": null,
+        "bestellung_ref": null,
+        "rechnungstyp": null
+      }
+    },
+    "events": [
+      {
+        "event_id": "0153b045-bab9-4cf8-9566-3e3379da2450",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/33b26e6d-799c-486b-896e-350ab9c2eabb",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:45:34.355365Z",
+        "correlation_id": "23ad62cd-27c8-4450-8a65-47c325363261",
+        "causation_id": null,
+        "conversation_id": "75551ffb-ee56-4d61-92dc-6810542d8737",
+        "process_id": "33b26e6d-799c-486b-896e-350ab9c2eabb",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "gabi-gas-invoic",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "InvoicReceived",
+        "schema_version": 1,
+        "payload": {
+          "type": "InvoicReceived",
+          "data": {
+            "second_answer_due": null,
+            "invoice_ref": "INV-2026-001",
+            "sender": "9900357000004",
+            "recipient": "4012345000023",
+            "document_date": "20260601",
+            "pruefidentifikator": 31010
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 31010,
+          "message_ref": "INV-2026-001"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      },
+      {
+        "event_id": "86d3c376-226b-4361-a745-4d343fc91511",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/33b26e6d-799c-486b-896e-350ab9c2eabb",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:45:34.355365Z",
+        "correlation_id": "23ad62cd-27c8-4450-8a65-47c325363261",
+        "causation_id": null,
+        "conversation_id": "75551ffb-ee56-4d61-92dc-6810542d8737",
+        "process_id": "33b26e6d-799c-486b-896e-350ab9c2eabb",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "gabi-gas-invoic",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "InvoicValidationPassed",
+        "schema_version": 1,
+        "payload": {
+          "type": "ValidationPassed",
+          "data": {
+            "invoice_ref": "INV-2026-001"
+          }
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "ProcessInitiated",
+        "recipient": "4012345000023",
+        "payload": {
+          "pid": 31010,
+          "invoice_ref": "INV-2026-001",
+          "sender_mp_id": "9900357000004",
+          "receiver_gln": "4012345000023",
+          "workflow": "gabi-gas-invoic",
+          "rechnung": null,
+          "bestellung_ref": null,
+          "rechnungstyp": null
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 1,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "ValidationPassed",
+      "data": {
+        "second_answer_due": null,
+        "second_answered": false,
+        "pruefidentifikator": 31010,
+        "sender": "9900357000004",
+        "recipient": "4012345000023",
+        "document_date": "20260601",
+        "invoice_ref": "INV-2026-001"
+      }
+    }
+  }
+]

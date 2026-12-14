@@ -167,6 +167,7 @@ impl KonfigurationState {
 
 /// Commands for the NB's Einrichtung der Konfigurationen.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum KonfigurationCommand {
     /// NB sends ORDERS 17134 to the MSB.
     NbSendsBeauftragung {

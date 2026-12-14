@@ -177,13 +177,22 @@ pub fn antwort_auf(
     orders_pid: u32,
     orders_bgm: &str,
 ) -> Option<(u32, &'static str, &'static [&'static str])> {
+    let reply = configuration_reply(orders_pid)?;
+    if matches!(orders_pid, 17_130 | 17_131) && orders_bgm != reply.1 {
+        return None;
+    }
+    Some(reply)
+}
+
+/// The outgoing ORDRSP column, document code and decision trees for a configuration order.
+#[must_use]
+pub fn configuration_reply(
+    orders_pid: u32,
+) -> Option<(u32, &'static str, &'static [&'static str])> {
     use mako_pruefung::codes as c;
     match orders_pid {
         17_130 | 17_131 => {
             let bgm = if orders_pid == 17_131 { "Z74" } else { "Z73" };
-            if orders_bgm != bgm {
-                return None;
-            }
             Some((
                 19_132,
                 bgm,
@@ -760,6 +769,7 @@ impl mako_engine::workflow::OccupiesBusinessKey for KonfigurationAenderungState 
 
 /// Commands for the GPKE Konfigurationsänderung workflow.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum KonfigurationAenderungCommand {
     /// LF initiates a configuration change request.
     ///

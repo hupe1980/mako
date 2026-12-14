@@ -1,0 +1,31 @@
+[
+  {
+    "workflow_id": {
+      "name": "gpke-abrechnung",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveInvoic": {
+        "second_answer_due": null,
+        "pid": 31003,
+        "sender": "9900357000004",
+        "recipient": "4012345000023",
+        "invoice_ref": "INVOIC-WRONG-PID",
+        "document_date": "2025-01-15",
+        "validation_passed": true,
+        "validation_errors": [],
+        "rechnung": null,
+        "bestellung_ref": null,
+        "rechnungstyp": null
+      }
+    },
+    "refusal": "command rejected: expected an INVOIC PID for gpke-abrechnung (31001/31002/31005/31006), got 31003",
+    "events": [],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "New"
+    }
+  }
+]

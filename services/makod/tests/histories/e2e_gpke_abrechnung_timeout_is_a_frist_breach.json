@@ -1,0 +1,184 @@
+[
+  {
+    "workflow_id": {
+      "name": "gpke-abrechnung",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveInvoic": {
+        "second_answer_due": null,
+        "pid": 31001,
+        "sender": "9900357000004",
+        "recipient": "4012345000023",
+        "invoice_ref": "INVOIC-TIMEOUT-001",
+        "document_date": "2025-01-15",
+        "validation_passed": true,
+        "validation_errors": [],
+        "rechnung": null,
+        "bestellung_ref": null,
+        "rechnungstyp": null
+      }
+    },
+    "events": [
+      {
+        "event_id": "81b7d30a-c8d6-4dbb-a0a8-4cd6ca39e833",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/9fbaf699-e425-48ea-a7d7-ab3df053cf1c",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:25:48.757367Z",
+        "correlation_id": "bc3e9657-8a5c-4c0c-87da-793189e9a288",
+        "causation_id": null,
+        "conversation_id": "edcb50aa-c0f7-41d5-8ebb-527c60d55664",
+        "process_id": "9fbaf699-e425-48ea-a7d7-ab3df053cf1c",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "gpke-abrechnung",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "InvoicReceived",
+        "schema_version": 1,
+        "payload": {
+          "type": "InvoicReceived",
+          "data": {
+            "second_answer_due": null,
+            "invoice_ref": "INVOIC-TIMEOUT-001",
+            "sender": "9900357000004",
+            "recipient": "4012345000023",
+            "document_date": "2025-01-15",
+            "pruefidentifikator": 31001
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 31001,
+          "message_ref": "INVOIC-TIMEOUT-001"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      },
+      {
+        "event_id": "589a45f3-a719-409f-8e38-4517eff015a9",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/9fbaf699-e425-48ea-a7d7-ab3df053cf1c",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:25:48.757367Z",
+        "correlation_id": "bc3e9657-8a5c-4c0c-87da-793189e9a288",
+        "causation_id": null,
+        "conversation_id": "edcb50aa-c0f7-41d5-8ebb-527c60d55664",
+        "process_id": "9fbaf699-e425-48ea-a7d7-ab3df053cf1c",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "gpke-abrechnung",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "InvoicValidationPassed",
+        "schema_version": 1,
+        "payload": {
+          "type": "ValidationPassed",
+          "data": {
+            "invoice_ref": "INVOIC-TIMEOUT-001"
+          }
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "ProcessInitiated",
+        "recipient": "4012345000023",
+        "payload": {
+          "pid": 31001,
+          "invoice_ref": "INVOIC-TIMEOUT-001",
+          "sender_mp_id": "9900357000004",
+          "receiver_gln": "4012345000023",
+          "workflow": "gpke-abrechnung",
+          "rechnung": null,
+          "bestellung_ref": null,
+          "rechnungstyp": null
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 1,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "ValidationPassed",
+      "data": {
+        "second_answer_due": null,
+        "second_answered": false,
+        "pruefidentifikator": 31001,
+        "sender": "9900357000004",
+        "recipient": "4012345000023",
+        "document_date": "2025-01-15",
+        "invoice_ref": "INVOIC-TIMEOUT-001"
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "gpke-abrechnung",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "TimeoutExpired": {
+        "deadline_id": "1342d822-c2e9-4c24-8ad9-452929c11d4e",
+        "label": "invoic-settlement-deadline"
+      }
+    },
+    "events": [
+      {
+        "event_id": "8a4169ca-21f7-4883-ae54-25cad99033ef",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/9fbaf699-e425-48ea-a7d7-ab3df053cf1c",
+        "sequence_number": 3,
+        "timestamp": "2026-12-13T20:25:48.758217Z",
+        "correlation_id": "0886e649-4306-45ed-aa1d-288b16aed7a6",
+        "causation_id": null,
+        "conversation_id": "7c5c58e1-cab7-4d8e-a3b7-25a927bec4ca",
+        "process_id": "9fbaf699-e425-48ea-a7d7-ab3df053cf1c",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "gpke-abrechnung",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "InvoicDeadlineExpired",
+        "schema_version": 1,
+        "payload": {
+          "type": "DeadlineExpired",
+          "data": {
+            "deadline_id": "1342d822-c2e9-4c24-8ad9-452929c11d4e",
+            "label": "invoic-settlement-deadline"
+          }
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "FristAbgelaufen",
+      "data": {
+        "label": "invoic-settlement-deadline",
+        "offen": {
+          "status": "ValidationPassed",
+          "data": {
+            "second_answer_due": null,
+            "second_answered": false,
+            "pruefidentifikator": 31001,
+            "sender": "9900357000004",
+            "recipient": "4012345000023",
+            "document_date": "2025-01-15",
+            "invoice_ref": "INVOIC-TIMEOUT-001"
+          }
+        }
+      }
+    }
+  }
+]

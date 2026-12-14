@@ -613,8 +613,29 @@ async fn an_outbound_message_is_delivered_with_its_receipt_evidence() {
     let pki = Pki::new();
     let loopback = Loopback::new();
     let received = mount_partner(&pki, &loopback, 0);
-    let (sender, evidence) = sender(&pki, &loopback).await;
-    let msg = aperak();
+    use mako_engine::{
+        faulty::{Faulty, Operation},
+        outbox::OutboxStore as _,
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let open = || SlateDbStore::open_local(directory.path());
+    let connect = |store| {
+        sender_with_parties(
+            pki.makod(&loopback, UnbekannteAbsender::NurKonfigurierte),
+            store,
+            registry(),
+        )
+    };
+    let store = open().await.unwrap();
+    let (sender, evidence) = connect(store.clone());
+    let mut msg = aperak();
+    let at = msg.first_attempt_at.take().unwrap();
+    store.enqueue(std::slice::from_ref(&msg)).await.unwrap();
+    msg.first_attempt_at = store
+        .record_first_attempt(msg.message_id, at)
+        .await
+        .unwrap();
+    assert_eq!(msg.first_attempt_at, Some(at));
 
     sender.send(&msg).await.expect("delivered and receipted");
 
@@ -649,11 +670,43 @@ async fn an_outbound_message_is_delivered_with_its_receipt_evidence() {
     assert_eq!(record.message_id(), id);
     assert!(record.signal().is_some(), "the partner's signed receipt");
 
-    // A crash between retaining the receipt and acknowledging the outbox can redeliver this entry.
-    sender
-        .send(&msg)
+    // Lose the local acknowledgement after the signed receipt is durable.
+    let faulty = Faulty::new(
+        store.clone(),
+        Operation::Acknowledge,
+        std::num::NonZeroUsize::MIN,
+    );
+    assert!(matches!(
+        faulty.acknowledge(msg.message_id).await,
+        Err(EngineError::Outbox { .. })
+    ));
+    drop((faulty, sender, evidence));
+    store.close_owned().await.unwrap();
+
+    let reopened = open().await.unwrap();
+    let (restarted, evidence) = connect(reopened.clone());
+    // ERP notifications share the outbox with wire deliveries.
+    let pending = reopened.pending_now(3).await.unwrap();
+    assert_eq!(pending.len(), 2);
+    let retry = pending
+        .iter()
+        .find(|entry| restarted.handles(entry))
+        .unwrap();
+    let notice = pending
+        .iter()
+        .find(|entry| !restarted.handles(entry))
+        .unwrap();
+    assert_eq!(notice.message_type.as_ref(), "MessageSent");
+    assert_eq!(retry.message_id, msg.message_id);
+    assert_eq!(retry.first_attempt_at, Some(at));
+    restarted
+        .send(retry)
         .await
         .expect("duplicate delivery is receipted");
+    reopened.acknowledge(retry.message_id).await.unwrap();
+    let remaining = reopened.pending_now(2).await.unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].message_id, notice.message_id);
     let retained = evidence
         .outbound(&msg.message_id.to_string())
         .await
@@ -675,6 +728,9 @@ async fn an_outbound_message_is_delivered_with_its_receipt_evidence() {
         legs[1].receipt().unwrap().message_id()
     );
 
+    assert!(legs.iter().all(|leg| leg.message_id() == id));
+    drop((restarted, evidence));
+    reopened.close_owned().await.unwrap();
     assert_eq!(received.0.lock().unwrap().len(), 1);
 }
 

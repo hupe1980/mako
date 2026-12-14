@@ -98,11 +98,18 @@ pub const ANFRAGE_PID: Pruefidentifikator = Pruefidentifikator::const_new(17132)
 pub const ANTWORT_PIDS: &[u32] = &[55035, 55095, 55060];
 
 /// ORDRSP 19101 — Ablehnung der Anfrage Stammdaten, NB → LF · MSB.
-pub const ABLEHNUNG_PID: Pruefidentifikator = Pruefidentifikator::const_new(19101);
+pub const ABLEHNUNG_PID: Pruefidentifikator =
+    Pruefidentifikator::const_new(mako_fristen::antwort::STAMMDATEN_REFUSAL_PID);
 
 /// Every PID this workflow receives: the Anfrage (NB side) and both answers
 /// (Anfragender side).
-pub const GDA_PIDS: &[u32] = &[17132, 55035, 55095, 55060, 19101];
+pub const GDA_PIDS: &[u32] = &[
+    17132,
+    55035,
+    55095,
+    55060,
+    mako_fristen::antwort::STAMMDATEN_REFUSAL_PID,
+];
 
 /// Deadline label for the NB's answer window on an inbound 17132 —
 /// [`mako_fristen::antwort::GESCHAEFTSDATENANFRAGE_WERKTAGE`] (GPKE Teil 4
@@ -164,8 +171,8 @@ impl Anfragender {
     #[must_use]
     pub fn codeliste(self) -> &'static str {
         match self {
-            Self::Lf => "E_0441",
-            Self::Msb => "E_0443",
+            Self::Lf => mako_pruefung::codes::EBD_GDA_STAMMDATEN_LF,
+            Self::Msb => mako_pruefung::codes::EBD_GDA_STAMMDATEN_MSB,
         }
     }
 
@@ -450,6 +457,7 @@ impl mako_engine::workflow::OccupiesBusinessKey for GdaState {
 
 /// Commands of the Geschäftsdatenanfrage.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum GdaCommand {
     /// Anfragender: send the ORDERS 17132 and record it.
     SendAnfrage {

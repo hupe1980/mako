@@ -449,6 +449,7 @@ impl LfAnmeldungState {
 /// (UTILMD AHB Strom 2.2 Kap. 8.2), each read at the boundary from the
 /// Lieferant's contract.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub struct Kundendaten {
     /// `SG8 SEQ+Z01 SG10 CCI+++Z15`/`Z18` Gruppenzuordnung (nach EnWG), S. 83.
     pub haushaltskunde: bool,
@@ -465,6 +466,7 @@ pub struct Kundendaten {
 /// An Anmeldung neue Marktlokation 55600 / 55601 as the Lieferant sends it
 /// (GPKE Teil 2 Kap. 2.2; UTILMD AHB Strom 2.2 Kap. 8.4, 8.5).
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub struct NeuanlageAnmeldung {
     /// [`NEUANLAGE_VERBRAUCHEND_PID`] or [`NEUANLAGE_ERZEUGEND_PID`].
     pub pid: Pruefidentifikator,
@@ -493,6 +495,7 @@ pub struct NeuanlageAnmeldung {
 
 /// Commands for the GPKE LF-side Anmeldung workflow.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum LfAnmeldungCommand {
     /// ERP instructs the engine to register a new Marktlokation with its
     /// Netzbetreiber — an Anmeldung neue Marktlokation 55600 / 55601.

@@ -1,0 +1,471 @@
+[
+  {
+    "workflow_id": {
+      "name": "gpke-lf-anmeldung",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "InitiateAnmeldung": {
+        "vorgangsnummer": "SUPPLIER-TX",
+        "pid": 55001,
+        "sender": "4012345000023",
+        "receiver": "9900357000004",
+        "location_id": "51238696781",
+        "process_date": "20251001",
+        "transaktionsgrund": "E03",
+        "bilanzkreis": "11XBK-LF-------9",
+        "transaktionsgrund_ergaenzung": "ZW4",
+        "tranchengroesse": null,
+        "kundendaten": {
+          "haushaltskunde": true,
+          "enfg_grundlage": "ZG1",
+          "enfg_grund": null,
+          "stammdaten": {}
+        }
+      }
+    },
+    "events": [
+      {
+        "event_id": "3bf33a1e-a336-41d3-9e21-6dd57144e1d0",
+        "stream_id": "process/7885ae60-036d-5632-82ec-8a6aec810656/c9aa94d8-adbc-4348-9091-992dea529044",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:25:48.749275Z",
+        "correlation_id": "4c38e16a-9aef-4c08-8b02-7f5bd8723b5d",
+        "causation_id": null,
+        "conversation_id": "4a12bab1-79b8-4466-bbf5-42a1c9b6a5ec",
+        "process_id": "c9aa94d8-adbc-4348-9091-992dea529044",
+        "tenant_id": "7885ae60-036d-5632-82ec-8a6aec810656",
+        "workflow_id": {
+          "name": "gpke-lf-anmeldung",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "LfAnmeldungInitiated",
+        "schema_version": 1,
+        "payload": {
+          "type": "Initiated",
+          "data": {
+            "pruefidentifikator": 55001,
+            "location_id": "51238696781",
+            "sender": "4012345000023",
+            "receiver": "9900357000004",
+            "process_date": "20251001"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": 55001,
+          "message_ref": null
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "UTILMD",
+        "recipient": "9900357000004",
+        "payload": {
+          "pid": 55001,
+          "sender": "4012345000023",
+          "receiver": "9900357000004",
+          "malo": "51238696781",
+          "process_date": "20251001",
+          "vorgangsnummer": "SUPPLIER-TX",
+          "transaktionsgrund": "E03",
+          "transaktionsgrund_ergaenzung": "ZW4",
+          "bilanzkreis": "11XBK-LF-------9",
+          "kundengruppe": "Z15",
+          "enfg_grundlage": "ZG1"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "Pending": {
+        "pruefidentifikator": 55001,
+        "location_id": "51238696781",
+        "sender": "4012345000023",
+        "receiver": "9900357000004",
+        "process_date": "20251001"
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "gpke-supplier-change",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 2,
+    "command": {
+      "ReceiveUtilmd": {
+        "pid": 55001,
+        "sender": "4012345000023",
+        "receiver": "9900357000004",
+        "location_id": "51238696781",
+        "document_date": "202612132025+00",
+        "process_date": "20251001",
+        "fixed_term": null,
+        "bilanzierungsgebiet": null,
+        "bilanzkreis": null,
+        "bilanzierungsmethode": null,
+        "fallgruppe": null,
+        "transaktionsgrund": null,
+        "transaktionsgrund_ergaenzung": null,
+        "veraeusserungsform": null,
+        "tranchengroesse_prozent": null,
+        "vorgangsnummer": null,
+        "produktpaket_id": "1",
+        "kunde_name": null,
+        "kunde_namensformat": null,
+        "message_ref": "3bf33a1ea33641",
+        "validation_passed": true,
+        "validation_errors": []
+      }
+    },
+    "events": [
+      {
+        "event_id": "538f7ba8-5e2e-4180-af6b-672ef8c04316",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/804c9922-e52c-4620-a26c-261a1344e54b",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:25:48.754593Z",
+        "correlation_id": "9adbda59-90a8-420d-9a00-af77a244a110",
+        "causation_id": null,
+        "conversation_id": "9e155f80-e602-48fa-ba1c-25f303bc2a97",
+        "process_id": "804c9922-e52c-4620-a26c-261a1344e54b",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "gpke-supplier-change",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "SupplierChangeInitiated",
+        "schema_version": 1,
+        "payload": {
+          "type": "Initiated",
+          "data": {
+            "location_id": "51238696781",
+            "new_supplier": "4012345000023",
+            "grid_operator": "9900357000004",
+            "document_date": "202612132025+00",
+            "process_date": "20251001",
+            "transaktionsgrund": null,
+            "transaktionsgrund_ergaenzung": null,
+            "tranchengroesse_prozent": null,
+            "message_ref": "3bf33a1ea33641",
+            "vorgangsnummer": "",
+            "produktpaket_id": "1",
+            "pruefidentifikator": 55001
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 55001,
+          "message_ref": "3bf33a1ea33641"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      },
+      {
+        "event_id": "50353ffb-dd21-416b-a25a-bc0df2beebd5",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/804c9922-e52c-4620-a26c-261a1344e54b",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:25:48.754593Z",
+        "correlation_id": "9adbda59-90a8-420d-9a00-af77a244a110",
+        "causation_id": null,
+        "conversation_id": "9e155f80-e602-48fa-ba1c-25f303bc2a97",
+        "process_id": "804c9922-e52c-4620-a26c-261a1344e54b",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "gpke-supplier-change",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "SupplierChangeValidationPassed",
+        "schema_version": 1,
+        "payload": {
+          "type": "ValidationPassed",
+          "data": {
+            "message_ref": "3bf33a1ea33641"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": null,
+          "message_ref": null
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "ProcessInitiated",
+        "recipient": "9900357000004",
+        "payload": {
+          "pid": 55001,
+          "malo_id": "51238696781",
+          "new_supplier": "4012345000023",
+          "grid_operator": "9900357000004",
+          "process_date": "20251001",
+          "fixed_term": null,
+          "bilanzierungsgebiet": null,
+          "bilanzkreis": null,
+          "bilanzierungsmethode": null,
+          "fallgruppe": null,
+          "transaktionsgrund": null,
+          "transaktionsgrund_ergaenzung": null,
+          "veraeusserungsform": null,
+          "tranchengroesse_prozent": null,
+          "vorgangsnummer": null,
+          "kunde_name": null,
+          "kunde_namensformat": null
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 1,
+        "occurred_at": null,
+        "eingriff": null
+      },
+      {
+        "message_type": "APERAK",
+        "recipient": "4012345000023",
+        "payload": {
+          "sender": "9900357000004",
+          "receiver": "4012345000023",
+          "orig_message_ref": "3bf33a1ea33641"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 1,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "ValidationPassed",
+      "data": {
+        "location_id": "51238696781",
+        "new_supplier": "4012345000023",
+        "grid_operator": "9900357000004",
+        "document_date": "202612132025+00",
+        "process_date": "20251001",
+        "displacements": null,
+        "lfa_lieferende": null,
+        "transaktionsgrund": null,
+        "pruefidentifikator": 55001,
+        "transaktionsgrund_ergaenzung": null,
+        "tranchengroesse_prozent": null,
+        "produktpaket_id": "1",
+        "vorgangsnummer": "",
+        "message_ref": "3bf33a1ea33641"
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "gpke-supplier-change",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 2,
+    "command": {
+      "SendAntwort": {
+        "antwort": {
+          "antwort_code": "A07",
+          "ebd": "E_0622",
+          "zustimmung": false,
+          "bemerkung": "Stammdaten unbekannt",
+          "termin": null
+        },
+        "displacements": null,
+        "obligations": [],
+        "lfa_lieferende": null
+      }
+    },
+    "events": [
+      {
+        "event_id": "53999552-1485-464f-ab46-b7ea731499bf",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/804c9922-e52c-4620-a26c-261a1344e54b",
+        "sequence_number": 3,
+        "timestamp": "2026-12-13T20:25:48.755353Z",
+        "correlation_id": "5d3a2dff-4867-4e2e-adce-bef0c47d9a92",
+        "causation_id": null,
+        "conversation_id": "94d0e668-e3d5-49ac-a5b6-f2e4073a719e",
+        "process_id": "804c9922-e52c-4620-a26c-261a1344e54b",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "gpke-supplier-change",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "SupplierChangeAntwortGesendet",
+        "schema_version": 1,
+        "payload": {
+          "type": "AntwortGesendet",
+          "data": {
+            "displacements": null,
+            "response_pid": 55003,
+            "accepted": false,
+            "lfa_lieferende": null,
+            "reason": "Stammdaten unbekannt"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": 55003,
+          "message_ref": null
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "UTILMD",
+        "recipient": "4012345000023",
+        "payload": {
+          "pid": 55003,
+          "sender": "9900357000004",
+          "receiver": "4012345000023",
+          "process_date": "20251001",
+          "document_code": "E01",
+          "referenz_vorgangsnummer": "",
+          "transaktionsgrund_ergaenzung": "ZW4",
+          "antwort_code": "A07",
+          "antwort_codeliste": "E_0622",
+          "bemerkung": "Stammdaten unbekannt"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      },
+      {
+        "message_type": "ProcessCompleted",
+        "recipient": "",
+        "payload": {
+          "pid": 55003,
+          "malo_id": "51238696781",
+          "new_supplier": "4012345000023",
+          "grid_operator": "9900357000004",
+          "process_date": "20251001",
+          "accepted": false,
+          "outcome": "rejected",
+          "antwortcode": "A07",
+          "codeliste": "E_0622"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "Rejected",
+      "data": {
+        "reason": "Anfrage abgelehnt"
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "gpke-lf-anmeldung",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "HandleAntwort": {
+        "response_pid": 55003,
+        "accepted": false,
+        "reason": "Stammdaten unbekannt",
+        "response_ref": "53999552148546",
+        "antwort": {
+          "code": "A07",
+          "codeliste": "E_0622"
+        }
+      }
+    },
+    "events": [
+      {
+        "event_id": "eac19a42-44e3-471a-9038-bc7bc145e8de",
+        "stream_id": "process/7885ae60-036d-5632-82ec-8a6aec810656/c9aa94d8-adbc-4348-9091-992dea529044",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:25:48.756426Z",
+        "correlation_id": "201c0f42-f64f-4ead-bb82-cf36b40b0af8",
+        "causation_id": null,
+        "conversation_id": "eeb87748-59dd-4998-b8bb-5a6f2c6f310d",
+        "process_id": "c9aa94d8-adbc-4348-9091-992dea529044",
+        "tenant_id": "7885ae60-036d-5632-82ec-8a6aec810656",
+        "workflow_id": {
+          "name": "gpke-lf-anmeldung",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "LfAnmeldungAntwortReceived",
+        "schema_version": 1,
+        "payload": {
+          "type": "AntwortReceived",
+          "data": {
+            "response_pid": 55003,
+            "accepted": false,
+            "reason": "Stammdaten unbekannt",
+            "response_ref": "53999552148546",
+            "antwort": {
+              "code": "A07",
+              "codeliste": "E_0622"
+            }
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 55003,
+          "message_ref": "53999552148546"
+        },
+        "antwort": {
+          "code": "A07",
+          "codeliste": "E_0622"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "ProcessCompleted",
+        "recipient": "",
+        "payload": {
+          "pid": 55003,
+          "malo_id": "51238696781",
+          "process_date": "20251001",
+          "accepted": false,
+          "outcome": "rejected",
+          "reason": "Stammdaten unbekannt",
+          "antwortcode": "A07",
+          "codeliste": "E_0622",
+          "new_supplier": "4012345000023"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "Rejected": {
+        "reason": "Stammdaten unbekannt"
+      }
+    }
+  }
+]

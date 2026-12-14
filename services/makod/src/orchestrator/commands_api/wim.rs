@@ -375,6 +375,14 @@ pub(super) async fn dispatch_wim_antwort(
         .or_else(|| payload.get("reason"))
         .and_then(|v| v.as_str())
         .map(str::to_owned);
+    let closure_includes_malo = payload
+        .get("closure_includes_malo")
+        .map(|v| {
+            v.as_bool().ok_or_else(|| {
+                DispatchError::InvalidPayload("closure_includes_malo must be a boolean".to_owned())
+            })
+        })
+        .transpose()?;
     let abweichender_termin = process_date_field(payload, "abweichender_termin")?;
 
     if !bestaetigt && antwortcode.is_none() {
@@ -404,6 +412,11 @@ pub(super) async fn dispatch_wim_antwort(
                     | mako_wim::DeviceChangeState::AperakSent(d)
                     if matches!(d.pruefidentifikator.as_u32(), 55168 | 44168)
             );
+            if assignment && closure_includes_malo.is_some() {
+                return Err(DispatchError::InvalidPayload(
+                    "closure_includes_malo belongs to a 55052 closure".into(),
+                ));
+            }
             let command = if bestaetigt && assignment {
                 if abweichender_termin.is_some() {
                     return Err(DispatchError::InvalidPayload(
@@ -428,10 +441,11 @@ pub(super) async fn dispatch_wim_antwort(
                     bestaetigt,
                     antwort_code: code,
                     bemerkung: bemerkung.clone(),
+                    closure_includes_malo,
                     abweichender_termin: abweichender_termin.clone(),
                 }
             };
-            if assignment {
+            if assignment || closure_includes_malo.is_some() {
                 use mako_engine::workflow::Workflow as _;
                 let output = WimDeviceChangeWorkflow::handle(st, command.clone())
                     .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;

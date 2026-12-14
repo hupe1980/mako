@@ -466,8 +466,8 @@ async fn anmeldung_decisions_insert_and_list() {
 async fn neuanlage_pruflauf_defers_records_and_resolves() {
     use mako_pruefung::nb::types::Marktlokationsart;
     use processd::pg::neuanlage::{
-        NewNeuanlageFall, close_case, due_for_pruefung, fetch_case, list_cases, open_case,
-        record_pruefung, set_identifikation,
+        NewNeuanlageFall, due_for_pruefung, fetch_case, list_cases, open_case, record_pruefung,
+        set_identifikation,
     };
 
     let (pool, _pg) = pg_pool().await;
@@ -543,7 +543,7 @@ async fn neuanlage_pruflauf_defers_records_and_resolves() {
     // The operator identifies the Marktlokation: the case becomes due at once,
     // because the next pass now has something to walk the tree with.
     assert!(
-        set_identifikation(&pool, id, TENANT, "51238696012")
+        set_identifikation(&pool, id, TENANT, "51238696012", None)
             .await
             .expect("identify")
     );
@@ -553,16 +553,92 @@ async fn neuanlage_pruflauf_defers_records_and_resolves() {
     assert_eq!(due.len(), 1, "identification re-arms today's pass");
     assert_eq!(due[0].malo_id.as_deref(), Some("51238696012"));
 
+    assert!(due[0].inspection.is_none());
+    let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let endpoint = stand_in(axum::Router::new().route(
+        "/api/v1/commands",
+        axum::routing::post(move |axum::Json(command): axum::Json<serde_json::Value>| {
+            let sent = sent.clone();
+            async move {
+                sent.send(command.clone()).unwrap();
+                axum::Json(
+                    serde_json::json!({"process_id": process_id, "command": command["command"]}),
+                )
+            }
+        }),
+    ))
+    .await;
+    let makod = mako_markt::makod_client::MakodClient::new(endpoint, "key".into());
+    let cfg = processd::neuanlage_module::NeuanlageModuleConfig {
+        identitaet: Default::default(),
+        tenant: TENANT.into(),
+        auto_accept: true,
+    };
+    let run = || processd::neuanlage_module::run_pruflauf(&cfg, &pool, &makod);
+    assert_eq!(run().await.unwrap(), 1);
+    assert_eq!(
+        fetch_case(&pool, id, TENANT).await.unwrap().unwrap().status,
+        "eskaliert"
+    );
+    assert!(matches!(
+        received.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+    ));
+    let findings = processd::pg::NeuanlageInspection {
+        participates_in_market_communication: true,
+        first_commissioning: false,
+        supplier_already_assigned: false,
+        in_grid_area: true,
+        assignment_requirements_met: true,
+        quarter_hour_metering: None,
+    };
+    assert!(
+        !set_identifikation(&pool, id, "another-tenant", "51238696012", Some(&findings))
+            .await
+            .unwrap()
+    );
+    assert!(
+        set_identifikation(&pool, id, TENANT, "51238696012", Some(&findings))
+            .await
+            .unwrap()
+    );
+    let reopened = fetch_case(&pool, id, TENANT).await.unwrap().unwrap();
+    assert_eq!(reopened.inspection.as_ref(), Some(&findings));
+    assert!(
+        set_identifikation(&pool, id, TENANT, "51238696012", None)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        fetch_case(&pool, id, TENANT)
+            .await
+            .unwrap()
+            .unwrap()
+            .inspection,
+        Some(findings)
+    );
+    assert_eq!(reopened.status, "offen");
+    assert!(reopened.detail.is_none());
+
     // Answering closes it and states what went out.
-    close_case(&pool, id, TENANT, "A09", None)
-        .await
-        .expect("close");
+    assert_eq!(run().await.unwrap(), 1);
+    let command = received.try_recv().expect("rejection dispatched");
+    assert_eq!(
+        command["command"],
+        mako_markt::commands::GPKE_NEUANLAGE_ABLEHNEN
+    );
+    assert_eq!(command["payload"]["antwort_code"], "A03");
+    assert_eq!(run().await.unwrap(), 0);
+    assert!(matches!(
+        received.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+    ));
     let closed = fetch_case(&pool, id, TENANT)
         .await
         .expect("fetch")
         .expect("present");
     assert_eq!(closed.status, "beantwortet");
-    assert_eq!(closed.antwortcode.as_deref(), Some("A09"));
+    assert_eq!(closed.antwortcode.as_deref(), Some("A03"));
     assert!(closed.beantwortet_at.is_some());
     assert!(
         due_for_pruefung(&pool, TENANT, tomorrow, 100)

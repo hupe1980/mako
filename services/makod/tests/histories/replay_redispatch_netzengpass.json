@@ -1,0 +1,67 @@
+[
+  {
+    "workflow_id": {
+      "name": "redispatch-netzengpass",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "Receive": {
+        "mrid": "m1",
+        "doc_type": "NetworkConstraint",
+        "sender": "9900357000004",
+        "receiver": "9905550000005",
+        "received_at": "2026-04-15T10:00:00Z"
+      }
+    },
+    "events": [
+      {
+        "event_id": "fc51959f-cbe3-452e-be42-b159dcc37477",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/7f8b3ca4-1194-4bb7-9662-c8a11f6e339d",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:45:35.063708Z",
+        "correlation_id": "0afa4a29-b6fe-44e3-921d-fab35348da0a",
+        "causation_id": null,
+        "conversation_id": "8f77be7f-8d86-485a-9061-d5d980bab22c",
+        "process_id": "7f8b3ca4-1194-4bb7-9662-c8a11f6e339d",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "redispatch-netzengpass",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "NetzengpassReceived",
+        "schema_version": 1,
+        "payload": {
+          "type": "Received",
+          "data": {
+            "mrid": "m1",
+            "doc_type": "NetworkConstraint",
+            "sender": "9900357000004",
+            "receiver": "9905550000005",
+            "received_at": "2026-04-15T10:00:00Z"
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": null,
+          "message_ref": "m1"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Received",
+      "data": {
+        "mrid": "m1",
+        "doc_type": "NetworkConstraint",
+        "sender": "9900357000004",
+        "receiver": "9905550000005",
+        "received_at": "2026-04-15T10:00:00Z"
+      }
+    }
+  }
+]

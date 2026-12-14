@@ -1,0 +1,308 @@
+[
+  {
+    "workflow_id": {
+      "name": "wim-geraeteubernahme",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveOrders": {
+        "pid": 17001,
+        "sender": "9900357000004",
+        "receiver": "4012345000023",
+        "content_digest": "082f232c9565fdc411ccbdbab57a7a6a8abbf9687a343afb159826f76704645a",
+        "bezug": {
+          "art": "angebot",
+          "angebotsnummer": "AN-001",
+          "positionen": [
+            "8"
+          ]
+        },
+        "document_date": "202501150800",
+        "termin": "20250301",
+        "message_ref": "MSG-001",
+        "orders_nummer": "00017001",
+        "validation_passed": true,
+        "validation_errors": [],
+        "sparte": "strom",
+        "received_at": "2026-04-15 10:00:00.0 +00:00:00"
+      }
+    },
+    "events": [
+      {
+        "event_id": "3572fd93-9713-4392-a377-f199b99c892e",
+        "stream_id": "process/7885ae60-036d-5632-82ec-8a6aec810656/2ac68a1a-4881-48ec-b43e-04b77d6f9736",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:25:48.758927Z",
+        "deadlines": [
+          {
+            "id": "3011ecba-2160-4abb-a168-d8440c259960",
+            "label": "wim-geraeteubernahme-ordrsp-deadline",
+            "due_at": "2026-04-17T23:59:59.999999999+02:00",
+            "fired": false
+          }
+        ],
+        "correlation_id": "c76ca4b9-4eb5-4e78-89e2-3be1367577bd",
+        "causation_id": null,
+        "conversation_id": "237c780f-b16d-4ab0-826b-731c89fcbc3e",
+        "process_id": "2ac68a1a-4881-48ec-b43e-04b77d6f9736",
+        "tenant_id": "7885ae60-036d-5632-82ec-8a6aec810656",
+        "workflow_id": {
+          "name": "wim-geraeteubernahme",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "WimGeraeteubernahmeOrdersEmpfangen",
+        "schema_version": 1,
+        "payload": {
+          "type": "OrdersEmpfangen",
+          "data": {
+            "pid": 17001,
+            "msbn": "9900357000004",
+            "msba": "4012345000023",
+            "content_digest": "082f232c9565fdc411ccbdbab57a7a6a8abbf9687a343afb159826f76704645a",
+            "bezug": {
+              "art": "angebot",
+              "angebotsnummer": "AN-001",
+              "positionen": [
+                "8"
+              ]
+            },
+            "document_date": "202501150800",
+            "termin": "20250301",
+            "message_ref": "MSG-001",
+            "orders_nummer": "00017001",
+            "sparte": "strom"
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 17001,
+          "message_ref": "00017001"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      },
+      {
+        "event_id": "c2af79bb-a3f7-4586-b54d-1d63f9e741d4",
+        "stream_id": "process/7885ae60-036d-5632-82ec-8a6aec810656/2ac68a1a-4881-48ec-b43e-04b77d6f9736",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:25:48.758927Z",
+        "correlation_id": "c76ca4b9-4eb5-4e78-89e2-3be1367577bd",
+        "causation_id": null,
+        "conversation_id": "237c780f-b16d-4ab0-826b-731c89fcbc3e",
+        "process_id": "2ac68a1a-4881-48ec-b43e-04b77d6f9736",
+        "tenant_id": "7885ae60-036d-5632-82ec-8a6aec810656",
+        "workflow_id": {
+          "name": "wim-geraeteubernahme",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "WimGeraeteubernahmeValidationPassed",
+        "schema_version": 1,
+        "payload": {
+          "type": "ValidationPassed",
+          "data": {
+            "message_ref": "MSG-001"
+          }
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "APERAK",
+        "recipient": "9900357000004",
+        "payload": {
+          "sender": "4012345000023",
+          "receiver": "9900357000004",
+          "orig_message_ref": "MSG-001",
+          "orig_document_number": "00017001",
+          "orig_document_date": "202501150800"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [
+      {
+        "label": "wim-geraeteubernahme-ordrsp-deadline",
+        "due_at": "2026-04-17 23:59:59.999999999 +02:00:00"
+      }
+    ],
+    "state": {
+      "status": "ValidationPassed",
+      "data": {
+        "pid": 17001,
+        "msbn": "9900357000004",
+        "msba": "4012345000023",
+        "bezug": {
+          "art": "angebot",
+          "angebotsnummer": "AN-001",
+          "positionen": [
+            "8"
+          ]
+        },
+        "uebernommenes_geraet": null,
+        "document_date": "202501150800",
+        "termin": "20250301",
+        "message_ref": "MSG-001",
+        "orders_nummer": "00017001",
+        "content_digest": "082f232c9565fdc411ccbdbab57a7a6a8abbf9687a343afb159826f76704645a",
+        "sparte": "strom"
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "wim-geraeteubernahme",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "DispatchAntwort": {
+        "antwort_code": "Z32",
+        "bemerkung": null,
+        "angaben": {
+          "ansprechpartner": {
+            "name": "Technik MSBA",
+            "kommunikation": [
+              {
+                "art": "email",
+                "adresse": "technik@msba.example"
+              }
+            ]
+          },
+          "lieferadresse": null,
+          "eigentuemer": null
+        }
+      }
+    },
+    "events": [
+      {
+        "event_id": "498f9432-fbc9-48a3-9b98-5c1e85163b66",
+        "stream_id": "process/7885ae60-036d-5632-82ec-8a6aec810656/2ac68a1a-4881-48ec-b43e-04b77d6f9736",
+        "sequence_number": 3,
+        "timestamp": "2026-12-13T20:25:48.760092Z",
+        "correlation_id": "8452506e-b267-4dd1-bfb3-ca9e6448ee71",
+        "causation_id": null,
+        "conversation_id": "2c595349-9c3f-4979-a2ff-f5ff1d9b38c1",
+        "process_id": "2ac68a1a-4881-48ec-b43e-04b77d6f9736",
+        "tenant_id": "7885ae60-036d-5632-82ec-8a6aec810656",
+        "workflow_id": {
+          "name": "wim-geraeteubernahme",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "WimGeraeteubernahmeAntwortGesendet",
+        "schema_version": 1,
+        "payload": {
+          "type": "AntwortGesendet",
+          "data": {
+            "pruefidentifikator": 19002,
+            "antwort_code": "Z32",
+            "antwort_ebd": "E_0247",
+            "abgelehnt": true,
+            "begruendung": null
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": 19002,
+          "message_ref": null
+        },
+        "antwort": {
+          "code": "Z32",
+          "codeliste": "E_0247"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "ORDRSP",
+        "recipient": "9900357000004",
+        "payload": {
+          "pid": 19002,
+          "sender": "4012345000023",
+          "receiver": "9900357000004",
+          "document_code": "Z10",
+          "order_reference": "00017001",
+          "antwort_code": "Z32",
+          "antwort_codeliste": "S_0068",
+          "ausfuehrungsdatum": "20250301",
+          "sparte": "strom",
+          "ansprechpartner": {
+            "name": "Technik MSBA",
+            "kommunikation": [
+              {
+                "art": "email",
+                "adresse": "technik@msba.example"
+              }
+            ]
+          }
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      },
+      {
+        "message_type": "ProcessCompleted",
+        "recipient": "",
+        "payload": {
+          "pid": 19002,
+          "bestellbezug": {
+            "art": "angebot",
+            "angebotsnummer": "AN-001",
+            "positionen": [
+              "8"
+            ]
+          },
+          "msbn_mp_id": "9900357000004",
+          "accepted": false,
+          "outcome": "rejected",
+          "antwortcode": "Z32",
+          "codeliste": "S_0068"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "Abgelehnt",
+      "data": {
+        "order": {
+          "pid": 17001,
+          "msbn": "9900357000004",
+          "msba": "4012345000023",
+          "bezug": {
+            "art": "angebot",
+            "angebotsnummer": "AN-001",
+            "positionen": [
+              "8"
+            ]
+          },
+          "uebernommenes_geraet": null,
+          "document_date": "202501150800",
+          "termin": "20250301",
+          "message_ref": "MSG-001",
+          "orders_nummer": "00017001",
+          "content_digest": "082f232c9565fdc411ccbdbab57a7a6a8abbf9687a343afb159826f76704645a",
+          "sparte": "strom"
+        },
+        "reason": "E_0247 Z32"
+      }
+    }
+  }
+]

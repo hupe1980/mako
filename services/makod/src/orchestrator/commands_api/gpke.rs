@@ -1715,7 +1715,9 @@ pub(super) async fn dispatch_lf_neuanlage(
             }),
             kundendaten,
         }));
-    let format_version = latest_format_version();
+    let format_version = super::format_version_on(mako_fristen::berlin_date(
+        state.store.business_clock().now(),
+    ));
     {
         use mako_engine::workflow::Workflow as _;
         let out = GpkeLfAnmeldungWorkflow::handle(
@@ -1895,17 +1897,21 @@ async fn lokationsdaten_aus_marktd(
     f.refuse(&malo_id)
 }
 
-/// The [`mako_gpke::LfAntwort`] a Neuanlage answer body states: its code
-/// resolved in `E_0608` (or the Codeliste it names), the Bestätigung's facts
-/// carried as stated.
+/// Resolve the Neuanlage answer in the NB's E_0608 decision tree.
 fn neuanlage_antwort(
     body: &mako_markt::commands::GpkeNeuanlageBeantworten,
 ) -> Result<mako_gpke::LfAntwort, DispatchError> {
-    let ebd = body
+    let ebd = mako_pruefung::codes::EBD_NEUANLAGE;
+    if body
         .antwort_codeliste
-        .clone()
-        .unwrap_or_else(|| mako_pruefung::codes::EBD_NEUANLAGE.to_owned());
-    let entry = mako_pruefung::codes::lookup(&ebd, &body.antwort_code).ok_or_else(|| {
+        .as_deref()
+        .is_some_and(|tree| tree != ebd)
+    {
+        return Err(DispatchError::InvalidPayload(format!(
+            "a Neuanlage answer requires {ebd}"
+        )));
+    }
+    let entry = mako_pruefung::codes::lookup(ebd, &body.antwort_code).ok_or_else(|| {
         DispatchError::InvalidPayload(format!(
             "Antwortcode {:?} is not published by {ebd}. Only codes from that \
              Entscheidungsbaum's Codeliste are admissible.",
@@ -1930,7 +1936,7 @@ fn neuanlage_antwort(
     Ok(mako_gpke::LfAntwort {
         tranche: None,
         antwort_code: body.antwort_code.clone(),
-        ebd: Some(ebd),
+        ebd: Some(ebd.to_owned()),
         zustimmung,
         bemerkung: nonempty(&body.bemerkung),
         bilanzkreis: None,
@@ -2699,7 +2705,10 @@ pub(super) async fn dispatch_gpke_eog_anmelden(
     let stichtag = super::eog_stammdaten::stichtag(&body.process_date)?;
 
     let stammdaten = super::eog_stammdaten::lesen(state, malo_id.as_str(), stichtag).await?;
-    let eog = super::eog_stammdaten::strom_55013(&stammdaten, &transaktionsgrund)?;
+    let now = state.store.business_clock().now();
+    let issue_date = mako_fristen::berlin_date(now);
+    let version = super::format_version_on(issue_date);
+    let eog = super::eog_stammdaten::strom_55013(&stammdaten, &transaktionsgrund, issue_date)?;
 
     let pid = Pruefidentifikator::new(mako_gpke::EOG_ANMELDUNG_PID)
         .map_err(DispatchError::InvalidPayload)?;
@@ -2724,11 +2733,7 @@ pub(super) async fn dispatch_gpke_eog_anmelden(
         use mako_engine::workflow::Workflow as _;
         let out = GpkeEogWorkflow::handle(&mako_gpke::EogState::New, domain_cmd.clone())
             .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
-        super::eog_stammdaten::refuse_what_the_gate_refuses(
-            state,
-            &latest_format_version(),
-            &out.outbox,
-        )?;
+        super::eog_stammdaten::refuse_what_the_gate_refuses(state, &version, &out.outbox)?;
     }
 
     // ── Duplicate guard (workflow-scoped) ─────────────────────────────────────
@@ -2755,18 +2760,16 @@ pub(super) async fn dispatch_gpke_eog_anmelden(
     }
 
     // ── Spawn process ─────────────────────────────────────────────────────────
-    let workflow_id = WorkflowId::new(mako_gpke::EOG_WORKFLOW_NAME, latest_format_version());
+    let workflow_id = WorkflowId::new(mako_gpke::EOG_WORKFLOW_NAME, version);
     // The E/G's published answer window (GPKE Teil 2 Kap. 2.3.2.2 Nr. 2): 15:00 Uhr
     // am ÜT, the tighter of the two the Festlegung states. On expiry the NB
     // assigns anyway with the pre-deposited default Bilanzkreis (Nr. 3) — which
     // is a reason to answer in time, not to track a looser clock.
-    let deadlines: Vec<(&'static str, time::OffsetDateTime)> = mako_gpke::eog_antwort_due_at(
-        mako_gpke::EOG_ANMELDUNG_PID,
-        state.store.business_clock().now(),
-    )
-    .map(|due_at| (mako_gpke::EOG_RESPONSE_WINDOW_LABEL, due_at))
-    .into_iter()
-    .collect();
+    let deadlines: Vec<(&'static str, time::OffsetDateTime)> =
+        mako_gpke::eog_antwort_due_at(mako_gpke::EOG_ANMELDUNG_PID, now)
+            .map(|due_at| (mako_gpke::EOG_RESPONSE_WINDOW_LABEL, due_at))
+            .into_iter()
+            .collect();
     let process_id = spawn_process::<mako_gpke::GpkeEogWorkflow>(
         &state.store,
         state.tenant_id,

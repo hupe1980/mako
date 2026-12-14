@@ -372,7 +372,7 @@ declaration that could widen them.
 | TOML key | Required | Description |
 |---|---|---|
 | `tenant` | yes | The data-isolation key of every event stream, outbox entry and cache key — any stable string, the same `tenant` the other daemons write; never an MP-ID's stand-in |
-| `rollen` | yes | `lf-strom`, `lf-gas`, `nb-strom`, `nb-gas`, `msb-strom`, `msb-gas`, `esa-strom`, `bkv-strom`, `eiv-strom`. Each needs exactly one `[[party]]` MP-ID; see [Deployment roles](#deployment-roles) |
+| `rollen` | yes | `lf-strom`, `lf-gas`, `nb-strom`, `nb-gas`, `msb-strom`, `msb-gas`, `esa-strom`, `bkv-strom`, `tk-gas`, `eiv-strom`. Each needs exactly one `[[party]]` MP-ID; see [Deployment roles](#deployment-roles) |
 
 ### `[[party]]` — operator identities (required)
 
@@ -384,7 +384,7 @@ Marktrollen is refused; a sub-qualifier names its role (`VNB` beside `NB`).
 | TOML key | Required | Description |
 |---|---|---|
 | `mp_id` | yes | 13-digit BDEW- (`99…`) or DVGW-Codenummer (`98…`) or GS1 GLN. An EIC is refused: it is not an MP-ID (BDEW-AWH Identifikatoren V1.2 Kap. 2.1, S. 4). A Gas role under a `99…` code, or a Strom role under a `98…` code, is refused (BDEW-AWH Identifikatoren V1.2 Kap. 2.2, S. 5: Stelle 1+2 „99 = BDEW/Strom", „98 = DVGW/Gas") |
-| `roles` | yes | Case-insensitive. Strom: `NB`, `ANB`, `VNB` (`nb-strom`), `LF` (`lf-strom`), `MSB`, `NMSB`, `AMSB` (`msb-strom`), `ESA` (`esa-strom`), `BKV` (`bkv-strom`), `EIV` (`eiv-strom`). Gas: `GNB` (`nb-gas`), `LFG` (`lf-gas`), `GMSB` (`msb-gas`). Each must belong to a declared `rollen` token; `UNB`, `BIKO`, `DP`, `BTR`, `MGV`, `FNB`, `KN` and `RB` have no module and are refused |
+| `roles` | yes | Case-insensitive. Strom: `NB`, `ANB`, `VNB` (`nb-strom`), `LF` (`lf-strom`), `MSB`, `NMSB`, `AMSB` (`msb-strom`), `ESA` (`esa-strom`), `BKV` (`bkv-strom`), `EIV` (`eiv-strom`). Gas: `TK` (`tk-gas`), `GNB` (`nb-gas`), `LFG` (`lf-gas`), `GMSB` (`msb-gas`). Each must belong to a declared `rollen` token; `UNB`, `BIKO`, `DP`, `BTR`, `MGV`, `FNB`, `KN` and `RB` have no module and are refused |
 | `primary` | no | The MP-ID a CONTRL answers under for an interchange addressed to none of the own MP-IDs; the first entry when none is marked |
 | `agency` | no | NAD DE 3055 override, one of `9`, `293`, `332` — the MIGs' NAD code list (UTILMD MIG Strom S2.2 S. 32–33, UTILMD MIG Gas G1.2 S. 17–18); anything else is refused. Derived from the MP-ID otherwise, by the same rule that renders the NAD: `99…` → `293`, `98…` → `332`, other 13 digits → `9` |
 
@@ -440,6 +440,7 @@ roles = ["MSB"]
 | `msb-gas` | `GMSB` | `GeliGasModule` (the Anfrage Sperrung 17116 only) · `WimModule` |
 | `esa-strom` | `ESA` | `WimModule` (`esa-wertebestellung` and its `wim-wertebestellung` counterpart) |
 | `bkv-strom` | `BKV` | `MabisModule` (`mako_mabis::BKV_PIDS`: 13003, 13020, 21004, 21005, 55067, 55070, 17203, 17204, 17207, 19204) |
+| `tk-gas` | `TK` | `GaBiGasModule` sends NOMINT 70030–70033 and receives NOMRES 70035–70039 (DVGW NOMINT 4.6 ch. 4 pp. 25–29 and NOMRES 4.7 pp. 24–27). |
 | `eiv-strom` | `EIV` | `EivModule` (the five `redispatch-eiv-*` workflows; see [Redispatch 2.0 as Einsatzverantwortlicher](#redispatch-eiv)) |
 
 `WimModule` covers both Sparten. `bkv-strom` is the BKV of MaBiS, which is
@@ -664,6 +665,8 @@ records durably before the first send. Every retry resends the same id and
 timestamp, so its digests are the first attempt's and a receiver that already
 holds the message answers it as a duplicate (`asx` accepts an `eb:Timestamp`
 up to 7 days old; the retry window is 72 hours).
+
+If the daemon stops after receiving a signed receipt but before acknowledging the outbox entry, restart it with the same store and `message_id_domain`. Let the outbox retry. Creating a fresh entry changes the message ID and can trigger a second delivery.
 
 **Receipts and retries.**
 
@@ -1151,6 +1154,8 @@ Gas has no Produktpaket:
 `geli.lieferbeginn.anmelden` renders the same field as `SG10 CCI+Z19` (UTILMD AHB
 Gas 1.2, Muss on 44001).
 
+On 55052, set `closure_includes_malo` on the confirmation to state whether the MaLo closes. The `Z33` closure may carry `ZZB` (MaLo also closes) or `ZZC` (MaLo stays). A 55052 with `ZZB` omits the end date in DTM+93. In S2.1, the document must also be dated on or after 1 April 2026 in Berlin (UTILMD AHB Strom 2.1 pp. 9, 828; 2.2 pp. 9, 801).
+
 **The erzeugende Anmeldung (55077)** requires `transaktionsgrund_ergaenzung`:
 `ZW0` (100 %ige Zuordnung), `ZW1` (bestehende Tranche) or `ZW2` (neu zu bildende
 Tranche); there is no default. `ZW2` also requires `tranchengroesse`
@@ -1371,7 +1376,7 @@ and UTILMD AHB Gas 1.2 (6 August 2026), chapter 5.8, p. 72.
 | `mabis.aggregation.order` | `BKV` | MaBiS | 17207 | Start or end aggregation for a Bilanzkreis. An ÜNB refusal on 19204 names this order’s document number. |
 | `mabis.summenzeitreihe.uebermitteln` | `NB` or `ÜNB` | MaBiS | 13003 | File a Summenzeitreihe with the BIKO. Include the CAV code in `series`, the Zählpunkt, month, version and interval values. |
 | `gpke.lieferbeginn.ablehnen` | `NB` | GPKE | 55003 | DSO rejects supply start (`E_0622`/`E_0623` code) |
-| `gpke.neuanlage.anmelden` | `LF` | GPKE | 55600/55601 | LF registers a new Marktlokation with the NB the body names; the answer 55602–55605 resumes it by its `RFF+TN` |
+| `gpke.neuanlage.anmelden` | `LF` | GPKE | 55600/55601 | LF registers a new Marktlokation with the named NB using the edition in force on the issue date; the answer 55602–55605 resumes it by its `RFF+TN` |
 | `gpke.neuanlage.bestaetigen` | `NB` | GPKE | 55602/55603 | NB confirms a Neuanlage (`E_0608`; cluster picks the PID) |
 | `gpke.neuanlage.ablehnen` | `NB` | GPKE | 55604/55605 | NB refuses a Neuanlage — admissible only after the 60-WT Prüflauf |
 | `gpke.abrechnungsdaten.bearbeitungsstand` | `NB` | GPKE | 21047 | Bearbeitungsstand on 55156/55220/55673 (`E_0595`) and the ÜNB's 55614/55675 (`codeliste` `E_0618` / `E_0613`), IFTSTA |
@@ -1391,7 +1396,7 @@ and UTILMD AHB Gas 1.2 (6 August 2026), chapter 5.8, p. 72.
 | `invoic.nne-abschlag.stellen` | `NB` or `GNB` | Sparte-neutral | 31001 | Abschlagsrechnung Netznutzung |
 | `invoic.nne.stellen` | `NB` or `GNB` | Sparte-neutral | 31002 | Netznutzungsabrechnung — one PID in both Sparten |
 | `invoic.mmm.stellen` | `NB` or `GNB` | Sparte-neutral | 31005, 31006 | Mehr-/Mindermengenrechnung: the Mindermenge as 31005, a `rechnung` with `netznutzungrechnungsart` `SELBSTAUSGESTELLT` — the Mehrmenge — as 31006; both PIDs in both Sparten |
-| `wim.msb-rechnung.stellen` | `NB` or `MSB` | WiM | 31009 | Issue the MSB invoice with `payer_role` set to `NB`, `LF` or `ESA` |
+| `wim.msb-rechnung.stellen` | `MSB` | WiM | 31009 | Issue from the configured Strom MSB in `sender_mp_id` to `recipient_mp_id` with `payer_role` set to `NB`, `LF` or `ESA` |
 | `wim.mitteilung-rechnung-korrekt` | `MSB` | WiM | 29001 | Answer a refused NB or ESA invoice with its `invoice_ref`, `reason`, `contact` and `contact_comm` (email or international telephone number) |
 | `geli.lieferende.ablehnen` | `GNB` | GeLi Gas | 44006 | GNB rejects the Abmeldung (`G_0007`) |
 | `geli.nb-lieferende.ablehnen` | `LFG` | GeLi Gas | 44009 | LFG rejects the GNB-initiated Lieferende |
@@ -1454,7 +1459,7 @@ and UTILMD AHB Gas 1.2 (6 August 2026), chapter 5.8, p. 72.
 | `gabi.rechnung.ablehnen` | `MGV` | GaBi Gas | 31007 | Disputes one |
 | `gabi.allokationsliste.abonnieren` | `LFG` | GaBi Gas | 17110 | Request the monthly list from the GNB, starting in a delivery month |
 | `gabi.allokationsliste.ablehnen` | `GNB` | GaBi Gas | 19110 | GNB refuses a received Start Abo 17110 out of `E_0803` (`G_0001`) |
-| `gabi.nominierung.senden` | `BKV` | GaBi Gas (DVGW) | 70030–70033 | Nominates a gas day: `positionen` state point, direction and `kwh_pro_h` per period |
+| `gabi.nominierung.senden` | `TK` | GaBi Gas (DVGW) | 70030–70033 | Nominates a gas day: `positionen` state point, direction and `kwh_pro_h` per period |
 | `gabi.nominierung.beantworten` | `NB` · `MGV` | GaBi Gas (DVGW) | 70036 · 70038 · 70039 | Identify the original by `nomination_sender`, gas day and positions. Name `responder` if several local parties qualify. Answer with `entscheidung` `bestaetigt` / `teilweise` / `abgelehnt`, with `bestaetigte_positionen` when curtailed |
 | `gabi.mehrmindermengen.melden` | `NB` | GaBi Gas (DVGW) | 70095 | Reports a Netzkonto's Mehr-/Mindermenge (SSQNOT); `verfahren` `slp` or `rlm` |
 | `geli.lieferbeginn.ablehnen` | `GNB` | GeLi Gas | 44003 | GNB rejects the Anmeldung Netznutzung (`G_0011`) |
@@ -1631,7 +1636,7 @@ Only fields the ERP owns; MP-IDs are resolved by the engine.
 | `geli.lieferende.anmelden` | `malo_id`, `process_date` (YYYYMMDD), `transaktionsgrund` (`SG4 STS+7`, Muss; under `ZG9`/`ZH1`/`ZH2` the date is the confirmed Beginn, `DTM+92`) — no other key |
 | `geli.kuendigung.anmelden` | `malo_id`, `process_date`, `lfa_mp_id` — sent to that Altlieferant, never the GNB — no other key |
 | `wim.geraetewechsel.beauftragen` | `melo_id`², `process_date` (YYYYMMDD), `receiver_mp_id`, optional `pid` (default 55042) |
-| `wim.geraetewechsel.bestaetigen` | `melo_id`², optional `antwortcode` (default: the tree's unconditional Zustimmung), `bemerkung`, `abweichender_termin` (required with `Z01`) |
+| `wim.geraetewechsel.bestaetigen` | `melo_id`², optional `antwortcode` (default: the tree's unconditional Zustimmung), `closure_includes_malo` (55052, Z33), `bemerkung`, `abweichender_termin` (required with `Z01`) |
 | `wim.geraetewechsel.ablehnen` | `melo_id`², **`antwortcode`** (`E_0200`/`E_0201`/`E_0202`/`E_0240`), optional `bemerkung`, `abweichender_termin` (required with `Z12`) |
 | `wim.geraetewechsel.aperak` | `melo_id`², **`positiv`** (`true` = `BGM+312`, `false` = `BGM+313`), optional `reason` |
 | `wim.gesamtvorgang.melden` | `melo_id`², **`erfolgreich`**, **`zuordnungsbeginn`** (YYYYMMDD, on success) |
@@ -1674,7 +1679,7 @@ cache entry.
 Marktlokation's Stammdaten from marktd for the Zuordnungsbeginn
 (`GET /api/v1/malos/{id}/utilmd-stammdaten`) and sets them down as the AHB
 column lists them (UTILMD AHB Strom 2.2 55013, Gas 1.2 Kap. 5.9) — `ZW7` when
-marktd assigns a Messlokation, `ZW6` when it assigns none. A missing Muss fact
+marktd assigns a Messlokation, `ZW6` when it assigns none. For Strom 55013 the issue date selects the profile, including whether it carries the metering classification (`CCI+++Z83`). A missing Muss fact
 answers `422 stammdaten_unvollstaendig` naming each one; no marktd answers
 `503 marktd_unavailable`. A Gas Marktlokation with Lastprofildaten (`SEQ+Z35`),
 a Strom TLP Marktlokation and an OBIS whose `[257]`/`[274]` needs a

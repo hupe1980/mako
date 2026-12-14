@@ -496,21 +496,8 @@ impl mako_engine::builder::EngineModule for WimModule {
             router.register(pid, "wim-invoic");
         }
 
-        // REMADV 33001–33002 — inbound payment advice for WiM billing (invoicer role).
-        //
-        // After the NB sends INVOIC 31009 (MSB-Rechnung), the payer (MSB) sends
-        // back a REMADV (33001 = Bestätigung, 33002 = Ablehnung). Without this
-        // registration, all REMADV messages for WiM billing are silently dropped.
-        //
-        // GPKE billing registers 33003/33004 (Strom Abweisung Kopf und Summe /
-        // Position — itemized rejections). Per REMADV AHB 1.0a, WiM Strom billing
-        // (incl. ESA→MSB) ALSO rejects with the itemized 33003/33004; mako-wim
-        // registers only 33001/33002 and leans on GPKE's 33003/34 registration, so a
-        // WiM itemized rejection is not routed to `wim-invoic`. The registrations coexist because
-        // the makod router disambiguates shared REMADV PIDs by conversation ID
-        // (invoice correlation), not by PID alone.
-        //
-        // Source: REMADV AHB 1.0a Kap. 3, WiM Strom Teil 1 (BK6-24-174).
+        // The payer answers the MSB's invoice. Its reference selects the owning
+        // workflow for the shared REMADV PIDs (REMADV AHB 1.0a, ch. 3).
         for &pid in invoic::WIM_REMADV_PIDS {
             router.register(pid, "wim-invoic");
         }

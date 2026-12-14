@@ -92,7 +92,7 @@ pub mod ustg;
 pub use amount::EuroAmount;
 pub use check::{
     CheckConfig, CheckOutcome, CheckReport, EmpfaengerSparte, Finding, FindingKind,
-    InvoicCheckEngine, is_stornierung,
+    InvoicCheckEngine, is_cancellation,
 };
 pub use rechnung::{
     EmpfaengerFakten, StornoEmpfaengerFakten, antwort_auf_erneute_rechnung, antwort_auf_rechnung,

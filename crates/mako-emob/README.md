@@ -52,7 +52,8 @@ and MSCONS 13003/13018 are MaBiS and GPKE processes, registered elsewhere.
 | `allocation::QuarterHourAllocation` | `NGZ = Σ Zuordnungen + Deltamenge` exactly per ¼ h, with a `ConservationProof`; over-claims are cut back in proportion |
 | `allocation::Richtung` | Bezug and Einspeisung settle as separate series and never net |
 | `ids::VirtualMaloId` | the LPB's per-vehicle object; refuses an eleven-digit value so it never collides with a MaLo-ID |
-| `ids::TokenRef` | an opaque keyed hash, never a contract identity |
+| `bg::BgRegistry` | Imports require month-aligned validity and at most one active balancing area per Regelzone. |
+| `ids::TokenRef` | a 32-byte keyed digest serialized as 64 lowercase hexadecimal characters |
 | `session::Provenance`, `SessionSplit` | where a quarter-hour energy came from, and a session split across the quarter hours it spans |
 
 ## Sources

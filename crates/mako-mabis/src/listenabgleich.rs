@@ -126,6 +126,7 @@ pub use mako_pruefung::mabis::list_families::{
 
 /// The disputed member and the reason the receiver objects to it.
 #[derive(Debug, Clone, serde::Deserialize)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize))]
 #[serde(deny_unknown_fields)]
 pub struct Korrekturposition {
     /// The member data to communicate to the issuer.
@@ -257,6 +258,7 @@ pub struct GesendeteListe {
 
 /// Settlement series identified by the original list head and its reply.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub struct ListContext {
     /// `DTM+157:610` as YYYY-MM.
     pub billing_period: BillingPeriod,
@@ -535,6 +537,7 @@ impl ListenabgleichState {
 
 /// Commands for the MaBiS Listenabgleich workflow.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum ListenabgleichCommand {
     /// Inbound list received from the AS4 layer.
     ReceiveListe {

@@ -370,6 +370,7 @@ impl GpkeStornierungState {
 /// All domain values must be pre-extracted and validated at the transport boundary.
 /// `Workflow::handle()` is pure — no I/O.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum GpkeStornierungCommand {
     /// Inbound UTILMD Strom PID 55022 accepted from the AS4 layer.
     ReceiveUtilmd {

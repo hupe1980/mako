@@ -1,0 +1,25 @@
+[
+  {
+    "workflow_id": {
+      "name": "gpke-konfiguration",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "NbSendsBeauftragung": {
+        "orders_pid": 17134,
+        "msb_mp_id": "9900357000004",
+        "malo": "51238696012",
+        "new_supplier": "9900357000011",
+        "message_ref": "ORD-1"
+      }
+    },
+    "refusal": "command rejected: ORDERS 17134 is not sent: its column (ORDERS AHB 1.1b Kap. 4.17.1, S. 101–110) requires the Lieferrichtung, the Lieferant and the MSB of the Marktlokation and, per Lokation, the erforderlichen Produkte (SG29 LIN/PIA) with their Zählzeitdefinition (SG30 CCI), and no source of the NB carries them",
+    "events": [],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "New"
+    }
+  }
+]

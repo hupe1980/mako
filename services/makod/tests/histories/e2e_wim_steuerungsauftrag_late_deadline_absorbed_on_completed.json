@@ -1,0 +1,195 @@
+[
+  {
+    "workflow_id": {
+      "name": "wim-steuerungsauftrag",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveKonfiguration": {
+        "tx_id": "TX-LATE-001",
+        "sender_mp_id": "4012345000023",
+        "location_id": {
+          "type": "nelo",
+          "id": "E0000000001"
+        },
+        "execution_time_from": "2025-01-15T06:00:00Z",
+        "max_power_kw": "5.0",
+        "execution_time_until": null,
+        "produkt_code": null
+      }
+    },
+    "events": [
+      {
+        "event_id": "c92466e4-565a-46e5-9cff-3c42329ccc6b",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/e1b30fbf-0269-45f7-9a56-1eb88187c7c5",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:25:48.761918Z",
+        "correlation_id": "126319bb-9a47-4012-8ecf-01ee05a33df7",
+        "causation_id": null,
+        "conversation_id": "58466181-a484-461f-9185-f4131471fe36",
+        "process_id": "e1b30fbf-0269-45f7-9a56-1eb88187c7c5",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "wim-steuerungsauftrag",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "WimSteuerungsauftragKonfigurationReceived",
+        "schema_version": 1,
+        "payload": {
+          "type": "KonfigurationReceived",
+          "data": {
+            "tx_id": "TX-LATE-001",
+            "sender_mp_id": "4012345000023",
+            "location_id": {
+              "type": "nelo",
+              "id": "E0000000001"
+            },
+            "execution_time_from": "2025-01-15T06:00:00Z",
+            "max_power_kw": "5.0",
+            "execution_time_until": null
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": null,
+          "message_ref": null
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Received",
+      "data": {
+        "tx_id": "TX-LATE-001",
+        "sender_mp_id": "4012345000023",
+        "location_id": {
+          "type": "nelo",
+          "id": "E0000000001"
+        },
+        "command_type": "Konfiguration",
+        "execution_time_from": "2025-01-15T06:00:00Z",
+        "max_power_kw": "5.0",
+        "execution_time_until": null
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "wim-steuerungsauftrag",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "SendEndantwortPositiv": {
+        "reference_id": "REF-LATE-001"
+      }
+    },
+    "events": [
+      {
+        "event_id": "32d5e119-b71e-423b-9df4-aa7adddb90b3",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/e1b30fbf-0269-45f7-9a56-1eb88187c7c5",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:25:48.762253Z",
+        "correlation_id": "2f7fca26-ecd4-4e23-83af-c8ce5457da9f",
+        "causation_id": null,
+        "conversation_id": "519d740e-d737-4cc7-9e2f-a06d817e235c",
+        "process_id": "e1b30fbf-0269-45f7-9a56-1eb88187c7c5",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "wim-steuerungsauftrag",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "WimSteuerungsauftragEndantwortPositiv",
+        "schema_version": 1,
+        "payload": {
+          "type": "EndantwortPositiv",
+          "data": {
+            "reference_id": "REF-LATE-001"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": null,
+          "message_ref": null
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "DispatchConfirmed",
+        "recipient": "4012345000023",
+        "payload": {
+          "tx_id": "TX-LATE-001",
+          "location_id": "E0000000001",
+          "location_type": "nelo",
+          "execution_time_from": "2025-01-15T06:00:00Z",
+          "execution_time_until": null,
+          "max_power_kw": "5.0",
+          "command_type": "Konfiguration",
+          "sender_mp_id": "4012345000023",
+          "produkt_code": null
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "Completed",
+      "data": {
+        "tx_id": "TX-LATE-001",
+        "sender_mp_id": "4012345000023",
+        "location_id": {
+          "type": "nelo",
+          "id": "E0000000001"
+        },
+        "command_type": "Konfiguration",
+        "execution_time_from": "2025-01-15T06:00:00Z",
+        "max_power_kw": "5.0",
+        "execution_time_until": null
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "wim-steuerungsauftrag",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "TimeoutExpired": {
+        "deadline_id": "5804defd-bd7c-4466-ba69-3b10f8bcd1b8",
+        "label": "wim-steuerungsauftrag-deadline"
+      }
+    },
+    "events": [],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Completed",
+      "data": {
+        "tx_id": "TX-LATE-001",
+        "sender_mp_id": "4012345000023",
+        "location_id": {
+          "type": "nelo",
+          "id": "E0000000001"
+        },
+        "command_type": "Konfiguration",
+        "execution_time_from": "2025-01-15T06:00:00Z",
+        "max_power_kw": "5.0",
+        "execution_time_until": null
+      }
+    }
+  }
+]

@@ -2,6 +2,79 @@
 //! file in this directory. A crate links its dependency graph once per test
 //! binary, so a file per binary multiplies link time and disk by the file count.
 
+use mako_engine::{
+    event_store::{AtomicAppend, InMemoryEventStore},
+    outbox::{OutboxMessage, OutboxStore},
+    store_slatedb::SlateDbStore,
+};
+
+trait ScenarioStore: AtomicAppend + Clone {
+    async fn messages(&self) -> Vec<OutboxMessage>;
+    async fn fresh() -> Self;
+}
+
+impl ScenarioStore for InMemoryEventStore {
+    async fn messages(&self) -> Vec<OutboxMessage> {
+        self.outbox_messages().await
+    }
+
+    async fn fresh() -> Self {
+        Self::new()
+    }
+}
+
+impl ScenarioStore for SlateDbStore {
+    async fn messages(&self) -> Vec<OutboxMessage> {
+        let count = self.len().await.unwrap();
+        let entries = self
+            .pending(
+                count + 1,
+                time::OffsetDateTime::from_unix_timestamp(18_000_000_000).unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(entries.len(), count, "outbox index and counter disagree");
+        entries
+    }
+
+    async fn fresh() -> Self {
+        Self::open_in_memory().await.expect("open scenario store")
+    }
+}
+
+// Separate test names keep both backends independently selectable in nextest.
+macro_rules! store_scenario {
+    ($scenario:ident, $workflow:ty, $name:expr $(,)?) => {
+        store_scenario!($scenario);
+        async fn $scenario<S: crate::ScenarioStore>() {
+            crate::replay::exercise::<$workflow, S>($name).await;
+        }
+    };
+    ($scenario:ident) => {
+        mod $scenario {
+            #[tokio::test]
+            async fn memory() {
+                crate::replay::scenario(
+                    stringify!($scenario),
+                    true,
+                    super::$scenario::<crate::InMemoryEventStore>(),
+                )
+                .await;
+            }
+
+            #[tokio::test]
+            async fn slatedb() {
+                crate::replay::scenario(
+                    stringify!($scenario),
+                    false,
+                    super::$scenario::<crate::SlateDbStore>(),
+                )
+                .await;
+            }
+        }
+    };
+}
+
 mod adapter_pid_source;
 mod adapter_sts_codes;
 mod admin_error_shape;
@@ -23,6 +96,7 @@ mod e2e_anmeldung_answer_routing;
 mod e2e_aperak_conformance;
 mod e2e_contrl_syntaxfehler;
 mod e2e_dispatch_coverage_guard;
+mod e2e_driver_histories;
 mod e2e_dvgw_gas_transport;
 mod e2e_emob_modellwechsel;
 mod e2e_esa_werteanfrage_reqote;
@@ -98,6 +172,7 @@ mod published_claims;
 mod published_counts;
 mod readme_snippets;
 mod redispatch_xml_pipeline;
+mod replay;
 mod seed_payloads;
 mod shadow;
 mod sparte_routing;

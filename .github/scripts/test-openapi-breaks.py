@@ -5,9 +5,22 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
 import tempfile
 
 CHECKER = Path(__file__).with_name("check-openapi-breaks.py").resolve()
+
+
+def check_archive_pin(directory):
+    binary = directory / "oasdiff"
+    binary.write_bytes(b"fixture")
+    with tarfile.open(directory / "oasdiff.tgz", "w:gz") as archive:
+        archive.add(binary, arcname="oasdiff")
+    binary.unlink()
+    unpack = CHECKER.with_name("unpack-oasdiff.sh")
+    result = subprocess.run(["bash", unpack], cwd=directory, capture_output=True, text=True)
+    if result.returncode == 0 or binary.exists() or "FAILED" not in result.stdout:
+        raise AssertionError(f"Unpinned archive: {result.stdout}{result.stderr}")
 
 
 def exercise(repo, oasdiff):
@@ -44,6 +57,11 @@ def exercise(repo, oasdiff):
     commit()
     expect(True)
     expect(False, tool=str(repo / "unavailable-oasdiff"))
+    with tempfile.TemporaryDirectory() as directory:
+        failing_checker = Path(directory) / "oasdiff"
+        failing_checker.write_text('#!/bin/sh\ncase "$1" in validate) exit 0;; *) exit 2;; esac\n')
+        failing_checker.chmod(0o755)
+        expect(False, "--report-only", tool=str(failing_checker))
     renamed = repo / "services/renamed/openapi.json"
     renamed.parent.mkdir(parents=True)
     doc.rename(renamed)
@@ -68,10 +86,15 @@ def exercise(repo, oasdiff):
     desk.write_text("{}")
     commit()
     expect(False, "--breaking-api")
+    desk.write_text("{")
+    commit()
+    expect(False, "--report-only")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--oasdiff", default="oasdiff")
+    with tempfile.TemporaryDirectory() as directory:
+        check_archive_pin(Path(directory))
     with tempfile.TemporaryDirectory() as directory:
         exercise(Path(directory), parser.parse_args().oasdiff)

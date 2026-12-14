@@ -11,6 +11,9 @@ rust-version.workspace = true
 keywords     = ["mabis", "bilanzkreis", "edifact", "energy", "mako"]
 categories   = ["data-structures"]
 
+[features]
+testing = []
+
 [dependencies]
 mako-fristen = { workspace = true }
 mako-engine  = { workspace = true }

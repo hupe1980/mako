@@ -1,0 +1,130 @@
+[
+  {
+    "workflow_id": {
+      "name": "wim-device-change",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveUtilmd": {
+        "pid": 44042,
+        "sender": "4012345000023",
+        "receiver": "9807317000007",
+        "melo_id": "",
+        "device_id": "",
+        "document_date": "202610010000+00",
+        "message_ref": "00001",
+        "vorgangsnummer": "VORGANG0001",
+        "process_date": "20261001",
+        "transaktionsgrund": "E01",
+        "validation_passed": true,
+        "validation_errors": [],
+        "received_at": "2026-04-15 10:00:00.0 +00:00:00"
+      }
+    },
+    "events": [
+      {
+        "event_id": "d51a8fbd-6462-45dd-8b9f-bb0722456a05",
+        "stream_id": "process/923c1b51-d64d-550a-a2db-df6c93d6908d/06f4c027-0610-46d2-9fba-6e1795e5d11c",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:25:48.742837Z",
+        "deadlines": [
+          {
+            "id": "e02c30c3-08fb-4c68-8d76-9dba25caeec0",
+            "label": "wim-device-change-antwort-frist",
+            "due_at": "2026-04-22T23:59:59.999999999+02:00",
+            "fired": false
+          }
+        ],
+        "correlation_id": "8c844288-f9d9-4a8c-b46f-c42d0099f15a",
+        "causation_id": null,
+        "conversation_id": "9dbb199b-b43a-4645-9935-77d2837a1f0e",
+        "process_id": "06f4c027-0610-46d2-9fba-6e1795e5d11c",
+        "tenant_id": "923c1b51-d64d-550a-a2db-df6c93d6908d",
+        "workflow_id": {
+          "name": "wim-device-change",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "WimDeviceChangeInitiated",
+        "schema_version": 1,
+        "payload": {
+          "type": "Initiated",
+          "data": {
+            "melo_id": "",
+            "incoming_msb": "4012345000023",
+            "grid_operator": "9807317000007",
+            "device_id": "",
+            "document_date": "202610010000+00",
+            "message_ref": "00001",
+            "pruefidentifikator": 44042,
+            "vorgangsnummer": "VORGANG0001",
+            "process_date": "20261001",
+            "transaktionsgrund": "E01",
+            "received_at": "2026-04-15T10:00:00Z"
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 44042,
+          "message_ref": "00001"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      },
+      {
+        "event_id": "5998e518-7cac-4eb8-871f-c31bd8389b50",
+        "stream_id": "process/923c1b51-d64d-550a-a2db-df6c93d6908d/06f4c027-0610-46d2-9fba-6e1795e5d11c",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:25:48.742837Z",
+        "correlation_id": "8c844288-f9d9-4a8c-b46f-c42d0099f15a",
+        "causation_id": null,
+        "conversation_id": "9dbb199b-b43a-4645-9935-77d2837a1f0e",
+        "process_id": "06f4c027-0610-46d2-9fba-6e1795e5d11c",
+        "tenant_id": "923c1b51-d64d-550a-a2db-df6c93d6908d",
+        "workflow_id": {
+          "name": "wim-device-change",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "WimDeviceChangeValidationPassed",
+        "schema_version": 1,
+        "payload": {
+          "type": "ValidationPassed",
+          "data": {
+            "message_ref": "00001"
+          }
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [
+      {
+        "label": "wim-device-change-antwort-frist",
+        "due_at": "2026-04-22 23:59:59.999999999 +02:00:00"
+      }
+    ],
+    "state": {
+      "status": "ValidationPassed",
+      "data": {
+        "melo_id": "",
+        "incoming_msb": "4012345000023",
+        "grid_operator": "9807317000007",
+        "device_id": "",
+        "document_date": "202610010000+00",
+        "pruefidentifikator": 44042,
+        "message_ref": "00001",
+        "vorgangsnummer": "VORGANG0001",
+        "process_date": "20261001",
+        "bestaetigter_zuordnungsbeginn": null,
+        "gemeldeter_zuordnungsbeginn": null,
+        "received_at": "2026-04-15T10:00:00Z",
+        "transaktionsgrund": "E01",
+        "gesamtvorgang_referenz": null,
+        "informationsempfaenger": null
+      }
+    }
+  }
+]

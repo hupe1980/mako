@@ -387,6 +387,7 @@ impl LfAbmeldungState {
 
 /// Commands for the GPKE LF Abmeldung workflow.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum LfAbmeldungCommand {
     /// Inbound UTILMD PID 55007 Ankündigung received from the AS4 layer.
     ReceiveAnkuendigung {
@@ -794,7 +795,8 @@ impl Workflow for GpkeLfAbmeldungWorkflow {
                 // cannot pick one independently of the other — that is how an
                 // Ablehnungscode could otherwise ride a Bestätigung.
                 let accepted = antwort.zustimmung;
-                let response_code: u32 = if accepted { 55008 } else { 55009 };
+                let (confirmation, refusal) = mako_fristen::antwort::END_OF_SUPPLY_ANSWER_PIDS;
+                let response_code = if accepted { confirmation } else { refusal };
                 let response_pid = Pruefidentifikator::new(response_code)
                     .map_err(|e| WorkflowError::rejected(e.clone()))?;
 

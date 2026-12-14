@@ -156,7 +156,12 @@ pub(super) fn render_utilmd(
         .as_deref()
         .filter(|q| !q.is_empty())
         .unwrap_or_else(|| utilmd_dtm_qualifier(pid));
-    let carries_process_date = utilmd_carries_sg4_date(&release, pid, dtm_qualifier);
+    // Condition 157 excludes the end date when the Messlokation and MaLo both close.
+    let closes_both = pid == 55052
+        && u.transaktionsgrund.as_deref() == Some("Z33")
+        && u.transaktionsgrund_ergaenzung.as_deref() == Some("ZZB");
+    let carries_process_date = !(closes_both && dtm_qualifier == "93")
+        && utilmd_carries_sg4_date(&release, pid, dtm_qualifier);
     let process_date = if carries_process_date && !modell_2_refusal {
         Some(
             u.process_date
@@ -174,7 +179,8 @@ pub(super) fn render_utilmd(
         .document_date
         .as_deref()
         .map(|d| dokumentdatum_303(mt, d))
-        .transpose()?;
+        .transpose()?
+        .or_else(|| (pid == 55052).then(|| ccyymmddhhmm(msg.created_at)));
     let message_ref = u
         .message_ref
         .as_deref()
@@ -392,30 +398,34 @@ pub(super) fn render_utilmd(
         tx = tx.geplantes_produktpaket(paket);
     }
 
-    // `SG4 STS+7` — Transaktionsgrund, and in the GPKE/GeLi Gas processes its
-    // Ergänzung. The AHB marks the Ergänzung Muss wherever the Grund is there,
-    // and `ZW4` (verbrauchende Marktlokation) is the case every core process
-    // describes unless the workflow says otherwise.
-    //
-    // **The WiM MSB-Wechsel has no Ergänzung.** Its Anwendungsübersichten list
-    // `SG4 STS 9015 = 7` and `SG4 STS 9013 = E01|E02|E03|…` and nothing else
-    // (UTILMD AHB Strom 2.2 Kap. 10, Gas 1.2 Kap. 6). Defaulting `ZW4` onto a
-    // Messlokations-Vorgang states „verbrauchende Marktlokation" in an element
-    // the Anwendungsfall does not define.
-    //
-    // **GeLi Gas has no Ergänzung either.** `ZW3`/`ZW4`/`ZW5`/`ZAP` appear
-    // nowhere in UTILMD AHB Gas G1.1/G1.2 — every Gas Anwendungsfall lists a
-    // single `SG4 STS 9013` row. Defaulting `ZW4` onto a Gas Vorgang writes a
-    // code the receiving AHB does not define into an element it does not use.
-    //
-    // Where the payload states none and the column makes `STS+7` Muss with
-    // exactly one code, that one is written — the GeLi Gas Antwort auf
-    // Änderung restates its column's Grund (`ZE7` on a 44115, `ZI9` on a
-    // 44176; UTILMD AHB Gas 1.2 Kap. 5.10–5.11): the column states it, nobody
-    // guesses it.
+    // A WiM 55052 can qualify a closure under package 17 (UTILMD AHB Strom 2.1
+    // pp. 9, 828; 2.2 pp. 9, 801). A Gas message carries a bare reason.
     let fixed_grund = column_fixed_transaktionsgrund(&release, pid);
     if let Some(grund) = u.transaktionsgrund.as_deref().or(fixed_grund.as_deref()) {
-        let t = if names_messlokation
+        let t = if pid == 55052
+            && let Some(code) = u.transaktionsgrund_ergaenzung.as_deref()
+        {
+            // UTILMD AHB Strom ch. 10.4, package 17: S2.1 also applies condition 313 to DTM+137.
+            let eligible = grund == "Z33"
+                && (release.as_str() != "S2.1"
+                    || doc_date_owned
+                        .as_deref()
+                        .is_some_and(|date| date >= "202603312200"));
+            if !eligible
+                || !admitted_ergaenzungen(&release, pid)
+                    .iter()
+                    .any(|allowed| allowed == code)
+            {
+                return Err(RenderError::InsufficientPayload {
+                    message_type: mt.into(),
+                    detail: format!(
+                        "transaktionsgrund_ergaenzung {code} is outside package 17 on PID {pid}"
+                    )
+                    .into(),
+                });
+            }
+            Transaktionsgrund::new(grund, code)
+        } else if names_messlokation
             || track == ReleaseTrack::Gas
             || !column_lists_ergaenzung(&release, pid)
         {
@@ -425,28 +435,23 @@ pub(super) fn render_utilmd(
                 .transaktionsgrund_ergaenzung
                 .as_deref()
                 .filter(|s| !s.is_empty());
-            let fixed_ergaenzung = match admitted_ergaenzungen(&release, pid).as_slice() {
-                [one] => Some(one.clone()),
-                _ => None,
-            };
-            // `ZW4` „verbrauchende Marktlokation" is the default only where the
-            // column admits it. 55077 and 55601 are the erzeugende pair and
-            // admit `ZW0`/`ZW1`/`ZW2` — the Geschäftsvorfall — so a missing one
-            // is a fact nobody stated rather than a value to guess: the three
-            // mean different Zuordnungen and only the third builds a Tranche.
-            let erg = match stated {
-                Some(e) => e,
-                None if ergaenzung_admitted(&release, pid, ergaenzung::VERBRAUCHENDE_MALO) => {
+            let admitted = admitted_ergaenzungen(&release, pid);
+            // The generating registration and Neuanlage columns admit different Geschäftsvorfälle.
+            let erg = match (stated, admitted.as_slice()) {
+                (Some(code), allowed)
+                    if !allowed.is_empty() && !allowed.iter().any(|c| c == code) =>
+                {
+                    return Err(RenderError::InsufficientPayload {
+                        message_type: mt.into(),
+                        detail: format!("transaktionsgrund_ergaenzung {code} on PID {pid}: expected one of {allowed:?}").into(),
+                    });
+                }
+                (Some(code), _) => code,
+                (None, [only]) => only,
+                (None, allowed) if allowed.iter().any(|c| c == ergaenzung::VERBRAUCHENDE_MALO) => {
                     ergaenzung::VERBRAUCHENDE_MALO
                 }
-                // A column that admits one code states it: the Ablehnung of a
-                // neue erzeugende Marktlokation 55605 is `ZW3` whatever the
-                // Anmeldung's Geschäftsvorfall was (UTILMD AHB Strom 2.2).
-                None if fixed_ergaenzung.is_some() => {
-                    fixed_ergaenzung.as_deref().expect("checked by the guard")
-                }
-                None => {
-                    let admitted = admitted_ergaenzungen(&release, pid);
+                (None, _) => {
                     return Err(RenderError::MissingField {
                         message_type: mt.into(),
                         field: format!(
@@ -1470,13 +1475,6 @@ fn admitted_ergaenzungen(release: &edi_energy::Release, pid: u32) -> Vec<String>
         .filter(|r| r.de == "9013" && r.occurrence == 1)
         .flat_map(|r| r.operands.iter().filter_map(|o| o.code.clone()))
         .collect()
-}
-
-/// `true` when `code` is one the PID's column lists for the Ergänzung.
-fn ergaenzung_admitted(release: &edi_energy::Release, pid: u32, code: &str) -> bool {
-    admitted_ergaenzungen(release, pid)
-        .iter()
-        .any(|c| c == code)
 }
 
 /// Render the pending UTILMD and report its sending refusals for fixture assertions.

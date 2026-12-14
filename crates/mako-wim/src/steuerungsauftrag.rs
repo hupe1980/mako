@@ -314,6 +314,7 @@ impl SteuerungsauftragState {
 
 /// Commands for the WiM Steuerungsauftrag workflow.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum SteuerungsauftragCommand {
     /// Inbound `konfiguration` command from NB/LF via REST.
     ///

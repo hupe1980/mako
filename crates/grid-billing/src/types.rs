@@ -2269,12 +2269,7 @@ pub struct MsbInput {
     pub empfaenger: MsbRechnungsempfaenger,
     /// The delivery period being settled.
     pub period: SettlementPeriod,
-    /// The Sparte of the metering point.
-    ///
-    /// §30 MsbG prices metering, not energy, so this changes no arithmetic — but
-    /// it is what the invoice states, and a service that stores one Sparte on
-    /// the draft while the settlement carries another cannot answer which is
-    /// right.
+    /// PID 31009 requires Strom (PID overview 4.0, pp. 46–68).
     pub sparte: Sparte,
     /// Grundgebühr Messstellenbetrieb in **EUR/month** (from `PreisblattMessung`).
     pub grundgebuehr_eur_per_month: Decimal,
@@ -2543,6 +2538,13 @@ pub fn validate_mmm_input(input: &MmmInput) -> ValidationResult {
 #[must_use]
 pub fn validate_msb_input(input: &MsbInput) -> ValidationResult {
     let mut r = ValidationResult::ok();
+    if input.sparte != Sparte::Strom {
+        r.push(SettlementWarning {
+            severity: WarningSeverity::Error,
+            code: "INVALID_SPARTE",
+            message: "PID 31009 requires Strom".into(),
+        });
+    }
     if input.period.from() >= input.period.to() {
         r.push(SettlementWarning {
             severity: WarningSeverity::Error,

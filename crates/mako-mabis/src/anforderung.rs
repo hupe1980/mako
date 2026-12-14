@@ -577,6 +577,7 @@ impl AnforderungState {
 
 /// Commands for the MaBiS Anforderung workflow.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum AnforderungCommand {
     /// Dispatch an Anforderung to the party maintaining the list.
     SendAnforderung {

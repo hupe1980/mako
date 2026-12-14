@@ -41,6 +41,7 @@ declares, and nothing else:
 | Messstellenbetreiber (MSB) | `msb-strom` · `msb-gas` |
 | Energieserviceanbieter (ESA) | `esa-strom` |
 | Bilanzkreisverantwortlicher (BKV) | `bkv-strom` |
+| Transportkunde (Gas) | `tk-gas` |
 | Einsatzverantwortlicher (EIV, Redispatch 2.0) | `eiv-strom` |
 
 Each role is played under exactly one MP-ID per Sparte — „Für jede Sparte (Gas

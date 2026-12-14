@@ -1,0 +1,144 @@
+[
+  {
+    "workflow_id": {
+      "name": "gpke-datenabruf-msb",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveAnfrage": {
+        "pid": 17102,
+        "anfrage": {
+          "anfragender": "9900357000004",
+          "empfaenger": "9900555000005",
+          "bgm": "7",
+          "leistung": "Z12",
+          "dokumentennummer": "DOK17102",
+          "lokation_id": "51238696012",
+          "message_ref": "ORD-17102"
+        },
+        "validation_passed": true,
+        "validation_errors": []
+      }
+    },
+    "events": [
+      {
+        "event_id": "215505f6-879f-4f73-9bda-c9e3057b2bf6",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/ad4da762-db04-4104-9694-1b3dbe9a2680",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:45:34.655537Z",
+        "correlation_id": "d80285b8-7104-41e1-80ea-a765894d3c45",
+        "causation_id": null,
+        "conversation_id": "1fadc4fa-321d-4b69-8149-0b495eb33581",
+        "process_id": "ad4da762-db04-4104-9694-1b3dbe9a2680",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "gpke-datenabruf-msb",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "DatenabrufMsbAnfrageEingegangen",
+        "schema_version": 1,
+        "payload": {
+          "type": "AnfrageEingegangen",
+          "data": {
+            "pid": 17102,
+            "anfrage": {
+              "anfragender": "9900357000004",
+              "empfaenger": "9900555000005",
+              "bgm": "7",
+              "leistung": "Z12",
+              "dokumentennummer": "DOK17102",
+              "lokation_id": "51238696012",
+              "message_ref": "ORD-17102"
+            }
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 17102,
+          "message_ref": "ORD-17102"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Offen",
+      "data": {
+        "pid": 17102,
+        "anfrage": {
+          "anfragender": "9900357000004",
+          "empfaenger": "9900555000005",
+          "bgm": "7",
+          "leistung": "Z12",
+          "dokumentennummer": "DOK17102",
+          "lokation_id": "51238696012",
+          "message_ref": "ORD-17102"
+        }
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "gpke-datenabruf-msb",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "TimeoutExpired": {
+        "deadline_id": "61213043-c6c1-4903-8bfd-f23190dea2ef",
+        "label": "gpke-datenabruf-msb-antwort"
+      }
+    },
+    "events": [
+      {
+        "event_id": "700699f7-b1ce-4ca2-866f-21f17525bd3b",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/ad4da762-db04-4104-9694-1b3dbe9a2680",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:45:34.656054Z",
+        "correlation_id": "290f2720-a3a0-4637-8b2c-2bebaf8e5838",
+        "causation_id": null,
+        "conversation_id": "37aac09a-832e-44d7-90b9-81e8df3658a9",
+        "process_id": "ad4da762-db04-4104-9694-1b3dbe9a2680",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "gpke-datenabruf-msb",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "DatenabrufMsbFristAbgelaufen",
+        "schema_version": 1,
+        "payload": {
+          "type": "FristAbgelaufen",
+          "data": {
+            "deadline_id": "61213043-c6c1-4903-8bfd-f23190dea2ef",
+            "label": "gpke-datenabruf-msb-antwort"
+          }
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "FristAbgelaufen",
+      "data": {
+        "label": "gpke-datenabruf-msb-antwort",
+        "pid": 17102,
+        "anfrage": {
+          "anfragender": "9900357000004",
+          "empfaenger": "9900555000005",
+          "bgm": "7",
+          "leistung": "Z12",
+          "dokumentennummer": "DOK17102",
+          "lokation_id": "51238696012",
+          "message_ref": "ORD-17102"
+        }
+      }
+    }
+  }
+]

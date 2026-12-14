@@ -291,6 +291,7 @@ impl mako_engine::workflow::OccupiesBusinessKey for WeiterverpflichtungState {
 
 /// Commands for the Weiterverpflichtung workflow.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum WeiterverpflichtungCommand {
     /// Inbound ORDERS 17002 from the NB.
     ReceiveAuftrag {

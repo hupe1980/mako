@@ -55,11 +55,10 @@
 use mako_engine::process::RunOptions;
 use std::any::Any;
 
+use super::{ScenarioStore, replay::Process};
 use edi_energy::{EdiEnergyMessage, Platform};
 use mako_engine::{
-    event_store::InMemoryEventStore,
     ids::TenantId,
-    process::Process,
     version::{FormatVersion, WorkflowId},
 };
 use mako_geli_gas::{
@@ -187,8 +186,8 @@ fn parse_and_assert_ahb_valid(
 
 // ── Test: GPKE 55001 Lieferbeginn — real AHB validation passes ────────────────
 
-#[tokio::test]
-async fn ahb_55001_lieferbeginn_validates_and_dispatches() {
+store_scenario!(ahb_55001_lieferbeginn_validates_and_dispatches);
+async fn ahb_55001_lieferbeginn_validates_and_dispatches<S: ScenarioStore>() {
     // Step 1: Parse and assert AHB valid — no bypass!
     // validate_on_date returns is_valid()=true only if all profile rules pass.
     let (msg, report) = parse_and_assert_ahb_valid(UTILMD_55001_VALID, VALIDATION_DATE);
@@ -275,9 +274,9 @@ async fn ahb_55001_lieferbeginn_validates_and_dispatches() {
         validation_errors: report.errors().iter().map(|e| format!("{e}")).collect(),
     };
 
-    // Step 6: Execute the command against an in-memory NB process.
-    let nb_process: Process<GpkeSupplierChangeWorkflow, InMemoryEventStore> = Process::new(
-        InMemoryEventStore::new(),
+    // Step 6: Execute the command against an isolated NB process.
+    let nb_process: Process<GpkeSupplierChangeWorkflow, S> = Process::new(
+        S::fresh().await,
         TenantId::from_tenant(NB_ID),
         WorkflowId::new("gpke-supplier-change", FV_2026),
     );
@@ -384,8 +383,8 @@ fn ahb_s2_2_is_valid_on_fv2026_10_01() {
 
 // ── Test: GeLi Gas 44001 Lieferbeginn Gas — real AHB validation passes ────────
 
-#[tokio::test]
-async fn ahb_44001_lieferbeginn_gas_validates_and_dispatches() {
+store_scenario!(ahb_44001_lieferbeginn_gas_validates_and_dispatches);
+async fn ahb_44001_lieferbeginn_gas_validates_and_dispatches<S: ScenarioStore>() {
     // Step 1: Parse and assert AHB valid — no bypass!
     // G1.1 UTILMD Gas profiles are present under fv20251001_gas/ahb.json.
     // PID 44001 has 11 AHB segment rules: BGM(E01), DTM(137), NAD(MS+MR),
@@ -403,7 +402,7 @@ async fn ahb_44001_lieferbeginn_gas_validates_and_dispatches() {
 
     // Step 3: Adapt to domain command using geli_gas_registry.
     let fv = FormatVersion::new(GAS_FV_2025);
-    let adapter_cmd = geli_gas_registry(time::OffsetDateTime::now_utc())
+    let adapter_cmd = geli_gas_registry(super::replay::RECEIVED_AT)
         .dispatch(&msg as &dyn Any, &fv)
         .expect("geli_gas_registry must adapt PID 44001 UTILMD Gas to GasSupplierChangeCommand");
 
@@ -460,13 +459,13 @@ async fn ahb_44001_lieferbeginn_gas_validates_and_dispatches() {
         gasqualitaet: None,
         validation_passed: report.is_valid(), // ← authoritative AHB result, no bypass
         validation_errors: report.errors().iter().map(|e| format!("{e}")).collect(),
-        received_at: time::OffsetDateTime::now_utc(),
+        received_at: super::replay::RECEIVED_AT,
     };
 
-    // Step 6: Execute the command against an in-memory GNB process.
+    // Step 6: Execute the command against an isolated GNB process.
     // The GNB receives the nLFN's Lieferbeginn Anfrage.
-    let gnb_process: Process<GeliGasSupplierChangeWorkflow, InMemoryEventStore> = Process::new(
-        InMemoryEventStore::new(),
+    let gnb_process: Process<GeliGasSupplierChangeWorkflow, S> = Process::new(
+        S::fresh().await,
         TenantId::from_tenant(GAS_GNB_ID),
         WorkflowId::new("geli-gas-supplier-change", GAS_FV_2025),
     );
@@ -492,8 +491,8 @@ async fn ahb_44001_lieferbeginn_gas_validates_and_dispatches() {
 
 // ── Test: WiM Gas 44039 Kündigung MSB Gas — real AHB validation passes ────────
 
-#[tokio::test]
-async fn ahb_44039_kuendigung_msb_gas_validates_and_dispatches() {
+store_scenario!(ahb_44039_kuendigung_msb_gas_validates_and_dispatches);
+async fn ahb_44039_kuendigung_msb_gas_validates_and_dispatches<S: ScenarioStore>() {
     // Step 1: Parse and assert AHB valid — no bypass!
     // PID 44039 has mandatory rules: BGM(E35), DTM(137), NAD(MS+MR), IDE(24),
     // STS, LOC(172), RFF(Z13). RFF appears in SG6 (inside SG4), not SG1.
@@ -522,7 +521,7 @@ async fn ahb_44039_kuendigung_msb_gas_validates_and_dispatches() {
     );
 
     let fv = FormatVersion::new(GAS_FV_2025);
-    let adapter_cmd = wim_registry(time::OffsetDateTime::now_utc())
+    let adapter_cmd = wim_registry(super::replay::RECEIVED_AT)
         .dispatch(&msg as &dyn Any, &fv)
         .expect("wim_registry must adapt PID 44039 UTILMD Gas to DeviceChangeCommand");
 
@@ -578,8 +577,8 @@ async fn ahb_44039_kuendigung_msb_gas_validates_and_dispatches() {
         received_at,
     };
 
-    let nb_process: Process<WimDeviceChangeWorkflow, InMemoryEventStore> = Process::new(
-        InMemoryEventStore::new(),
+    let nb_process: Process<WimDeviceChangeWorkflow, S> = Process::new(
+        S::fresh().await,
         TenantId::from_tenant(WIM_GAS_NB_ID),
         WorkflowId::new("wim-device-change", GAS_FV_2025),
     );
@@ -622,6 +621,7 @@ const INVOIC_VALIDATION_DATE: time::Date = date!(2026 - 04 - 01);
 
 // ── Test: GPKE 31001 INVOIC Abschlagsrechnung — real AHB validation passes ───
 
+store_scenario!(ahb_31001_invoic_validates_and_dispatches);
 /// End-to-end AHB conformance test for GPKE INVOIC PID 31001 (Abschlagsrechnung).
 ///
 /// Confirms that:
@@ -630,8 +630,7 @@ const INVOIC_VALIDATION_DATE: time::Date = date!(2026 - 04 - 01);
 /// 3. The INVOIC fields are correctly adapted to `InvoicCommand::ReceiveInvoic`.
 /// 4. The GpkeAbrechnungWorkflow transitions to `InvoicState::ValidationPassed`
 ///    after accepting the command, proving the full dispatch chain is functional.
-#[tokio::test]
-async fn ahb_31001_invoic_validates_and_dispatches() {
+async fn ahb_31001_invoic_validates_and_dispatches<S: ScenarioStore>() {
     // Step 1: Parse and assert AHB valid — no bypass!
     // INVOIC AHB 2.8e profile is present under fv20251001/ahb.json.
     // PID 31001 (Abschlagsrechnung) has rules for BGM, DTM, NAD(MS), LOC, CUX,
@@ -701,9 +700,9 @@ async fn ahb_31001_invoic_validates_and_dispatches() {
         "adapter-computed validation_passed must be true for a conformant INVOIC 31001 fixture"
     );
 
-    // Step 6: Execute the command against an in-memory NB process.
-    let nb_process: Process<GpkeAbrechnungWorkflow, InMemoryEventStore> = Process::new(
-        InMemoryEventStore::new(),
+    // Step 6: Execute the command against an isolated NB process.
+    let nb_process: Process<GpkeAbrechnungWorkflow, S> = Process::new(
+        S::fresh().await,
         TenantId::from_tenant(INVOIC_NB_ID),
         WorkflowId::new("gpke-abrechnung", INVOIC_FV_2026),
     );
@@ -752,14 +751,14 @@ const STORNO_VORGANG_ID: &str = "VORGANG0001";
 
 // ── Test: GeLi Gas 44022 Stornierung Anfrage — real AHB validation passes ─────
 
+store_scenario!(ahb_44022_geli_gas_stornierung_validates_and_dispatches);
 /// End-to-end AHB conformance test for GeLi Gas Stornierung Anfrage (PID 44022).
 ///
 /// Confirms:
 /// 1. UTILMD G G1.1 fixture parses and passes AHB validation via `validate_on_date`.
 /// 2. Adapter extracts correct fields (sender, receiver, vorgang_id).
 /// 3. `GeliGasStornierungWorkflow` transitions to `ValidationPassed` after dispatch.
-#[tokio::test]
-async fn ahb_44022_geli_gas_stornierung_validates_and_dispatches() {
+async fn ahb_44022_geli_gas_stornierung_validates_and_dispatches<S: ScenarioStore>() {
     let (msg, report) =
         parse_and_assert_ahb_valid(UTILMD_44022_STORNIERUNG_VALID, GAS_VALIDATION_DATE);
 
@@ -834,8 +833,8 @@ async fn ahb_44022_geli_gas_stornierung_validates_and_dispatches() {
         validation_errors: report.errors().iter().map(|e| format!("{e}")).collect(),
     };
 
-    let gnb_process: Process<GeliGasStornierungWorkflow, InMemoryEventStore> = Process::new(
-        InMemoryEventStore::new(),
+    let gnb_process: Process<GeliGasStornierungWorkflow, S> = Process::new(
+        S::fresh().await,
         TenantId::from_tenant(STORNO_GNB_ID),
         WorkflowId::new("geli-gas-stornierung", GAS_FV_2025),
     );
@@ -932,7 +931,7 @@ const ANMELDUNG_NB_ID: &str = "9807317000007";
 /// Strom 55039/55042/55051/55168 and the Gas 44039/44042/44051/44168 run the
 /// same Use-Cases with the same Fristen, and `wim_sparte` reads which off the
 /// Prüfidentifikator.
-async fn assert_wim_device_change_dispatches(
+async fn assert_wim_device_change_dispatches<S: ScenarioStore>(
     wire: &[u8],
     expected_pid: u32,
     expected_sender: &str,
@@ -950,7 +949,7 @@ async fn assert_wim_device_change_dispatches(
     );
 
     let fv = FormatVersion::new(GAS_FV_2025);
-    let adapter_cmd = wim_registry(time::OffsetDateTime::now_utc())
+    let adapter_cmd = wim_registry(super::replay::RECEIVED_AT)
         .dispatch(&msg as &dyn Any, &fv)
         .expect("wim_registry must adapt the WiM MSB-Wechsel UTILMD");
 
@@ -976,8 +975,8 @@ async fn assert_wim_device_change_dispatches(
     assert_eq!(receiver.as_str(), expected_receiver, "NAD+MR");
     assert_eq!(message_ref.as_str(), "00001", "UNH ref");
 
-    let process: Process<WimDeviceChangeWorkflow, InMemoryEventStore> = Process::new(
-        InMemoryEventStore::new(),
+    let process: Process<WimDeviceChangeWorkflow, S> = Process::new(
+        S::fresh().await,
         TenantId::from_tenant(expected_receiver),
         WorkflowId::new("wim-device-change", GAS_FV_2025),
     );
@@ -1012,14 +1011,14 @@ async fn assert_wim_device_change_dispatches(
     );
 }
 
+store_scenario!(ahb_44042_wim_gas_anmeldung_validates_and_dispatches);
 /// End-to-end AHB conformance for the WiM **Gas** Anmeldung Messstellenbetrieb.
 ///
 /// PID 44042 is MSBN → NB and answered by 44043/44044 out of `E_2002` — the Gas
 /// tree, whose codes ride `G_0054`/`G_0053`. The Antwortfrist is 5 Werktage
 /// (AWH WiM Gas 2.0 Kap. 3.5.2 Nr. 2), the same as its Strom twin 55042.
-#[tokio::test]
-async fn ahb_44042_wim_gas_anmeldung_validates_and_dispatches() {
-    assert_wim_device_change_dispatches(
+async fn ahb_44042_wim_gas_anmeldung_validates_and_dispatches<S: ScenarioStore>() {
+    assert_wim_device_change_dispatches::<S>(
         UTILMD_44042_ANMELDUNG_VALID,
         44_042,
         ANMELDUNG_MSBA_ID,
@@ -1101,6 +1100,7 @@ const VERPFL_NB_ID: &str = "9807317000007";
 /// GLN of the gMSB receiver in the Verpflichtungsanfrage 44168 fixture.
 const VERPFL_GMSB_ID: &str = "4012345000023";
 
+store_scenario!(ahb_44168_wim_gas_verpflichtungsanfrage_validates_and_dispatches);
 /// End-to-end AHB conformance for the WiM **Gas** Verpflichtungsanfrage.
 ///
 /// PID 44168 is NB → gMSB, answered out of `E_2006` within **1 Werktag**
@@ -1108,9 +1108,8 @@ const VERPFL_GMSB_ID: &str = "4012345000023";
 ///
 /// The Bestätigung is 44169, the Ablehnung 44170 (PID-Übersicht 4.0
 /// Lesefassung Stand 12.08.2026, Tabelle 1 Lfd. Nr. 39250 / 39260, S. 76).
-#[tokio::test]
-async fn ahb_44168_wim_gas_verpflichtungsanfrage_validates_and_dispatches() {
-    assert_wim_device_change_dispatches(
+async fn ahb_44168_wim_gas_verpflichtungsanfrage_validates_and_dispatches<S: ScenarioStore>() {
+    assert_wim_device_change_dispatches::<S>(
         UTILMD_44168_VERPFLICHTUNGSANFRAGE_VALID,
         44_168,
         VERPFL_NB_ID,

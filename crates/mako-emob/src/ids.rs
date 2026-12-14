@@ -33,6 +33,7 @@ use serde::{Deserialize, Serialize};
 /// If the BDEW later opens a range, this type gains a variant — it does not
 /// become `MaloId`, because the two remain different objects.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String")]
 pub struct VirtualMaloId(String);
 
 /// Why a [`VirtualMaloId`] was refused.
@@ -95,6 +96,14 @@ impl VirtualMaloId {
     }
 }
 
+impl TryFrom<String> for VirtualMaloId {
+    type Error = InvalidVirtualMaloId;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::new(value)
+    }
+}
+
 impl fmt::Display for VirtualMaloId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
@@ -129,30 +138,16 @@ impl fmt::Display for SessionId {
     }
 }
 
-/// A reference to the contract token a session authenticated with — **never the
-/// token itself**.
-///
-/// An RFID UID or an eMAID identifies a natural person's charging contract
-/// across every operator they visit. It is personal data under Art. 4 Nr. 1
-/// GDPR, and the allocation does not need it: the allocation needs to know
-/// *which virtual MaLo* a session belongs to, which is a lookup the token
-/// registry performs once, upstream.
-///
-/// So this type carries an opaque, keyed hash produced by that registry.
-/// Nothing here can reverse it, and a leaked allocation ledger discloses no
-/// contract identities. Unknown tokens are not an error — they route to the
-/// Residual-MaLo.
+/// A charging token’s 32-byte keyed digest, encoded as lowercase hexadecimal.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String")]
 pub struct TokenRef(String);
 
 impl TokenRef {
-    /// Wrap a keyed hash produced by the token registry.
-    ///
-    /// The caller is responsible for the keying; this type only guarantees
-    /// that a raw token never reaches the allocation ledger by *accident*.
+    /// Wrap the digest produced by the charging token registry.
     #[must_use]
-    pub fn from_keyed_hash(hash: impl Into<String>) -> Self {
-        Self(hash.into())
+    pub fn from_keyed_hash(hash: [u8; 32]) -> Self {
+        Self(hex::encode(hash))
     }
 
     /// The wrapped hash.
@@ -161,6 +156,27 @@ impl TokenRef {
         &self.0
     }
 }
+
+impl TryFrom<String> for TokenRef {
+    type Error = InvalidTokenRef;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if value.len() == 64
+            && value
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            Ok(Self(value))
+        } else {
+            Err(InvalidTokenRef)
+        }
+    }
+}
+
+/// A charging token reference has an invalid digest encoding.
+#[derive(Debug, thiserror::Error)]
+#[error("expected a 32-byte keyed digest as lowercase hexadecimal")]
+pub struct InvalidTokenRef;
 
 impl fmt::Display for TokenRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

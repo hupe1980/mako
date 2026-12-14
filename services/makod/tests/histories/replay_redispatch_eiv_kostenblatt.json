@@ -1,0 +1,70 @@
+[
+  {
+    "workflow_id": {
+      "name": "redispatch-eiv-kostenblatt",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "Senden": {
+        "mrid": "PRSD-1",
+        "dokumenttyp": "Z05",
+        "sender": "9900000000003",
+        "empfaenger": "9900000000010",
+        "gesendet_at": "2026-11-21T10:00:00Z",
+        "digest": "plan"
+      }
+    },
+    "events": [
+      {
+        "event_id": "abeb472b-b4f6-402d-b5ab-deb96aaa7ea7",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/55f4edf9-72bc-48a4-af6b-a904cbe3d6d6",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:45:34.97711Z",
+        "correlation_id": "df5a2b1f-ca79-4947-ab66-69104042559f",
+        "causation_id": null,
+        "conversation_id": "4a1e7318-1de4-43d6-96d5-a6ba4a8c5cd3",
+        "process_id": "55f4edf9-72bc-48a4-af6b-a904cbe3d6d6",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "redispatch-eiv-kostenblatt",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "EivKostenblattGesendet",
+        "schema_version": 1,
+        "payload": {
+          "type": "Gesendet",
+          "data": {
+            "mrid": "PRSD-1",
+            "dokumenttyp": "Z05",
+            "sender": "9900000000003",
+            "empfaenger": "9900000000010",
+            "gesendet_at": "2026-11-21T10:00:00Z",
+            "digest": "plan"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": null,
+          "message_ref": "PRSD-1"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Gesendet",
+      "data": {
+        "mrid": "PRSD-1",
+        "dokumenttyp": "Z05",
+        "sender": "9900000000003",
+        "empfaenger": "9900000000010",
+        "gesendet_at": "2026-11-21T10:00:00Z",
+        "digest": "plan"
+      }
+    }
+  }
+]

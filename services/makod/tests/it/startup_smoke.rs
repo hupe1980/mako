@@ -62,6 +62,7 @@ fn each_role_registers_its_module_set() {
         (Rolle::MsbGas, &["wim", "geli-gas"]),
         (Rolle::EsaStrom, &["wim"]),
         (Rolle::BkvStrom, &["mabis"]),
+        (Rolle::TkGas, &["mako-gabi-gas"]),
         (Rolle::EivStrom, &["redispatch-eiv"]),
     ];
     assert_eq!(

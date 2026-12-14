@@ -45,3 +45,31 @@ pub use types::{
     Vollmacht,
 };
 pub use zuordnung::{Bilanzkreisart, ZuordnungsFall, ZuordnungsLage, pruefe_zuordnung};
+
+/// Published GPKE reply trees for the supplier's confirmation and refusal.
+pub(crate) fn answer_trees() -> impl Iterator<Item = (u32, &'static [&'static str])> {
+    use crate::codes;
+    use mako_fristen::antwort::{
+        ASSIGNMENT_TERMINATION_ANSWER_PIDS, END_OF_SUPPLY_ANSWER_PIDS,
+        EOG_REGISTRATION_ANSWER_PIDS, GENERATION_ASSIGNMENT_CONFIRMATION_PID,
+        GENERATION_ASSIGNMENT_REFUSAL_PID, SUPPLIER_TERMINATION_ANSWER_PIDS,
+    };
+    [
+        (END_OF_SUPPLY_ANSWER_PIDS, [codes::EBD_ABMELDUNG].as_slice()),
+        (
+            ASSIGNMENT_TERMINATION_ANSWER_PIDS,
+            &[codes::EBD_BEENDIGUNG_ZUORDNUNG],
+        ),
+        (EOG_REGISTRATION_ANSWER_PIDS, &[codes::EBD_ANMELDUNG_EOG]),
+        (SUPPLIER_TERMINATION_ANSWER_PIDS, &[codes::EBD_KUENDIGUNG]),
+        (
+            (
+                GENERATION_ASSIGNMENT_CONFIRMATION_PID,
+                GENERATION_ASSIGNMENT_REFUSAL_PID,
+            ),
+            codes::EBD_ZUORDNUNG_LF,
+        ),
+    ]
+    .into_iter()
+    .flat_map(|((confirmed, refused), trees)| [(confirmed, trees), (refused, trees)])
+}

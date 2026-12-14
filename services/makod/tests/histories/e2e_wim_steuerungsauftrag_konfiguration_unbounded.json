@@ -1,0 +1,164 @@
+[
+  {
+    "workflow_id": {
+      "name": "wim-steuerungsauftrag",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveKonfiguration": {
+        "tx_id": "TX-STEU-PERM",
+        "sender_mp_id": "4012345000023",
+        "location_id": {
+          "type": "nelo",
+          "id": "E0000000001"
+        },
+        "execution_time_from": "2025-01-15T06:00:00Z",
+        "max_power_kw": "4.6",
+        "execution_time_until": null,
+        "produkt_code": null
+      }
+    },
+    "events": [
+      {
+        "event_id": "1669c419-95dc-4c0b-b395-b8f8f1e02271",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/1a5e9435-02d8-4341-bd49-0fad6970a54e",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:25:48.761523Z",
+        "correlation_id": "3df9d8b6-06b5-4690-a6a9-344bd1299a02",
+        "causation_id": null,
+        "conversation_id": "6ab27d1b-62ae-4cd9-b482-0aee9f7e9fb6",
+        "process_id": "1a5e9435-02d8-4341-bd49-0fad6970a54e",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "wim-steuerungsauftrag",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "WimSteuerungsauftragKonfigurationReceived",
+        "schema_version": 1,
+        "payload": {
+          "type": "KonfigurationReceived",
+          "data": {
+            "tx_id": "TX-STEU-PERM",
+            "sender_mp_id": "4012345000023",
+            "location_id": {
+              "type": "nelo",
+              "id": "E0000000001"
+            },
+            "execution_time_from": "2025-01-15T06:00:00Z",
+            "max_power_kw": "4.6",
+            "execution_time_until": null
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": null,
+          "message_ref": null
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Received",
+      "data": {
+        "tx_id": "TX-STEU-PERM",
+        "sender_mp_id": "4012345000023",
+        "location_id": {
+          "type": "nelo",
+          "id": "E0000000001"
+        },
+        "command_type": "Konfiguration",
+        "execution_time_from": "2025-01-15T06:00:00Z",
+        "max_power_kw": "4.6",
+        "execution_time_until": null
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "wim-steuerungsauftrag",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "SendEndantwortPositiv": {
+        "reference_id": "REF-EXEC-PERM"
+      }
+    },
+    "events": [
+      {
+        "event_id": "450a8eaa-2505-4827-8b06-7e9400092c19",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/1a5e9435-02d8-4341-bd49-0fad6970a54e",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:25:48.761803Z",
+        "correlation_id": "4b472ec9-c3cf-430f-be30-9251960f6214",
+        "causation_id": null,
+        "conversation_id": "6a8eb96b-575c-468b-b607-97071619c04a",
+        "process_id": "1a5e9435-02d8-4341-bd49-0fad6970a54e",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "wim-steuerungsauftrag",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "WimSteuerungsauftragEndantwortPositiv",
+        "schema_version": 1,
+        "payload": {
+          "type": "EndantwortPositiv",
+          "data": {
+            "reference_id": "REF-EXEC-PERM"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": null,
+          "message_ref": null
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "DispatchConfirmed",
+        "recipient": "4012345000023",
+        "payload": {
+          "tx_id": "TX-STEU-PERM",
+          "location_id": "E0000000001",
+          "location_type": "nelo",
+          "execution_time_from": "2025-01-15T06:00:00Z",
+          "execution_time_until": null,
+          "max_power_kw": "4.6",
+          "command_type": "Konfiguration",
+          "sender_mp_id": "4012345000023",
+          "produkt_code": null
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "Completed",
+      "data": {
+        "tx_id": "TX-STEU-PERM",
+        "sender_mp_id": "4012345000023",
+        "location_id": {
+          "type": "nelo",
+          "id": "E0000000001"
+        },
+        "command_type": "Konfiguration",
+        "execution_time_from": "2025-01-15T06:00:00Z",
+        "max_power_kw": "4.6",
+        "execution_time_until": null
+      }
+    }
+  }
+]

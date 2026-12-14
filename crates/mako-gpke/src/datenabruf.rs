@@ -332,6 +332,7 @@ impl DatenabrufState {
 
 /// Commands for the GPKE Datenabruf workflow.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum DatenabrufCommand {
     /// LF sends a data-value request or reclamation.
     SendAnfrage {

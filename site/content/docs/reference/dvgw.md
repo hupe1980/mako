@@ -255,7 +255,7 @@ Two neighbouring references are *not* the PID and are easy to confuse with it:
 
 ### 6.0 The cycle around one gas day
 
-ALOCAT, NOMINT and NOMRES are one loop: the BKV nominates, the FNB/MGV
+The Transportkunde files a NOMINT for the gas day. The FNB/MGV
 matches and answers, and the allocation lands three times — preliminary, then
 corrected, then final — each with its own deadline out of the
 Kooperationsvereinbarung.
@@ -263,12 +263,13 @@ Kooperationsvereinbarung.
 ```mermaid
 sequenceDiagram
     autonumber
+    participant TK as Transportkunde
     participant BKV
     participant FNB as FNB / MGV
 
-    Note over BKV,FNB: gas day D runs 06:00 → 06:00 CET
-    BKV->>FNB: NOMINT — nomination for D
-    FNB-->>BKV: NOMRES — matching result
+    Note over TK,FNB: gas day D runs 06:00 → 06:00 CET
+    TK->>FNB: NOMINT — nomination for D
+    FNB-->>TK: NOMRES — matching result
     Note right of FNB: 15:00 CET on D-1 — convention<br/>GasDay::nomres_deadline_utc()
     opt forwarding between network operators
         FNB->>NB: NOMINT 70034 with original document and processing time

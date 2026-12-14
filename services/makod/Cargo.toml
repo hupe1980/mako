@@ -108,6 +108,14 @@ http-body      = "1"
 http-body-util = "0.1"
 
 [dev-dependencies]
+mako-emob = { path = "../../crates/mako-emob", features = ["testing"] }
+mako-redispatch = { path = "../../crates/mako-redispatch", features = ["testing"] }
+mako-gabi-gas = { path = "../../crates/mako-gabi-gas", features = ["testing"] }
+mako-invoic = { path = "../../crates/mako-invoic", features = ["testing"] }
+mako-mabis = { path = "../../crates/mako-mabis", features = ["testing"] }
+mako-geli-gas = { path = "../../crates/mako-geli-gas", features = ["testing"] }
+mako-wim = { path = "../../crates/mako-wim", features = ["testing"] }
+mako-gpke = { path = "../../crates/mako-gpke", features = ["testing"] }
 mako-test-support.workspace = true
 entsoe = { version = "0.1", default-features = false, features = ["schedule"] }
 marktd = { path = "../marktd" }

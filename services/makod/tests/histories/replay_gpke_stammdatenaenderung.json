@@ -1,0 +1,246 @@
+[
+  {
+    "workflow_id": {
+      "name": "gpke-stammdatenaenderung",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveAenderung": {
+        "vorgangsnummer": "CHANGE-TX",
+        "pid": 55616,
+        "sender": "9900357000004",
+        "receiver": "9900357000011",
+        "location_id": "51238696781",
+        "aenderungsdatum": "20260801",
+        "patch": {
+          "bilanzierungsmethode": "RLM",
+          "netzebene": "NSP"
+        },
+        "paket": null,
+        "message_ref": "SD-001",
+        "validation_passed": true,
+        "validation_errors": [],
+        "received_at": "2026-07-01 10:00:00.0 +00:00:00"
+      }
+    },
+    "events": [
+      {
+        "event_id": "7835cf24-1f80-4ba0-9e78-166ba044a07d",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/f4b4780c-dd11-409e-b82d-3fcb3b091779",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:45:34.823252Z",
+        "deadlines": [
+          {
+            "id": "8f1f10b6-4f5c-427a-aaf6-d6a97c0640a8",
+            "label": "gpke-stammdaten-rueckmeldung-window",
+            "due_at": "2026-07-03T23:59:59.999999999+02:00",
+            "fired": false
+          }
+        ],
+        "correlation_id": "d9be8d4a-d3a2-4305-b22a-243f6476374a",
+        "causation_id": null,
+        "conversation_id": "aa41a75b-16f1-401b-b36e-fc203eeab8c5",
+        "process_id": "f4b4780c-dd11-409e-b82d-3fcb3b091779",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "gpke-stammdatenaenderung",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "StammdatenAenderungErhalten",
+        "schema_version": 1,
+        "payload": {
+          "type": "AenderungErhalten",
+          "data": {
+            "vorgangsnummer": "CHANGE-TX",
+            "location_id": "51238696781",
+            "sender": "9900357000004",
+            "receiver": "9900357000011",
+            "pruefidentifikator": 55616,
+            "objekt": "MARKTLOKATION",
+            "aenderungsdatum": "20260801",
+            "paket": null,
+            "message_ref": "SD-001"
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 55616,
+          "message_ref": "SD-001"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      },
+      {
+        "event_id": "06066097-6405-4bd6-894f-6bd41329fb60",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/f4b4780c-dd11-409e-b82d-3fcb3b091779",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:45:34.823252Z",
+        "correlation_id": "d9be8d4a-d3a2-4305-b22a-243f6476374a",
+        "causation_id": null,
+        "conversation_id": "aa41a75b-16f1-401b-b36e-fc203eeab8c5",
+        "process_id": "f4b4780c-dd11-409e-b82d-3fcb3b091779",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "gpke-stammdatenaenderung",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "StammdatenValidationPassed",
+        "schema_version": 1,
+        "payload": {
+          "type": "ValidationPassed",
+          "data": {
+            "message_ref": "SD-001"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": null,
+          "message_ref": null
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "APERAK",
+        "recipient": "9900357000004",
+        "payload": {
+          "sender": "9900357000011",
+          "receiver": "9900357000004",
+          "orig_message_ref": "SD-001"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 1,
+        "occurred_at": null,
+        "eingriff": null
+      },
+      {
+        "message_type": "ProcessCompleted",
+        "recipient": "",
+        "payload": {
+          "pid": 55616,
+          "malo_id": "51238696781",
+          "objekt": "MARKTLOKATION",
+          "aenderungsdatum": "20260801",
+          "stammdaten_patch": {
+            "bilanzierungsmethode": "RLM",
+            "netzebene": "NSP"
+          },
+          "paket": null
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 1,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [
+      {
+        "label": "gpke-stammdaten-rueckmeldung-window",
+        "due_at": "2026-07-03 23:59:59.999999999 +02:00:00"
+      }
+    ],
+    "state": {
+      "status": "ValidationPassed",
+      "data": {
+        "vorgangsnummer": "CHANGE-TX",
+        "location_id": "51238696781",
+        "sender": "9900357000004",
+        "receiver": "9900357000011",
+        "pruefidentifikator": 55616,
+        "objekt": "MARKTLOKATION",
+        "aenderungsdatum": "20260801",
+        "paket": null
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "gpke-stammdatenaenderung",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "SendRueckmeldung": {
+        "qualitaet": "UEBERNOMMEN"
+      }
+    },
+    "events": [
+      {
+        "event_id": "3c24aebc-2b38-4993-a7ea-b22f9cfac814",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/f4b4780c-dd11-409e-b82d-3fcb3b091779",
+        "sequence_number": 3,
+        "timestamp": "2026-12-13T20:45:34.824161Z",
+        "correlation_id": "2a472ad0-75c3-4e2b-a720-47800147babb",
+        "causation_id": null,
+        "conversation_id": "15d113cc-a9f6-4ae7-95d7-f198b68d5091",
+        "process_id": "f4b4780c-dd11-409e-b82d-3fcb3b091779",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "gpke-stammdatenaenderung",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "StammdatenRueckmeldungGesendet",
+        "schema_version": 1,
+        "payload": {
+          "type": "RueckmeldungGesendet",
+          "data": {
+            "response_pid": 55622,
+            "qualitaet": "UEBERNOMMEN"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": 55622,
+          "message_ref": null
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "UTILMD",
+        "recipient": "9900357000004",
+        "payload": {
+          "pid": 55622,
+          "sender": "9900357000011",
+          "receiver": "9900357000004",
+          "malo": "51238696781",
+          "process_date": "20260801",
+          "referenz_vorgangsnummer": "CHANGE-TX",
+          "antwort_code": "A01"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "Beantwortet",
+      "data": {
+        "data": {
+          "vorgangsnummer": "CHANGE-TX",
+          "location_id": "51238696781",
+          "sender": "9900357000004",
+          "receiver": "9900357000011",
+          "pruefidentifikator": 55616,
+          "objekt": "MARKTLOKATION",
+          "aenderungsdatum": "20260801",
+          "paket": null
+        },
+        "qualitaet": "UEBERNOMMEN"
+      }
+    }
+  }
+]

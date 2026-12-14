@@ -98,6 +98,7 @@ pub fn naechster_monatserster(date: Date) -> Date {
 ///   Making it non-optional here means there is no state in which allocated
 ///   energy has nowhere to go.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "AreaRecord")]
 pub struct VirtualBalancingArea {
     /// The Y-EIC the BIKO issued, as Local Issuing Office (BDEW AWH
     /// EIC-Vergabe V1.0).
@@ -107,10 +108,36 @@ pub struct VirtualBalancingArea {
     /// The Bilanzkreis every unassigned Restmenge lands in, at the LPB's cost.
     pub delta_bk: BilanzkreisId,
     /// First day the BG is valid — always the first of a month.
-    pub valid_from: Date,
+    valid_from: Date,
     /// First day the BG is **no longer** valid, or `None` while it is open.
     /// Always the first of a month; the BG's last day is the day before.
-    pub valid_to: Option<Date>,
+    valid_to: Option<Date>,
+}
+
+#[derive(Deserialize)]
+struct AreaRecord {
+    eic: BilanzierungsgebietId,
+    regelzone: Regelzone,
+    delta_bk: BilanzkreisId,
+    valid_from: Date,
+    valid_to: Option<Date>,
+}
+
+impl TryFrom<AreaRecord> for VirtualBalancingArea {
+    type Error = EmobError;
+
+    fn try_from(record: AreaRecord) -> Result<Self, Self::Error> {
+        let mut area = Self::neu(
+            record.eic,
+            record.regelzone,
+            record.delta_bk,
+            record.valid_from,
+        )?;
+        if let Some(end) = record.valid_to {
+            area.close_at(end)?;
+        }
+        Ok(area)
+    }
 }
 
 impl VirtualBalancingArea {
@@ -154,14 +181,30 @@ impl VirtualBalancingArea {
             was: "the Beendigung of a Bilanzierungsgebiet",
             date: letzter_tag,
         })?;
-        if !ist_monatserster(folgetag) || folgetag <= self.valid_from {
+        self.close_at(folgetag)
+    }
+
+    fn close_at(&mut self, end: Date) -> Result<(), EmobError> {
+        if !ist_monatserster(end) || end <= self.valid_from {
             return Err(EmobError::NotFirstOfMonth {
                 was: "the Beendigung of a Bilanzierungsgebiet",
-                date: letzter_tag,
+                date: end,
             });
         }
-        self.valid_to = Some(folgetag);
+        self.valid_to = Some(end);
         Ok(())
+    }
+
+    /// Inclusive first day of validity.
+    #[must_use]
+    pub const fn valid_from(&self) -> Date {
+        self.valid_from
+    }
+
+    /// Exclusive end of validity.
+    #[must_use]
+    pub const fn valid_to(&self) -> Option<Date> {
+        self.valid_to
     }
 
     /// `true` when the BG is valid on `date`.
@@ -182,8 +225,26 @@ impl VirtualBalancingArea {
 /// Bilanzierungsmonat inside its validity, and MaBiS accepts corrections for
 /// seven months after.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "RegistryRecord")]
 pub struct BgRegistry {
     bgs: Vec<VirtualBalancingArea>,
+}
+
+#[derive(Deserialize)]
+struct RegistryRecord {
+    bgs: Vec<VirtualBalancingArea>,
+}
+
+impl TryFrom<RegistryRecord> for BgRegistry {
+    type Error = EmobError;
+
+    fn try_from(record: RegistryRecord) -> Result<Self, Self::Error> {
+        let mut registry = Self::new();
+        for area in record.bgs {
+            registry.register(area)?;
+        }
+        Ok(registry)
+    }
 }
 
 impl BgRegistry {
@@ -276,6 +337,31 @@ mod tests {
         assert!(b.gilt_am(d(2026, 11, 30)));
         assert!(!b.gilt_am(d(2026, 12, 1)));
         assert!(!b.gilt_am(d(2026, 8, 31)));
+    }
+
+    #[test]
+    fn registry_import_enforces_month_boundaries_and_disjoint_validity() {
+        let first = serde_json::to_value(bg(d(2026, 9, 1))).unwrap();
+        let second = serde_json::to_value(bg(d(2026, 11, 1))).unwrap();
+        for (field, invalid) in [
+            ("valid_from", d(2026, 9, 2)),
+            ("valid_to", d(2026, 10, 2)),
+            ("valid_to", d(2026, 9, 1)),
+            ("valid_to", d(2026, 8, 1)),
+        ] {
+            let mut record = first.clone();
+            record[field] = serde_json::to_value(invalid).unwrap();
+            assert!(serde_json::from_value::<VirtualBalancingArea>(record).is_err());
+        }
+
+        let records =
+            |a: &serde_json::Value, b: &serde_json::Value| serde_json::json!({"bgs": [a, b]});
+        assert!(serde_json::from_value::<BgRegistry>(records(&first, &second)).is_err());
+        let mut closed = first;
+        closed["valid_to"] = second["valid_from"].clone();
+        let data = records(&closed, &second);
+        let registry: BgRegistry = serde_json::from_value(data.clone()).unwrap();
+        assert_eq!(serde_json::to_value(registry).unwrap(), data);
     }
 
     #[test]

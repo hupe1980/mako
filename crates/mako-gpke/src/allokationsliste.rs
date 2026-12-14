@@ -296,6 +296,7 @@ impl AllokationslisteState {
 
 /// Commands for the GPKE Allokationsliste workflow.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum AllokationslisteCommand {
     /// LF requests an allocation list or billing-basis data.
     SendAnforderung {

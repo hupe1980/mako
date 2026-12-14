@@ -747,11 +747,14 @@ pub fn parse(lines: &[Line], mig: &MigDoc) -> Result<AhbDoc, String> {
                 }
                 last_el[ci] = None;
             }
+            // A wrapped group status belongs to this group even across a page break.
+            cur_nr = None;
+            cur_de = None;
+            cur_code = None;
             cur_group = Some(group);
             last = Last::Row;
             continue;
         }
-        let _ = &cur_group;
 
         // ── Continuations: code rows and wrapped status cells ────────────
         let toks = tokens(line);
@@ -765,6 +768,17 @@ pub fn parse(lines: &[Line], mig: &MigDoc) -> Result<AhbDoc, String> {
                 &mut cur_cond,
                 &mut doc.conditions,
             );
+            continue;
+        }
+        // Left-margin prose below UNT can reach the Bedingung column
+        // (ORDERS AHB 1.1a ch. 4.2.1 p. 27 and 1.1b ch. 4.2 p. 24, after the 17110 table).
+        if first.x + 8 < tb.desc_x
+            && cur_nr
+                .as_deref()
+                .and_then(|nr| by_nr.get(nr))
+                .is_some_and(|s| s.tag == "UNT")
+        {
+            commit_condition(&mut cur_cond, &mut doc.conditions);
             continue;
         }
         // A code of the current data element on its own row sits in the code
@@ -2399,6 +2413,16 @@ mod tests {
 ";
 
     #[test]
+    fn prose_after_unt_cannot_extend_the_last_condition() {
+        let input = format!(
+            "{TABLE} UNT                   00127                                             Muss                         [60] Gas\n UNT 0062                         Reference                              X\nA paragraph that spans the width of the page belongs to the text after the table. It must not reach the last condition.\n"
+        );
+        let lines: Vec<Line> = input.lines().map(Line::from).collect();
+        let doc = parse(&lines, &mig_with("00127", "UNT", &[("0062", &[])])).unwrap();
+        assert_eq!(doc.conditions["60"], "Gas");
+    }
+
+    #[test]
     fn an_expression_is_read_whole_however_the_line_break_cuts_it() {
         // The AHB sets an expression without spaces around its parentheses,
         // so a wrapped cell leaves pieces with brackets at neither end.
@@ -2696,6 +2720,33 @@ mod tests {
         };
         assert_eq!(codes(55038), [Some("ZH1".to_owned())]);
         assert_eq!(codes(55611), [Some("ZH1".to_owned())]);
+    }
+
+    #[test]
+    fn a_group_status_above_a_page_break_belongs_to_the_new_group_row() {
+        // INVOIC AHB 1.0a, ch. 3.1.1 pp. 23–24: the SG52 status after TAX precedes MOA.
+        let header = " EDIFACT Struktur            Beschreibung                  Abschlags- NN-            WiM-     MSB-           Bedingung\n                             Prüfidentifikator             31001         31002       31003       31009";
+        let table = format!(
+            "{header}\n SG52 TAX         00058                                          Muss          Muss         Muss         Muss\n SG52\n                                                                        Soll [13]\n{header}\n SG52 MOA            00059"
+        );
+        let doc = parse(
+            &table.lines().map(Line::from).collect::<Vec<_>>(),
+            &mig_with("00058", "TAX", &[]),
+        )
+        .unwrap();
+        let rows = &doc
+            .anwendungsfaelle
+            .iter()
+            .find(|case| case.pid == Some(31002))
+            .unwrap()
+            .rows;
+        let status = rows
+            .iter()
+            .find(|row| row.status == ["Soll [13]"])
+            .unwrap_or_else(|| panic!("{rows:?}"));
+        assert_eq!(status.nr, None);
+        assert_eq!(status.group.as_deref(), Some("SG52"));
+        assert_eq!(status.before.as_deref(), Some("00059"));
     }
 
     #[test]

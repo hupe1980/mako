@@ -1,0 +1,122 @@
+[
+  {
+    "workflow_id": {
+      "name": "gpke-abrechnung",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveInvoic": {
+        "second_answer_due": null,
+        "pid": 31001,
+        "sender": "4012345000023",
+        "recipient": "9900357000004",
+        "invoice_ref": "DOK31001",
+        "document_date": "20250101",
+        "validation_passed": true,
+        "validation_errors": [],
+        "rechnung": null,
+        "bestellung_ref": null,
+        "rechnungstyp": null
+      }
+    },
+    "events": [
+      {
+        "event_id": "006def8c-5274-494e-8823-478bfc5e9c6b",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/5b4f5cee-09aa-420b-bc49-f4205f080a40",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:25:48.74513Z",
+        "correlation_id": "b2da0c91-c242-464f-90d1-82c862175f2f",
+        "causation_id": null,
+        "conversation_id": "f741a047-d49c-4e5a-88b1-e1973a43a2aa",
+        "process_id": "5b4f5cee-09aa-420b-bc49-f4205f080a40",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "gpke-abrechnung",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "InvoicReceived",
+        "schema_version": 1,
+        "payload": {
+          "type": "InvoicReceived",
+          "data": {
+            "second_answer_due": null,
+            "invoice_ref": "DOK31001",
+            "sender": "4012345000023",
+            "recipient": "9900357000004",
+            "document_date": "20250101",
+            "pruefidentifikator": 31001
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 31001,
+          "message_ref": "DOK31001"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      },
+      {
+        "event_id": "539aeabd-a095-4362-a5fa-337f9a9c093c",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/5b4f5cee-09aa-420b-bc49-f4205f080a40",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:25:48.74513Z",
+        "correlation_id": "b2da0c91-c242-464f-90d1-82c862175f2f",
+        "causation_id": null,
+        "conversation_id": "f741a047-d49c-4e5a-88b1-e1973a43a2aa",
+        "process_id": "5b4f5cee-09aa-420b-bc49-f4205f080a40",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "gpke-abrechnung",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "InvoicValidationPassed",
+        "schema_version": 1,
+        "payload": {
+          "type": "ValidationPassed",
+          "data": {
+            "invoice_ref": "DOK31001"
+          }
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "ProcessInitiated",
+        "recipient": "9900357000004",
+        "payload": {
+          "pid": 31001,
+          "invoice_ref": "DOK31001",
+          "sender_mp_id": "4012345000023",
+          "receiver_gln": "9900357000004",
+          "workflow": "gpke-abrechnung",
+          "rechnung": null,
+          "bestellung_ref": null,
+          "rechnungstyp": null
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 1,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "ValidationPassed",
+      "data": {
+        "second_answer_due": null,
+        "second_answered": false,
+        "pruefidentifikator": 31001,
+        "sender": "4012345000023",
+        "recipient": "9900357000004",
+        "document_date": "20250101",
+        "invoice_ref": "DOK31001"
+      }
+    }
+  }
+]

@@ -131,7 +131,7 @@
       "titel": "Einrichtung vorbelegen",
       "zweck": "Liest aus einem Satz über das Deployment die Antworten der Einrichtung vor — Rollen, MP-IDs, Bilanzkreise —, jede zur Bestätigung durch eine Person.",
       "version": "1.0.0",
-      "digest": "828f3dc93f520a31aa51348cbacc1f7866f909a79a684bd304814c669bc748c6",
+      "digest": "91d0a42a934c8ec2f5fcf5939a3a608bd3f68b7ca502ad20dad8b66cf4a0f387",
       "ausloeser": [],
       "modell": "anthropic/claude-haiku-4-5",
       "liest": [],

@@ -1,0 +1,262 @@
+[
+  {
+    "workflow_id": {
+      "name": "gpke-geschaeftsdatenanfrage",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveAnfrage": {
+        "pid": 17132,
+        "anfrage": {
+          "anfragender": "9900000000001",
+          "netzbetreiber": "9900000000002",
+          "lokation_id": "51238696012",
+          "anfrage_nummer": "GDA-0001"
+        },
+        "message_ref": "UNH-1",
+        "validation_passed": true,
+        "validation_errors": []
+      }
+    },
+    "events": [
+      {
+        "event_id": "644d6c71-3004-4a53-8f76-b423d4be2e5f",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/87c83a7c-f367-4429-b91a-662b1d10717b",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:45:34.703285Z",
+        "correlation_id": "2e34f1f2-159a-4e1e-a4b1-cebbee63e6d1",
+        "causation_id": null,
+        "conversation_id": "97a195fc-1c9b-4485-b590-40256f190a72",
+        "process_id": "87c83a7c-f367-4429-b91a-662b1d10717b",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "gpke-geschaeftsdatenanfrage",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "GdaAnfrageEingegangen",
+        "schema_version": 1,
+        "payload": {
+          "type": "AnfrageEingegangen",
+          "data": {
+            "pid": 17132,
+            "anfrage": {
+              "anfragender": "9900000000001",
+              "netzbetreiber": "9900000000002",
+              "lokation_id": "51238696012",
+              "anfrage_nummer": "GDA-0001"
+            },
+            "message_ref": "UNH-1"
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 17132,
+          "message_ref": "UNH-1"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Offen",
+      "data": {
+        "anfragender": "9900000000001",
+        "netzbetreiber": "9900000000002",
+        "lokation_id": "51238696012",
+        "anfrage_nummer": "GDA-0001"
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "gpke-geschaeftsdatenanfrage",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "TimeoutExpired": {
+        "deadline_id": "1e48dae3-a45c-4ac1-b002-e8b52332acc5",
+        "label": "gpke-gda-antwort"
+      }
+    },
+    "events": [
+      {
+        "event_id": "db77226f-f3f9-433c-b1f1-5d189d2119ba",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/87c83a7c-f367-4429-b91a-662b1d10717b",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:45:34.703812Z",
+        "correlation_id": "95c76f82-796c-462a-9a3e-1c40f6c5ceb4",
+        "causation_id": null,
+        "conversation_id": "580148f8-5839-48b7-9900-c8fce230ce49",
+        "process_id": "87c83a7c-f367-4429-b91a-662b1d10717b",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "gpke-geschaeftsdatenanfrage",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "GdaDeadlineExpired",
+        "schema_version": 1,
+        "payload": {
+          "type": "DeadlineExpired",
+          "data": {
+            "deadline_id": "1e48dae3-a45c-4ac1-b002-e8b52332acc5",
+            "label": "gpke-gda-antwort"
+          }
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "FristAbgelaufen",
+      "data": {
+        "label": "gpke-gda-antwort",
+        "offen": {
+          "status": "Offen",
+          "data": {
+            "anfragender": "9900000000001",
+            "netzbetreiber": "9900000000002",
+            "lokation_id": "51238696012",
+            "anfrage_nummer": "GDA-0001"
+          }
+        }
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "gpke-geschaeftsdatenanfrage",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "SendAntwort": {
+        "antwort_pid": 55060,
+        "message_ref": "UTILMD-1",
+        "transaktionsgrund_ergaenzung": null,
+        "stammdaten": {
+          "lokationen": [
+            {
+              "qualifier": "Z16",
+              "id": "51238696012"
+            }
+          ],
+          "bloecke": [
+            {
+              "seq": "ZD5",
+              "segmente": [
+                {
+                  "tag": "RFF",
+                  "elemente": [
+                    [
+                      "Z31",
+                      "9992000000018"
+                    ]
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "events": [
+      {
+        "event_id": "8d271816-8515-49b2-b69c-46cc9264a940",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/87c83a7c-f367-4429-b91a-662b1d10717b",
+        "sequence_number": 3,
+        "timestamp": "2026-12-13T20:45:34.704183Z",
+        "correlation_id": "2ffaff16-62c2-4cea-884a-104e81f008b3",
+        "causation_id": null,
+        "conversation_id": "af634fe2-a656-4ae5-a567-1833b37536b3",
+        "process_id": "87c83a7c-f367-4429-b91a-662b1d10717b",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "gpke-geschaeftsdatenanfrage",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "GdaAntwortGesendet",
+        "schema_version": 1,
+        "payload": {
+          "type": "AntwortGesendet",
+          "data": {
+            "antwort_pid": 55060,
+            "message_ref": "UTILMD-1"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": 55060,
+          "message_ref": "UTILMD-1"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "UTILMD",
+        "recipient": "9900000000001",
+        "payload": {
+          "pid": 55060,
+          "sender": "9900000000002",
+          "receiver": "9900000000001",
+          "message_ref": "UTILMD-1",
+          "document_code": "E44",
+          "transaktionsgrund": "ZY4",
+          "anfrage_referenz": "GDA-0001",
+          "stammdaten": {
+            "lokationen": [
+              {
+                "qualifier": "Z16",
+                "id": "51238696012"
+              }
+            ],
+            "bloecke": [
+              {
+                "seq": "ZD5",
+                "segmente": [
+                  {
+                    "tag": "RFF",
+                    "elemente": [
+                      [
+                        "Z31",
+                        "9992000000018"
+                      ]
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "Beantwortet",
+      "data": {
+        "anfrage": {
+          "anfragender": "9900000000001",
+          "netzbetreiber": "9900000000002",
+          "lokation_id": "51238696012",
+          "anfrage_nummer": "GDA-0001"
+        },
+        "antwort_pid": 55060
+      }
+    }
+  }
+]

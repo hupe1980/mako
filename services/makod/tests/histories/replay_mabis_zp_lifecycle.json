@@ -1,0 +1,267 @@
+[
+  {
+    "workflow_id": {
+      "name": "mabis-zp-lifecycle",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveAnfrage": {
+        "original": {
+          "document": "DOC-1",
+          "transaction": "TX-1"
+        },
+        "pid": 55203,
+        "serie": "monatliche_aauez_bkv_lf",
+        "vorgang": "aktivierung",
+        "mabis_zp_id": "DE0001112223334445556667778889990",
+        "sender": "9900123456789",
+        "receiver": "9900987654321",
+        "billing_period": "2026-07",
+        "document_date": "20260701",
+        "message_ref": "MSG-1",
+        "validation_passed": true,
+        "validation_errors": []
+      }
+    },
+    "events": [
+      {
+        "event_id": "d4b95fbc-52d5-458c-88aa-9dba3a73c972",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/c4f666a7-eff7-4230-a593-753777291897",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:45:34.933522Z",
+        "correlation_id": "eaecf2e3-19b4-41e3-8249-dfb6ca72ecb1",
+        "causation_id": null,
+        "conversation_id": "bf918839-3231-4cd6-9e2a-a0fb13c3c2ab",
+        "process_id": "c4f666a7-eff7-4230-a593-753777291897",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "mabis-zp-lifecycle",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "MabisZpAnfrageErhalten",
+        "schema_version": 1,
+        "payload": {
+          "type": "AnfrageErhalten",
+          "data": {
+            "original": {
+              "document": "DOC-1",
+              "transaction": "TX-1"
+            },
+            "pruefidentifikator": 55203,
+            "vorgang": "aktivierung",
+            "serie": "monatliche_aauez_bkv_lf",
+            "mabis_zp_id": "DE0001112223334445556667778889990",
+            "sender": "9900123456789",
+            "receiver": "9900987654321",
+            "billing_period": "2026-07",
+            "document_date": "20260701",
+            "message_ref": "MSG-1"
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 55203,
+          "message_ref": "MSG-1"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "AnfrageErhalten",
+      "data": {
+        "reply": null,
+        "original": {
+          "document": "DOC-1",
+          "transaction": "TX-1"
+        },
+        "pruefidentifikator": 55203,
+        "vorgang": "aktivierung",
+        "serie": "monatliche_aauez_bkv_lf",
+        "mabis_zp_id": "DE0001112223334445556667778889990",
+        "sender": "9900123456789",
+        "receiver": "9900987654321",
+        "billing_period": "2026-07",
+        "document_date": "20260701",
+        "message_ref": "MSG-1"
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "mabis-zp-lifecycle",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "SendAntwort": {
+        "bestaetigt": true,
+        "grund": null
+      }
+    },
+    "events": [
+      {
+        "event_id": "6df70654-338f-4f84-982e-4808933fb7e4",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/c4f666a7-eff7-4230-a593-753777291897",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:45:34.934076Z",
+        "correlation_id": "93a2e790-2e72-4d7c-bd92-fa58439b4ddd",
+        "causation_id": null,
+        "conversation_id": "74546f67-be2a-4bb7-b7b4-be41da575613",
+        "process_id": "c4f666a7-eff7-4230-a593-753777291897",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "mabis-zp-lifecycle",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "MabisZpAntwortGesendet",
+        "schema_version": 1,
+        "payload": {
+          "type": "AntwortGesendet",
+          "data": {
+            "antwort_pid": 55204,
+            "ebd": "E_0071",
+            "bestaetigt": true,
+            "grund": null
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": 55204,
+          "message_ref": null
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "UTILMD",
+        "recipient": "9900123456789",
+        "payload": {
+          "pid": 55204,
+          "sender": "9900987654321",
+          "receiver": "9900123456789",
+          "mabis_zaehlpunkt": "DE0001112223334445556667778889990",
+          "bilanzierungsbeginn": "20260701",
+          "referenz_vorgangsnummer": "TX-1",
+          "antwort_codeliste": "E_0071"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "Bestaetigt",
+      "data": {
+        "reply": null,
+        "original": {
+          "document": "DOC-1",
+          "transaction": "TX-1"
+        },
+        "pruefidentifikator": 55203,
+        "vorgang": "aktivierung",
+        "serie": "monatliche_aauez_bkv_lf",
+        "mabis_zp_id": "DE0001112223334445556667778889990",
+        "sender": "9900123456789",
+        "receiver": "9900987654321",
+        "billing_period": "2026-07",
+        "document_date": "20260701",
+        "message_ref": "MSG-1"
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "mabis-zp-lifecycle",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "SendWeiterleitung": {
+        "empfaenger": "9900555555555"
+      }
+    },
+    "events": [
+      {
+        "event_id": "878ac627-4f39-4b43-b4d8-68fe7760642e",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/c4f666a7-eff7-4230-a593-753777291897",
+        "sequence_number": 3,
+        "timestamp": "2026-12-13T20:45:34.934562Z",
+        "correlation_id": "9205f16b-7994-475b-ad5e-2dec5de0be1b",
+        "causation_id": null,
+        "conversation_id": "dbce65a1-bbee-4a29-88b1-0bcb7f967899",
+        "process_id": "c4f666a7-eff7-4230-a593-753777291897",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "mabis-zp-lifecycle",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "MabisZpWeiterleitungGesendet",
+        "schema_version": 1,
+        "payload": {
+          "type": "WeiterleitungGesendet",
+          "data": {
+            "weiterleitung_pid": 55205,
+            "empfaenger": "9900555555555"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": 55205,
+          "message_ref": null
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "UTILMD",
+        "recipient": "9900555555555",
+        "payload": {
+          "pid": 55205,
+          "sender": "9900987654321",
+          "receiver": "9900555555555",
+          "mabis_zaehlpunkt": "DE0001112223334445556667778889990",
+          "bilanzierungsbeginn": "20260701"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "Weitergeleitet",
+      "data": {
+        "reply": null,
+        "original": {
+          "document": "DOC-1",
+          "transaction": "TX-1"
+        },
+        "pruefidentifikator": 55203,
+        "vorgang": "aktivierung",
+        "serie": "monatliche_aauez_bkv_lf",
+        "mabis_zp_id": "DE0001112223334445556667778889990",
+        "sender": "9900123456789",
+        "receiver": "9900987654321",
+        "billing_period": "2026-07",
+        "document_date": "20260701",
+        "message_ref": "MSG-1"
+      }
+    }
+  }
+]

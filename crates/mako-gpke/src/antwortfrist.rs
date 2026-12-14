@@ -143,6 +143,13 @@ mod tests {
             };
             let reject = crate::wechselprozesse::response_pid_for(o.trigger_pid, false)
                 .expect("a PID with a positive answer has a negative one");
+            for (reply, accepted) in [(accept.as_u32(), true), (reject.as_u32(), false)] {
+                assert_eq!(
+                    crate::lf_anmeldung::original_supplier_request(reply),
+                    Some((o.trigger_pid, accepted))
+                );
+                assert!(crate::lf_anmeldung::ANTWORT_PIDS_LF.contains(&reply));
+            }
             assert_eq!(
                 (accept.as_u32(), reject.as_u32()),
                 o.antwort_pids,

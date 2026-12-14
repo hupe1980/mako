@@ -1,0 +1,122 @@
+[
+  {
+    "workflow_id": {
+      "name": "wim-device-change",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveUtilmd": {
+        "pid": 55042,
+        "sender": "4012345000023",
+        "receiver": "9900357000004",
+        "melo_id": "DE0001000001234567890000000000001",
+        "device_id": "ZHR-12345678",
+        "document_date": "2025-01-15",
+        "message_ref": "MSG-WIM-002",
+        "vorgangsnummer": "VG-E2E-001",
+        "process_date": "20260401",
+        "transaktionsgrund": "E03",
+        "validation_passed": false,
+        "validation_errors": [
+          "UTILMD WiM missing RFF+Z13 Prüfidentifikator"
+        ],
+        "received_at": "2026-04-15 10:00:00.0 +00:00:00"
+      }
+    },
+    "events": [
+      {
+        "event_id": "8b9076f1-8b14-409b-a798-ccffc1bdcf6b",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/dc670724-4cf5-420b-a917-fc05dffb934d",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:25:48.759572Z",
+        "correlation_id": "5d508e8a-da0e-4af1-951e-0030b29e618a",
+        "causation_id": null,
+        "conversation_id": "ec60fe9c-4e97-4259-a1c9-83cc783b4138",
+        "process_id": "dc670724-4cf5-420b-a917-fc05dffb934d",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "wim-device-change",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "WimDeviceChangeInitiated",
+        "schema_version": 1,
+        "payload": {
+          "type": "Initiated",
+          "data": {
+            "melo_id": "DE0001000001234567890000000000001",
+            "incoming_msb": "4012345000023",
+            "grid_operator": "9900357000004",
+            "device_id": "ZHR-12345678",
+            "document_date": "2025-01-15",
+            "message_ref": "MSG-WIM-002",
+            "pruefidentifikator": 55042,
+            "vorgangsnummer": "VG-E2E-001",
+            "process_date": "20260401",
+            "transaktionsgrund": "E03",
+            "received_at": "2026-04-15T10:00:00Z"
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 55042,
+          "message_ref": "MSG-WIM-002"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      },
+      {
+        "event_id": "1749fd30-be50-41c5-a1c8-0c3dce475bf5",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/dc670724-4cf5-420b-a917-fc05dffb934d",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:25:48.759572Z",
+        "correlation_id": "5d508e8a-da0e-4af1-951e-0030b29e618a",
+        "causation_id": null,
+        "conversation_id": "ec60fe9c-4e97-4259-a1c9-83cc783b4138",
+        "process_id": "dc670724-4cf5-420b-a917-fc05dffb934d",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "wim-device-change",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "WimDeviceChangeRejected",
+        "schema_version": 1,
+        "payload": {
+          "type": "Rejected",
+          "data": {
+            "reason": "UTILMD WiM missing RFF+Z13 Prüfidentifikator"
+          }
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "APERAK",
+        "recipient": "4012345000023",
+        "payload": {
+          "sender": "9900357000004",
+          "receiver": "4012345000023",
+          "orig_message_ref": "MSG-WIM-002",
+          "error_code": "Z29",
+          "reason": "UTILMD WiM missing RFF+Z13 Prüfidentifikator"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "Rejected",
+      "data": {
+        "reason": "UTILMD WiM missing RFF+Z13 Prüfidentifikator"
+      }
+    }
+  }
+]

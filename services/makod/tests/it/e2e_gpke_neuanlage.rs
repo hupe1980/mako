@@ -35,11 +35,10 @@
 use mako_engine::process::RunOptions;
 use std::any::Any;
 
+use super::{ScenarioStore, replay::Process};
 use edi_energy::{EdiEnergyMessage, Platform};
 use mako_engine::{
-    event_store::InMemoryEventStore,
     ids::TenantId,
-    process::Process,
     types::MessageRef,
     version::{FormatVersion, WorkflowId},
 };
@@ -90,18 +89,18 @@ UNZ+1+NANLG-2025-002'";
 /// Simulates the **Netzbetreiber ERP** receiving and acting on a Neuanlage
 /// request.
 ///
-/// Owns a single `GpkeNeuanlageWorkflow` process backed by an in-memory store.
-struct MockNb {
-    process: Process<GpkeNeuanlageWorkflow, InMemoryEventStore>,
+/// Owns a single `GpkeNeuanlageWorkflow` process backed by an isolated store.
+struct MockNb<S: ScenarioStore> {
+    process: Process<GpkeNeuanlageWorkflow, S>,
     platform: Platform,
     fv: FormatVersion,
 }
 
-impl MockNb {
-    fn new() -> Self {
+impl<S: ScenarioStore> MockNb<S> {
+    async fn new() -> Self {
         Self {
             process: Process::new(
-                InMemoryEventStore::new(),
+                S::fresh().await,
                 TenantId::from_tenant(NB_ID),
                 WorkflowId::new("gpke-neuanlage", FV),
             ),
@@ -217,13 +216,13 @@ impl MockNb {
 
 // ── Tests ──────────────────────────────────────────────────────────────────────
 
+store_scenario!(e2e_neuanlage_55600_accepted_and_activated);
 /// Neuanlage PID 55600 — accept path → Aktiviert.
 ///
 /// NB receives 55600, confirms acceptance (→ 55602 outbound), and activates
 /// the new verbindliche Marktlokation.
-#[tokio::test]
-async fn e2e_neuanlage_55600_accepted_and_activated() {
-    let nb = MockNb::new();
+async fn e2e_neuanlage_55600_accepted_and_activated<S: ScenarioStore>() {
+    let nb = MockNb::<S>::new().await;
 
     // ── NB: receive 55600 Anfrage ─────────────────────────────────────────────
     nb.receive_anmeldung(UTILMD_55600_BYTES).await;
@@ -258,12 +257,12 @@ async fn e2e_neuanlage_55600_accepted_and_activated() {
     }
 }
 
+store_scenario!(e2e_neuanlage_55601_accepted_and_activated);
 /// Neuanlage PID 55601 — accept path → Aktiviert.
 ///
 /// Same flow as above but for neue erzeugende MaLo (PID 55601).
-#[tokio::test]
-async fn e2e_neuanlage_55601_accepted_and_activated() {
-    let nb = MockNb::new();
+async fn e2e_neuanlage_55601_accepted_and_activated<S: ScenarioStore>() {
+    let nb = MockNb::<S>::new().await;
 
     nb.receive_anmeldung(UTILMD_55601_BYTES).await;
     assert!(
@@ -288,12 +287,12 @@ async fn e2e_neuanlage_55601_accepted_and_activated() {
     }
 }
 
+store_scenario!(e2e_neuanlage_55600_rejected);
 /// Neuanlage PID 55600 — rejection path → Rejected.
 ///
 /// NB receives 55600 but denies the request (→ 55604 Ablehnung outbound).
-#[tokio::test]
-async fn e2e_neuanlage_55600_rejected() {
-    let nb = MockNb::new();
+async fn e2e_neuanlage_55600_rejected<S: ScenarioStore>() {
+    let nb = MockNb::<S>::new().await;
 
     nb.receive_anmeldung(UTILMD_55600_BYTES).await;
     assert!(
@@ -312,16 +311,16 @@ async fn e2e_neuanlage_55600_rejected() {
     );
 }
 
+store_scenario!(e2e_neuanlage_validation_failure_rejects);
 /// Neuanlage — validation failure path: AHB check fails → Rejected.
 ///
 /// A UTILMD with a known-bad wire (non-trivial validation failure) is
 /// submitted without bypassing validation; the process should immediately
 /// advance to `Rejected` without waiting for SendAntwort.
-#[tokio::test]
-async fn e2e_neuanlage_validation_failure_rejects() {
+async fn e2e_neuanlage_validation_failure_rejects<S: ScenarioStore>() {
     use mako_engine::types::{MaLo, MarktpartnerCode, Pruefidentifikator};
 
-    let nb = MockNb::new();
+    let nb = MockNb::<S>::new().await;
 
     // Inject ReceiveAnmeldung with validation_passed = false directly
     // (bypasses wire parsing to keep the fixture minimal).
@@ -618,9 +617,18 @@ struct LfNeuanlage {
 
 impl LfNeuanlage {
     async fn new() -> Self {
+        Self::with_clock(mako_engine::clock::BusinessClock::Real).await
+    }
+
+    async fn with_clock(clock: mako_engine::clock::BusinessClock) -> Self {
         use mako_engine::store_slatedb::SlateDbStore;
         use std::sync::Arc;
-        let store = Arc::new(SlateDbStore::open_in_memory().await.expect("store"));
+        let store = Arc::new(
+            SlateDbStore::open_in_memory()
+                .await
+                .expect("store")
+                .with_business_clock(clock),
+        );
         let state = makod::commands_api::CommandsApiState {
             tenant_id: TenantId::from_tenant(LF_ID),
             tenant: "stadtwerke-test".to_owned(),
@@ -699,7 +707,12 @@ impl LfNeuanlage {
             .expect("the Anmeldung renders");
         let report = edi_energy::parse(&wire.bytes)
             .expect("parses")
-            .validate_on_date(mako_fristen::heute())
+            .validate_on_date(
+                om.format_version
+                    .as_ref()
+                    .and_then(FormatVersion::date)
+                    .expect("issued process edition"),
+            )
             .expect("validation runs");
         assert!(
             report.is_sendable(),
@@ -753,18 +766,25 @@ fn neue_erzeugende(geschaeftsvorfall: &str) -> serde_json::Value {
 /// known (Soll „Wenn bekannt", `[165]`, S. 112).
 #[tokio::test]
 async fn posting_a_55601_renders_a_profile_conformant_anmeldung() {
-    let lf = LfNeuanlage::new().await;
-    lf.anmelden(&neue_erzeugende("ZW0"))
-        .await
-        .expect("the 55601 is written");
-    let wire = String::from_utf8_lossy(&lf.gesendet().await).into_owned();
-    for place in ["RFF+Z13:55601'", "STS+7++E02+ZW0'", "SEQ+Z79+"] {
-        assert!(wire.contains(place), "{place} in {wire}");
+    for (day, release) in [
+        (time::macros::date!(2026 - 09 - 30), ":UN:S2.1'"),
+        (time::macros::date!(2026 - 10 - 01), ":UN:S2.2'"),
+    ] {
+        let (_, clock) = tokio::sync::watch::channel(mako_fristen::berlin_midnight(day));
+        let lf = LfNeuanlage::with_clock(mako_engine::clock::BusinessClock::Simulated(clock)).await;
+        lf.anmelden(&neue_erzeugende("ZW0"))
+            .await
+            .expect("the 55601 is written");
+        let wire = String::from_utf8_lossy(&lf.gesendet().await).into_owned();
+        assert!(wire.contains(release), "{wire}");
+        for place in ["RFF+Z13:55601'", "STS+7++E02+ZW0'", "SEQ+Z79+"] {
+            assert!(wire.contains(place), "{place} in {wire}");
+        }
+        assert!(
+            !wire.contains("LOC+Z16"),
+            "no Marktlokation is named: {wire}"
+        );
     }
-    assert!(
-        !wire.contains("LOC+Z16"),
-        "no Marktlokation is named: {wire}"
-    );
 }
 
 /// The body is typed and the column's facts are Muss: a key it does not

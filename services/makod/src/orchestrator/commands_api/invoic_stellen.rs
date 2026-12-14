@@ -66,6 +66,11 @@ where
                 DispatchError::InvalidPayload(format!("rechnung is not a BO4E RECHNUNG: {e}"))
             })
         })?;
+    if a.pid == 31009 && rechnung.sparte != Some(rubo4e::current::Sparte::Strom) {
+        return Err(DispatchError::InvalidPayload(
+            "PID 31009 requires a Strom Rechnung".into(),
+        ));
+    }
     // The REMADV answers by the number printed on the document (`SG5 DOC`),
     // and the process is found by `invoice_ref` — the two must be one value.
     if rechnung.rechnungsnummer.as_deref() != Some(invoice_ref.as_str()) {
@@ -180,7 +185,7 @@ where
         }
         let due_date = rechnung
             .faelligkeitsdatum
-            .map(|t| t.date())
+            .map(mako_fristen::berlin_date)
             .ok_or_else(|| {
                 DispatchError::InvalidPayload("31009 requires the original Zahlungsziel".into())
             })?;

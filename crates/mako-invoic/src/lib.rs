@@ -170,6 +170,7 @@ pub const SECOND_REMADV_LABEL: &str = "wim-second-remadv";
 
 /// Invoice reference and market participants carried in the COMDIS.
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub struct InvoiceParties {
     /// Original invoicer.
     pub sender: MarktpartnerCode,
@@ -747,6 +748,7 @@ impl EventPayload for InvoicEvent {
 
 /// Commands accepted by the billing workflow.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum InvoicCommand {
     /// An inbound INVOIC arrived from the transport layer.
     ///
@@ -816,8 +818,11 @@ pub enum InvoicCommand {
         invoice_ref: MessageRef,
     },
     /// Accept the payer’s refusal by sending the validated 31004 for this invoice.
+    // Verified wire evidence must be constructed through its validator, even in fixtures.
+    #[cfg_attr(feature = "testing", serde(skip))]
     CancelRefusedInvoice(InvoiceCancellation),
     /// Transmit the validated issuer notice before its deadline.
+    #[cfg_attr(feature = "testing", serde(skip))]
     SendCorrectnessNotice {
         /// Notice built and validated by the issuing transport boundary.
         notice: edi_energy::builders::ValidatedInvoiceCorrectness,

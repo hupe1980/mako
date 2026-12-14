@@ -1,0 +1,88 @@
+[
+  {
+    "workflow_id": {
+      "name": "geli-gas-zuordnungsmeldung",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "Empfangen": {
+        "pid": 44037,
+        "sender": "9870123456789",
+        "receiver": "9871234567897",
+        "location_id": "51238696781",
+        "transaktionsgrund": "ZC8",
+        "message_ref": "MSG-1",
+        "validation_passed": true,
+        "validation_errors": [],
+        "process_date": "20270401"
+      }
+    },
+    "events": [
+      {
+        "event_id": "8f97cc5b-b9fb-4e39-b0f7-395f9572243d",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/dd916098-2f1f-4836-9c4f-4e48f1d7edff",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:45:34.560815Z",
+        "correlation_id": "a32242e0-bcc3-469b-97a1-52bc176c48f8",
+        "causation_id": null,
+        "conversation_id": "4c66ba0a-07c9-4b6d-87fc-ba05ba544b7b",
+        "process_id": "dd916098-2f1f-4836-9c4f-4e48f1d7edff",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "geli-gas-zuordnungsmeldung",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "GasZuordnungsmeldungEmpfangen",
+        "schema_version": 1,
+        "payload": {
+          "type": "Empfangen",
+          "data": {
+            "pruefidentifikator": 44037,
+            "location_id": "51238696781",
+            "sender": "9870123456789",
+            "receiver": "9871234567897",
+            "transaktionsgrund": "ZC8",
+            "message_ref": "MSG-1",
+            "process_date": "20270401"
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 44037,
+          "message_ref": "MSG-1"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "ProcessInitiated",
+        "recipient": "9871234567897",
+        "payload": {
+          "pid": 44037,
+          "malo_id": "51238696781",
+          "grid_operator": "9870123456789",
+          "transaktionsgrund": "ZC8",
+          "process_date": "20270401"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "Empfangen",
+      "data": {
+        "pruefidentifikator": 44037,
+        "location_id": "51238696781",
+        "sender": "9870123456789"
+      }
+    }
+  }
+]

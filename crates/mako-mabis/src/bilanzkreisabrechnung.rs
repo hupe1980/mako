@@ -689,21 +689,32 @@ impl SeriesAssessment {
         role: &str,
     ) -> bool {
         use crate::{Familie, Kategorie, ZpSerie};
-        let (pid, assessor, recipient, tree) = match (series.familie(), series.kategorie()) {
-            (Familie::LfSzr, Some(Kategorie::A)) => (21_000, "LF", "NB", "E_0007"),
-            (Familie::LfSzr, Some(Kategorie::B)) => (21_000, "LF", "ÜNB", "E_0041"),
-            (Familie::LfAaszr, _) => (21_000, "LF", "NB", "E_0093"),
-            (Familie::Nzr, _) => (21_001, "NB", "NB", "E_0040"),
-            (Familie::BgSzr, Some(Kategorie::B)) => (21_005, "NB", "BIKO", "E_0062"),
-            (Familie::BkSzr, Some(Kategorie::A)) => (21_005, "BKV", "BIKO", "E_0063"),
-            (Familie::BkSzr, Some(Kategorie::B)) => (21_005, "BKV", "BIKO", "E_0064"),
-            (Familie::Dzue, _) => (21_005, "NB", "BIKO", "E_0065"),
+        use mako_pruefung::mabis::codes;
+        let (assessor, recipient, tree) = match (series.familie(), series.kategorie()) {
+            (Familie::LfSzr, Some(Kategorie::A)) => ("LF", "NB", codes::EBD_LF_SZR_A),
+            (Familie::LfSzr, Some(Kategorie::B)) => ("LF", "ÜNB", codes::EBD_LF_SZR_B),
+            (Familie::LfAaszr, _) => ("LF", "NB", codes::EBD_LF_AASZR),
+            (Familie::Nzr, _) => ("NB", "NB", codes::EBD_NZR),
+            (Familie::BgSzr, Some(Kategorie::B)) => ("NB", "BIKO", codes::EBD_BG_SZR_B),
+            (Familie::BkSzr, Some(Kategorie::A)) => ("BKV", "BIKO", codes::EBD_BK_SZR_A),
+            (Familie::BkSzr, Some(Kategorie::B)) => ("BKV", "BIKO", codes::EBD_BK_SZR_B),
+            (Familie::Dzue, _) => ("NB", "BIKO", codes::EBD_DZUE),
             (Familie::Aauez, _) => match axis {
-                Some(ZpSerie::MonatlicheAauezBkvLf) => (21_005, "BKV", "BIKO", "E_0098"),
-                Some(ZpSerie::MonatlicheAauezBkvAnfNb) => (21_005, "BKV", "BIKO", "E_0099"),
+                Some(ZpSerie::MonatlicheAauezBkvLf) => {
+                    ("BKV", "BIKO", codes::EBD_AAUEZ_MONATLICH_A)
+                }
+                Some(ZpSerie::MonatlicheAauezBkvAnfNb) => {
+                    ("BKV", "BIKO", codes::EBD_AAUEZ_MONATLICH_B)
+                }
                 _ => return false,
             },
             _ => return false,
+        };
+        let Some(&(pid, _)) = codes::SERIES_ASSESSMENTS
+            .iter()
+            .find(|(_, trees)| trees.contains(&tree))
+        else {
+            return false;
         };
         let Some(code) = mako_pruefung::mabis::lookup(tree, &self.status.code) else {
             return false;
@@ -1014,6 +1025,7 @@ impl BillingState {
 ///
 /// `Workflow::handle()` is pure — no I/O, no EDIFACT parsing, no clock.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum BillingCommand {
     /// Issue a series and retain its version in the same commit as the wire payload.
     FileSummenzeitreihe {

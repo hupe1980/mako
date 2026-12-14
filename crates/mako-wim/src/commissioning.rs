@@ -288,6 +288,7 @@ impl EventPayload for CommissioningEvent {
 
 /// Trusted source and transport commands.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum CommissioningCommand {
     /// Open using the original addressed commitment.
     Open(Commitment),

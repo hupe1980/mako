@@ -1,0 +1,85 @@
+[
+  {
+    "workflow_id": {
+      "name": "gabi-gas-allocation",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveAlocat": {
+        "pruefidentifikator": 70001,
+        "sender_eic": "11XFNB-SENDTESTE",
+        "receiver_eic": "11XBKV-RECVTEST8",
+        "gas_day": {
+          "date": "2025-01-15"
+        },
+        "version": "final",
+        "allocated_quantity": null,
+        "clearing_number": "CLR-2025-001",
+        "message_ref": "ALOCAT-2025-001"
+      }
+    },
+    "events": [
+      {
+        "event_id": "a9504a35-c722-468e-8a9e-e2f46fff9ceb",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/36e20f83-5170-4b76-a2f4-02de14fb4910",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:45:34.34031Z",
+        "correlation_id": "158c6c10-7c17-4c53-b72b-c610e9b9c6f4",
+        "causation_id": null,
+        "conversation_id": "1503886d-084d-455a-9104-aab04383c39c",
+        "process_id": "36e20f83-5170-4b76-a2f4-02de14fb4910",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "gabi-gas-allocation",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "GaBiGasAllocationReceived",
+        "schema_version": 1,
+        "payload": {
+          "type": "AllocationReceived",
+          "data": {
+            "pruefidentifikator": 70001,
+            "allocation_type": "nb_an_mgv",
+            "sender_eic": "11XFNB-SENDTESTE",
+            "receiver_eic": "11XBKV-RECVTEST8",
+            "gas_day": {
+              "date": "2025-01-15"
+            },
+            "version": "final",
+            "allocated_quantity": null,
+            "clearing_number": "CLR-2025-001",
+            "message_ref": "ALOCAT-2025-001"
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 70001,
+          "message_ref": "ALOCAT-2025-001"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Recorded",
+      "data": {
+        "pruefidentifikator": 70001,
+        "allocation_type": "nb_an_mgv",
+        "sender_eic": "11XFNB-SENDTESTE",
+        "receiver_eic": "11XBKV-RECVTEST8",
+        "gas_day": {
+          "date": "2025-01-15"
+        },
+        "version": "final",
+        "allocated_quantity": null,
+        "clearing_number": "CLR-2025-001",
+        "message_ref": "ALOCAT-2025-001",
+        "endgueltige_allokation_erhalten": false
+      }
+    }
+  }
+]

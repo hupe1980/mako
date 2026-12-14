@@ -1,0 +1,134 @@
+[
+  {
+    "workflow_id": {
+      "name": "gpke-neuanlage",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveAnmeldung": {
+        "pid": 55600,
+        "sender": "4012345000023",
+        "receiver": "9900357000004",
+        "location_id": "51238696781",
+        "document_date": "20250115",
+        "process_date": "20250401",
+        "message_ref": "MSG-BAD-001",
+        "validation_passed": false,
+        "validation_errors": [
+          "BGM qualifier missing"
+        ],
+        "vorgang": {
+          "transaktionsgrund": null,
+          "transaktionsgrund_ergaenzung": null,
+          "vorgangsnummer": null,
+          "uet_lieferanmeldung": null,
+          "naechstmoeglicher_termin": null,
+          "bilanzierungsbeginn": null,
+          "kunde_name": null,
+          "kunde_namensformat": null,
+          "lfn_mp_id": null,
+          "geraeteausbaudatum": null
+        },
+        "produktpaket_id": null
+      }
+    },
+    "events": [
+      {
+        "event_id": "d46be138-7a68-4b1a-8cfe-172beced1309",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/89d2ab5a-922b-4d3f-a78f-c1356c139214",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:25:48.749186Z",
+        "correlation_id": "fa8ef285-0795-4171-a616-2f63adc31a8f",
+        "causation_id": null,
+        "conversation_id": "e4fe8d61-9358-4624-9407-7510f2bb7a34",
+        "process_id": "89d2ab5a-922b-4d3f-a78f-c1356c139214",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "gpke-neuanlage",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "NeuanlageAnmeldungErhalten",
+        "schema_version": 1,
+        "payload": {
+          "type": "AnmeldungErhalten",
+          "data": {
+            "location_id": "51238696781",
+            "sender": "4012345000023",
+            "receiver": "9900357000004",
+            "document_date": "20250115",
+            "process_date": "20250401",
+            "message_ref": "MSG-BAD-001",
+            "pruefidentifikator": 55600,
+            "vorgangsnummer": null,
+            "transaktionsgrund": null
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 55600,
+          "message_ref": "MSG-BAD-001"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      },
+      {
+        "event_id": "cf1f3677-bf97-4b3e-a602-e1f9fc3d4258",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/89d2ab5a-922b-4d3f-a78f-c1356c139214",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:25:48.749186Z",
+        "correlation_id": "fa8ef285-0795-4171-a616-2f63adc31a8f",
+        "causation_id": null,
+        "conversation_id": "e4fe8d61-9358-4624-9407-7510f2bb7a34",
+        "process_id": "89d2ab5a-922b-4d3f-a78f-c1356c139214",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "gpke-neuanlage",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "NeuanlageRejected",
+        "schema_version": 1,
+        "payload": {
+          "type": "Rejected",
+          "data": {
+            "reason": "BGM qualifier missing"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": null,
+          "message_ref": null
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "APERAK",
+        "recipient": "4012345000023",
+        "payload": {
+          "sender": "9900357000004",
+          "receiver": "4012345000023",
+          "orig_message_ref": "MSG-BAD-001",
+          "error_code": "Z29",
+          "reason": "BGM qualifier missing"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "Rejected",
+      "data": {
+        "reason": "BGM qualifier missing"
+      }
+    }
+  }
+]

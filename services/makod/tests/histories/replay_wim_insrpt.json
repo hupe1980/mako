@@ -1,0 +1,96 @@
+[
+  {
+    "workflow_id": {
+      "name": "wim-insrpt",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveStoerungsmeldung": {
+        "pid": 23001,
+        "melder_mp_id": "9900001000001",
+        "msb_mp_id": "9900001000003",
+        "melo_id": "DE0001112223334445556667778889",
+        "sparte": "gas",
+        "document_date": "20260615",
+        "message_ref": "INS-1",
+        "received_at": "2026-06-15 09:00:00.0 +00:00:00",
+        "messtechnik": "KmeOhneRlm"
+      }
+    },
+    "events": [
+      {
+        "event_id": "8b251f4b-ea29-445b-97d9-013b395330ce",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/c2c879b6-d629-4cbf-b34e-362d3adbec66",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:45:35.18011Z",
+        "deadlines": [
+          {
+            "id": "f48f8e28-fbcc-4a05-a195-0b2b91efcab0",
+            "label": "wim-insrpt-antwort",
+            "due_at": "2026-06-18T23:59:59.999999999+02:00",
+            "fired": false
+          }
+        ],
+        "correlation_id": "eacb8337-8bf8-439d-980d-cbf5723c7dd8",
+        "causation_id": null,
+        "conversation_id": "d73ac480-232a-47b4-84f3-c852e60f86a9",
+        "process_id": "c2c879b6-d629-4cbf-b34e-362d3adbec66",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "wim-insrpt",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "InsrptStoerungsmeldungEmpfangen",
+        "schema_version": 1,
+        "payload": {
+          "type": "StoerungsmeldungEmpfangen",
+          "data": {
+            "seite": "Msb",
+            "pruefidentifikator": 23001,
+            "melder_mp_id": "9900001000001",
+            "msb_mp_id": "9900001000003",
+            "melo_id": "DE0001112223334445556667778889",
+            "sparte": "gas",
+            "document_date": "20260615",
+            "message_ref": "INS-1",
+            "confirmation": null,
+            "notices": [],
+            "weiterleitung_offen": []
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 23001,
+          "message_ref": "INS-1"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [
+      {
+        "label": "wim-insrpt-antwort",
+        "due_at": "2026-06-18 23:59:59.999999999 +02:00:00"
+      }
+    ],
+    "state": {
+      "status": "StoerungsmeldungEmpfangen",
+      "data": {
+        "seite": "Msb",
+        "pruefidentifikator": 23001,
+        "melder_mp_id": "9900001000001",
+        "msb_mp_id": "9900001000003",
+        "melo_id": "DE0001112223334445556667778889",
+        "sparte": "gas",
+        "document_date": "20260615",
+        "message_ref": "INS-1",
+        "confirmation": null,
+        "notices": [],
+        "weiterleitung_offen": []
+      }
+    }
+  }
+]

@@ -1,0 +1,138 @@
+[
+  {
+    "workflow_id": {
+      "name": "wim-steuerungsauftrag",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveInitialZustand": {
+        "tx_id": "TX-INIT-001",
+        "sender_mp_id": "4012345000023",
+        "location_id": {
+          "type": "nelo",
+          "id": "E0000000001"
+        },
+        "execution_time_from": "2025-01-15T06:00:00Z"
+      }
+    },
+    "events": [
+      {
+        "event_id": "662607e4-51d2-4720-8605-f0e15d7a6c30",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/8e9d45bf-eb26-4367-b5b8-2cdaa3e7610d",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:25:48.761462Z",
+        "correlation_id": "26c536fa-2c9c-431a-9eca-deb4569a747a",
+        "causation_id": null,
+        "conversation_id": "668efc58-dd14-471b-8d29-e3f03086cca0",
+        "process_id": "8e9d45bf-eb26-4367-b5b8-2cdaa3e7610d",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "wim-steuerungsauftrag",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "WimSteuerungsauftragInitialZustandReceived",
+        "schema_version": 1,
+        "payload": {
+          "type": "InitialZustandReceived",
+          "data": {
+            "tx_id": "TX-INIT-001",
+            "sender_mp_id": "4012345000023",
+            "location_id": {
+              "type": "nelo",
+              "id": "E0000000001"
+            },
+            "execution_time_from": "2025-01-15T06:00:00Z"
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": null,
+          "message_ref": null
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Received",
+      "data": {
+        "tx_id": "TX-INIT-001",
+        "sender_mp_id": "4012345000023",
+        "location_id": {
+          "type": "nelo",
+          "id": "E0000000001"
+        },
+        "command_type": "InitialZustand",
+        "execution_time_from": "2025-01-15T06:00:00Z",
+        "max_power_kw": null,
+        "execution_time_until": null
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "wim-steuerungsauftrag",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "SendEndantwortPositiv": {
+        "reference_id": "REF-INIT-001"
+      }
+    },
+    "events": [
+      {
+        "event_id": "e61656e8-0790-4328-82e1-d4da638f1375",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/8e9d45bf-eb26-4367-b5b8-2cdaa3e7610d",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:25:48.762084Z",
+        "correlation_id": "03bfb818-3473-43b5-b722-01a6bc8aa550",
+        "causation_id": null,
+        "conversation_id": "a658a33a-2fbc-4eb1-a35f-7733a558fa6f",
+        "process_id": "8e9d45bf-eb26-4367-b5b8-2cdaa3e7610d",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "wim-steuerungsauftrag",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "WimSteuerungsauftragEndantwortPositiv",
+        "schema_version": 1,
+        "payload": {
+          "type": "EndantwortPositiv",
+          "data": {
+            "reference_id": "REF-INIT-001"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": null,
+          "message_ref": null
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Completed",
+      "data": {
+        "tx_id": "TX-INIT-001",
+        "sender_mp_id": "4012345000023",
+        "location_id": {
+          "type": "nelo",
+          "id": "E0000000001"
+        },
+        "command_type": "InitialZustand",
+        "execution_time_from": "2025-01-15T06:00:00Z",
+        "max_power_kw": null,
+        "execution_time_until": null
+      }
+    }
+  }
+]

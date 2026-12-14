@@ -248,6 +248,7 @@ impl StammdatenState {
 /// All domain values are pre-extracted by the transport layer before
 /// construction. `Workflow::handle` is pure — no I/O.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum StammdatenCommand {
     /// Inbound `Stammdaten` document received and parsed by the transport layer.
     Receive {

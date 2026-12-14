@@ -279,6 +279,7 @@ async fn healthy_beginn_msb(pid: u32, strom: bool) {
                 bestaetigt: true,
                 antwort_code: "E15".to_owned(),
                 bemerkung: None,
+                closure_includes_malo: None,
                 abweichender_termin: None,
             },
             RunOptions::system().attempts(3),

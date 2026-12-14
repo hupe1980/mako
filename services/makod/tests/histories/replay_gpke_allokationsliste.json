@@ -1,0 +1,86 @@
+[
+  {
+    "workflow_id": {
+      "name": "gpke-allokationsliste",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "SendAnforderung": {
+        "orders_pid": 17114,
+        "nb_mp_id": "9900357000004",
+        "malo": null,
+        "message_ref": "order-unh",
+        "payload": {
+          "document_id": "REQ17114",
+          "sender": "9905550000005"
+        }
+      }
+    },
+    "events": [
+      {
+        "event_id": "282a217a-1b40-4114-b9ce-5edbe5fc054d",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/fdf7e6f5-4a1b-4634-b79e-7d92ec0bcb5d",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:45:34.591464Z",
+        "correlation_id": "0c627997-f691-40c7-815e-65623886dfa7",
+        "causation_id": null,
+        "conversation_id": "816dd0e6-84e0-482f-b8ab-302c1cf3b7ab",
+        "process_id": "fdf7e6f5-4a1b-4634-b79e-7d92ec0bcb5d",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "gpke-allokationsliste",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "AllokationslisteAnforderungGesendet",
+        "schema_version": 1,
+        "payload": {
+          "type": "AnforderungGesendet",
+          "data": {
+            "orders_pid": 17114,
+            "nb_mp_id": "9900357000004",
+            "malo": null,
+            "subscription": null,
+            "message_ref": "order-unh"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": 17114,
+          "message_ref": "order-unh"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "ORDERS",
+        "recipient": "9900357000004",
+        "payload": {
+          "pid": 17114,
+          "sender": "9905550000005",
+          "message_ref": "order-unh",
+          "document_id": "REQ17114"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "AnforderungGesendet",
+      "data": {
+        "orders_pid": 17114,
+        "nb_mp_id": "9900357000004",
+        "malo": null,
+        "subscription": null,
+        "message_ref": "order-unh"
+      }
+    }
+  }
+]

@@ -11,6 +11,9 @@ rust-version.workspace = true
 keywords     = ["gpke", "edifact", "energy", "mako", "bdew"]
 categories   = ["data-structures"]
 
+[features]
+testing = ["mako-engine/testing"]
+
 [dependencies]
 mako-markt = { workspace = true }
 hex.workspace = true

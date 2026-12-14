@@ -64,6 +64,7 @@ use mako_engine::{
     types::{MaLo, MarktpartnerCode, MessageRef},
     workflow::{CommandPayload, EventPayload, Workflow, WorkflowOutput},
 };
+use mako_fristen::antwort::ASSIGNMENT_TERMINATION_ANSWER_PIDS;
 
 // ── PID set ───────────────────────────────────────────────────────────────────
 
@@ -83,15 +84,21 @@ pub const BEENDIGUNG_EBD: &str = "E_0624";
 /// | 55012 | Ablehnung Beendigung der Zuordnung (LFA→NB)   | S2.1–S2.2 ✅ |
 ///
 /// 55011 / 55012 are registered because the **NB** sends the Anfrage and
-/// has to take the answer back. They were outbound-only while only the LFA side
-/// existed, so an inbound one was dead-lettered as `UnknownPid`.
-pub const BEENDIGUNG_ZUORDNUNG_PIDS: &[u32] = &[55010, 55011, 55012];
+/// has to take the answer back. Each answer resumes the originating NB inquiry.
+pub const BEENDIGUNG_ZUORDNUNG_PIDS: &[u32] = &[
+    ANFRAGE_PID,
+    ASSIGNMENT_TERMINATION_ANSWER_PIDS.0,
+    ASSIGNMENT_TERMINATION_ANSWER_PIDS.1,
+];
 
 /// The Anfrage the NB sends (NB → LFA).
 pub const ANFRAGE_PID: u32 = 55_010;
 
 /// The answers the LFA sends back (LFA → NB).
-pub const ANTWORT_PIDS: &[u32] = &[55_011, 55_012];
+pub const ANTWORT_PIDS: &[u32] = &[
+    ASSIGNMENT_TERMINATION_ANSWER_PIDS.0,
+    ASSIGNMENT_TERMINATION_ANSWER_PIDS.1,
+];
 
 /// Deadline label for the **LFA's** answer window, as the NB tracks it —
 /// 09:00 Uhr des 1. WT nach dem ÜT der Anmeldung (GPKE Teil 2 Kap. 2.1.2 Nr. 4).
@@ -559,6 +566,7 @@ impl BeendigungZuordnungState {
 
 /// Commands for the GPKE Beendigung-der-Zuordnung workflow.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum BeendigungZuordnungCommand {
     /// Inbound UTILMD PID 55010 Anfrage received from the AS4 layer.
     ReceiveAnfrage {
@@ -1125,7 +1133,11 @@ impl Workflow for GpkeBeendigungZuordnungWorkflow {
                 // cannot pick one independently of the other — that is how an
                 // Ablehnungscode could otherwise ride a Bestätigung.
                 let accepted = antwort.zustimmung;
-                let response_code: u32 = if accepted { 55011 } else { 55012 };
+                let response_code: u32 = if accepted {
+                    ASSIGNMENT_TERMINATION_ANSWER_PIDS.0
+                } else {
+                    ASSIGNMENT_TERMINATION_ANSWER_PIDS.1
+                };
                 let response_pid = Pruefidentifikator::new(response_code)
                     .map_err(|e| WorkflowError::rejected(e.clone()))?;
 

@@ -85,7 +85,7 @@ Commands:
   check-workflow-purity  Refuse a clock, random, environment or filesystem read inside an
                         `impl … Workflow for …` block — a workflow is a pure function of
                         (state, command), re-run on retry and re-folded on every replay
-  check-event-payloads   Refuse `deny_unknown_fields` on a workflow event payload — an
+  check-event-payloads   Check historical event conversions and refuse `deny_unknown_fields` on a workflow event payload — an
                         event is read back years later, so a removed field must not make
                         a § 147 AO record unfoldable — and a rendered message type queued
                         by hand instead of through `PendingOutbox::typed`
@@ -221,6 +221,7 @@ mod check_error_tuples;
 mod check_eval_cases;
 mod check_event_durability;
 mod check_event_payloads;
+mod check_event_readers;
 mod check_event_verlauf;
 mod check_expected_tenant;
 mod check_frist_literals;

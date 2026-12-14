@@ -9,6 +9,8 @@ decisions it keeps the process read model (per-PID KPIs, the overdue list, the
 § 7a Abs. 5 EnWG Gleichbehandlung evidence) and, in an NB build, the
 Sperrauftrag queue that records field visits and reports their outcomes to `makod`.
 
+An identified Neuanlage needs the NB’s inspection findings before processd can answer it.
+
 Each ESA request, order or withdrawal held for review has its own queue entry, document number and deadline.
 
 A joint 55036 stays in NB review. The Desk shows the dated shares, and the decision preview explains the approval hold.

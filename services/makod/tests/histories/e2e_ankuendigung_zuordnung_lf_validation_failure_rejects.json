@@ -1,0 +1,138 @@
+[
+  {
+    "workflow_id": {
+      "name": "gpke-ankuendigung-zuordnung-lf",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveAnkuendigung": {
+        "pid": 55607,
+        "sender": "9900357000004",
+        "receiver": "4012345000023",
+        "location_id": "51238696781",
+        "document_date": "20250115",
+        "process_date": "20250401",
+        "fixed_term": null,
+        "answer_due": null,
+        "message_ref": "MSG-BAD-55607",
+        "vorgang": {
+          "transaktionsgrund": null,
+          "transaktionsgrund_ergaenzung": null,
+          "vorgangsnummer": null,
+          "uet_lieferanmeldung": null,
+          "naechstmoeglicher_termin": null,
+          "bilanzierungsbeginn": null,
+          "kunde_name": null,
+          "kunde_namensformat": null,
+          "lfn_mp_id": null,
+          "geraeteausbaudatum": null
+        },
+        "validation_passed": false,
+        "validation_errors": [
+          "NAD+MR missing party qualifier"
+        ]
+      }
+    },
+    "events": [
+      {
+        "event_id": "028af3c9-bee2-4d45-95db-beb008e19160",
+        "stream_id": "process/7885ae60-036d-5632-82ec-8a6aec810656/e015c3e1-676b-4609-813d-8d487945df7a",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:25:48.739672Z",
+        "correlation_id": "0baac5ea-63bd-49a4-b219-88bc663d4b56",
+        "causation_id": null,
+        "conversation_id": "f93a96dd-0de5-4732-a344-6dc59bbde9f7",
+        "process_id": "e015c3e1-676b-4609-813d-8d487945df7a",
+        "tenant_id": "7885ae60-036d-5632-82ec-8a6aec810656",
+        "workflow_id": {
+          "name": "gpke-ankuendigung-zuordnung-lf",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "AnkuendigungZuordnungLfAnkuendigungErhalten",
+        "schema_version": 1,
+        "payload": {
+          "type": "AnkuendigungErhalten",
+          "data": {
+            "location_id": "51238696781",
+            "sender": "9900357000004",
+            "receiver": "4012345000023",
+            "document_date": "20250115",
+            "process_date": "20250401",
+            "fixed_term": null,
+            "answer_due": null,
+            "message_ref": "MSG-BAD-55607",
+            "pruefidentifikator": 55607,
+            "vorgangsnummer": null,
+            "transaktionsgrund": null,
+            "transaktionsgrund_ergaenzung": null
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 55607,
+          "message_ref": "MSG-BAD-55607"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      },
+      {
+        "event_id": "54dc35d5-4d21-4452-9e8f-c66ef099c32f",
+        "stream_id": "process/7885ae60-036d-5632-82ec-8a6aec810656/e015c3e1-676b-4609-813d-8d487945df7a",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:25:48.739672Z",
+        "correlation_id": "0baac5ea-63bd-49a4-b219-88bc663d4b56",
+        "causation_id": null,
+        "conversation_id": "f93a96dd-0de5-4732-a344-6dc59bbde9f7",
+        "process_id": "e015c3e1-676b-4609-813d-8d487945df7a",
+        "tenant_id": "7885ae60-036d-5632-82ec-8a6aec810656",
+        "workflow_id": {
+          "name": "gpke-ankuendigung-zuordnung-lf",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "AnkuendigungZuordnungLfRejected",
+        "schema_version": 1,
+        "payload": {
+          "type": "Rejected",
+          "data": {
+            "reason": "NAD+MR missing party qualifier"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": null,
+          "message_ref": null
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "APERAK",
+        "recipient": "9900357000004",
+        "payload": {
+          "sender": "4012345000023",
+          "receiver": "9900357000004",
+          "orig_message_ref": "MSG-BAD-55607",
+          "error_code": "Z29",
+          "reason": "NAD+MR missing party qualifier"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "Rejected",
+      "data": {
+        "reason": "NAD+MR missing party qualifier"
+      }
+    }
+  }
+]

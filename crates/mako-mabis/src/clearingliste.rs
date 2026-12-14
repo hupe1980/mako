@@ -273,6 +273,7 @@ impl ClearinglisteState {
 ///
 /// `Workflow::handle()` is pure — no I/O, no EDIFACT parsing, no store access.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum ClearinglisteCommand {
     /// Inbound Clearingliste UTILMD received (PIDs 55067, 55069, 55070, 55073).
     ///

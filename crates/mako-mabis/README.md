@@ -79,6 +79,9 @@ S. 119) and is the Prüfgrundlage of `E_0622` Prüfschritt 60.
   also identifies both Zählpunkte. The ÜNB's aggregation refusal (19204)
   names its 17207 order in `RFF+ON`. A profile complaint (17211) names the
   NB's original MSCONS document in `RFF+ACW`.
+- The series assessment and the edition audit share `mako_pruefung::mabis::codes::SERIES_ASSESSMENTS`.
+  It maps the ten decision trees to 21000, 21001 and 21005
+  (IFTSTA AHB 2.1 ch. 5.1 p. 7 and ch. 5.3 p. 12).
 - A BIKO answer (21002–21004) identifies the series by point, month and
   Erstellungszeitpunkt. The workflow checks both parties, the series family
   and the applicable decision code before recording the answer.

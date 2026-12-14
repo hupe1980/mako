@@ -46,11 +46,10 @@
 //!   ─────────────────────────────────────────────────────
 //! ```
 
+use super::{ScenarioStore, replay::Process};
 use mako_engine::process::RunOptions;
 use mako_engine::{
-    event_store::InMemoryEventStore,
     ids::{DeadlineId, TenantId},
-    process::Process,
     types::MarktpartnerCode,
     version::WorkflowId,
 };
@@ -78,15 +77,15 @@ const FV: &str = "FV2025-10-01";
 // ── Mock MSB backend ──────────────────────────────────────────────────────────
 
 /// Simulates the **MSB's** REST control-command workflow.
-struct MockMsb {
-    process: Process<WimSteuerungsauftragWorkflow, InMemoryEventStore>,
+struct MockMsb<S: ScenarioStore> {
+    process: Process<WimSteuerungsauftragWorkflow, S>,
 }
 
-impl MockMsb {
-    fn new() -> Self {
+impl<S: ScenarioStore> MockMsb<S> {
+    async fn new() -> Self {
         Self {
             process: Process::new(
-                InMemoryEventStore::new(),
+                S::fresh().await,
                 TenantId::from_tenant(MSB_ID),
                 WorkflowId::new("wim-steuerungsauftrag", FV),
             ),
@@ -166,13 +165,13 @@ impl MockMsb {
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
+store_scenario!(e2e_wim_steuerungsauftrag_konfiguration_positive);
 /// WiM Steuerungsauftrag — happy path: Konfiguration received and confirmed.
 ///
 /// Lifecycle: New → Received → Completed.
 /// Models bounded power cap (7.5 kW, with end time).
-#[tokio::test]
-async fn e2e_wim_steuerungsauftrag_konfiguration_positive() {
-    let msb = MockMsb::new();
+async fn e2e_wim_steuerungsauftrag_konfiguration_positive<S: ScenarioStore>() {
+    let msb = MockMsb::<S>::new().await;
 
     msb.receive_konfiguration("TX-STEU-001", "7.5", Some("2025-01-20T06:00:00Z"))
         .await;
@@ -219,12 +218,12 @@ async fn e2e_wim_steuerungsauftrag_konfiguration_positive() {
     }
 }
 
+store_scenario!(e2e_wim_steuerungsauftrag_konfiguration_unbounded);
 /// WiM Steuerungsauftrag — happy path: Konfiguration unbounded (no end time).
 ///
 /// The `execution_time_until` is optional — permanent power caps omit it.
-#[tokio::test]
-async fn e2e_wim_steuerungsauftrag_konfiguration_unbounded() {
-    let msb = MockMsb::new();
+async fn e2e_wim_steuerungsauftrag_konfiguration_unbounded<S: ScenarioStore>() {
+    let msb = MockMsb::<S>::new().await;
 
     // No execution_time_until — permanent power cap
     msb.receive_konfiguration("TX-STEU-PERM", "4.6", None).await;
@@ -248,13 +247,13 @@ async fn e2e_wim_steuerungsauftrag_konfiguration_unbounded() {
     ));
 }
 
+store_scenario!(e2e_wim_steuerungsauftrag_initial_zustand_positive);
 /// WiM Steuerungsauftrag — happy path: InitialZustand received and confirmed.
 ///
 /// `initialZustand` resets a smart meter to unlimited operation.
 /// Lifecycle: New → Received → Completed.
-#[tokio::test]
-async fn e2e_wim_steuerungsauftrag_initial_zustand_positive() {
-    let msb = MockMsb::new();
+async fn e2e_wim_steuerungsauftrag_initial_zustand_positive<S: ScenarioStore>() {
+    let msb = MockMsb::<S>::new().await;
 
     msb.receive_initial_zustand("TX-INIT-001").await;
 
@@ -283,13 +282,13 @@ async fn e2e_wim_steuerungsauftrag_initial_zustand_positive() {
     );
 }
 
+store_scenario!(e2e_wim_steuerungsauftrag_konfiguration_negative);
 /// WiM Steuerungsauftrag — negative path: Konfiguration rejected by MSB.
 ///
 /// The MSB determines the command cannot be executed (e.g., meter offline).
 /// Lifecycle: New → Received → Rejected.
-#[tokio::test]
-async fn e2e_wim_steuerungsauftrag_konfiguration_negative() {
-    let msb = MockMsb::new();
+async fn e2e_wim_steuerungsauftrag_konfiguration_negative<S: ScenarioStore>() {
+    let msb = MockMsb::<S>::new().await;
 
     msb.receive_konfiguration("TX-STEU-NEG", "5.0", None).await;
 
@@ -309,13 +308,13 @@ async fn e2e_wim_steuerungsauftrag_konfiguration_negative() {
     }
 }
 
+store_scenario!(e2e_wim_steuerungsauftrag_initial_zustand_negative_no_reason);
 /// WiM Steuerungsauftrag — negative path: InitialZustand rejected without reason.
 ///
 /// The `reason` field is optional.  An omitted reason must still produce a
 /// non-empty default rejection string.
-#[tokio::test]
-async fn e2e_wim_steuerungsauftrag_initial_zustand_negative_no_reason() {
-    let msb = MockMsb::new();
+async fn e2e_wim_steuerungsauftrag_initial_zustand_negative_no_reason<S: ScenarioStore>() {
+    let msb = MockMsb::<S>::new().await;
 
     msb.receive_initial_zustand("TX-INIT-NEG").await;
     msb.send_endantwort_negativ(None).await;
@@ -333,14 +332,14 @@ async fn e2e_wim_steuerungsauftrag_initial_zustand_negative_no_reason() {
     }
 }
 
+store_scenario!(e2e_wim_steuerungsauftrag_duplicate_receive_rejected);
 /// WiM Steuerungsauftrag — guard: second `ReceiveKonfiguration` on non-New state
 /// is rejected.
 ///
 /// The process must enforce the `New` precondition to prevent duplicate
 /// command injection.
-#[tokio::test]
-async fn e2e_wim_steuerungsauftrag_duplicate_receive_rejected() {
-    let msb = MockMsb::new();
+async fn e2e_wim_steuerungsauftrag_duplicate_receive_rejected<S: ScenarioStore>() {
+    let msb = MockMsb::<S>::new().await;
 
     msb.receive_konfiguration("TX-DUP-001", "6.0", None).await;
     assert!(matches!(
@@ -374,15 +373,15 @@ async fn e2e_wim_steuerungsauftrag_duplicate_receive_rejected() {
     );
 }
 
+store_scenario!(e2e_wim_steuerungsauftrag_deadline_is_a_frist_breach);
 /// WiM Steuerungsauftrag — guard: the execution window lapses →
 /// `FristAbgelaufen`.
 ///
 /// If the MSB does not send a final response within its window, the deadline
 /// fires and the process records the breach — no outcome is published for the
 /// lapse, so the Steuerungsauftrag still awaits its confirmation.
-#[tokio::test]
-async fn e2e_wim_steuerungsauftrag_deadline_is_a_frist_breach() {
-    let msb = MockMsb::new();
+async fn e2e_wim_steuerungsauftrag_deadline_is_a_frist_breach<S: ScenarioStore>() {
+    let msb = MockMsb::<S>::new().await;
 
     msb.receive_konfiguration("TX-TIMEOUT-001", "3.7", None)
         .await;
@@ -412,12 +411,12 @@ async fn e2e_wim_steuerungsauftrag_deadline_is_a_frist_breach() {
     }
 }
 
+store_scenario!(e2e_wim_steuerungsauftrag_late_deadline_absorbed_on_completed);
 /// WiM Steuerungsauftrag — late deadline absorbed on Completed process.
 ///
 /// A late-firing deadline on an already-Completed process must be a no-op.
-#[tokio::test]
-async fn e2e_wim_steuerungsauftrag_late_deadline_absorbed_on_completed() {
-    let msb = MockMsb::new();
+async fn e2e_wim_steuerungsauftrag_late_deadline_absorbed_on_completed<S: ScenarioStore>() {
+    let msb = MockMsb::<S>::new().await;
 
     msb.receive_konfiguration("TX-LATE-001", "5.0", None).await;
     msb.send_endantwort_positiv("REF-LATE-001").await;
@@ -444,12 +443,12 @@ async fn e2e_wim_steuerungsauftrag_late_deadline_absorbed_on_completed() {
     );
 }
 
+store_scenario!(e2e_wim_steuerungsauftrag_late_deadline_absorbed_on_rejected);
 /// WiM Steuerungsauftrag — late deadline absorbed on Rejected process.
 ///
 /// Same absorption guarantee as the Completed case — terminal states are immune.
-#[tokio::test]
-async fn e2e_wim_steuerungsauftrag_late_deadline_absorbed_on_rejected() {
-    let msb = MockMsb::new();
+async fn e2e_wim_steuerungsauftrag_late_deadline_absorbed_on_rejected<S: ScenarioStore>() {
+    let msb = MockMsb::<S>::new().await;
 
     msb.receive_initial_zustand("TX-LATE-REJ").await;
     msb.send_endantwort_negativ(Some("Gerät offline")).await;

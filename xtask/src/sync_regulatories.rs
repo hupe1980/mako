@@ -276,6 +276,18 @@ fn read_manifest(path: &Path) -> Result<Manifest, Box<dyn std::error::Error>> {
 /// Verifies a Word reading against the mirrored edition of its binding PDF.
 #[must_use = "refuse an unverified Word edition before extraction"]
 pub(crate) fn verify_word_edition(manifest: &Path, pdf: &str, digest: &str) -> Result<(), String> {
+    let (_, expected) = word_edition(manifest, pdf)?;
+    if digest != expected {
+        return Err(format!(
+            "Word input does not match a unique mirrored reading of {pdf}"
+        ));
+    }
+    Ok(())
+}
+
+/// Name and digest of the unique Word reading paired with the binding PDF.
+#[must_use = "refuse an ambiguous edition"]
+pub(crate) fn word_edition(manifest: &Path, pdf: &str) -> Result<(String, String), String> {
     let manifest = read_manifest(manifest).map_err(|error| error.to_string())?;
     let stem = Path::new(pdf)
         .file_stem()
@@ -291,7 +303,11 @@ pub(crate) fn verify_word_edition(manifest: &Path, pdf: &str, digest: &str) -> R
         tokens == expected
     });
     match (candidates.next(), candidates.next()) {
-        (Some((_, entry)), None) if entry.sha256 == digest => Ok(()),
+        (Some((name, entry)), None)
+            if Path::new(name).file_name().and_then(|s| s.to_str()) == Some(name.as_str()) =>
+        {
+            Ok((name.clone(), entry.sha256.clone()))
+        }
         _ => Err(format!(
             "Word input does not match a unique mirrored reading of {pdf}"
         )),

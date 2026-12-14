@@ -1,0 +1,344 @@
+[
+  {
+    "workflow_id": {
+      "name": "wim-ersteinbau",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveVorabinformation": {
+        "pid": 21029,
+        "gmsb": "9900000000001",
+        "empfaenger": "9900000000003",
+        "information_an": null,
+        "melo_id": "DE0000000001234567890000000000001",
+        "umstellungszeitpunkt": "2026-12-01",
+        "message_ref": "MSG-1",
+        "referenz": {
+          "dokumentennummer": "IFT-21029",
+          "vorgangsnummer": "1"
+        },
+        "validation_passed": true,
+        "validation_errors": []
+      }
+    },
+    "events": [
+      {
+        "event_id": "fcf8075f-6a35-45ee-86bc-daeb07d8ec9a",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/e4189983-c750-4f0e-9b11-c6056bdbf06c",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:45:35.131599Z",
+        "correlation_id": "85247bf1-2c7c-44fa-bc22-1d18e7c32b91",
+        "causation_id": null,
+        "conversation_id": "0e7ca204-c786-44a8-8c76-2299d585725f",
+        "process_id": "e4189983-c750-4f0e-9b11-c6056bdbf06c",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "wim-ersteinbau",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "WimErsteinbauVorabinformationEmpfangen",
+        "schema_version": 1,
+        "payload": {
+          "type": "VorabinformationEmpfangen",
+          "data": {
+            "melo_id": "DE0000000001234567890000000000001",
+            "gmsb": "9900000000001",
+            "wmsb": "9900000000003",
+            "umstellungszeitpunkt": "2026-12-01",
+            "message_ref": "MSG-1",
+            "referenz": {
+              "dokumentennummer": "IFT-21029",
+              "vorgangsnummer": "1"
+            }
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 21029,
+          "message_ref": "MSG-1"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "ProcessInitiated",
+        "recipient": "",
+        "payload": {
+          "pid": 21029,
+          "melo_id": "DE0000000001234567890000000000001",
+          "sender_mp_id": "9900000000001",
+          "empfaengerrolle": "MSB",
+          "own_role": "MSB",
+          "own_mp_id": "9900000000003",
+          "sparte": "STROM",
+          "partner_mp_id": "9900000000001",
+          "answer_context": "owed",
+          "vorabinformation_ref": "IFT-21029",
+          "vorgangsnummer": "1"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "Angekuendigt",
+      "data": {
+        "wmsb_received_at": null,
+        "wmsb_failure": null,
+        "short_notice": null,
+        "continuation": null,
+        "information_beauftragt": false,
+        "seite": "Wmsb",
+        "melo_id": "DE0000000001234567890000000000001",
+        "gmsb": "9900000000001",
+        "wmsb": "9900000000003",
+        "umstellungszeitpunkt": "2026-12-01",
+        "message_ref": "MSG-1",
+        "vorabinformation": {
+          "dokumentennummer": "IFT-21029",
+          "vorgangsnummer": "1"
+        }
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "wim-ersteinbau",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "DispatchAntwort": {
+        "antwort_code": "A02"
+      }
+    },
+    "events": [
+      {
+        "event_id": "dec16314-e5b8-4281-bf96-79d4bf853c64",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/e4189983-c750-4f0e-9b11-c6056bdbf06c",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:45:35.132443Z",
+        "correlation_id": "8221ed39-1084-481b-b0be-d7b156804130",
+        "causation_id": null,
+        "conversation_id": "ec2f57f9-3e4d-4ec2-9127-1e7241fab4ef",
+        "process_id": "e4189983-c750-4f0e-9b11-c6056bdbf06c",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "wim-ersteinbau",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "WimErsteinbauAntwortGesendet",
+        "schema_version": 1,
+        "payload": {
+          "type": "AntwortGesendet",
+          "data": {
+            "pruefidentifikator": 21031,
+            "antwort_code": "A02"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": 21031,
+          "message_ref": null
+        },
+        "antwort": {
+          "code": "A02",
+          "codeliste": "E_0233"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "IFTSTA",
+        "recipient": "9900000000001",
+        "payload": {
+          "pid": 21031,
+          "sender": "9900000000003",
+          "receiver": "9900000000001",
+          "antwort_code": "A02",
+          "antwort_codeliste": "E_0233",
+          "referenz_nachricht": "IFT-21029",
+          "referenz_vorgang": "1",
+          "melo": "DE0000000001234567890000000000001"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      },
+      {
+        "message_type": "ProcessCompleted",
+        "recipient": "",
+        "payload": {
+          "pid": 21029,
+          "melo_id": "DE0000000001234567890000000000001",
+          "empfaengerrolle": "MSB",
+          "own_role": "MSB",
+          "partner_mp_id": "9900000000001",
+          "answer_context": "owed",
+          "sparte": "STROM",
+          "antwortcode": "A02",
+          "codeliste": "E_0233"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "Eigenausbau",
+      "data": {
+        "wmsb_received_at": null,
+        "wmsb_failure": null,
+        "short_notice": null,
+        "continuation": null,
+        "information_beauftragt": false,
+        "seite": "Wmsb",
+        "melo_id": "DE0000000001234567890000000000001",
+        "gmsb": "9900000000001",
+        "wmsb": "9900000000003",
+        "umstellungszeitpunkt": "2026-12-01",
+        "message_ref": "MSG-1",
+        "vorabinformation": {
+          "dokumentennummer": "IFT-21029",
+          "vorgangsnummer": "1"
+        }
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "wim-ersteinbau",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "MeldeScheitern": {
+        "grund": "Z74",
+        "reason": "kein Zugang",
+        "nb": null,
+        "lf": null
+      }
+    },
+    "events": [
+      {
+        "event_id": "e15e812b-028e-40b4-b326-5eedc0f129d8",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/e4189983-c750-4f0e-9b11-c6056bdbf06c",
+        "sequence_number": 3,
+        "timestamp": "2026-12-13T20:45:35.133066Z",
+        "correlation_id": "918d474b-1609-4d04-9ca0-051aebf0f04e",
+        "causation_id": null,
+        "conversation_id": "f60dfb08-5107-45f7-8a5e-ce1fad68d84e",
+        "process_id": "e4189983-c750-4f0e-9b11-c6056bdbf06c",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "wim-ersteinbau",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "WimErsteinbauScheiternGemeldet",
+        "schema_version": 1,
+        "payload": {
+          "type": "ScheiternGemeldet",
+          "data": {
+            "reason": "kein Zugang"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": null,
+          "message_ref": null
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "IFTSTA",
+        "recipient": "9900000000001",
+        "payload": {
+          "pid": 21027,
+          "sender": "9900000000003",
+          "receiver": "9900000000001",
+          "antwort_code": "Z74",
+          "melo": "DE0000000001234567890000000000001"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      },
+      {
+        "message_type": "ProcessFailed",
+        "recipient": "",
+        "payload": {
+          "pid": 21027,
+          "reason": "IFTSTA 21027 an den NB nicht versandt: kein NB zur Messlokation DE0000000001234567890000000000001 ermittelt (IFTSTA AHB 2.1 Kap. 6.4, S. 24)",
+          "undelivered_message_type": "IFTSTA",
+          "recipient_role": "NB"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      },
+      {
+        "message_type": "ProcessFailed",
+        "recipient": "",
+        "payload": {
+          "pid": 21025,
+          "reason": "IFTSTA 21025 an den LF nicht versandt: kein LF zur Messlokation DE0000000001234567890000000000001 ermittelt (IFTSTA AHB 2.1 Kap. 6.4, S. 24)",
+          "undelivered_message_type": "IFTSTA",
+          "recipient_role": "LF"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "Gescheitert",
+      "data": {
+        "daten": {
+          "wmsb_received_at": null,
+          "wmsb_failure": null,
+          "short_notice": null,
+          "continuation": null,
+          "information_beauftragt": false,
+          "seite": "Wmsb",
+          "melo_id": "DE0000000001234567890000000000001",
+          "gmsb": "9900000000001",
+          "wmsb": "9900000000003",
+          "umstellungszeitpunkt": "2026-12-01",
+          "message_ref": "MSG-1",
+          "vorabinformation": {
+            "dokumentennummer": "IFT-21029",
+            "vorgangsnummer": "1"
+          }
+        },
+        "reason": "kein Zugang"
+      }
+    }
+  }
+]

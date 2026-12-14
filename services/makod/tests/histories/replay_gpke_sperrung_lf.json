@@ -1,0 +1,229 @@
+[
+  {
+    "workflow_id": {
+      "name": "gpke-sperrung-lf",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "InitiateSperrung": {
+        "issued_at": "2027-01-01 09:00:00.0 +00:00:00",
+        "lf_mp_id": "4012345000023",
+        "instruction": {
+          "contact": {
+            "name": "Operations",
+            "channels": [
+              {
+                "qualifier": "TE",
+                "address": "+492211234"
+              }
+            ]
+          },
+          "timing": {
+            "earliest_start": "2027-01-11T08:00:00Z"
+          }
+        },
+        "nb_mp_id": "9900357000004",
+        "location_id": "DE00123456789012345678901234567890",
+        "message_ref": "LF-SPERR-T"
+      }
+    },
+    "events": [
+      {
+        "event_id": "1b4e204e-7ccd-4c6a-a7c3-415022c4cd58",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/9b2b5538-573c-4cb0-b401-c44dd708ed09",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:45:34.792406Z",
+        "correlation_id": "947224fa-5020-4337-a52e-8d0e18731b57",
+        "causation_id": null,
+        "conversation_id": "d12fd6ea-d66e-4c02-a5b4-2ad97df37e5b",
+        "process_id": "9b2b5538-573c-4cb0-b401-c44dd708ed09",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "gpke-sperrung-lf",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "SperrungLfAuftragInitiiert",
+        "schema_version": 1,
+        "payload": {
+          "type": "AuftragInitiiert",
+          "data": {
+            "instruction": {
+              "contact_name": "Operations",
+              "contact_channels": [
+                [
+                  "TE",
+                  "+492211234"
+                ]
+              ],
+              "timing": {
+                "earliest_start": "2027-01-11T08:00:00Z"
+              }
+            },
+            "issued_at": "2027-01-01T09:00:00Z",
+            "lf_mp_id": "4012345000023",
+            "location_id": "DE00123456789012345678901234567890",
+            "nb_mp_id": "9900357000004",
+            "pruefidentifikator": 17115,
+            "message_ref": "LF-SPERR-T"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": 17115,
+          "message_ref": "LF-SPERR-T"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "ORDERS",
+        "recipient": "9900357000004",
+        "payload": {
+          "pid": 17115,
+          "sender": "4012345000023",
+          "sparte": "strom",
+          "message_ref": "LF-SPERR-T",
+          "document_code": "Z51",
+          "document_id": "LF-SPERR-T",
+          "supplier_instruction": {
+            "contact": {
+              "name": "Operations",
+              "channels": [
+                {
+                  "qualifier": "TE",
+                  "address": "+492211234"
+                }
+              ]
+            },
+            "timing": {
+              "earliest_start": "2027-01-11T08:00:00Z"
+            }
+          },
+          "location": "DE00123456789012345678901234567890"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "AuftragGesendet",
+      "data": {
+        "instruction": {
+          "contact_name": "Operations",
+          "contact_channels": [
+            [
+              "TE",
+              "+492211234"
+            ]
+          ],
+          "timing": {
+            "earliest_start": "2027-01-11T08:00:00Z"
+          }
+        },
+        "issued_at": "2027-01-01T09:00:00Z",
+        "lf_mp_id": "4012345000023",
+        "location_id": "DE00123456789012345678901234567890",
+        "nb_mp_id": "9900357000004",
+        "pruefidentifikator": 17115,
+        "message_ref": "LF-SPERR-T"
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "gpke-sperrung-lf",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "SendStornierung": {
+        "message_ref": "LF-STORNO-T"
+      }
+    },
+    "events": [
+      {
+        "event_id": "794ddd4d-d4ae-48ba-aad4-5abb135c681a",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/9b2b5538-573c-4cb0-b401-c44dd708ed09",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:45:34.793325Z",
+        "correlation_id": "d069bd98-4b47-4d57-ac5b-2d1b896c23f5",
+        "causation_id": null,
+        "conversation_id": "0a8be478-40c5-4c38-b569-93545859c63a",
+        "process_id": "9b2b5538-573c-4cb0-b401-c44dd708ed09",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "gpke-sperrung-lf",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "SperrungLfStornierungGesendet",
+        "schema_version": 1,
+        "payload": {
+          "type": "StornierungGesendet",
+          "data": {
+            "pid": 39000,
+            "message_ref": "LF-STORNO-T"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": 39000,
+          "message_ref": "LF-STORNO-T"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "ORDCHG",
+        "recipient": "9900357000004",
+        "payload": {
+          "pid": 39000,
+          "sender": "4012345000023",
+          "message_ref": "LF-STORNO-T",
+          "document_code": "Z51",
+          "order_reference": "LF-SPERR-T",
+          "sparte": "strom"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "StornierungGesendet",
+      "data": {
+        "instruction": {
+          "contact_name": "Operations",
+          "contact_channels": [
+            [
+              "TE",
+              "+492211234"
+            ]
+          ],
+          "timing": {
+            "earliest_start": "2027-01-11T08:00:00Z"
+          }
+        },
+        "issued_at": "2027-01-01T09:00:00Z",
+        "lf_mp_id": "4012345000023",
+        "location_id": "DE00123456789012345678901234567890",
+        "nb_mp_id": "9900357000004",
+        "pruefidentifikator": 17115,
+        "message_ref": "LF-SPERR-T"
+      }
+    }
+  }
+]

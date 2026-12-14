@@ -1375,13 +1375,14 @@ formats — SCHEDL, IMBNOT, TRANOT, DELORD/DELRES, CHACAP, NUEVOR, SLPASP, TSIMS
 ```mermaid
 sequenceDiagram
     autonumber
+    participant TK as Transportkunde
     participant BKV as BKV
     participant FNB as FNB / MGV
     participant VNB as VNB
 
-    Note over BKV,FNB: D-1 (13:00 CET — the harmonised cycle, not a KoV Frist)
-    BKV->>FNB: NOMINT 70030-70034
-    FNB-->>BKV: NOMRES 70035-70039
+    Note over TK,FNB: D-1 (13:00 CET — the harmonised cycle, not a KoV Frist)
+    TK->>FNB: NOMINT 70030-70033
+    FNB-->>TK: NOMRES 70035-70039
 
     Note over BKV,FNB: Day D intraday
     BKV->>FNB: DELORD (format not parsed)
@@ -1431,7 +1432,7 @@ coverage, so `makod` neither routes nor answers them.
 
 | Process | Roles | Format | Workflow | Crate |
 |---|---|---|---|---|
-| Nomination / Renomination | BKV → FNB/MGV | NOMINT / NOMRES | `gabi-gas-nomination` | `mako-gabi-gas` ✅ |
+| Nomination / Renomination | Transportkunde → FNB/MGV | NOMINT / NOMRES | `gabi-gas-nomination` | `mako-gabi-gas` ✅ |
 | Allocation (Initial/Correction/Final) | FNB/MGV/VNB → BKV | ALOCAT | `gabi-gas-allocation` | `mako-gabi-gas` ✅ |
 
 **BK7 billing processes:**
@@ -1491,11 +1492,15 @@ so that each charging session is booked into the *customer's own* supplier's
 Bilanzkreis rather than the site operator's. Moving a Marktlokation into or out
 of that Bilanzierungsgebiet is what these three processes do.
 
+Charging-session imports use an operator-defined virtual MaLo, such as `fleet:vehicle-42`. An eleven-digit market MaLo is refused here. Supply the registry’s keyed digest as 64 lowercase hexadecimal characters in `token`, or omit the field for an unauthenticated session.
+
 | Leg | Anfrage | Antwort | Antwortpflichtig | Frist | EBD |
 |---|---|---|---|---|---|
 | Anmeldung in Modell 2 | UTILMD **55238** | **55239** | NB (VNB) | Ablauf des **7. WT** | `E_0510` · `E_0513` |
 | Beendigung der Zuordnung zur MaLo | UTILMD **55240** | **55241** | LF | Ablauf des **3. WT** | `E_0511` |
 | Abmeldung aus Modell 2 | UTILMD **55242** | **55243** | NB (VNB) | Ablauf des **3. WT** | `E_0512` |
+
+On a 55239 reply, E_0510 A02 requires the SG8 location data. E_0510 A01/A99 and E_0513 A99 are refusals. Condition [56] does not require those groups for them. [UTILMD Strom AHB 2.2, pp. 809–810](https://www.bdew-mako.de/api/downloadFile/12361#page=809).
 
 Two details separate this family from every other UTILMD process:
 
@@ -1587,7 +1592,8 @@ full Anwendungsfall table.
 | 70013–70020 | ALOCAT | MGV → BKV | `gabi-gas-allocation` ✅ |
 | 70021, 70023 | ALOCAT | MGV → NB | `gabi-gas-allocation` ✅ |
 | 70022 | ALOCAT | NB → BKV | `gabi-gas-allocation` ✅ |
-| 70030–70034 | NOMINT | Transportkunde → NB/MGV | `gabi-gas-nomination` ✅ |
+| 70034 | NOMINT | NB → NB | `gabi-gas-nomination` ✅ |
+| 70030–70033 | NOMINT | Transportkunde → NB/MGV | `gabi-gas-nomination` ✅ |
 | 70035–70039 | NOMRES | NB/MGV → Transportkunde | `gabi-gas-nomination` ✅ |
 | 70095–70096 | SSQNOT | NB → MGV | `gabi-gas-mehr-mindermengen` ✅ |
 

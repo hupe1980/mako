@@ -1,0 +1,241 @@
+[
+  {
+    "workflow_id": {
+      "name": "gpke-abrechnung",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceiveInvoic": {
+        "second_answer_due": null,
+        "pid": 31002,
+        "sender": "9900357000004",
+        "recipient": "4012345000023",
+        "invoice_ref": "INVOIC-NN-DISPUTE-001",
+        "document_date": "2025-01-15",
+        "validation_passed": true,
+        "validation_errors": [],
+        "rechnung": null,
+        "bestellung_ref": null,
+        "rechnungstyp": null
+      }
+    },
+    "events": [
+      {
+        "event_id": "ce953748-4b8f-449a-8884-46dbfedbe28b",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/9864e0e0-72c5-443c-a475-8977041304e3",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:25:48.756205Z",
+        "correlation_id": "e30ad372-5652-488b-8673-28cf81acc2cd",
+        "causation_id": null,
+        "conversation_id": "43a968a9-edcd-4d62-98a7-3ddb160a828b",
+        "process_id": "9864e0e0-72c5-443c-a475-8977041304e3",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "gpke-abrechnung",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "InvoicReceived",
+        "schema_version": 1,
+        "payload": {
+          "type": "InvoicReceived",
+          "data": {
+            "second_answer_due": null,
+            "invoice_ref": "INVOIC-NN-DISPUTE-001",
+            "sender": "9900357000004",
+            "recipient": "4012345000023",
+            "document_date": "2025-01-15",
+            "pruefidentifikator": 31002
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 31002,
+          "message_ref": "INVOIC-NN-DISPUTE-001"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      },
+      {
+        "event_id": "2bbe3356-f6cf-4967-808e-0a60f9fffb6c",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/9864e0e0-72c5-443c-a475-8977041304e3",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:25:48.756205Z",
+        "correlation_id": "e30ad372-5652-488b-8673-28cf81acc2cd",
+        "causation_id": null,
+        "conversation_id": "43a968a9-edcd-4d62-98a7-3ddb160a828b",
+        "process_id": "9864e0e0-72c5-443c-a475-8977041304e3",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "gpke-abrechnung",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "InvoicValidationPassed",
+        "schema_version": 1,
+        "payload": {
+          "type": "ValidationPassed",
+          "data": {
+            "invoice_ref": "INVOIC-NN-DISPUTE-001"
+          }
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "ProcessInitiated",
+        "recipient": "4012345000023",
+        "payload": {
+          "pid": 31002,
+          "invoice_ref": "INVOIC-NN-DISPUTE-001",
+          "sender_mp_id": "9900357000004",
+          "receiver_gln": "4012345000023",
+          "workflow": "gpke-abrechnung",
+          "rechnung": null,
+          "bestellung_ref": null,
+          "rechnungstyp": null
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 1,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "ValidationPassed",
+      "data": {
+        "second_answer_due": null,
+        "second_answered": false,
+        "pruefidentifikator": 31002,
+        "sender": "9900357000004",
+        "recipient": "4012345000023",
+        "document_date": "2025-01-15",
+        "invoice_ref": "INVOIC-NN-DISPUTE-001"
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "gpke-abrechnung",
+      "format_version": "FV2025-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "DisputeInvoice": {
+        "message_ref": "REMADV-NOK",
+        "reason": "Messstellenkosten für DE0001000001234567890 weichen um 18 % ab",
+        "antwort": {
+          "ebd": "E_0406",
+          "befunde": [
+            {
+              "code": "A70",
+              "ebene": "summe"
+            }
+          ],
+          "remadv_pid": 33003
+        }
+      }
+    },
+    "events": [
+      {
+        "event_id": "1cecc4dd-61ea-4c40-b69b-7f4e0bd9e68d",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/9864e0e0-72c5-443c-a475-8977041304e3",
+        "sequence_number": 3,
+        "timestamp": "2026-12-13T20:25:48.756755Z",
+        "correlation_id": "60bc4b20-1f96-43db-a7d8-921711bb9450",
+        "causation_id": null,
+        "conversation_id": "44226301-318e-4ae9-9e5c-d4a18f4da68d",
+        "process_id": "9864e0e0-72c5-443c-a475-8977041304e3",
+        "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
+        "workflow_id": {
+          "name": "gpke-abrechnung",
+          "format_version": "FV2025-10-01"
+        },
+        "event_type": "InvoiceDisputed",
+        "schema_version": 1,
+        "payload": {
+          "type": "InvoiceDisputed",
+          "data": {
+            "pid": 33003,
+            "message_ref": "REMADV-NOK",
+            "reason": "Messstellenkosten für DE0001000001234567890 weichen um 18 % ab"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": 33003,
+          "message_ref": "REMADV-NOK"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "REMADV",
+        "recipient": "9900357000004",
+        "payload": {
+          "pid": 33003,
+          "sender": "4012345000023",
+          "receiver": "9900357000004",
+          "message_ref": "REMADV-NOK",
+          "document_code": "239",
+          "antwort_code": "A70",
+          "antwort_codeliste": "E_0406",
+          "ablehnungsgrund": "Messstellenkosten für DE0001000001234567890 weichen um 18 % ab",
+          "antwort_befunde": [
+            {
+              "code": "A70",
+              "ebene": "summe"
+            }
+          ]
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      },
+      {
+        "message_type": "ProcessCompleted",
+        "recipient": "",
+        "payload": {
+          "pid": 31002,
+          "invoice_ref": "INVOIC-NN-DISPUTE-001",
+          "workflow": "gpke-abrechnung",
+          "outcome": "disputed",
+          "reason": "Messstellenkosten für DE0001000001234567890 weichen um 18 % ab",
+          "antwortcode": "A70",
+          "codeliste": "E_0406"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "Disputed",
+      "data": {
+        "data": {
+          "second_answer_due": null,
+          "second_answered": false,
+          "pruefidentifikator": 31002,
+          "sender": "9900357000004",
+          "recipient": "4012345000023",
+          "document_date": "2025-01-15",
+          "invoice_ref": "INVOIC-NN-DISPUTE-001"
+        },
+        "reason": "Messstellenkosten für DE0001000001234567890 weichen um 18 % ab"
+      }
+    }
+  }
+]

@@ -1,0 +1,70 @@
+[
+  {
+    "workflow_id": {
+      "name": "redispatch-stammdaten",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "Receive": {
+        "mrid": "mrid-001",
+        "sender": "4012345000001",
+        "receiver": "4012345000002",
+        "doc_type": "Z02",
+        "anlagen_count": 3,
+        "received_at": "2025-10-15T10:00:00Z"
+      }
+    },
+    "events": [
+      {
+        "event_id": "a4d90c61-23f4-41bb-a557-98c96ab4cdfc",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/5ebb0675-d8b1-4960-8e36-d578ebf43f4d",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:45:35.091432Z",
+        "correlation_id": "80cb9b79-c401-4ef3-82ff-aab02a61785a",
+        "causation_id": null,
+        "conversation_id": "f93a2f1f-59e5-4803-8ee4-d1846a2bd5b5",
+        "process_id": "5ebb0675-d8b1-4960-8e36-d578ebf43f4d",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "redispatch-stammdaten",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "StammdatenReceived",
+        "schema_version": 1,
+        "payload": {
+          "type": "Received",
+          "data": {
+            "mrid": "mrid-001",
+            "sender": "4012345000001",
+            "receiver": "4012345000002",
+            "doc_type": "Z02",
+            "anlagen_count": 3,
+            "received_at": "2025-10-15T10:00:00Z"
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": null,
+          "message_ref": "mrid-001"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "Received",
+      "data": {
+        "mrid": "mrid-001",
+        "sender": "4012345000001",
+        "receiver": "4012345000002",
+        "doc_type": "Z02",
+        "anlagen_count": 3,
+        "received_at": "2025-10-15T10:00:00Z"
+      }
+    }
+  }
+]

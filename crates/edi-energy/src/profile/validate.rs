@@ -882,6 +882,7 @@ struct Ctx<'a, 'd> {
     segments: &'a [Segment<'d>],
     ahb: &'a super::model::AhbProfile,
     lists: &'a super::CodeListRegistry,
+    pid: Option<u32>,
     configuration_list: Option<(super::configuration::ConfigurationList, u32)>,
     article_format: Option<super::article::PricatLineFormat>,
     conditions: &'a std::collections::BTreeMap<String, String>,
@@ -931,6 +932,7 @@ impl<'a, 'd> Ctx<'a, 'd> {
             segments,
             ahb,
             lists: inputs.lists,
+            pid,
             configuration_list: super::configuration::ConfigurationList::for_profile(ahb).zip(pid),
             article_format: super::article::PricatLineFormat::select(ahb, pid, segments),
             conditions: &ahb.conditions,
@@ -1116,9 +1118,42 @@ impl<'a, 'd> Ctx<'a, 'd> {
     /// The truth of a status expression, or `Unknown` when it does not
     /// evaluate — an expression the Allgemeine Festlegungen do not admit is
     /// never a ground for rejection.
-    fn truth_of(&self, status: &Status, instance: InstanceId, causes: &mut Causes) -> Truth {
+    fn truth_of(
+        &self,
+        status: &Status,
+        instance: InstanceId,
+        segment: Option<&Segment<'_>>,
+        causes: &mut Causes,
+    ) -> Truth {
         let start = causes.len();
-        match status.expr.as_ref().map(|e| self.eval(e, instance, causes)) {
+        let result = status.expr.as_ref().map(|expr| {
+            expr.eval_recording(causes, &mut |id, causes| {
+                // PARTIN AHB 1.1 ch. 5.1 p. 16 [6], [8]. Looking across
+                // repetitions lets both arms of the exclusive choice match.
+                if let Some(seg) = segment
+                    && seg.tag == "COM"
+                    && let Some(text) = self.conditions.get(id)
+                    && text.contains("demselben COM")
+                    && let Some(Voraussetzung::ElementValue {
+                        pattern,
+                        de,
+                        values,
+                        negate,
+                        suffix: false,
+                        ..
+                    }) = Voraussetzung::parse(text)
+                    && pattern.tag == "COM"
+                    && de == "3155"
+                {
+                    let matches = seg
+                        .component_str(0, 1)
+                        .is_some_and(|channel| values.iter().any(|v| v == channel));
+                    return Ok(Truth::from(matches != negate));
+                }
+                self.truth(id, instance, causes)
+            })
+        });
+        match result {
             None => Truth::True,
             Some(Ok(t)) => t,
             Some(Err(error)) => {
@@ -1549,11 +1584,42 @@ impl<'a, 'd> Ctx<'a, 'd> {
         if !super::conditions::is_precondition(text) {
             return Truth::Neutral;
         }
+        if self.pid == Some(55239)
+            && matches!(self.ahb.release.as_str(), "S2.1" | "S2.2")
+            && text
+                == "Wenn im STS+E01 im DE9013 (Status der Antwort) ein Antwortcode aus dem Cluster Zustimmung vorhanden ist"
+        {
+            return self
+                .emob_registration_consent(instance)
+                .unwrap_or_else(|| UnknownKind::Undetermined.record(id, causes));
+        }
         let Some(v) = Voraussetzung::parse(text).map(|v| anchored(v, &self.structure.layouts))
         else {
             return UnknownKind::Unreadable.record(id, causes);
         };
         self.predicate_truth(v, id, text, instance, causes)
+    }
+
+    // UTILMD Strom AHB 2.2 pp. 809–810; EBD 4.3 ch. 17.1 pp. 791–792.
+    fn emob_registration_consent(&self, instance: InstanceId) -> Option<Truth> {
+        let owner = self.res.enclosing(self.structure, instance, "SG4")?;
+        let group = &self.res.instances[owner];
+        let mut statuses = (group.first..group.last).filter_map(|index| {
+            let seg = &self.segments[index];
+            (self.res.assigned[index]?.instance == owner
+                && seg.tag == "STS"
+                && seg.component_str(0, 0) == Some("E01"))
+            .then_some(seg)
+        });
+        let status = statuses.next()?;
+        if statuses.next().is_some() {
+            return None;
+        }
+        match (status.component_str(2, 1)?, status.component_str(2, 0)?) {
+            ("E_0510", "A02") => Some(Truth::True),
+            ("E_0510", "A01" | "A99") | ("E_0513", "A99") => Some(Truth::False),
+            _ => None,
+        }
     }
 
     // PARTIN AHB 1.0f ch. 3 pp. 4–5: packages 2P and 3P select a party before testing its country.
@@ -1699,7 +1765,7 @@ impl<'a, 'd> Ctx<'a, 'd> {
                 permitted = true;
                 continue;
             }
-            match self.truth_of(&status, instance, causes) {
+            match self.truth_of(&status, instance, None, causes) {
                 Truth::True | Truth::Neutral => {
                     required = true;
                     permitted = true;
@@ -2000,7 +2066,7 @@ fn check_package_bounds(
             };
             let Some(expr) = &status.expr else { continue };
             let mut operand_causes = Vec::new();
-            let truth = ctx.truth_of(&status, instance, &mut operand_causes);
+            let truth = ctx.truth_of(&status, instance, None, &mut operand_causes);
             let count = here
                 .iter()
                 .filter(|&&i| ctx.segments[i].component_str(ei, ci) == Some(code.as_str()))
@@ -2143,6 +2209,7 @@ fn element_rules(
                     ctx,
                     rule,
                     instance,
+                    seg,
                     el.uses_decision_code(),
                     value,
                     &mut causes,
@@ -2319,6 +2386,7 @@ fn operands(
     ctx: &Ctx<'_, '_>,
     rule: &ElementRule,
     instance: InstanceId,
+    seg: &Segment<'_>,
     decision_code: bool,
     value: &str,
     causes: &mut Causes,
@@ -2342,7 +2410,7 @@ fn operands(
             }
             continue;
         };
-        let truth = ctx.truth_of(&status, instance, causes);
+        let truth = ctx.truth_of(&status, instance, Some(seg), causes);
         // A Qualifier/Code in a Paket states how often it is to be repeated in
         // its Paketmerkmal (Allgemeine Festlegungen 6.1d Kap. 6.9.2), which
         // `paket_checks` counts; `X [1P0..1]` admits the code without asking
@@ -2410,7 +2478,7 @@ fn format_violations(
         // about the value, and a `Soll`/`Kann` place is not the receiver's to
         // refuse.
         if !status.kind.is_receiver_checkable()
-            || ctx.truth_of(&status, instance, &mut Vec::new()) == Truth::False
+            || ctx.truth_of(&status, instance, Some(seg), &mut Vec::new()) == Truth::False
         {
             continue;
         }

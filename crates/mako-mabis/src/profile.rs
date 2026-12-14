@@ -85,7 +85,7 @@ pub const PROFIL_PIDS: &[u32] = &[13_010, 13_011, 13_012];
 pub const REKLAMATION_PID: u32 = 17_211;
 
 /// EBD the NB runs on an inbound Reklamation.
-pub const REKLAMATION_EBD: &str = "E_0100";
+pub const REKLAMATION_EBD: &str = mako_pruefung::mabis::codes::EBD_PROFILE;
 
 /// „Unverzüglich, spätestens jedoch 1 WT nach Eingang der Anforderung des
 /// Abonnements" — the first delivery after a new subscription (Kap. 6.5.3).
@@ -437,6 +437,7 @@ impl ProfilState {
 
 /// Commands for the Profil workflow.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum ProfilCommand {
     /// Issue the reviewed MSCONS and index its original BGM.
     IssueProfile {

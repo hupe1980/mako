@@ -296,7 +296,7 @@ pub const INVOIC_NNE_STELLEN: &str = "invoic.nne.stellen";
 pub const INVOIC_MMM_STELLEN: &str = "invoic.mmm.stellen";
 /// NB / GNB: issue a Rechnung sonstige Leistung (INVOIC 31011).
 pub const INVOIC_SONSTIGE_LEISTUNG_STELLEN: &str = "invoic.sonstige-leistung.stellen";
-/// NB / MSB: issue the MSB-Rechnung (INVOIC 31009).
+/// Strom MSB: issue the MSB-Rechnung (INVOIC 31009).
 pub const WIM_MSB_RECHNUNG_STELLEN: &str = "wim.msb-rechnung.stellen";
 
 // ── The MSB's answers to the ORDERS it receives ───────────────────────────────
@@ -1034,7 +1034,7 @@ pub struct GpkeNeuanlageBeantworten {
     pub process_id: Option<String>,
     /// `SG4 STS+E01` DE 9013 — the `E_0608` Antwortcode.
     pub antwort_code: String,
-    /// `SG4 STS+E01` DE 1131 — `E_0608` when absent.
+    /// `SG4 STS+E01` DE 1131 — only `E_0608` is admissible.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub antwort_codeliste: Option<String>,
     /// `SG4 FTX+ACB` — Muss beside `A99`.

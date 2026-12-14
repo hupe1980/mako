@@ -24531,7 +24531,7 @@
     "594": "Hinweis: Wenn die Aufteilung der Tranche prozentual erfolgt.",
     "595": "Hinweis: Wenn die Aufteilung auf Basis eines Aufteilungsfaktors wie z.B. der installierten Leistung auf Basis der Technischen Ressourcen erfolgt. Da die Berechnungsformel (UTILTS) derzeit nur für eine Marktlokation und nicht für eine Tranche ausgetauscht werden kann, ist ein bilateraler Austausch der Berechnungsformel initiiert vom NB an den MSB, notwendig.",
     "6": "Wenn MP-ID in SG2 NAD+MS mit Rolle LF vorhanden",
-    "60": "MP-ID nur aus Sparte Gas Lieferanten ist nicht",
+    "60": "MP-ID nur aus Sparte Gas",
     "61": "MP-ID nur aus Sparte Strom",
     "62": "MP-ID mit Rolle MSB",
     "63": "MP-ID mit Rolle NB",

@@ -193,6 +193,7 @@ impl GasKommunikationsdatenState {
 
 /// Commands for the GeLi Gas PARTIN workflow.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum GasKommunikationsdatenCommand {
     /// Inbound Gas PARTIN message received.
     ReceivePartin {

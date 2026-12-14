@@ -99,6 +99,8 @@ pub mod erc;
 pub mod erp;
 pub mod error;
 pub mod event_store;
+#[cfg(feature = "testing")]
+pub mod faulty;
 pub mod ids;
 pub mod inbox;
 pub mod lf_vorgang;

@@ -357,7 +357,9 @@ identify is re-checked **daily for 60 Werktage** and only then refused `A07` /
 | Endpoint | Purpose |
 |---|---|
 | `GET /api/v1/neuanlage?status=offen` | The Prüflauf view, with `letzter_pruefungstag` (a refusal is admissible only after it) and the `pruefungen` count |
-| `PUT /api/v1/neuanlage/{id}/identifikation` | Body `{"malo_id": "…"}` (nothing else, not empty): the MaLo-ID the NB matched from its NIS/GIS; the next pass walks the tree with it |
+| `PUT /api/v1/neuanlage/{id}/identifikation` | Record the matched `malo_id` and the NB’s `inspection`. Identification alone holds the decision for review. |
+
+The inspection records `participates_in_market_communication`, `first_commissioning`, `supplier_already_assigned`, `in_grid_area` and `assignment_requirements_met` as booleans. A generating location also needs `quarter_hour_metering` at step 545. Submit the findings for the same MaLo to resume a held case.
 
 processd sends the answer with the process's id and the identified MaLo-ID.
 A Bestätigung has to say how the new Marktlokation is metered and which

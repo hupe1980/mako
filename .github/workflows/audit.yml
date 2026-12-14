@@ -33,6 +33,22 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: cargo test --locked -p edi-energy --all-features --test it generated_corpus::all_binding_columns -- --ignored --exact --nocapture
 
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: Hochfrequenz/machine-readable_entscheidungsbaumdiagramme
+          ref: 4232ec9090bf70202f1598a3b5c6c07c33c8f5da
+          path: target/decision-tree-index
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /FV*/index.json
+            /FV*/pruefi_to_key.json
+      - name: Compare binding answer trees with the independent editions
+        run: |
+          for edition in FV2510 FV2604 FV2610; do
+            cargo xtask check-oracle "target/decision-tree-index/$edition"
+          done
+
   fuzz:
     if: github.event_name == 'workflow_dispatch'
     name: Fuzz the untrusted-input boundary

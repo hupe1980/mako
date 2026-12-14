@@ -1,4 +1,4 @@
-//! GaBi Gas Nomination workflow — NOMINT / NOMRES (BKV ↔ FNB / MGV).
+//! GaBi Gas Nomination workflow — NOMINT / NOMRES (Transportkunde ↔ FNB / MGV).
 //!
 //! Implements the gas nomination and confirmation cycle governed by the
 //! Kooperationsvereinbarung Gas (KoV) and the BNetzA GaBi Gas 2.1 framework
@@ -6,12 +6,12 @@
 //!
 //! # Process overview
 //!
-//! The BKV submits a **nomination** (NOMINT) to the FNB or MGV by D-1 13:00 CET.
+//! The Transportkunde submits a **nomination** (NOMINT) to the FNB or MGV by D-1 13:00 CET.
 //! The FNB / MGV responds with a **nomination response** (NOMRES) confirming,
 //! curtailing, or rejecting the submitted quantities.
 //!
 //! ```text
-//! Transportkunde ──(NOMINT 70030–70034)──→  NB / MGV
+//! Transportkunde ──(NOMINT 70030–70033)──→  NB / MGV
 //! NB / MGV ──(NOMRES 70035–70039)──→  Transportkunde
 //! ```
 //!
@@ -153,7 +153,7 @@ impl NomresAcceptance {
 
 // ── Domain data ───────────────────────────────────────────────────────────────
 
-/// Data captured when the BKV submits a NOMINT nomination.
+/// Data captured when the Transportkunde submits a NOMINT nomination.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct NominationData {
     /// Which end of the nomination this process holds.
@@ -162,7 +162,7 @@ pub struct NominationData {
     pub pruefidentifikator: u32,
     /// Whether the counterparty is an FNB or MGV.
     pub counterparty: NominationCounterparty,
-    /// EIC code of the sending BKV.
+    /// Identifier of the sending Transportkunde.
     pub sender_eic: String,
     /// EIC code of the receiving FNB/MGV.
     pub receiver_eic: String,
@@ -187,7 +187,7 @@ pub struct NominationData {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NominationRichtung {
-    /// This tenant nominated (BKV): the NOMINT went out, the NOMRES is owed.
+    /// This tenant nominated (Transportkunde): the NOMINT went out, the NOMRES is owed.
     Gesendet,
     /// A Transportkunde nominated at this tenant (NB/MGV): the NOMRES is ours to send.
     Empfangen,
@@ -399,7 +399,7 @@ pub enum NominationEvent {
         pruefidentifikator: u32,
         /// Whether the counterparty is FNB or MGV.
         counterparty: NominationCounterparty,
-        /// EIC code of the sending BKV.
+        /// Identifier of the sending Transportkunde.
         sender_eic: String,
         /// EIC code of the receiving FNB/MGV.
         receiver_eic: String,
@@ -425,7 +425,7 @@ pub enum NominationEvent {
         pruefidentifikator: u32,
         /// Whether this tenant answers as FNB or MGV.
         counterparty: NominationCounterparty,
-        /// EIC code of the nominating BKV.
+        /// Identifier of the nominating Transportkunde.
         sender_eic: String,
         /// EIC code of this tenant.
         receiver_eic: String,
@@ -619,15 +619,16 @@ impl NominationState {
 ///
 /// [`Workflow::handle`] is pure — no I/O.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum NominationCommand {
     /// The Transportkunde is dispatching a NOMINT nomination (PIDs 70030–70034).
     ///
-    /// Constructed by the outbound dispatch layer in `makod` after the BKV
+    /// Constructed by the outbound dispatch layer in `makod` after the Transportkunde
     /// submits a nomination via the Commands API.
     SendNomination {
         /// The Prüfidentifikator (70030–70034).
         pruefidentifikator: u32,
-        /// EIC code of the sending BKV — this tenant.
+        /// Identifier of the sending Transportkunde — this tenant.
         sender_eic: String,
         /// EIC code of the receiving FNB/MGV.
         receiver_eic: String,
@@ -648,7 +649,7 @@ pub enum NominationCommand {
         forwarded: Option<ForwardedOriginal>,
         /// The Prüfidentifikator (70030–70034).
         pruefidentifikator: u32,
-        /// EIC code of the nominating BKV.
+        /// Identifier of the nominating Transportkunde.
         sender_eic: String,
         /// EIC code of this tenant.
         receiver_eic: String,
@@ -727,7 +728,7 @@ impl CommandPayload for NominationCommand {}
 /// GaBi Gas Nomination workflow.
 ///
 /// Tracks the lifecycle of a single NOMINT submission and its corresponding
-/// NOMRES reply for the BKV → FNB/MGV nomination cycle (KoV §5).
+/// NOMRES reply for the Transportkunde’s nomination (DVGW NOMRES 4.7, ch. 1 p. 3).
 pub struct GaBiGasNominationWorkflow;
 
 fn nomint_counterparty(pid: u32) -> Result<NominationCounterparty, WorkflowError> {
@@ -904,7 +905,7 @@ impl Workflow for GaBiGasNominationWorkflow {
                 }
                 if confirmation_pid(pruefidentifikator).is_none() {
                     return Err(WorkflowError::rejected(
-                        "the BKV can nominate on 70030, 70031, 70032 or 70033",
+                        "the Transportkunde can nominate on 70030, 70031, 70032 or 70033",
                     ));
                 }
                 let counterparty = nomint_counterparty(pruefidentifikator)?;

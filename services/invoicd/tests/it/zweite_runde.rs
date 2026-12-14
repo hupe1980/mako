@@ -21,39 +21,10 @@ use uuid::Uuid;
 use invoicd::handler::{HandlerState, erneut_pruefen, handle_webhook};
 use invoicd::pg::feststellungen::{Feststellungen, feststellen, gehaltene_rechnung};
 
-type PgContainer = testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>;
-
 const TENANT: &str = "9900111000002";
 const SIGNING_KEY: &str = "test-invoice-delivery";
 const RECEIVED_AT: &str = "2026-03-31T22:30:00Z";
 const MSB: &str = "9900357000004";
-
-async fn pg_pool() -> Option<(sqlx::PgPool, PgContainer)> {
-    use testcontainers::ImageExt;
-    use testcontainers::runners::AsyncRunner;
-    use testcontainers_modules::postgres::Postgres;
-
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .ok()?;
-    let port = container.get_host_port_ipv4(5432).await.ok()?;
-    let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(4)
-        .connect(&url)
-        .await
-        .ok()?;
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("apply invoicd schema");
-    mako_service::outbox::ensure_schema(&pool)
-        .await
-        .expect("outbox schema");
-    Some((pool, container))
-}
 
 /// marktd and makod in one: the order is known, no offer is on record, and
 /// every command makod is sent is kept.
@@ -306,7 +277,7 @@ async fn retry_interrupted_second_round(
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_comdis_opens_the_second_round_and_a_judgement_decides_it() {
-    let (pool, _pg) = pg_pool().await.expect("PostgreSQL must be available");
+    let (pool, _pg) = super::pg_pool().await;
     let (state, commands) = test_state(&pool).await;
     let route = invoicd::routing::route_for(31009).expect("31009 is answered");
     let letzter = || {
@@ -489,7 +460,7 @@ async fn a_comdis_opens_the_second_round_and_a_judgement_decides_it() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn objections_not_rebutted_refuse_with_a25() {
-    let (pool, _pg) = pg_pool().await.expect("PostgreSQL must be available");
+    let (pool, _pg) = super::pg_pool().await;
     let (state, commands) = test_state(&pool).await;
     let process_id = Uuid::new_v4();
     let mut f = Feststellungen::default();
@@ -562,7 +533,7 @@ async fn objections_not_rebutted_refuse_with_a25() {
 async fn comdis_uses_the_addressed_invoice_and_its_dispatched_first_round_family() {
     use invoicd::pg::feststellungen::{ZweiteRunde, zweite_runde_eroeffnen};
 
-    let (pool, _pg) = pg_pool().await.expect("PostgreSQL must be available");
+    let (pool, _pg) = super::pg_pool().await;
     let (state, commands) = test_state(&pool).await;
     for (pid, first, second) in [
         (31001_i16, "E_0406", None),
@@ -655,7 +626,7 @@ async fn comdis_uses_the_addressed_invoice_and_its_dispatched_first_round_family
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_disputed_gas_invoice_never_dispatches_a_strom_refusal() {
-    let (pool, _pg) = pg_pool().await.expect("PostgreSQL must be available");
+    let (pool, _pg) = super::pg_pool().await;
     let (state, commands) = test_state(&pool).await;
     let process = Uuid::new_v4();
     let mut document = rechnung();
@@ -676,7 +647,7 @@ async fn a_disputed_gas_invoice_never_dispatches_a_strom_refusal() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn mmm_answers_only_a_proven_finding_from_the_original_invoice_family() {
-    let (pool, _pg) = pg_pool().await.expect("PostgreSQL must be available");
+    let (pool, _pg) = super::pg_pool().await;
     let (state, commands) = test_state(&pool).await;
     for (pids, recipients, tree, list) in [
         (
@@ -728,7 +699,7 @@ async fn mmm_answers_only_a_proven_finding_from_the_original_invoice_family() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn redelivery_concludes_the_saved_answer_when_its_original_evidence_is_unavailable() {
-    let (pool, _pg) = pg_pool().await.expect("PostgreSQL must be available");
+    let (pool, _pg) = super::pg_pool().await;
     let (state, commands) = test_state(&pool).await;
     let process = Uuid::new_v4();
     let invoice = serde_json::json!({"pid":31009,"invoice_ref":"RE-ESA-REPLAY",
@@ -798,4 +769,48 @@ async fn redelivery_concludes_the_saved_answer_when_its_original_evidence_is_una
         .await
         .unwrap();
     assert_eq!(events, 1);
+}
+
+/// On redelivery, an ambiguous original still holds; an absent reference sends one A01.
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn cancellation_matches_one_original_before_issuing_an_answer() {
+    let (pool, _guard) = super::pg_pool().await;
+    let (state, commands) = test_state(&pool).await;
+    for _ in 0..2 {
+        sqlx::query("INSERT INTO invoic_receipts
+            (tenant,process_id,pid,invoice_ref,rechnungsnummer,sender_mp_id,receiver_gln,rechnung,bo4e_version,outcome,received_at)
+            VALUES ($1,$2,31009,'ORIGINAL','ORIGINAL',$3,$4,'{}','202607','Ok',now())")
+            .bind(TENANT).bind(Uuid::new_v4()).bind(MSB).bind(TENANT).execute(&pool).await.unwrap();
+    }
+    let mut invoice = rechnung();
+    invoice.ist_storno = None;
+    invoice.original_rechnungsnummer = Some("ORIGINAL".to_owned());
+    let event = |number: &str, invoice: Rechnung| {
+        serde_json::json!({
+            "pid": 31004, "invoice_ref": number, "sender_mp_id": MSB, "receiver_gln": TENANT, "rechnung": invoice,
+        })
+    };
+    let process = Uuid::new_v4();
+    invoice.rechnungsnummer = Some("CANCEL-1".to_owned());
+    let ambiguous = event("CANCEL-1", invoice.clone());
+    webhook(&state, process, ambiguous.clone()).await;
+    webhook(&state, process, ambiguous).await;
+    let (_, outcome, open) = receipt(&pool, process).await;
+    assert_eq!(outcome, "Offen");
+    assert_eq!(schritte(&open), [10]);
+    assert!(commands.lock().unwrap().is_empty());
+
+    invoice.original_rechnungsnummer = None;
+    invoice.rechnungsnummer = Some("CANCEL-2".to_owned());
+    let process = Uuid::new_v4();
+    let missing = event("CANCEL-2", invoice);
+    webhook(&state, process, missing.clone()).await;
+    webhook(&state, process, missing).await;
+    assert_eq!(receipt(&pool, process).await.1, "Dispute");
+    let sent = commands.lock().unwrap();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["command"], "invoic.stornorechnung.ablehnen");
+    assert_eq!(sent[0]["payload"]["antwort_code"], "A01");
+    assert_eq!(sent[0]["payload"]["antwort_codeliste"], "E_0267");
 }

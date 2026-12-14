@@ -9,9 +9,16 @@ lands on a code from its own Codeliste; this crate makes them executable.
 `mako-fristen` says *when* to answer, `mako-pruefung` says *what*. No I/O, no
 clock, no async.
 
-Use `answer_trees()` to enumerate the answer PIDs and decision trees for Modell 2 (`role-emob`), iMS-Ersteinbau and price-request refusals (`role-msb`), ESA order and cancellation replies 19011–19014 (`role-esa`), LF assignment to a generating MaLo or Tranche (`role-lf`), and MaBiS list corrections (`role-mabis`).
+Use `answer_trees()` to list outbound PIDs and decision trees for the enabled roles. Invoice checks use `rechnung::FAMILIEN` for COMDIS and REMADV. MaBiS uses `mabis::codes::SERIES_ASSESSMENTS`. The edition audit checks the combined inventory against an independent reply list.
 
-Invoice tree lookup takes the recipient’s sector. For shared PIDs 31001–31003, only an established Strom sector selects the Strom decision tree.
+- For 19009 and 19010 the LF contributes `E_0206` and the MSB contributes `E_0209`. A build with both roles lists each PID once with both trees. The NB contributes the Stammdaten refusal 19101 and the MSB contributes the Werte refusal 19102 (ORDRSP AHB 1.1a, ch. 4.1.2, 4.1.3 and 4.14, pp. 7, 10 and 68, and 1.1b, same chapters, pp. 8, 10 and 59).
+- For a failed Messlokationsänderung, the MSB reports `E_0286` to the LF on 21025 or the NB on 21027 (IFTSTA AHB 2.0h ch. 6.5 pp. 42–43 and 2.1 ch. 6.4 pp. 26–27).
+- For 19118 and 19119 the MSB selects `E_0488` for Strom and `E_1001` for Gas (ORDRSP AHB 1.1a, ch. 4.3.1, p. 21 and 1.1b, ch. 4.3.1, p. 18).
+- For a GPKE Lieferbeginn the NB confirms with `E_0623`. A refusal can also carry the direct refusal tree `E_0622` or restate the displaced supplier’s `E_0624` decision.
+- For a new consuming or generating Marktlokation, the NB uses `E_0608` for both confirmation and refusal.
+- The incumbent LF answers a Kündigung using `E_0614` and an assignment termination inquiry using `E_0624`. The Ersatz-/Grundversorger answers a registration using `E_0615`.
+
+Invoice tree lookup takes the recipient’s sector. For shared PIDs 31001–31003, only an established Strom sector selects the Strom decision tree. For WiM 31003, look up an invoice refusal under `E_0259` and a cancellation refusal under `E_0261`.
 
 ## Example
 

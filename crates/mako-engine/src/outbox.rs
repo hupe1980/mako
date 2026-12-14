@@ -87,6 +87,7 @@ use crate::{
 /// [`Workflow::handle`]: crate::workflow::Workflow::handle
 /// [`AtomicAppend::append`]: crate::event_store::AtomicAppend::append
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub struct PendingOutbox {
     /// EDIFACT or XML message type (e.g. `"APERAK"`, `"CONTRL"`, `"REMADV"`).
     pub message_type: Box<str>,

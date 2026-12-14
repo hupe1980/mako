@@ -329,6 +329,7 @@ impl GeliGasDatenabrufState {
 
 /// Commands for the GeLi Gas Datenabruf workflow.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum GeliGasDatenabrufCommand {
     /// ERP instructs the LF to initiate a Gas data request (ORDERS 17103/17104 outbound).
     ///

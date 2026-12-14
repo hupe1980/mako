@@ -301,6 +301,7 @@ fn wim_rest_of_beginn() -> Vec<mako_wim::DeviceChangeCommand> {
     use mako_wim::DeviceChangeCommand as C;
     vec![
         C::DispatchAntwort {
+            closure_includes_malo: None,
             bestaetigt: true,
             antwort_code: "E15".to_owned(),
             bemerkung: None,

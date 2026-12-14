@@ -16,7 +16,7 @@ Sources:
 
 ### GPKE — Geschäftsprozesse zur Kundenbelieferung mit Elektrizität
 
-**Page:** <https://www.bundesnetzagentur.de/DE/Beschlusskammern/BK06/BK6_83_Zug_Mess/831_gpke/gpke_node.html>
+**Page:** <https://www.bundesnetzagentur.de/DE/Beschlusskammern/BK06/BK6_83_Zug_Mess/831_gpke/gpke_basepage.html>
 
 **Current ruling:**
 - **BK6-24-174** (Beschluss 24.10.2024) — GPKE Teil 1–3 (Anlagen 1a–1c), MaBiS

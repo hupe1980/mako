@@ -255,6 +255,7 @@ impl AnfrageBestellungState {
 /// All domain values must be pre-extracted and validated at the transport
 /// boundary (AS4 adapter). `Workflow::handle()` is pure — no I/O.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum AnfrageBestellungCommand {
     /// The reviewed individual-order data sent to the addressed counterparty.
     Issue(Box<mako_engine::payload::CompleteUtilmdPayload>),

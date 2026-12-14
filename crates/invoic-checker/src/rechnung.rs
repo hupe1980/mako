@@ -34,15 +34,15 @@
 //!
 //! # Sources
 //!
-//! - *Entscheidungsbaum-Diagramme und Codelisten* 4.3, Kap. 8.27.1 / 8.27.3
+//! - *Entscheidungsbaum-Diagramme und Codelisten* 4.3, ch. 8.27.1, 8.27.3 and 8.27.4 (cancellation, pp. 641–642)
 //! - WiM Strom Teil 2 Kap. 4.5, INVOIC AHB 1.0b, REMADV AHB 1.0a Kap. 3.1.2
 
 use std::collections::HashMap;
 
 use mako_pruefung::HolidayCalendar;
 use mako_pruefung::rechnung::{
-    PositionsFakten, RechnungsAntwort, RechnungsFakten, RechnungsFamilie, Steuersatzpruefung,
-    StornoAntwort, UrsprungsAntwort, Zeitraum,
+    OriginalInvoice, PositionsFakten, RechnungsAntwort, RechnungsFakten, RechnungsFamilie,
+    Steuersatzpruefung, StornoAntwort, Zeitraum,
 };
 use rubo4e::convenience::{BetragExt as _, MengeExt as _, PreisExt as _};
 use rubo4e::current::{Rechnung, Rechnungsposition};
@@ -430,42 +430,18 @@ fn euro(d: Decimal) -> Option<EuroAmount> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StornoEmpfaengerFakten {
     /// Prüfschritt 10 — is the invoice being cancelled on the ESA's books?
-    pub ursprungsrechnung_bekannt: bool,
+    pub original: OriginalInvoice,
     /// Prüfschritt 15 — is the Storno's own Rechnungsnummer already on file
     /// from this Rechnungssteller?
     pub rechnungsnummer_bereits_verwendet: bool,
     /// Prüfschritt 20 — was the original already cancelled?
-    pub bereits_storniert: bool,
+    pub bereits_storniert: Option<bool>,
     /// Prüfschritt 30 — same Rechnungstyp as the original?
-    pub rechnungstyp_identisch: bool,
+    pub rechnungstyp_identisch: Option<bool>,
     /// Prüfschritt 40 — same Abrechnungszeitraum / Ausführungsdatum?
-    pub zeitraum_identisch: bool,
+    pub zeitraum_identisch: Option<bool>,
     /// Prüfschritt 50 — does every `MOA` amount equal the original's × (−1)?
-    pub betraege_negiert_identisch: bool,
-    /// Prüfschritte 70/80 — **how the original was answered**, which is what
-    /// decides whether an answer is owed at all.
-    pub ursprungsantwort: UrsprungsAntwort,
-}
-
-impl StornoEmpfaengerFakten {
-    /// The neutral reading of a Storno whose original the ESA paid: everything
-    /// matches, so the Storno is confirmed.
-    ///
-    /// Deliberately not [`Default`]: `ursprungsantwort` has no safe default —
-    /// guessing `Zugestimmt` sends a REMADV the MSB may not be waiting on, and
-    /// guessing `Abgelehnt` withholds one it is.
-    #[must_use]
-    pub fn neu(ursprungsantwort: UrsprungsAntwort) -> Self {
-        Self {
-            ursprungsrechnung_bekannt: true,
-            rechnungsnummer_bereits_verwendet: false,
-            bereits_storniert: false,
-            rechnungstyp_identisch: true,
-            zeitraum_identisch: true,
-            betraege_negiert_identisch: true,
-            ursprungsantwort,
-        }
-    }
+    pub betraege_negiert_identisch: Option<bool>,
 }
 
 /// Run `E_0267` over an inbound Stornorechnung (INVOIC 31004).
@@ -489,13 +465,15 @@ pub fn antwort_auf_stornorechnung(
     mako_pruefung::rechnung::pruefe_stornorechnung(
         familie,
         &mako_pruefung::rechnung::StornoFakten {
-            ursprungsrechnung_bekannt: fakten.ursprungsrechnung_bekannt
-            // A Storno that names no original cannot be matched to one, which
-            // is Prüfschritt 10 by itself.
-            && rechnung
+            original: if rechnung
                 .original_rechnungsnummer
                 .as_deref()
-                .is_some_and(|n| !n.is_empty()),
+                .is_none_or(|n| n.trim().is_empty())
+            {
+                OriginalInvoice::Missing
+            } else {
+                fakten.original
+            },
             rechnungsnummer_bereits_verwendet: fakten.rechnungsnummer_bereits_verwendet,
             // Prüfschritt 17 — the Storno answers it about itself.
             ustg_maengel: Some(crate::ustg::ustg_14_4_maengel(rechnung)),
@@ -504,7 +482,6 @@ pub fn antwort_auf_stornorechnung(
             zeitraum_identisch: fakten.zeitraum_identisch,
             betraege_negiert_identisch: fakten.betraege_negiert_identisch,
             sonstiger_fehler: None,
-            ursprungsantwort: fakten.ursprungsantwort,
         },
     )
 }

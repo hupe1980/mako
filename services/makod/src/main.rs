@@ -1794,6 +1794,7 @@ fn parse_deployment_roles(roles: &[String]) -> DeploymentRoles {
             "NMSB" => Some(Marktrolle::Nmsb),
             "AMSB" => Some(Marktrolle::Amsb),
             "BKV" => Some(Marktrolle::Bkv),
+            "TK" => Some(Marktrolle::Tk),
             // Strom ÜNB and Gas FNB (Fernleitungsnetzbetreiber) both map to
             // the Uenb engine role — both are transmission system operators.
             "UENB" | "ÜNB" | "UNB" | "FNB" => Some(Marktrolle::Uenb),
@@ -1819,7 +1820,7 @@ fn parse_deployment_roles(roles: &[String]) -> DeploymentRoles {
                 tracing::warn!(
                     role = other,
                     "Unknown Marktrolle in [[party]] roles; valid values: \
-                     NB, LF, MSB, NMSB, AMSB, BKV, UENB/FNB, BIKO, ESA, \
+                     NB, LF, MSB, NMSB, AMSB, BKV, TK, UENB/FNB, BIKO, ESA, EIV, \
                      GNB, ANB, VNB, LFG, GMSB, MGV"
                 );
                 None
@@ -2604,6 +2605,54 @@ mod config_surface_tests {
         let roles = super::parse_deployment_roles(&[]);
         assert!(!roles.is_all());
         assert!(!roles.contains(super::Marktrolle::Bkv));
+    }
+
+    #[test]
+    fn gas_nomination_routes_follow_the_declared_party() {
+        use super::{Marktrolle, parse_deployment_roles};
+        use mako_engine::pid_router::PidRouter;
+        let config: super::config::ConfigFile = toml::from_str(
+            r#"[deployment]
+tenant = "utility"
+rollen = ["tk-gas"]
+
+[[party]]
+mp_id = "9800001000001"
+roles = ["TK"]"#,
+        )
+        .unwrap();
+        let parties =
+            super::party_registry::MpIdRegistry::from_config(config.party.as_deref().unwrap())
+                .unwrap();
+        let roles = parse_deployment_roles(&parties.deployment_role_strings());
+        assert!(roles.contains(Marktrolle::Tk));
+        assert!(!roles.contains(Marktrolle::Bkv));
+        let declared = config.deployment.unwrap().rollen.into_iter().collect();
+        let mut router = PidRouter::new();
+        for module in super::startup::modules_for(&declared) {
+            module.register_pids_with_roles(&mut router, &roles);
+        }
+        let mut routed: Vec<_> = router.registered_pids().collect();
+        routed.sort_unstable();
+        assert_eq!(routed, [70035, 70036, 70037, 70038, 70039]);
+        // The engine NB and LF roles are shared by both sectors.
+        let mut mixed = declared;
+        mixed.extend([
+            makod::deployment::Rolle::NbStrom,
+            makod::deployment::Rolle::LfStrom,
+        ]);
+        let gas = super::startup::modules_for(&mixed)
+            .into_iter()
+            .find(|module| module.name() == "mako-gabi-gas")
+            .unwrap();
+        let mut router = PidRouter::new();
+        gas.register_pids_with_roles(
+            &mut router,
+            &roles.with(Marktrolle::Nb).with(Marktrolle::Lf),
+        );
+        let mut mixed_routes: Vec<_> = router.registered_pids().collect();
+        mixed_routes.sort_unstable();
+        assert_eq!(mixed_routes, routed);
     }
 
     /// Every `makod.toml` field must actually be read.

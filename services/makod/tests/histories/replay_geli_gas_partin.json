@@ -1,0 +1,92 @@
+[
+  {
+    "workflow_id": {
+      "name": "geli-gas-partin",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReceivePartin": {
+        "pid": 37008,
+        "sender": "9900357000004",
+        "document_date": "20260415",
+        "message_ref": "MSG-1",
+        "validation_passed": true,
+        "validation_errors": []
+      }
+    },
+    "events": [
+      {
+        "event_id": "86472d41-d11f-43fc-9194-295c1a4e94f6",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/2c3a2cde-1027-4b30-a72d-6d649e202aad",
+        "sequence_number": 1,
+        "timestamp": "2026-12-13T20:45:34.473881Z",
+        "correlation_id": "aae35556-350b-4821-8f3d-91ef78a4fc7a",
+        "causation_id": null,
+        "conversation_id": "b129429b-7664-4baa-925b-2d94fb50fa81",
+        "process_id": "2c3a2cde-1027-4b30-a72d-6d649e202aad",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "geli-gas-partin",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "GasKommunikationsdatenPartinErhalten",
+        "schema_version": 1,
+        "payload": {
+          "type": "PartinErhalten",
+          "data": {
+            "pruefidentifikator": 37008,
+            "sender": "9900357000004",
+            "document_date": "20260415",
+            "message_ref": "MSG-1"
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": 37008,
+          "message_ref": "MSG-1"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      },
+      {
+        "event_id": "1c880774-1089-4d41-a7d0-832d0be8ca7f",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/2c3a2cde-1027-4b30-a72d-6d649e202aad",
+        "sequence_number": 2,
+        "timestamp": "2026-12-13T20:45:34.473881Z",
+        "correlation_id": "aae35556-350b-4821-8f3d-91ef78a4fc7a",
+        "causation_id": null,
+        "conversation_id": "b129429b-7664-4baa-925b-2d94fb50fa81",
+        "process_id": "2c3a2cde-1027-4b30-a72d-6d649e202aad",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "geli-gas-partin",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "GasKommunikationsdatenValidationPassed",
+        "schema_version": 1,
+        "payload": {
+          "type": "ValidationPassed",
+          "data": {
+            "message_ref": "MSG-1"
+          }
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "status": "ValidationPassed",
+      "data": {
+        "pruefidentifikator": 37008,
+        "sender": "9900357000004",
+        "document_date": "20260415",
+        "message_ref": "MSG-1"
+      }
+    }
+  }
+]

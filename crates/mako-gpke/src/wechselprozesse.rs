@@ -80,6 +80,11 @@
 
 use std::collections::HashMap;
 
+use mako_fristen::antwort::{
+    CONSUMPTION_REGISTRATION_ANSWER_PIDS, DEREGISTRATION_ANSWER_PIDS,
+    GENERATION_REGISTRATION_ANSWER_PIDS, SUPPLIER_TERMINATION_ANSWER_PIDS,
+};
+
 use mako_engine::envelope::{Richtung, Verlauf};
 use mako_engine::types::Pruefidentifikator;
 use mako_engine::{
@@ -312,13 +317,24 @@ impl EventPayload for SupplierChangeEvent {
             }),
         }
     }
-    fn schema_version(&self) -> u32 {
-        if matches!(self, Self::Rejected { .. }) {
-            2
-        } else {
-            1
-        }
-    }
+    const UPCASTS: &'static [mako_engine::workflow::EventUpcast] =
+        &[("SupplierChangeRejected", rejection_v1_to_v2)];
+}
+
+#[must_use = "report malformed stored rejections"]
+fn rejection_v1_to_v2(
+    mut payload: serde_json::Value,
+) -> Result<serde_json::Value, mako_engine::error::EngineError> {
+    use mako_engine::error::EngineError;
+    let reason = payload
+        .pointer("/data/reason")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| {
+            EngineError::Deserialization("v1 supplier rejection requires a reason".into())
+        })?;
+    // A semicolon can belong to a single finding.
+    payload["data"] = serde_json::json!({ "reasons": [reason] });
+    Ok(payload)
 }
 
 // ── Domain state ──────────────────────────────────────────────────────────────
@@ -518,6 +534,7 @@ impl SupplierChangeState {
 // `SG4` fact the trees branch on, and boxing it would put an allocation on the
 // hot ingest path for no benefit: a command is constructed once, moved once and
 // dropped.
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum SupplierChangeCommand {
     /// Queue the 55038s owed by the confirmed Anmeldung.
     SendAufhebungen,
@@ -718,7 +735,12 @@ impl CommandPayload for SupplierChangeCommand {}
 /// Kap. 6.6.3, S. 82) — the notification also carries that
 /// Lieferende as `lfa_lieferende`: the days up to the Zuordnungsbeginn are
 /// supplied by nobody, and marktd announces them as the § 38 Abs. 1 EnWG gap.
-pub const ANMELDUNG_ANTWORT_PIDS: &[u32] = &[55_002, 55_003, 55_078, 55_080];
+pub const ANMELDUNG_ANTWORT_PIDS: &[u32] = &[
+    CONSUMPTION_REGISTRATION_ANSWER_PIDS.0,
+    CONSUMPTION_REGISTRATION_ANSWER_PIDS.1,
+    GENERATION_REGISTRATION_ANSWER_PIDS.0,
+    GENERATION_REGISTRATION_ANSWER_PIDS.1,
+];
 
 /// The answers to an Abmeldung — Bestätigung 55005, Ablehnung 55006 — each of
 /// which queues a `ProcessCompleted` beside its UTILMD, naming the Lieferant
@@ -728,57 +750,21 @@ pub const ANMELDUNG_ANTWORT_PIDS: &[u32] = &[55_002, 55_003, 55_078, 55_080];
 /// assignment at the Lieferende the Abmeldung asked for and announces the § 38
 /// Abs. 1 EnWG gap when no successor covers the days after it; the Ablehnung
 /// moves nothing and carries the code a reader of the process wants.
-pub const ABMELDUNG_ANTWORT_PIDS: &[u32] = &[55_005, 55_006];
+pub const ABMELDUNG_ANTWORT_PIDS: &[u32] =
+    &[DEREGISTRATION_ANSWER_PIDS.0, DEREGISTRATION_ANSWER_PIDS.1];
 
 /// Derive the outbound UTILMD response PID from the inbound ANFRAGE PID.
 ///
-/// | Anfrage | Anwendungsfall | accepted=true | accepted=false |
-/// |---------|----------------|---------------|----------------|
-/// | 55001   | Anmeldung verb. MaLo | 55002   | 55003          |
-/// | 55004   | Abmeldung            | 55005   | 55006          |
-/// | 55077   | Anmeldung erz. MaLo  | 55078   | 55080          |
-///
-/// The UTILMD AHB Strom lays each Anwendungsfall out as a **triple** of adjacent
-/// PID columns — `(Anfrage, Bestätigung, Ablehnung)` with the header reading
-/// `LF an NB / NB an LF / NB an LF` — so the response is `anfrage + 1` to accept
-/// and `anfrage + 2` to reject. Verified against AHB Strom 2.1 Kap. 55001/Kap. 55004 and
-/// 2.2; `pid-reference.md` carries the same mapping.
-///
-/// Note: PID 55079 does not exist in BDEW UTILMD AHB Strom (no such PID
-/// assigned), which is why 55077 rejects with 55080.
+/// The published pairs include 55077 → 55078/55080.
 pub(crate) fn response_pid_for(anfrage_pid: u32, accepted: bool) -> Option<Pruefidentifikator> {
-    let code: u32 = match anfrage_pid {
-        55001 => {
-            if accepted {
-                55002 // Bestätigung Anmeldung verb. MaLo (NB an LF)
-            } else {
-                55003 // Ablehnung Anmeldung verb. MaLo (NB an LF)
-            }
-        }
-        55004 => {
-            if accepted {
-                55005 // Bestätigung Abmeldung (NB an LF)
-            } else {
-                55006 // Ablehnung Abmeldung (NB an LF)
-            }
-        }
-        55016 => {
-            if accepted {
-                55017 // Bestätigung Kündigung (LFA → LFN)
-            } else {
-                55018 // Ablehnung Kündigung (LFA → LFN)
-            }
-        }
-        55077 => {
-            if accepted {
-                55078 // Bestätigung Anmeldung erz. MaLo (NB → LFN)
-            } else {
-                55080 // Ablehnung Anmeldung erz. MaLo (NB → LFN); 55079 is unassigned
-            }
-        }
+    let (confirmation, refusal) = match anfrage_pid {
+        55001 => CONSUMPTION_REGISTRATION_ANSWER_PIDS,
+        55004 => DEREGISTRATION_ANSWER_PIDS,
+        55016 => SUPPLIER_TERMINATION_ANSWER_PIDS,
+        55077 => GENERATION_REGISTRATION_ANSWER_PIDS,
         _ => return None,
     };
-    Pruefidentifikator::new(code).ok()
+    Pruefidentifikator::new(if accepted { confirmation } else { refusal }).ok()
 }
 
 // ── Deadline label constants ──────────────────────────────────────────────────
@@ -849,42 +835,6 @@ impl Workflow for GpkeSupplierChangeWorkflow {
     const DEADLINE_LABELS: &'static [&'static str] =
         &[GPKE_PROCESS_RESPONSE_LABEL, AUFHEBUNG_LABEL];
     const FRIST_LABELS: &'static [&'static str] = Self::DEADLINE_LABELS;
-
-    fn upcast(
-        event_type: &str,
-        version: u32,
-        mut payload: serde_json::Value,
-    ) -> Result<serde_json::Value, mako_engine::error::EngineError> {
-        use mako_engine::error::EngineError;
-        if (event_type == "SupplierChangeRejected")
-            != (payload.get("type").and_then(serde_json::Value::as_str) == Some("Rejected"))
-        {
-            return Err(EngineError::Deserialization(
-                "supplier rejection type disagrees with its envelope".into(),
-            ));
-        }
-        match (event_type, version) {
-            ("SupplierChangeRejected", 1) => {
-                let reason = payload
-                    .pointer("/data/reason")
-                    .and_then(serde_json::Value::as_str)
-                    .ok_or_else(|| {
-                        EngineError::Deserialization(
-                            "v1 supplier rejection requires a reason".into(),
-                        )
-                    })?;
-                // Older text can contain semicolons inside a single finding.
-                payload["data"] = serde_json::json!({ "reasons": [reason] });
-            }
-            ("SupplierChangeRejected", 2) | (_, 1) => {}
-            _ => {
-                return Err(EngineError::Deserialization(format!(
-                    "unsupported {event_type} schema version {version}"
-                )));
-            }
-        }
-        Ok(payload)
-    }
 
     /// Deadline compensation for GPKE regulatory timeouts.
     ///
@@ -1694,7 +1644,22 @@ mod tests {
         assert_eq!(current.schema_version(), 2);
         let decoded = GpkeSupplierChangeWorkflow::decode_event(name, 2, wire.clone()).unwrap();
         assert_eq!(serde_json::to_value(decoded).unwrap(), wire);
-        assert!(GpkeSupplierChangeWorkflow::decode_event(name, 3, wire).is_err());
+        for version in [0, 3, u32::MAX] {
+            assert!(GpkeSupplierChangeWorkflow::decode_event(name, version, wire.clone()).is_err());
+        }
+        let other = SupplierChangeEvent::Activated;
+        assert_eq!(other.schema_version(), 1);
+        assert!(
+            GpkeSupplierChangeWorkflow::decode_event(other.event_type(), 1, v1.clone()).is_err()
+        );
+        assert!(
+            GpkeSupplierChangeWorkflow::decode_event(
+                other.event_type(),
+                2,
+                serde_json::to_value(other).unwrap()
+            )
+            .is_err()
+        );
         assert!(GpkeSupplierChangeWorkflow::decode_event(name, 2, v1).is_err());
     }
 

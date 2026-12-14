@@ -255,6 +255,28 @@ pub struct AntwortObligation {
     pub source: &'static str,
 }
 
+/// NB replies to registration of a consuming Marktlokation, in confirmation/refusal order.
+pub const CONSUMPTION_REGISTRATION_ANSWER_PIDS: (u32, u32) = (55_002, 55_003);
+/// NB replies to registration of a generating Marktlokation or Tranche, in confirmation/refusal order.
+pub const GENERATION_REGISTRATION_ANSWER_PIDS: (u32, u32) = (55_078, 55_080);
+/// NB replies to supplier-initiated deregistration, in confirmation/refusal order.
+pub const DEREGISTRATION_ANSWER_PIDS: (u32, u32) = (55_005, 55_006);
+/// Incumbent supplier replies to a Kündigung from the incoming supplier, in confirmation/refusal order.
+pub const SUPPLIER_TERMINATION_ANSWER_PIDS: (u32, u32) = (55_017, 55_018);
+
+/// LF confirmation and refusal of the NB's announced end of supply (GPKE Teil 2, ch. 2.5.2.2).
+pub const END_OF_SUPPLY_ANSWER_PIDS: (u32, u32) = (55_008, 55_009);
+
+/// Incumbent supplier confirmation and refusal of the NB's assignment termination inquiry.
+pub const ASSIGNMENT_TERMINATION_ANSWER_PIDS: (u32, u32) = (55_011, 55_012);
+/// Ersatz-/Grundversorger confirmation and refusal of the NB's registration.
+pub const EOG_REGISTRATION_ANSWER_PIDS: (u32, u32) = (55_014, 55_015);
+
+/// NB confirmation and refusal for registration of a new consuming Marktlokation.
+pub const NEW_CONSUMPTION_ANSWER_PIDS: (u32, u32) = (55_602, 55_604);
+/// NB confirmation and refusal for registration of a new generating Marktlokation.
+pub const NEW_GENERATION_ANSWER_PIDS: (u32, u32) = (55_603, 55_605);
+
 /// UTILMD confirmation of the LF assignment to a generating MaLo or Tranche.
 pub const GENERATION_ASSIGNMENT_CONFIRMATION_PID: u32 = 55_608;
 /// UTILMD refusal of the LF assignment to a generating MaLo or Tranche.
@@ -283,6 +305,19 @@ pub const ERSTEINBAU_VORABINFORMATION_PID: u32 = 21_029;
 /// constant, so they cannot. A second literal `3` there under a comment saying
 /// the two must agree is the shape that lets them stop agreeing.
 pub const ERSTEINBAU_ANTWORT_WERKTAGE: u32 = 3;
+
+/// MSB replies to 17116 (ORDRSP AHB 1.1a ch. 4.3.1 p. 21 and 1.1b ch. 4.3.1 p. 18).
+pub const MSB_SUSPENSION_ANSWER_PIDS: (u32, u32) = (19_118, 19_119);
+
+/// Confirmation and refusal of a Beendigung der Rechnungsabwicklung.
+pub const RECHNUNGSABWICKLUNG_ANSWER_PIDS: (u32, u32) = (19_009, 19_010);
+/// Refusal of a Stammdatenanfrage in either sector.
+pub const STAMMDATEN_REFUSAL_PID: u32 = 19_101;
+/// Refusal of an Anfrage Werte.
+pub const WERTE_REFUSAL_PID: u32 = 19_102;
+
+/// ORDRSP confirmation and refusal for a change of metering technology (ORDERS 17011).
+pub const TECHNOLOGY_CHANGE_ANSWER_PIDS: (u32, u32) = (19_005, 19_006);
 
 /// The MSB's window to answer an Anfrage einer Konfiguration with a QUOTES
 /// Angebot or an IFTSTA Ablehnung, in Werktage (GPKE Teil 3 SD Prozessschritt 2).
@@ -400,7 +435,7 @@ pub const GPKE: &[AntwortObligation] = &[
         trigger_pid: 55_001,
         name: "Anmeldung verb. Marktlokation (Lieferbeginn)",
         answered_by: "NB",
-        antwort_pids: (55_002, 55_003),
+        antwort_pids: CONSUMPTION_REGISTRATION_ANSWER_PIDS,
         ebd: Some("E_0622"),
         frist: FristShape::WerktagAt {
             werktage: 1,
@@ -413,7 +448,7 @@ pub const GPKE: &[AntwortObligation] = &[
         trigger_pid: 55_077,
         name: "Anmeldung erz. Marktlokation (Lieferbeginn)",
         answered_by: "NB",
-        antwort_pids: (55_078, 55_080),
+        antwort_pids: GENERATION_REGISTRATION_ANSWER_PIDS,
         ebd: Some("E_0622"),
         frist: FristShape::WerktagAt {
             werktage: 1,
@@ -426,7 +461,7 @@ pub const GPKE: &[AntwortObligation] = &[
         trigger_pid: 55_004,
         name: "Abmeldung (Lieferende von LF an NB)",
         answered_by: "NB",
-        antwort_pids: (55_005, 55_006),
+        antwort_pids: DEREGISTRATION_ANSWER_PIDS,
         ebd: Some("E_0607"),
         frist: FristShape::WerktagAt {
             werktage: 1,
@@ -439,7 +474,7 @@ pub const GPKE: &[AntwortObligation] = &[
         trigger_pid: 55_007,
         name: "Ankündigung der Beendigung der Zuordnung (Lieferende von NB an LF)",
         answered_by: "LF",
-        antwort_pids: (55_008, 55_009),
+        antwort_pids: END_OF_SUPPLY_ANSWER_PIDS,
         ebd: Some("E_0609"),
         frist: FristShape::WerktagAt {
             werktage: 1,
@@ -452,7 +487,7 @@ pub const GPKE: &[AntwortObligation] = &[
         trigger_pid: 55_010,
         name: "Anfrage zur Beendigung der Zuordnung",
         answered_by: "LFA",
-        antwort_pids: (55_011, 55_012),
+        antwort_pids: ASSIGNMENT_TERMINATION_ANSWER_PIDS,
         ebd: Some("E_0624"),
         frist: FristShape::WerktagAt {
             werktage: 1,
@@ -465,7 +500,7 @@ pub const GPKE: &[AntwortObligation] = &[
         trigger_pid: 55_013,
         name: "Zuordnung Ersatz-/Grundversorgung",
         answered_by: "E/G",
-        antwort_pids: (55_014, 55_015),
+        antwort_pids: EOG_REGISTRATION_ANSWER_PIDS,
         ebd: Some("E_0615"),
         // GPKE Teil 2 states two windows for this step, selected by a date in
         // the payload: „spätester ÜZ ist 15:00 Uhr **am ÜT**" when the
@@ -514,7 +549,7 @@ pub const GPKE: &[AntwortObligation] = &[
         trigger_pid: 55_016,
         name: "Kündigung",
         answered_by: "LFA",
-        antwort_pids: (55_017, 55_018),
+        antwort_pids: SUPPLIER_TERMINATION_ANSWER_PIDS,
         ebd: Some("E_0614"),
         frist: FristShape::EndOfWerktag(1),
         family: Family::Gpke,
@@ -524,7 +559,7 @@ pub const GPKE: &[AntwortObligation] = &[
         trigger_pid: 55_600,
         name: "Anmeldung neuer verbrauchender Marktlokation (Neuanlage)",
         answered_by: "NB",
-        antwort_pids: (55_602, 55_604),
+        antwort_pids: NEW_CONSUMPTION_ANSWER_PIDS,
         ebd: Some("E_0608"),
         frist: FristShape::WerktagAt {
             werktage: NEUANLAGE_WERKTAGE,
@@ -538,7 +573,7 @@ pub const GPKE: &[AntwortObligation] = &[
         trigger_pid: 55_601,
         name: "Anmeldung neuer erzeugender Marktlokation (Neuanlage)",
         answered_by: "NB",
-        antwort_pids: (55_603, 55_605),
+        antwort_pids: NEW_GENERATION_ANSWER_PIDS,
         ebd: Some("E_0608"),
         frist: FristShape::WerktagAt {
             werktage: NEUANLAGE_WERKTAGE,
@@ -584,7 +619,7 @@ pub const GPKE: &[AntwortObligation] = &[
         trigger_pid: 17_116,
         name: "Anfrage Sperrung an den MSB",
         answered_by: "MSB",
-        antwort_pids: (19_118, 19_119),
+        antwort_pids: MSB_SUSPENSION_ANSWER_PIDS,
         ebd: None,
         frist: FristShape::EndOfWerktag(3),
         family: Family::Gpke,
@@ -596,7 +631,7 @@ pub const GPKE: &[AntwortObligation] = &[
         name: "Anfrage von Werten (Geschäftsdatenanfrage an den MSB)",
         answered_by: "MSB",
         // The values ride MSCONS under several PIDs; 19102 is the Ablehnung.
-        antwort_pids: (19_102, 19_102),
+        antwort_pids: (WERTE_REFUSAL_PID, WERTE_REFUSAL_PID),
         ebd: None,
         frist: FristShape::EndOfWerktag(GESCHAEFTSDATENANFRAGE_WERKTAGE),
         family: Family::Gpke,
@@ -875,7 +910,7 @@ pub const GELI_GAS: &[AntwortObligation] = &[
         answered_by: "NB",
         // UTILMD 44035 or the ORDRSP 19101 — Anwendungsübersicht 4.0 lfd. Nr.
         // 38500 / 38510.
-        antwort_pids: (44_035, 19_101),
+        antwort_pids: (44_035, STAMMDATEN_REFUSAL_PID),
         ebd: None,
         frist: FristShape::EndOfWerktag(GESCHAEFTSDATENANFRAGE_GAS_WERKTAGE),
         family: Family::GeliGas,
@@ -888,7 +923,7 @@ pub const GELI_GAS: &[AntwortObligation] = &[
         answered_by: "NB",
         // UTILMD 44060 or the ORDRSP 19101 — Anwendungsübersicht 4.0 lfd. Nr.
         // 38580 / 38570.
-        antwort_pids: (44_060, 19_101),
+        antwort_pids: (44_060, STAMMDATEN_REFUSAL_PID),
         ebd: None,
         frist: FristShape::EndOfWerktag(GESCHAEFTSDATENANFRAGE_GAS_WERKTAGE),
         family: Family::GeliGas,
@@ -1161,7 +1196,7 @@ pub const WIM: &[AntwortObligation] = &[
         trigger_pid: 17_006,
         name: "Beendigung Rechnungsabwicklung des Messstellenbetriebes über den LF",
         answered_by: "Gegenseite (LF oder MSB)",
-        antwort_pids: (19_009, 19_010),
+        antwort_pids: RECHNUNGSABWICKLUNG_ANSWER_PIDS,
         ebd: Some("E_0206"),
         frist: FristShape::EndOfWerktag(RECHNUNGSABWICKLUNG_WERKTAGE),
         family: Family::Wim,
@@ -1173,7 +1208,7 @@ pub const WIM: &[AntwortObligation] = &[
         answered_by: "NB",
         // UTILMD 55035 to a LF (55095 for an erz. MaLo, 55060 to a MSB) or the
         // ORDRSP 19101 — Anwendungsübersicht 4.0 lfd. Nr. 25590–25640 (S. 55).
-        antwort_pids: (55_035, 19_101),
+        antwort_pids: (55_035, STAMMDATEN_REFUSAL_PID),
         ebd: None,
         frist: FristShape::EndOfWerktag(GESCHAEFTSDATENANFRAGE_WERKTAGE),
         family: Family::Gpke,
@@ -1194,7 +1229,7 @@ pub const WIM: &[AntwortObligation] = &[
         trigger_pid: 17_011,
         name: "Beauftragung Änderung der Technik an der Messlokation",
         answered_by: "MSB",
-        antwort_pids: (19_005, 19_006),
+        antwort_pids: TECHNOLOGY_CHANGE_ANSWER_PIDS,
         // **Four** trees on one PID pair, and the PID picks none of them.
         // WiM Teil 1 Kap. 3.3 answers a direct Beauftragung from `E_0249` (NB)
         // or `E_0250` (LF); the AWH „Änderung der Technik an Lokationen" puts a

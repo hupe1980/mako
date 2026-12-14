@@ -230,6 +230,7 @@ impl MehrMindermengenState {
 
 /// Commands for the Mehr-/Mindermengen workflow.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum MehrMindermengenCommand {
     /// An inbound SSQNOT — constructed by the DVGW adapter in `makod`.
     ReceiveSsqnot(MehrMindermengenData),

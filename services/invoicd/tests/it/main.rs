@@ -12,3 +12,18 @@ mod receiving_has_no_grace;
 mod startup;
 mod startup_posture;
 mod zweite_runde;
+
+async fn pg_pool() -> mako_test_support::postgres::Database {
+    let (pool, container) = mako_test_support::postgres::postgres(4).await;
+    sqlx::migrate!("./migrations")
+        .run(&pool)
+        .await
+        .expect("apply invoicd schema");
+    mako_service::outbox::ensure_schema(&pool)
+        .await
+        .expect("outbox schema");
+    mako_service::subscriptions::ensure_schema(&pool)
+        .await
+        .expect("webhook schema");
+    (pool, container)
+}

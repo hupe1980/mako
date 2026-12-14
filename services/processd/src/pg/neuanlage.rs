@@ -75,6 +75,7 @@ pub struct NeuanlageFall {
     pub letzter_pruefungstag: Date,
     pub status: String,
     pub malo_id: Option<String>,
+    pub inspection: Option<super::NeuanlageInspection>,
     pub pruefungen: i32,
     pub letzte_pruefung_am: Option<Date>,
     pub antwortcode: Option<String>,
@@ -101,7 +102,7 @@ impl NeuanlageFall {
 
 const COLUMNS: &str = "id, tenant, process_id, pid, lf_mp_id, marktlokationsart, \
      veraeusserungsform, uebertragungstag, zuordnungsbeginn, letzter_pruefungstag, \
-     status, malo_id, pruefungen, letzte_pruefung_am, antwortcode, detail, \
+     status, malo_id, inspection, pruefungen, letzte_pruefung_am, antwortcode, detail, \
      beantwortet_at, created_at, updated_at";
 
 fn row_to_fall(r: &sqlx::postgres::PgRow) -> anyhow::Result<NeuanlageFall> {
@@ -118,6 +119,9 @@ fn row_to_fall(r: &sqlx::postgres::PgRow) -> anyhow::Result<NeuanlageFall> {
         letzter_pruefungstag: r.try_get("letzter_pruefungstag")?,
         status: r.try_get("status")?,
         malo_id: r.try_get("malo_id")?,
+        inspection: r
+            .try_get::<Option<sqlx::types::Json<super::NeuanlageInspection>>, _>("inspection")?
+            .map(|v| v.0),
         pruefungen: r.try_get("pruefungen")?,
         letzte_pruefung_am: r.try_get("letzte_pruefung_am")?,
         antwortcode: r.try_get("antwortcode")?,
@@ -309,20 +313,40 @@ pub async fn set_identifikation(
     id: Uuid,
     tenant: &str,
     malo_id: &str,
+    inspection: Option<&super::NeuanlageInspection>,
 ) -> anyhow::Result<bool> {
     let n = sqlx::query(
         r"UPDATE neuanlage_faelle
-          SET malo_id = $3, letzte_pruefung_am = NULL, updated_at = now()
-          WHERE id = $1 AND tenant = $2 AND status = 'offen'",
+          SET malo_id = $3, inspection = CASE WHEN malo_id = $3 THEN COALESCE($4, inspection) ELSE $4 END,
+              status = 'offen', detail = NULL,
+              letzte_pruefung_am = NULL, updated_at = now()
+          WHERE id = $1 AND tenant = $2 AND (status = 'offen' OR
+                (status = 'eskaliert' AND malo_id = $3 AND $4::jsonb IS NOT NULL))",
     )
     .bind(id)
     .bind(tenant)
     .bind(malo_id)
+    .bind(inspection.map(sqlx::types::Json))
     .execute(pool)
     .await
     .context("set neuanlage identification")?
     .rows_affected();
     Ok(n > 0)
+}
+
+/// Lock the due case so an identification update and a decision use the same findings.
+pub(crate) async fn lock_due_case(
+    conn: &mut sqlx::PgConnection,
+    id: Uuid,
+    tenant: &str,
+    today: Date,
+) -> anyhow::Result<Option<NeuanlageFall>> {
+    let row = sqlx::query(
+        "SELECT * FROM neuanlage_faelle WHERE id = $1 AND tenant = $2
+         AND status = 'offen' AND (letzte_pruefung_am IS NULL OR letzte_pruefung_am < $3) FOR UPDATE"
+    )
+    .bind(id).bind(tenant).bind(today).fetch_optional(conn).await?;
+    row.as_ref().map(row_to_fall).transpose()
 }
 
 /// One case by id.

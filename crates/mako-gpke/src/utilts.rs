@@ -174,6 +174,7 @@ impl UtiltsKonfigState {
 
 /// Commands for the UTILTS Konfigurationsdaten workflow.
 #[derive(Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum UtiltsKonfigCommand {
     /// Inbound UTILTS configuration data received from NB or MSB.
     ReceiveUtilts {

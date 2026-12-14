@@ -276,7 +276,7 @@ pub const MODULE_TABLE: &[ModuleRow] = &[
     //   (NB an LF) and registers that alone.
     ModuleRow {
         name: "mako-gabi-gas",
-        rollen: &[Rolle::LfGas, Rolle::NbGas],
+        rollen: &[Rolle::LfGas, Rolle::NbGas, Rolle::TkGas],
         build: || Box::new(mako_gabi_gas::GaBiGasModule),
     },
     // MabisModule — Bilanzkreisabrechnung Strom (BK6-24-174): MSCONS
@@ -360,6 +360,11 @@ pub fn modules_for(rollen: &BTreeSet<Rolle>) -> Vec<Box<dyn mako_engine::builder
             {
                 Box::new(mako_gpke::allokationsliste::GasSupplierReplies)
                     as Box<dyn mako_engine::builder::EngineModule>
+            } else if row.name == "mako-gabi-gas" && !rollen.contains(&Rolle::NbGas) {
+                Box::new(mako_gabi_gas::GasParticipantReplies {
+                    supplier: rollen.contains(&Rolle::LfGas),
+                    transportkunde: rollen.contains(&Rolle::TkGas),
+                })
             } else if row.name == "geli-gas"
                 && ![Rolle::LfGas, Rolle::NbGas, Rolle::MsbGas]
                     .iter()
