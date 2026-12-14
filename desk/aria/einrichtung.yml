@@ -114,6 +114,9 @@
           - checkbox "Bilanzkreisverantwortlicher (Strom)"
           - text: Bilanzkreisverantwortlicher (Strom)
         - listitem:
+          - checkbox "Transportkunde (Gas)"
+          - text: Transportkunde (Gas)
+        - listitem:
           - checkbox "Einsatzverantwortlicher (Redispatch 2.0)"
           - text: Einsatzverantwortlicher (Redispatch 2.0)
     - group "Bilanzkreise":
