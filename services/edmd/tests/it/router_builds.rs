@@ -75,6 +75,49 @@ async fn edmd_restarts_against_its_own_database() {
         .expect("a restart against the same database builds");
 }
 
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn unmapped_erasure_audits_are_namespaced_before_limiting() {
+    use axum::{body::Body, http::Request};
+    let (cfg, pool, _pg) = database().await.unwrap();
+    let mut apps = Vec::new();
+    for tenant in ["north", "south"] {
+        let mut settings = cfg.clone();
+        settings["identity"]["tenant"] = tenant.into();
+        let mut settings = edmd_config(settings);
+        settings.privacy.erasure_secret = Some("edmd-test-erasure-key-32-bytes-min".to_owned());
+        let app = mako_service::build_for_test_on::<edmd::Edmd>(settings, pool.clone())
+            .await
+            .unwrap();
+        let request = Request::delete("/api/v1/gdpr/erasure/51238696012")
+            .header("content-type", "application/json")
+            .body(Body::from(serde_json::json!({"reason":tenant}).to_string()))
+            .unwrap();
+        let (status, body) = call(app.clone(), request).await;
+        assert_eq!(status, 200, "{body}");
+        apps.push((tenant, app));
+    }
+    for (tenant, app) in apps {
+        for query in ["", "?limit=1"] {
+            let request = Request::get(format!("/api/v1/gdpr/erasures{query}"))
+                .body(Body::empty())
+                .unwrap();
+            let (status, body) = call(app.clone(), request).await;
+            assert_eq!(status, 200, "{body}");
+            let rows = body["erasures"].as_array().unwrap();
+            assert_eq!(rows.len(), 1, "{body}");
+            assert_eq!(rows[0]["reason"], tenant);
+            assert!(rows[0]["subject_ref"].is_null());
+        }
+    }
+    let mut omitted = cfg;
+    omitted["identity"]["tenant"] = "north".into();
+    let err = mako_service::build_for_test_on::<edmd::Edmd>(edmd_config(omitted), pool)
+        .await
+        .expect_err("an active suppression cannot lose its key");
+    assert!(format!("{err:#}").contains("suppression keys"), "{err:#}");
+}
+
 /// The Messlokation the suite's `marktd` places under `51238696012`.
 const MELO: &str = "DE0001234567890123456789012345678";
 
@@ -164,6 +207,7 @@ fn signed_event(
 ) -> axum::http::Request<axum::body::Body> {
     let event = serde_json::json!({
         "specversion": "1.0",
+        "dataclassification": "confidential", "dataregulation": "GDPR", "datacategory": "standard",
         "type": ce_type,
         "source": "/makod/test",
         "id": uuid::Uuid::new_v4().to_string(),
@@ -173,12 +217,12 @@ fn signed_event(
         "data": data,
     });
     let body = event.to_string();
-    let id = uuid::Uuid::new_v4().to_string();
+    let id = event["id"].as_str().unwrap();
     let ts = time::OffsetDateTime::now_utc().unix_timestamp();
     let mut request =
         axum::http::Request::post("/webhook").header("content-type", "application/json");
     for (name, value) in
-        mako_service::webhook::headers(WEBHOOK_SECRET.as_bytes(), &id, ts, body.as_bytes())
+        mako_service::webhook::headers(WEBHOOK_SECRET.as_bytes(), id, ts, body.as_bytes())
             .expect("sign fixture")
     {
         request = request.header(name, value);
@@ -1191,13 +1235,14 @@ async fn a_malo_update_refreshes_its_cached_bundesland() {
         }
     };
     let updated = |malo: &str| {
+        let id = uuid::Uuid::new_v4().to_string();
         let body = serde_json::json!({
+            "dataclassification": "confidential", "dataregulation": "GDPR", "datacategory": "standard",
             "specversion": "1.0", "type": "de.mako.markt.malo.updated",
-            "source": "/marktd/test", "id": uuid::Uuid::new_v4().to_string(),
+            "source": "/marktd/test", "id": id,
             "subject": malo, "data": { "version": 1 },
         })
         .to_string();
-        let id = uuid::Uuid::new_v4().to_string();
         let ts = time::OffsetDateTime::now_utc().unix_timestamp();
         let mut request =
             axum::http::Request::post("/webhook").header("content-type", "application/json");
@@ -1240,11 +1285,13 @@ async fn a_reading_order_names_the_role_that_ordered_it() {
         return;
     };
     let as_role = |pid: u32, malo: &str, role: &str, ohne_antwort: bool| {
+        let id = uuid::Uuid::new_v4().to_string();
         let body = serde_json::json!({
             "specversion": "1.0",
+            "dataclassification": "confidential", "dataregulation": "GDPR", "datacategory": "standard",
             "type": mako_events::mako::PROCESS_COMPLETED,
             "source": "/makod/test",
-            "id": uuid::Uuid::new_v4().to_string(),
+            "id": id,
             "subject": uuid::Uuid::new_v4().to_string(),
             "makopid": pid,
             "marktrole": role,
@@ -1254,7 +1301,6 @@ async fn a_reading_order_names_the_role_that_ordered_it() {
             },
         })
         .to_string();
-        let id = uuid::Uuid::new_v4().to_string();
         let ts = time::OffsetDateTime::now_utc().unix_timestamp();
         let mut request =
             axum::http::Request::post("/webhook").header("content-type", "application/json");

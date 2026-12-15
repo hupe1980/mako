@@ -1,6 +1,6 @@
 +++
 title = "processd Operator Guide"
-description = "processd operator guide: NB Anmeldung STP, LF and MSB answers, the process read model and its KPIs, the NB Sperrauftrag queue, role-gated builds and Cedar."
+description = "Find a MaKo transaction by document number, check who owes the next reply and track deadlines in processd through REST, MCP and mako Desk."
 weight = 23
 +++
 `processd` is the **process decision engine**. It receives the market messages
@@ -180,7 +180,7 @@ and policy to each other in both directions.
 
 Roles come from the `mako_roles` JWT claim, the tenant from `mako_tenant`, which
 must equal the deployment's own. The runner adds `/health/live`,
-`/health/ready` and `/metrics`.
+`/health/ready` and a separate operations listener for `/metrics`.
 
 `processd` refuses to start without `[oidc]` and without `[webhook]
 inbound_secret`, and with a `[sperr] erp_webhook_url` but no `erp_hmac_secret`;
@@ -247,6 +247,8 @@ With `auto_accept` enabled, processd freezes the confirmation and incumbent noti
 When an approved 55001 or 55077 owes a 55037, processd saves the operator, confirmation and incumbent notice together before contacting makod. It uses the approved end date and incumbent even when the applicant has the same MP-ID. GPKE Teil 2 chapter 2.1.2 steps 2–3, pp. 20–21 and step 10, pp. 23–24 cover the old assignment. [BNetzA decision](https://www.bundesnetzagentur.de/DE/Beschlusskammern/1_GZ/BK6-GZ/2024/BK6-24-174/Beschluss/BK6-24-174_GPKE_Teil2_Lesefassung.pdf?__blob=publicationFile#page=23)
 
 After a timeout, open the original Freigabe in the Desk or read `get_queue_entry`. An approved entry leaves the pending queue. Its `pending_delivery` value identifies the next handoff to makod. `confirmation` means the application still needs a command acknowledgement. `supplier_notice` means makod accepted the confirmation and the incumbent notice is outstanding. The periodic worker resumes that stage after restart. HTTP 202 records acceptance with work outstanding. HTTP 204 indicates completed handoff. The open Klärfall links to this read-only status. The Desk shows the most recent failed attempt and the notice’s original market deadline. Open the originating Klärfall to check delivery to each recipient.
+
+The **Heute** list shows the original document and transaction on a Klärfall when available. Open the case to copy the identifiers, check both market parties and see which direction the message travelled. For an IFTSTA 21029, the answer context distinguishes a decision you owe, a reply you expect, an informational copy and an unresolved obligation. REST and MCP apply the same tenant and role checks.
 
 The original Klärfall keeps the two delivery legs visible after it closes. Find it from the process by business key or original process ID in the Desk, or pass its process UUID as `originating_process_id` to `list_klaerfaelle` or `GET /api/v1/klaerfaelle`. On its detail endpoint or `get_klaerfall`, `delivery_receipts.status` is `available` when makod returns valid evidence for the intended parties. The `parties` field identifies the applicant and incumbent from the recorded decision even while a receipt is outstanding or the reader is unavailable. Each populated leg identifies the PID, recipient, originating event, outbox entry, transport message and receipt time. An external AS4 leg includes the signed receipt ID. A local leg records acceptance by the addressed local party. An empty leg still awaits evidence. If the reader fails, the case returns its history with `status: unavailable`. The Desk refreshes the evidence while you keep the case open. With a site Cedar policy, grant the principal behind processd’s makod key `ReadProcess` on the NB workflow `gpke-supplier-change` for this tenant.
 
@@ -641,8 +643,7 @@ command for approve and for reject, resolved at enqueue, and the bodies:
 | A held decision (`auto_accept` / `auto_respond` off, a § 20 EnWG affiliate, a Selbstzahler) | the answer the automatic path would have sent, **frozen** at enqueue (`answer_payload`) | the other command, with the operator's Antwortcode |
 | An escalation | the operator's answer | the operator's answer |
 
-What an answer is addressed by (the MeLo of a WiM order, the `tx_id` of a § 14a
-Steuerungsauftrag, or the process, ESA, location, Messprodukt and BGM of an ESA decision) is frozen on
+The MeLo of a WiM order or the process, ESA, location, Messprodukt and BGM of an ESA decision are frozen on
 both (`answer_payload`, `reject_payload`). The operator states the rest:
 
 ```json
@@ -663,8 +664,7 @@ contract.
 Each entry records the Entscheidungsbaum its module decided with
 (`ablehnung_ebd`) — the NB the tree its walk stopped in, the LF and ESA the
 tree of the process, the MSB `mako_pruefung::msb::baum` — and none where the
-queue submits a complete commercial answer or the answer carries no code (§ 14a
-Steuerungsauftrag).
+queue submits a complete commercial answer.
 
 A stated `antwort_code` must come from that tree, in the cluster the answer
 sends: Zustimmung for an escalated approval, Ablehnung for a refusal, the
@@ -912,7 +912,7 @@ Antwortfrist sweep.
 | `mdm_role` | The operator's own Marktrolle in the process (`LF`, `NB`, `MSB`, `BIKO`), the `marktrole` marktd derives from the workflow name — not the counterparty's |
 | `answered_at` | Occurrence of the coded business reply, including where the process still owes its LF/NB notifications. |
 | `market_reference` | Original document, sender and receiver with roles, direction and Prüfidentifikator. A 21029 includes the CNI transaction. A 17116 is identified by its addressed document and omits `transaction`. The process and open-process MCP results retain this reference for the answer command. |
-| `answer_context` | On IFTSTA 21029, `owed` for the receiving wMSB, `expected` for the sending gMSB, `informational` for the addressed LF or NB, and `unresolved` for incomplete or inconsistent context. For 17116 the addressed MSB owes the answer. |
+| `answer_context` | `owed` for a local answer, `expected` for a partner’s answer, `informational` for an addressed copy and `unresolved` when the evidence does not establish responsibility. |
 | `eingriff` | The most human actor any event named (`makoakteur`): `system` < `freigabe` < `freigabe-geaendert` < `person`; never lowered |
 | `started_at` / `last_event_at` | First and most recent event seen for this process |
 | `deadline_at` | The **business Antwortfrist**. A missing deadline can indicate an informational copy, missing receipt time, unresolved responsibility or a process without a quantified window |
@@ -993,6 +993,28 @@ curl -s "http://processd:8580/api/v1/audit/gleichbehandlung?year=2026" \
 curl -s "http://processd:8580/api/v1/audit/gleichbehandlung?year=2025&format=csv" \
   -H "Authorization: Bearer $TOKEN" > gleichbehandlung-2025.csv
 ```
+
+### Who owes the answer to an original transaction?
+
+```bash
+curl -sG "http://processd:8580/obs/processes" -H "Authorization: Bearer $TOKEN" \
+  --data-urlencode "document=IFT-21029" --data-urlencode "transaction=01" \
+  | jq '.[] | {process_id, market_reference, answer_context, deadline_at}'
+```
+
+Search by the BGM document number. Add the original transaction when the
+document carries several. Both fields match exactly, so `01` and `1` select
+different transactions. A transaction without a document returns `400`.
+Add `answer_context=owed` to find local responsibility. Filter by `state`
+separately to distinguish open processes from history.
+
+The MCP read `list_processes_by_family` takes these filters alongside `family`.
+If several parties use the same numbers, compare both party IDs, their roles
+and the direction before submitting the full `market_reference`.
+
+For an MSB blocking order (17116), check the NB sender, MSB recipient,
+sector and order document. Processd starts the Strom clock only on an
+addressed initiation. A Gas order can show `owed` without a deadline.
 
 ### Queries
 
@@ -1461,7 +1483,7 @@ the tool error.
 | `get_counterparty_record` | `read-counterparty` | Typed `CounterpartyRecord`: one counterparty's Akte in one role over a Berlin period, kept to the caller's Marktrollen |
 | `list_counterparties` | `read-counterparty` | Every counterparty and role that owed answers in a period, most late and unanswered first, kept to the caller's Marktrollen |
 | `get_process` | `read-process` | Full process projection — state, deadline, `deadline_source`, ERC code, the counterparty's Antwortcode with its list and `bedeutung` |
-| `list_processes_by_family` | `read-process` | One family, optionally one state; both are enumerated in the schema and an unknown value is refused |
+| `list_processes_by_family` | `read-process` | Filter a family by state, document, transaction and answer responsibility. The structured result sets `saturated` when more rows match. |
 | `list_open_processes` | `read-process` | Open processes with given PIDs, earliest Frist first, a keyset page at a time (`nach` / `weiter`) |
 | `count_open_processes` | `read-process` | The same filter counted: open in total, Fristen ending before the Berlin day does, and the earliest of them |
 | `list_overdue_processes` | `read-overdue` | Past the business Antwortfrist, most urgent first; reports `saturated` |
@@ -1574,7 +1596,7 @@ about the MSBA's Messstellenbetriebsvertrag in `vertragd`
 `vertragd` derives `naechstmoeglich` from the notice period, capped by § 309
 Nr. 9 lit. c BGB.
 
-**Verpflichtungsanfrage (55168 / 44168).** Processd checks the signed receipt for the addressed gMSB. The NB’s transaction and its own SG4 DTM+76 fix the assignment end. A request received after the fifth preceding Werktag is refused on 55170 or 44170 with E17. The gMSB decides within one Werktag. An arrival before the eighth preceding Werktag is flagged for review. The approval and refusal both identify the original process. To confirm, select the JSON master-data export for the assigned Messlokation in the Desk. [WiM Strom Teil 1, chapter 2.4.2, steps 3–4, pp. 34–35](https://www.bundesnetzagentur.de/DE/Beschlusskammern/1_GZ/BK6-GZ/2024/BK6-24-174/Beschluss/BK6-24-174_WiM_Teil1_Lesefassung_korr.pdf?__blob=publicationFile&v=4#page=34) · [AWH WiM Gas 2.0, chapter 3.6.2, steps 3–4, pp. 31–32](https://www.bdew.de/media/documents/AWH-WiM-Gas_Version_2.0_20250804_final_1_dh7KDjj.pdf#page=31)
+**Verpflichtungsanfrage (55168 / 44168).** Processd checks the signed receipt for the addressed gMSB. The NB’s transaction and its own SG4 DTM+76 fix the assignment end. A request received after the fifth preceding Werktag is refused on 55170 or 44170 with E17. The gMSB decides within one Werktag. An arrival before the eighth preceding Werktag is flagged for review. Approval and refusal retain the process ID and the original `market_reference`. Check the BGM document and IDE transaction before deciding between requests at the same MeLo. To confirm, select the JSON master-data export for the assigned Messlokation in the Desk. [WiM Strom Teil 1, chapter 2.4.2, steps 3–4, pp. 34–35](https://www.bundesnetzagentur.de/DE/Beschlusskammern/1_GZ/BK6-GZ/2024/BK6-24-174/Beschluss/BK6-24-174_WiM_Teil1_Lesefassung_korr.pdf?__blob=publicationFile&v=4#page=34) · [AWH WiM Gas 2.0, chapter 3.6.2, steps 3–4, pp. 31–32](https://www.bdew.de/media/documents/AWH-WiM-Gas_Version_2.0_20250804_final_1_dh7KDjj.pdf#page=31)
 
 
 ---
@@ -1647,28 +1669,11 @@ Bestellung's `DTM+203`, carried as `abo_beginn`).
 
 ---
 
-## MSB module — §14a Steuerungsauftrag auto-ORDRSP
+## Who confirms a Steuerungsauftrag?
 
-On a WiM Steuerungsauftrag (`makoworkflow = wim-steuerungsauftrag`) `processd`
-confirms when the `SteuerbareRessource` has `istFernschaltbar = true` **and** the
-`produktcode` is in its contracted `konfigurationsprodukte` (GPKE Teil 3
-Kap. 1.3); an uncontracted `produktcode` is refused
-(`wim.steuerungsauftrag.ablehnen`).
-
-```
-de.mako.engine.process.initiated (wim-steuerungsauftrag)
-  → [parallel]
-      GET marktd /api/v1/steuerbare-ressourcen/{sr_id}                 ← istFernschaltbar?
-      GET marktd /api/v1/steuerbare-ressourcen/{sr_id}/konfigurationsprodukte  ← contracted?
-  → istFernschaltbar=true + produktcode contracted  → bestaetigen
-  → istFernschaltbar=true + produktcode NOT contracted  → ablehnen (GPKE Teil 3 Kap. 1.3)
-  → istFernschaltbar=false  → Escalate (manual ORDRSP required)
-  → SR not found  → Escalate
-```
-
-Escalations queue with the 5-Werktage Steuerungsauftrag window less an hour.
-Register contracted products via marktd's
-`PUT /api/v1/steuerbare-ressourcen/{sr_id}/konfigurationsprodukte`.
+The MSB sends its decision to `makod` with the original transaction ID.
+A positive answer requires the execution record. A product contract alone
+cannot establish that a device performed an operation.
 
 ### Switch briefing
 

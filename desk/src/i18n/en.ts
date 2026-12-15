@@ -766,7 +766,8 @@ export const en: Katalog = {
         c: "Has the voucher been posted?",
       },
     },
-    antwortetMit: (modell) => `Answers with ${modell} · reads only, never acts`,
+    antwortetMit: (modell) =>
+      modell ? `AI assistant · ${modell} · read-only` : "AI assistant · read-only",
     nichtStoppbar: (grund) => `The assistant could not be stopped: ${grund}`,
     nichtErlaubt: (grund) => `You may not ask the assistant: ${grund}`,
     nichtAngenommen: (grund) => `The assistant did not take the question: ${grund}`,
@@ -1184,8 +1185,8 @@ export const en: Katalog = {
     antwortpflicht: "Business answer",
     antwortzeit: "Answer time",
     antwortkontext: {
-      owed: "Answer from your wMSB",
-      expected: "Answer from the wMSB to your gMSB",
+      owed: "Your organisation owes the answer",
+      expected: "Your market partner owes the answer",
       informational: "Informational copy",
       unresolved: "Answer responsibility unresolved",
     },
@@ -1399,6 +1400,8 @@ export const en: Katalog = {
         ? `Line ${positionen[0]} does not recompute to the amount stated.`
         : `Lines ${positionen.join(", ")} do not recompute to the amounts stated.`,
     weichtAbSonst: "A total does not recompute to the amount stated.",
+    nachweisAbweichend:
+      "Stored rating evidence does not match its digest. Check the inputs for the invoice lines.",
     siegelGilt: "The issued invoice's seal holds.",
     siegelGebrochen: "The issued invoice's seal no longer matches the document.",
     summe: {
@@ -1442,6 +1445,8 @@ export const en: Katalog = {
     zeitraumGesendet: "The last day's deliveries are queued again.",
     erneuern: "Renew secret",
     liste: "Deliveries",
+    quelle: "Source",
+    ereignisId: "Event ID",
     keineZustellung: "No delivery to this endpoint yet.",
     status: {
       pending: "pending",
@@ -1908,6 +1913,10 @@ export const en: Katalog = {
     sharing_total_unrepresentable: "The total is outside the supported range. Check the readings.",
     SHARING_COMMUNITY_MISSING: "Record the sharing plant’s MeLo on the supply contract.",
     SHARING_ALLOCATION_MISMATCH: "The allocation does not match the plant, MaLo or billing period.",
+    SHARING_BALANCE_INVALID:
+      "The energy totals do not balance. Check consumption, grid draw and the community allocation.",
+    SHARING_TRACE_INVALID:
+      "Check that every quarter hour is present and the quantities add up to the allocation.",
     SHARING_ALLOCATION_NEGATIVE: "Allocated energy must be zero or positive.",
     market_reference_ambiguous:
       "Several transactions are open. Select the original market reference.",
@@ -1932,14 +1941,26 @@ export const en: Katalog = {
     INVALID_DISPATCH_ID: "Give each dispatch its own transaction ID.",
     ALREADY_CANCELLED:
       "This invoice has been cancelled. If a replacement exists, its ID is under Details.",
+    RATING_EVIDENCE_MISMATCH:
+      "The evidence does not match the invoice line. Check the stored rating data.",
     RATED_REFERENCE_ALREADY_ISSUED: "An issued invoice already uses this charge reference.",
     RESELLER_EVIDENCE_REQUIRED:
       "Check the reseller documents. Details names each party whose evidence does not cover the supply period.",
     RESELLER_SUPPLY_INAPPLICABLE: "This reverse charge requires an electricity supply.",
+    invalid_portal_subject: "Enter the portal login ID.",
+    portal_identity_unavailable: "This login ID is unavailable. Check the customer assignment.",
+    portal_identity_limit: "Deactivate a portal login for this customer first.",
     reseller_evidence_invalid: "Enter the document reference and a valid date range.",
     RATED_PRODUCT_UNREPRESENTABLE:
       "The quantity and unit price produce an amount that cannot be billed exactly.",
     RATED_ORIGINAL_INVALID: "The correction needs a valid original charge for this tenant.",
+    invalid_request_body: "Check the request fields and data format.",
+    unsupported_media_type: "Send the data as JSON.",
+    unknown_field: "Remove the unknown field.",
+    webhook_signature_invalid: "Check the webhook secret, signature and timestamp.",
+    RATED_CORRECTION_LIMIT: "This correction exceeds the limit of 100 movements per line.",
+    RATED_CORRECTION_CROSSES_ZERO:
+      "The correction changes the sign of the line. Check the quantity and amount.",
     RATED_DIFFERENCE_UNREPRESENTABLE:
       "The difference cannot be billed exactly. Check the quantity and amount.",
     DISPATCH_ALREADY_SETTLED: "Another settlement claimed a dispatch. Retry the batch.",
@@ -1961,6 +1982,7 @@ export const en: Katalog = {
     mp_id_ungueltig: "That is not a valid Marktpartner-ID — 13 digits, Strom 99…, Gas 98….",
     malo_not_found: "This MaLo is not known.",
     partner_not_found: "This market partner is not known.",
+    reading_order_mismatch: "Select the PID of the open order.",
     ambiguous_process:
       "The key matches more than one process. Search more precisely, by the process ID for one.",
     duplicate_process: "A process already runs for this case.",
@@ -1980,6 +2002,13 @@ export const en: Katalog = {
     sparte_ungueltig: "Choose electricity or gas.",
     sperrtermin_nicht_berechenbar:
       "The deadline for this Sperrtermin cannot be calculated. Check the date.",
+    supplier_order_mismatch:
+      "Check that the order and execution report belong to the same dunning case.",
+    suspension_evidence_mismatch:
+      "Check the disconnection order, market location and evidence match.",
+    suspension_not_commissioned: "No disconnection order is recorded for this dunning case.",
+    suspension_review_stale:
+      "Review the current disconnection notice and outstanding balance again.",
     suspension_executed: "The grid operator confirmed the disconnection.",
     suspension_not_executed: "The grid operator closed the order without disconnecting supply.",
     suspension_outcome_pending: "The final outcome of the disconnection order is pending.",

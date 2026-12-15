@@ -356,6 +356,52 @@ async fn an_inbound_anfrage_von_werten_opens_the_msbs_process_with_its_werktag()
     );
 }
 
+/// A fresh UNH cannot move the first deadline or replace the requested location.
+#[tokio::test]
+async fn reading_orders_preserve_the_first_receipt_per_addressed_pid() {
+    let (store, dispatcher) = store_and_dispatcher().await;
+    let arrival = time::macros::datetime!(2026-10-02 09:00 UTC);
+    let name = DATENABRUF_MSB_WORKFLOW_NAME;
+    for pid in [17_102, 17_004] {
+        let wire = set_element(&skeleton(pid), "BGM+7+", "SHARED");
+        let outcome = dispatcher
+            .dispatch(&parse(&wire), name, pid, arrival)
+            .await
+            .unwrap();
+        assert!(
+            matches!(outcome, IngestOutcome::Spawned { .. }),
+            "{outcome:?}"
+        );
+        let later = arrival + time::Duration::days(4);
+        let retry = set_element(&wire, "UNH+", "RETRY");
+        let outcome = dispatcher
+            .dispatch(&parse(&retry), name, pid, later)
+            .await
+            .unwrap();
+        assert!(
+            matches!(
+                outcome,
+                IngestOutcome::Skipped {
+                    reason: "receipt_already_dispatched",
+                    ..
+                }
+            ),
+            "{outcome:?}"
+        );
+        let changed = set_element(&retry, "LOC+172+", "51238696012");
+        assert!(
+            dispatcher
+                .dispatch(&parse(&changed), name, pid, later)
+                .await
+                .is_err()
+        );
+        let (label, due) = mako_gpke::datenabruf_msb::antwortfrist(pid, arrival).unwrap();
+        assert_eq!(deadlines_labelled(&store, label).await, vec![due]);
+    }
+    let key = mako_gpke::datenabruf_msb::anfrage_key(NB_MP, "SHARED");
+    assert_eq!(processes_on(&store, &key, name).await.len(), 2);
+}
+
 /// Each Anforderung is its own process: two on one Messlokation both open,
 /// each with the Ablehnung window its row of `mako_fristen::antwort`
 /// publishes — 2 WT for the Anforderung, 3 WT for the Reklamation (WiM Strom

@@ -556,7 +556,7 @@ pub fn pruefe_bilanzkreis(sparte: &str, bilanzkreis: &str) -> Result<(), String>
             ));
         }
     }
-    edi_energy::utilmd_codes::StromBilanzkreis::new(bilanzkreis)
+    edi_energy::utilmd_codes::BilanzkreisId::new(bilanzkreis)
         .map(|_| ())
         .map_err(|error| format!("invalid Strom bilanzkreis `{bilanzkreis}`: {error}"))
 }
@@ -909,8 +909,6 @@ fn tage_im_monat(jahr: i32, monat: u8) -> u8 {
 mod tests {
     use super::{Kundenidentitaet, kundenidentitaet, pruefe_bilanzkreis};
 
-    /// A Bilanzkreis is an X-type EIC with its check character; a
-    /// Bilanzierungsgebiet (`Y`) or a code one character short is refused.
     #[test]
     fn a_strom_bilanzkreis_requires_a_valid_x_or_y_eic() {
         assert!(pruefe_bilanzkreis("STROM", "11XBK-STANDARD-4").is_ok());

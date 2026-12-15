@@ -51,11 +51,12 @@ function Urteil({ n }: { n: Nachrechnung }) {
         {v.matches && <Icon name="check" size={24} className="text-done" />}
       </h2>
       <p className="measure m-0 mt-2 text-body text-text">
-        {v.matches
+        {v.arithmetic_matches
           ? k.stimmtText
           : v.mismatched_positions.length > 0
             ? k.weichtAbIn(v.mismatched_positions.map((p) => `${p}`))
             : k.weichtAbSonst}
+        {v.rating_evidence_holds === false && <> {k.nachweisAbweichend}</>}
         {v.seal_holds === false && <> {k.siegelGebrochen}</>}
         {v.seal_holds === true && <> {k.siegelGilt}</>}
       </p>

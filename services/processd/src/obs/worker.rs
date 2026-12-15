@@ -299,19 +299,13 @@ pub fn spawn_parity_sweep(rt: WorkerRuntime, shutdown: CancellationToken) {
     });
 }
 
-/// The PIDs the parity comparison covers, as SQL.
-///
-/// Read off the Antwortfrist table rather than typed out: the comparison is over
-/// the processes the operator's **network arm answers for a Lieferant**, which
-/// is `answered_by == "NB"` in the GPKE and GeLi Gas families. A hand-written
-/// list would include the Kündigung, which the NB never answers.
-pub fn parity_pids_sql() -> String {
+/// Compare only GPKE and GeLi Gas processes the NB answers for a Lieferant.
+pub(super) fn parity_pids() -> Vec<i64> {
     use mako_fristen::antwort::Family;
-    let pids: Vec<String> = mako_fristen::antwort::all()
+    mako_fristen::antwort::all()
         .filter(|o| o.answered_by == "NB" && matches!(o.family, Family::Gpke | Family::GeliGas))
-        .map(|o| o.trigger_pid.to_string())
-        .collect();
-    pids.join(",")
+        .map(|o| i64::from(o.trigger_pid))
+        .collect()
 }
 
 /// Compute the § 7a Abs. 5 parity gap; emit an alert when it passes the
@@ -323,7 +317,7 @@ pub fn parity_pids_sql() -> String {
 pub async fn sweep_parity(rt: &WorkerRuntime) -> Result<bool, sqlx::Error> {
     use crate::obs::domain::{ParityComparison, ParityGroup};
 
-    let rows = sqlx::query(mako_service::sql::dynamic(format!(
+    let rows = sqlx::query(
         r"SELECT initiator_is_affiliate,
                  COUNT(*) AS total,
                  COUNT(*) FILTER (WHERE state = 'completed') AS completed,
@@ -334,13 +328,13 @@ pub async fn sweep_parity(rt: &WorkerRuntime) -> Result<bool, sqlx::Error> {
                  ) AS frist_breached
           FROM process_projections
           WHERE tenant = $1
-            AND pid IN ({pids})
+            AND pid = ANY($3::bigint[])
             AND started_at >= now() - make_interval(days => $2::int)
           GROUP BY initiator_is_affiliate",
-        pids = parity_pids_sql(),
-    )))
+    )
     .bind(&rt.tenant)
     .bind(rt.parity_window_days)
+    .bind(parity_pids())
     .fetch_all(&rt.pool)
     .await?;
 
@@ -511,19 +505,15 @@ mod tests {
     /// a Lieferant, taken from the Antwortfrist table.
     #[test]
     fn the_parity_pid_set_is_the_nb_answered_lieferanten_processes() {
-        let sql = parity_pids_sql();
-        let pids: Vec<&str> = sql.split(',').collect();
-        for expected in ["55001", "55077", "55004", "44001", "44004"] {
-            assert!(pids.contains(&expected), "{expected} missing from {sql}");
+        let pids = parity_pids();
+        for expected in [55001, 55077, 55004, 44001, 44004] {
+            assert!(pids.contains(&expected), "{expected} missing from {pids:?}");
         }
-        // 55016 is the Kündigung — answered by the old supplier, never the NB.
         assert!(
-            !pids.contains(&"55016"),
-            "the Kündigung is not an NB process"
+            !pids.contains(&55016),
+            "the old supplier answers the Kündigung"
         );
-        // 55039 is WiM: an MSB process, not a Lieferanten one.
-        assert!(!pids.contains(&"55039"));
-        assert!(!sql.is_empty(), "an empty IN () list is a SQL syntax error");
+        assert!(!pids.contains(&55039), "the MSB answers the WiM request");
     }
 
     /// The minimum sample is the domain's, not a second copy in this worker.

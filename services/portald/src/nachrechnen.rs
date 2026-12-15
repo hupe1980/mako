@@ -308,6 +308,19 @@ pub fn render(view: &serde_json::Value, anrede: Anrede) -> String {
                 }
             },
         )
+    } else if verdict["arithmetic_matches"] == true {
+        (
+            "bad",
+            "Weicht ab",
+            match anrede {
+                Anrede::Sie => {
+                    "Die Beträge stimmen rechnerisch. Bitte wenden Sie sich wegen der Abweichung an uns."
+                }
+                Anrede::Du => {
+                    "Die Beträge stimmen rechnerisch. Bitte wende dich wegen der Abweichung an uns."
+                }
+            },
+        )
     } else {
         (
             "bad",
@@ -327,6 +340,9 @@ pub fn render(view: &serde_json::Value, anrede: Anrede) -> String {
     ));
     if storniert {
         body.push_str("<p class=\"note\">Diese Rechnung wurde storniert.</p>");
+    }
+    if verdict["rating_evidence_holds"] == false {
+        body.push_str("<p class=\"note\">Der gespeicherte Abrechnungsnachweis weicht ab.</p>");
     }
     if verdict["seal_holds"] == serde_json::Value::Bool(false) {
         body.push_str("<p class=\"note\">Die Rechnung wurde nach ihrer Ausstellung verändert.</p>");
@@ -506,6 +522,17 @@ mod tests {
         );
         let direct: SocketAddr = "203.0.113.7:5000".parse().expect("addr");
         assert_eq!(client_key(Some(direct), &h, &trusted), "203.0.113.7");
+    }
+
+    #[test]
+    fn changed_rating_evidence_is_distinct_from_an_arithmetic_error() {
+        let view = serde_json::json!({"verdict":{"matches":false,"arithmetic_matches":true,"rating_evidence_holds":false,"seal_holds":true}});
+        for address in [Anrede::Sie, Anrede::Du] {
+            let html = render(&view, address);
+            assert!(html.contains("Abrechnungsnachweis weicht ab"));
+            assert!(html.contains("Beträge stimmen rechnerisch"));
+            assert!(!html.contains("Mindestens eine Zeile"));
+        }
     }
 
     #[test]

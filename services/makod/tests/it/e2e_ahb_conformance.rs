@@ -526,6 +526,7 @@ async fn ahb_44039_kuendigung_msb_gas_validates_and_dispatches<S: ScenarioStore>
         .expect("wim_registry must adapt PID 44039 UTILMD Gas to DeviceChangeCommand");
 
     let DeviceChangeCommand::ReceiveUtilmd {
+        document_number,
         transaktionsgrund,
         pid: cmd_pid,
         sender: cmd_sender,
@@ -562,6 +563,7 @@ async fn ahb_44039_kuendigung_msb_gas_validates_and_dispatches<S: ScenarioStore>
 
     // Step 3: Execute with the authoritative AHB result (no bypass).
     let exec_cmd = DeviceChangeCommand::ReceiveUtilmd {
+        document_number,
         transaktionsgrund,
         pid: cmd_pid,
         sender: cmd_sender,
@@ -954,6 +956,7 @@ async fn assert_wim_device_change_dispatches<S: ScenarioStore>(
         .expect("wim_registry must adapt the WiM MSB-Wechsel UTILMD");
 
     let DeviceChangeCommand::ReceiveUtilmd {
+        document_number,
         transaktionsgrund,
         pid,
         sender,
@@ -983,6 +986,7 @@ async fn assert_wim_device_change_dispatches<S: ScenarioStore>(
     process
         .run(
             DeviceChangeCommand::ReceiveUtilmd {
+                document_number,
                 // `SG4 STS+7` is Muss on every WiM MSB-Wechsel PID; the fixture
                 // carries one and the answer will echo it.
                 transaktionsgrund,

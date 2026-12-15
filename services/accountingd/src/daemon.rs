@@ -101,6 +101,12 @@ impl Daemon for Accountingd {
                 ),
             ));
         }
+        if cfg.makod_url.is_some() && cfg.suspension_reviewers.is_empty() {
+            out.push(Befund::warnung(
+                "suspension_reviewers",
+                "No named reviewers. New suspension orders remain held.",
+            ));
+        }
         if cfg.creditor_name().is_none() {
             out.push(Befund::warnung(
                 "creditor_name",
@@ -366,6 +372,19 @@ impl Daemon for Accountingd {
             // their own path, the way `invoicd` and `processd` already do.
             .route("/accountingd/metrics", get(handlers::metrics))
             .layer(Extension(Arc::clone(&cfg)))
+            .layer(Extension(
+                cfg.makod_url
+                    .as_ref()
+                    .zip(cfg.makod_api_key.as_ref())
+                    .map(|(url, key)| {
+                        mako_service::http::Upstream::new(
+                            "makod",
+                            url,
+                            Some(key.clone()),
+                            ctx.http.clone(),
+                        )
+                    }),
+            ))
             .layer(Extension(Arc::clone(&cedar)))
             .layer(Extension(pool.clone()))
             .layer(Extension(Arc::clone(&ledger)))
@@ -383,9 +402,11 @@ impl Daemon for Accountingd {
         // payment, rewrite a customer's advance, or emit a bank-submittable
         // pain.008 — so `mcp_server::tool_action` maps every tool to the Cedar
         // action its REST twin enforces, and an unmapped tool is refused.
+        mcp_server::AccountingdMcpHandler::validate_tools()?;
         let mcp_state = std::sync::Arc::new(mcp_server::AccountingdMcpState {
             pool: pool.clone(),
             ledger: Arc::clone(&ledger),
+            suspension_reviewers: cfg.suspension_reviewers.clone(),
             tenant: cfg.tenant.clone(),
             lf_mp_id: cfg.lf_mp_id.clone(),
             eeg_nb_mp_id: cfg.eeg.nb_mp_id().map(str::to_owned),

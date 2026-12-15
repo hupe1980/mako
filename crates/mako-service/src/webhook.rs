@@ -1,5 +1,6 @@
 //! Standard Webhooks for UTF-8 event bodies. HTTP receivers check freshness
-//! and deduplicate on the returned ID. Retained Kafka records use detached
+//! and bind the returned ID to the event before deduplicating by source and ID.
+//! Retained Kafka records use detached
 //! signature verification because their delivery can outlast the HTTP window.
 
 use axum::http::HeaderMap;
@@ -26,6 +27,17 @@ impl WebhookId {
     }
 }
 
+/// Bind a verified delivery to the CloudEvent before claiming its source and ID.
+pub fn require_event_id(signed: Option<&WebhookId>, event_id: &str) -> crate::ApiResult<()> {
+    if signed.is_some_and(|id| id.as_str() != event_id) {
+        return Err(
+            crate::ApiError::bad_request("webhook-id must match the CloudEvent id")
+                .with_code("webhook_id_mismatch"),
+        );
+    }
+    Ok(())
+}
+
 impl std::fmt::Display for WebhookId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
@@ -37,16 +49,10 @@ impl std::fmt::Display for WebhookId {
 #[error(transparent)]
 pub struct WebhookError(#[from] pub standardwebhooks::WebhookError);
 
-impl From<WebhookError> for axum::http::StatusCode {
-    fn from(_: WebhookError) -> Self {
-        Self::UNAUTHORIZED
-    }
-}
-
 /// A refused webhook is `401` naming why — never a bare status.
 impl From<WebhookError> for crate::ApiError {
     fn from(e: WebhookError) -> Self {
-        Self::unauthorized(e.to_string())
+        Self::unauthorized(e.to_string()).with_code("webhook_signature_invalid")
     }
 }
 
@@ -57,6 +63,10 @@ impl From<WebhookError> for crate::ApiError {
 /// Refuses an empty key or a non-UTF-8 body.
 #[must_use = "a signing failure must stop delivery"]
 pub fn sign(secret: &[u8], id: &str, timestamp: i64, body: &[u8]) -> Result<String, WebhookError> {
+    std::str::from_utf8(body).map_err(|_| SdkError::InvalidPayload)?;
+    if id.trim().is_empty() {
+        return Err(SdkError::InvalidHeader("id").into());
+    }
     Ok(Webhook::from_bytes(secret.to_vec())?.sign(id, timestamp, body)?)
 }
 
@@ -170,6 +180,58 @@ pub fn verify_configured_request(
     )
 }
 
+/// Verify the delivery before parsing JSON, then bind its ID before dispatch.
+///
+/// # Errors
+/// Refuses invalid signatures, malformed JSON and inconsistent delivery IDs.
+#[must_use = "only dispatch an accepted CloudEvent"]
+pub fn verify_cloud_event(
+    tenant: &str,
+    secret: Option<&str>,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> crate::ApiResult<serde_json::Value> {
+    let signed = verify_configured_request(secret, headers, body)?;
+    let event: serde_json::Value = serde_json::from_slice(body)
+        .map_err(|_| crate::ApiError::bad_request("body is not a JSON CloudEvent"))?;
+    require_event_id(signed.as_ref(), event["id"].as_str().unwrap_or_default())?;
+    require_event_tenant(tenant, &event)?;
+    if event["type"]
+        .as_str()
+        .is_some_and(|kind| kind.starts_with("de.mako."))
+        && !crate::cloudevent::accepts_handling(&event)
+    {
+        return Err(crate::ApiError::unprocessable(
+            "missing or insufficient event handling labels",
+        )
+        .with_code("event_handling_invalid"));
+    }
+    Ok(event)
+}
+
+/// A declared tenant and the marktd fan-out source must agree with the receiver.
+/// Other publishers have separate source namespaces, including makod's engine UUID.
+///
+/// # Errors
+/// A foreign or malformed tenant claim prevents dispatch.
+#[must_use = "a delivery cannot change the receiver's tenant"]
+pub fn require_event_tenant(tenant: &str, event: &serde_json::Value) -> crate::ApiResult<()> {
+    let foreign = event
+        .get("tenantid")
+        .is_some_and(|id| id.as_str() != Some(tenant));
+    let wrong_feed = event["source"]
+        .as_str()
+        .and_then(|source| source.strip_prefix("urn:mako:marktd:tenant:"))
+        .is_some_and(|owner| owner != tenant);
+    if foreign || wrong_feed {
+        return Err(
+            crate::ApiError::forbidden("CloudEvent tenant does not match this deployment")
+                .with_code("event_tenant_mismatch"),
+        );
+    }
+    Ok(())
+}
+
 /// Verify an inbound webhook using raw key bytes and return the id to deduplicate on.
 ///
 /// `secret = None` disables verification (dev mode) and yields whatever
@@ -216,19 +278,34 @@ fn verify_at(
     received_at: Option<i64>,
 ) -> Result<(), WebhookError> {
     let webhook = Webhook::from_bytes(secret.to_vec())?;
-    let timestamp: i64 = headers
-        .get(TIMESTAMP_HEADER)
-        .ok_or(SdkError::MissingHeader("timestamp"))?
-        .to_str()
-        .map_err(|_| SdkError::InvalidHeader("timestamp"))?
-        .parse()
-        .map_err(|_| SdkError::InvalidTimestamp)?;
-    // The SDK computes now - timestamp and now + tolerance with signed arithmetic.
-    let now = received_at
-        .unwrap_or(timestamp)
-        .min(i64::MAX - TOLERANCE.as_secs().cast_signed());
-    now.checked_sub(timestamp)
-        .ok_or(SdkError::InvalidTimestamp)?;
+    std::str::from_utf8(body).map_err(|_| SdkError::InvalidPayload)?;
+    // Rotation carries multiple signatures in one field. Repeated fields
+    // could give the verifier and the application different identities.
+    for (header, field) in [
+        (ID_HEADER, "id"),
+        (TIMESTAMP_HEADER, "timestamp"),
+        (SIGNATURE_HEADER, "signature"),
+    ] {
+        if headers.get_all(header).iter().nth(1).is_some() {
+            return Err(SdkError::InvalidHeader(field).into());
+        }
+    }
+    if headers
+        .get(ID_HEADER)
+        .is_some_and(|id| id.as_bytes().iter().all(u8::is_ascii_whitespace))
+    {
+        return Err(SdkError::InvalidHeader("id").into());
+    }
+    let now = match received_at {
+        Some(now) => now,
+        None => headers
+            .get(TIMESTAMP_HEADER)
+            .ok_or(SdkError::MissingHeader("timestamp"))?
+            .to_str()
+            .map_err(|_| SdkError::InvalidHeader("timestamp"))?
+            .parse()
+            .map_err(|_| SdkError::InvalidTimestamp)?,
+    };
     Ok(webhook.verify_with_timestamp(body, headers, now)?)
 }
 
@@ -303,6 +380,79 @@ mod tests {
             );
         }
         h
+    }
+
+    #[test]
+    fn cloud_event_identity_is_bound_before_dispatch() {
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let secret = "local-test-key";
+        for id in [
+            serde_json::json!("another"),
+            serde_json::Value::Null,
+            serde_json::json!(42),
+            serde_json::json!("evt-A"),
+        ] {
+            let event = serde_json::json!({"source":"urn:test","id":id});
+            let body = serde_json::to_vec(&event).unwrap();
+            let headers = signed(secret.as_bytes(), "evt-A", now, &body);
+            let accepted = verify_cloud_event("north", Some(secret), &headers, &body);
+            if id == "evt-A" {
+                assert_eq!(accepted.unwrap(), event);
+            } else {
+                assert!(accepted.is_err());
+            }
+            assert!(verify_cloud_event("north", Some("different-key"), &headers, &body).is_err());
+        }
+    }
+
+    #[test]
+    fn signed_mako_deliveries_must_meet_the_catalogue_floor() {
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let event = serde_json::json!({
+            "id": "delivery", "type": mako_events::mako::PROCESS_COMPLETED,
+            "dataclassification": "confidential", "dataregulation": "GDPR",
+            "datacategory": "standard"
+        });
+        let receive = |message: &serde_json::Value| {
+            let body = serde_json::to_vec(message).unwrap();
+            let headers = signed(b"test", "delivery", now, &body);
+            verify_cloud_event("north", Some("test"), &headers, &body)
+        };
+        receive(&event).unwrap();
+        for (field, value) in [
+            ("type", "de.mako.unregistered"),
+            ("dataclassification", "internal"),
+            ("datacategory", "non-sensitive"),
+            ("dataregulation", "unknown"),
+        ] {
+            let mut changed = event.clone();
+            changed[field] = value.into();
+            assert!(receive(&changed).is_err());
+            if field != "type" {
+                changed.as_object_mut().unwrap().remove(field);
+                assert!(receive(&changed).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn signed_fanout_is_bound_to_the_exact_tenant_before_dispatch() {
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        for (owner, claim, valid) in [
+            ("north", serde_json::json!("north"), true),
+            ("other:tenant:north", serde_json::json!("north"), false),
+            ("north", serde_json::json!("south"), false),
+            ("north", serde_json::Value::Null, false),
+        ] {
+            let body = serde_json::to_vec(&serde_json::json!({"source":crate::source("marktd",owner),"tenantid":claim,"id":"one"})).unwrap();
+            let headers = signed(b"test", "one", now, &body);
+            let result = verify_cloud_event("north", Some("test"), &headers, &body);
+            if valid {
+                result.unwrap();
+            } else {
+                assert_eq!(result.unwrap_err().code(), Some("event_tenant_mismatch"));
+            }
+        }
     }
 
     /// The [Standard Webhooks] reference vector, from the specification's own
@@ -408,6 +558,28 @@ mod tests {
     }
 
     #[test]
+    fn ambiguous_header_fields_are_refused_even_when_the_first_signature_verifies() {
+        let ts = now();
+        for field in [ID_HEADER, TIMESTAMP_HEADER, SIGNATURE_HEADER] {
+            let mut h = signed(b"key", "m", ts, b"{}");
+            h.append(field, HeaderValue::from_static("other"));
+            assert!(verify_request(Some(b"key"), &h, b"{}").is_err());
+            assert!(verify_retained_record(b"key", &h, b"{}").is_err());
+        }
+        let mut h = signed(b"key", "m", ts, b"{}");
+        h.insert(
+            SIGNATURE_HEADER,
+            sign_all(&["key", "next"], "m", ts, b"{}")
+                .unwrap()
+                .parse()
+                .unwrap(),
+        );
+        for key in ["key", "next"] {
+            assert!(verify_configured_request(Some(key), &h, b"{}").is_ok());
+        }
+    }
+
+    #[test]
     fn an_unknown_signature_version_is_skipped() {
         let ts = now();
         let mut h = signed(b"key", "m", ts, b"{}");
@@ -481,10 +653,9 @@ mod tests {
 
     #[test]
     fn every_refusal_is_a_401() {
-        assert_eq!(
-            StatusCode::from(WebhookError::from(SdkError::InvalidSignature)),
-            StatusCode::UNAUTHORIZED
-        );
+        let error = crate::ApiError::from(WebhookError::from(SdkError::InvalidSignature));
+        assert_eq!(error.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(error.code(), Some("webhook_signature_invalid"));
     }
 
     /// Agentplane deliveries share these header names and the symmetric signature version.

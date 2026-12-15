@@ -18,13 +18,19 @@ speaks no EDIFACT: Anmeldung and Kündigung reach the market through `processd`.
 
 Subscribe by `dataschema`. Completed `order@1` items give the supply start for each point. `product-lifecycle@1` identifies the terminating party or a withdrawal. `product-notice@1` gives the effective day of a price change, term end or renewal.
 
-With `[konto]` configured, vertragd checks each suspension against an active supply site for the account and the contract component’s MaLo. It verifies the reviewed count, contract sources, one posting per bill, due dates and signed cent amounts. A valid snapshot stays on hold until independent evidence links each posting to a local claim.
+Run `just check-esales` from the workspace with Docker, uv and sibling `esales` and `open-utility-stack` checkouts. It validates synthetic outbox payloads and delivers each signed notice twice to a disposable esales database.
 
-Vertragd reports each item through `order@1`. To withdraw an uncommissioned suspension, the resume must name its original order and item in `item.lifts` and match the account and site. A hold or a delivery receipt cannot establish physical execution.
+For Konto suspensions, set `[konto].billingd_url` and a dedicated
+`billingd_token` with `read-billing`. Vertragd checks the active site and
+matches charge digests to the contract and MaLo. A match permits review.
+Only confirmed execution changes the physical status.
+
+See [Creditor suspension orders](../../site/content/docs/services/vertragd.md#creditor-suspension-orders)
+for withdrawal and reconciliation.
 
 The customer record holds verified electricity reseller documents under `electricity_reseller_evidence`. Billing receives them with the invoice recipient for the supply period.
 
-An accepted CPQ quotation creates the framework and every site contract in one transaction. Both inbound webhooks deduplicate by source and event ID.
+An accepted CPQ quotation creates the framework and every site contract in one transaction. Both inbound webhooks require CloudEvents 1.0, match the signed `webhook-id` to `id` and deduplicate by source and ID.
 
 ## Run
 
@@ -36,12 +42,14 @@ just test-vertragd-db
 
 ## API
 
+Set `komponenten[].bilanzkreis` to the Strom balance group’s X- or Y-EIC or the Gas operator’s code. If omitted, processd requires a single default for that Sparte.
+
 For a sharing agreement, record the plant MeLo in the component’s `sharing_community_id`. Online orders take it in `items[].anmeldung.sharing_community_id`.
 
 | Route | Purpose |
 |---|---|
 | `/api/v1/kunden` (+ `/{id}`, `/person`, `/zahlungsinformation`, `/identitaeten`, `/portfolio`, `/export`, `/anonymize`) | Kunden and their DSGVO export / erasure |
-| `POST /api/v1/kunden/authenticate`, `GET /kunden/by-sub/{sub}` | OIDC identity → Kunde → MaLo-IDs (asked by `portald`) |
+| `GET /api/v1/kunden/authenticate`, `GET /api/v1/kunden/by-sub/{sub}` | OIDC identity → Kunde → MaLo-IDs (asked by `portald`) |
 | `/api/v1/kunden/{id}/vertraege`, `/api/v1/vertraege/{id}` (+ `/kuendigen`, `/widerruf-kuendigung`, `/stornieren`, `/tarifwechsel`, `/preisgarantie`, `/kuendigungsfrist`) | Versorgungsverträge |
 | `/api/v1/kunden/{id}/rahmenvertraege`, `/api/v1/rahmenvertraege/{id}` (+ `/kuendigen`, `/malos`) | Rahmenverträge |
 | `PUT\|GET /api/v1/rechtsdokumente/{key}` | Rechtsdokumente — `PUT` by `art`, `GET` by SHA-256 |
@@ -69,6 +77,8 @@ Every `product-lifecycle@1` identifies the contract as `mako:vertrag/<contract n
 `terminated`. Its `dataschema` is `urn:open-utility-stack:product-lifecycle:1`.
 The effective date is the last supplied component’s inclusive Lieferende in Europe/Berlin.
 Mixed or unmapped supply sectors use `other`. Product events use the contract ID as subject. Order outcomes use the partner’s `bestellreferenz`. A timely Widerruf reports the order or product state it changes. A late Widerruf carries vertragd’s own schema. The subscription worker signs each envelope. [Event catalog](https://hupe1980.github.io/mako/docs/reference/events/)
+
+Each portal login belongs to one customer per tenant. Use the identity endpoint to change its site scope. The same scope applies to portal checks, REST and MCP lookups by subject.
 
 ## Configuration
 

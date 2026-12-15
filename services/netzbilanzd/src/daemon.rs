@@ -298,6 +298,7 @@ pub fn openapi_document(mut doc: utoipa::openapi::OpenApi) -> utoipa::openapi::O
 /// The document's header; the paths come from [`api`] and [`mabis_api`].
 #[derive(utoipa::OpenApi)]
 #[openapi(
+    components(schemas(crate::handlers::RemadvData)),
     info(
         title = "netzbilanzd — Netzbilanzierung and Netzabrechnung",
         description = "The Netzbetreiber's invoicing (Netznutzung, MMM, GGV), Redispatch 2.0 Kostenblätter and Ausfallarbeit, MaBiS Summenzeitreihen (served with `[mabis]`), the inbound REMADV webhook, and webhook subscriptions on netzbilanzd's events."

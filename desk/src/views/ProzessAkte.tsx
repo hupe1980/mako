@@ -539,9 +539,7 @@ export function ProzessAkte({
               {p?.last_event_at && (
                 <Angabe name={k.letztes}>{formatInstant(p.last_event_at)}</Angabe>
               )}
-              {p?.answer_context && (
-                <Angabe name={k.antwortpflicht}>{k.antwortkontext[p.answer_context]}</Angabe>
-              )}
+              {p && <Angabe name={k.antwortpflicht}>{k.antwortkontext[p.answer_context]}</Angabe>}
               {p?.answered_at && (
                 <Angabe name={k.antwortzeit}>{formatInstant(p.answered_at)}</Angabe>
               )}

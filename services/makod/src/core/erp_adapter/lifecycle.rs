@@ -123,7 +123,8 @@ pub(super) struct Announcement {
 pub(super) struct IncomingDeviceOrder {
     pid: u32,
     melo_id: String,
-    vorgangsnummer: Option<String>,
+    vorgangsnummer: String,
+    market_reference: MarketReference,
     process_date: Option<String>,
     own_mp_id: String,
     own_role: String,

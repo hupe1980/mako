@@ -23,7 +23,8 @@ pub struct TlsConfig {
     pub client_key_pem: Option<String>,
     /// PEM-encoded X.509 certificate chain for the client (mTLS identity).
     pub client_cert_pem: Option<String>,
-    /// Exclusive server trust anchors, one PEM certificate or bundle per entry. An empty list selects the platform roots.
+    /// Exclusive server trust anchors. Each entry must contain at least one PEM certificate.
+    /// An empty list selects the platform roots.
     pub root_ca_pems: Vec<String>,
     /// When `true`, accept any server certificate regardless of validity.
     ///
@@ -102,7 +103,7 @@ impl Default for RetryPolicy {
 ///
 /// Returns [`Error::Transport`] if:
 /// - The mTLS identity PEM bytes are malformed.
-/// - A root CA PEM is invalid.
+/// - A configured trust entry is empty or contains an invalid certificate.
 /// - The `reqwest` builder fails to initialise.
 #[cfg(feature = "client")]
 pub fn build_client(config: &TlsConfig) -> Result<Client, Error> {
@@ -121,14 +122,17 @@ pub fn build_client(config: &TlsConfig) -> Result<Client, Error> {
         .timeout(std::time::Duration::from_secs(10));
 
     if !config.root_ca_pems.is_empty() {
-        let roots = config
-            .root_ca_pems
-            .iter()
-            .map(|pem| {
-                reqwest::Certificate::from_pem(pem.as_bytes())
-                    .map_err(|e| Error::Transport(format!("root CA PEM: {e}")))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut roots = Vec::new();
+        for (index, pem) in config.root_ca_pems.iter().enumerate() {
+            let bundle = reqwest::Certificate::from_pem_bundle(pem.as_bytes())
+                .map_err(|e| Error::Transport(format!("root_ca_pems[{index}]: {e}")))?;
+            if bundle.is_empty() {
+                return Err(Error::Transport(format!(
+                    "root_ca_pems[{index}]: no PEM certificates"
+                )));
+            }
+            roots.extend(bundle);
+        }
         builder = builder.tls_certs_only(roots);
     }
 
@@ -148,6 +152,24 @@ pub fn build_client(config: &TlsConfig) -> Result<Client, Error> {
 #[cfg(all(test, feature = "client"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_supplied_trust_entry_must_contain_a_certificate() {
+        let root = include_str!("../../tests/fixtures/control-measures/transport-root.pem");
+        for invalid in [
+            "",
+            "# no active certificates",
+            "-----BEGIN CERTIFICATE-----\n!\n-----END CERTIFICATE-----",
+        ] {
+            let config = TlsConfig {
+                root_ca_pems: vec![root.into(), invalid.into()],
+                ..TlsConfig::default()
+            };
+            assert!(
+                matches!(build_client(&config), Err(Error::Transport(message)) if message.contains("root_ca_pems[1]"))
+            );
+        }
+    }
 
     #[tokio::test]
     async fn refuses_plain_http_and_incomplete_identity() {

@@ -42,6 +42,7 @@ pub mod pg;
 pub mod reads;
 pub mod sepa;
 pub mod sperr;
+pub mod suspension_evidence;
 pub mod unmatched;
 
 pub use daemon::Accountingd;

@@ -313,6 +313,7 @@ impl BillingdMcpHandler {
 
     #[tool(
         description = "The operator policy and posture this billingd deployment runs under: each [policy] setting (settlement_form) with its value, whether it was set or defaulted, and the primary source of the value. Read-only; a setting changes only by editing the config and restarting.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_policy(&self) -> Result<CallToolResult, McpError> {
@@ -323,6 +324,7 @@ impl BillingdMcpHandler {
 
     #[tool(
         description = "List billing records. Filter by malo_id, lf_mp_id, or outcome (generated/dispatched/paid/disputed). Returns summary without full Rechnung BO4E.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_billing_records(
@@ -352,6 +354,7 @@ impl BillingdMcpHandler {
 
     #[tool(
         description = "Get a single billing record by UUID, including the full BO4E Rechnung JSON payload. Use this to inspect line items, totals, and invoice status.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_billing_record(
@@ -378,6 +381,7 @@ impl BillingdMcpHandler {
         description = "Dry-run billing preview for a MaLo: the Rechnung positions, totals and \
 engine warnings that a real run would produce, without persisting a record or emitting a \
 CloudEvent. Runs the same pipeline as POST /api/v1/billing/{malo_id}/preview, in process.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn preview_billing(
@@ -416,6 +420,7 @@ through POST /api/v1/billing/{id}/submit-b2g declares the XRechnung CIUS, which 
 needs a Leitweg-ID (BT-10) no household has. B2G e-invoicing to federal authorities has been \
 mandatory since 27.11.2020 (§4a EGovG i.V.m. ERechV); the 2027/2028 dates belong to the separate \
 B2B mandate in §14 UStG. Returns the raw XML string, not BASE64.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_xrechnung(
@@ -479,6 +484,7 @@ Flags invoices where |deviation| > threshold_pct (default 20%). The baseline cou
 originals and consolidated documents only — reversed invoices and the per-MaLo children of a \
 bundle are excluded, so it is the same population the risk gate scored against. \
 agentd billing-anomaly-agent calls this on every de.mako.billing.rechnung.erstellt event.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn check_billing_anomaly(
@@ -535,6 +541,7 @@ agentd billing-anomaly-agent calls this on every de.mako.billing.rechnung.erstel
         description = "List VPP (Virtual Power Plant) aggregation settlement records for a VPP portfolio. \
 Returns billing records with category=VPP showing dispatch events, total flexibility kWh, and Einsatzkosten. \
 CloudEvent de.mako.vpp.settlement.berechnet is emitted per settlement. § 41e EnWG / Art. 17 RL (EU) 2019/944.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_vpp_settlements(
@@ -581,6 +588,7 @@ emitted to the ERP."
         description = "List Korrekturrechnung and Stornorechnung records (§ 147 AO / GoBD audit trail, 8 years). \
 Returns all correction/reversal billing records for a MaLo. \
 Each record includes original_record_id, correction_reason, and whether it negates the original.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_corrections(
@@ -626,6 +634,7 @@ to set in productd for a given product type. Covers STROM (incl. §41a dynamic),
 WASSER, SOLAR, EEG, EINSPEISUNG, WAERMEPUMPE, WALLBOX, HEMS, EMOBILITY, ENERGIEDIENSTLEISTUNG \
 and SHARING. A bundle is not a category: productd decomposes it into component product codes \
 before billing.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_product_categories(
@@ -654,6 +663,7 @@ before billing.",
 
     #[tool(
         description = "Validate a Product configuration for regulatory compliance before billing. Runs the engine's own validation pass plus three static checks: the §41a Abs. 1 EnWG iMSys requirement for dynamic tariffs, the legacy Stromsteuer-exemption flag, and the §42 EnWG Energiemix disclosure. Returns warnings and errors without triggering a calculation.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn validate_tariff_config(
@@ -790,6 +800,7 @@ before billing.",
 
     #[tool(
         description = "Explain how a specific billing position was calculated. Returns the full PositionTrace: formula, inputs, regulatory citations, tariff source, and pro-rata fraction. Use this for invoice audit, customer disputes, or regulatory compliance review.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn explain_invoice_position(
@@ -878,6 +889,7 @@ before billing.",
 
     #[tool(
         description = "Rechnung nachrechnen: recompute one stored invoice to the cent from what it states — every line as quantity × unit price, gesamtnetto from the lines, each Steuerbetrag from its base × rate, gesamtsteuer, gesamtbrutto and zuZahlen less the Vorauszahlungen — and check the SHA-256 seal taken over the document at issue. `verdict.matches` is „Stimmt überein“; otherwise `verdict.mismatched_positions` names the lines that do not recompute. Each line carries its inputs: quantity and how it was obtained (`quantity_source`, `estimated` for an estimate or Ersatzwert), unit price and its source, the rules it bills under. Recomputing proves the arithmetic, not that the inputs were right. A Storno- or Korrekturrechnung is refused; recompute its original.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<crate::nachrechnen::Nachrechnung>()
     )]
@@ -907,6 +919,7 @@ before billing.",
 
     #[tool(
         description = "LF-only § 40c Abs. 2 EnWG billing watch. Lists refused periods by earliest due date with MaLo, Lieferant, final-invoice flag, refusal code, due date and days left. Set include_settled to include periods discharged by an issued invoice from the same Lieferant. A cancellation reopens the period. Saturated means more periods exist. Discovery records the latest tenant run, including failures before enumeration.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<UnbilledPeriods>()
     )]
@@ -929,6 +942,7 @@ before billing.",
 
     #[tool(
         description = "LF-only deadline summary under § 40c Abs. 2 EnWG. Returns counts per Lieferant of open periods within their deadline, overdue periods and invoices issued on time or late. The latest tenant discovery accompanies the counts so an operator can identify a failed or missing run.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<DeadlineSummary>()
     )]
@@ -943,6 +957,7 @@ before billing.",
 
     #[tool(
         description = "The analyst review queue: the undecided billing records the risk gate banded REVIEW (dispatched, queued until reviewed through POST /api/v1/billing/{id}/reviewed) or HELD (not dispatched until released through POST /api/v1/billing/{id}/release), the highest risk score first, each with the coded findings behind its score. A reviewed or released record has left the queue. `saturated` means at least `limit` records matched.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<Pruefliste>()
     )]
@@ -980,6 +995,7 @@ net and gross, average gross per 30 days of supply, and a breakdown by category.
 the database over the whole history — not a capped page — and counted once: Storno rows and the \
 per-MaLo children of a Sammelrechnung are excluded so the bundle and its parts are not both \
 counted.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_billing_summary(

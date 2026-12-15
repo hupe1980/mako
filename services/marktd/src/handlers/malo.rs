@@ -317,6 +317,7 @@ pub async fn put_malo(
     path = "/api/v1/malos/{id}",
     tag = "malo",
     params(("id" = String, Path, description = "11-digit MaLo-ID")),
+    extensions(("x-mcp" = json!({"tool":"get_malo","level":"read","manual":true}))),
     responses(
         (status = 200, description = "Found", body = MaloResponse),
         (status = 404, description = "Not found"),
@@ -392,6 +393,7 @@ pub async fn get_malo(
     path = "/api/v1/malos",
     tag = "malo",
     params(ListQuery),
+    extensions(("x-mcp" = json!({"tool":"list_malo","level":"read","manual":true}))),
     responses(
         (status = 200, description = "List of Marktlokationen", body = Vec<MaloResponse>),
     )

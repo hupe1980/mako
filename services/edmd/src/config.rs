@@ -329,6 +329,13 @@ impl Config {
     pub fn validate(&self) -> Vec<mako_service::Befund> {
         use mako_service::findings::{Befund, Bereich};
         let mut out = Vec::new();
+        let tenant = &self.identity.tenant;
+        if tenant.trim().is_empty() || tenant.chars().any(char::is_control) {
+            out.push(Befund::blockiert(
+                "identity.tenant",
+                "The meterstore registry namespace must be nonblank and contain no control characters.",
+            ).bereich(Bereich::Zugriff));
+        }
         // `OidcVerifier::disabled` admits every caller as `dev-admin` with all
         // roles, so an omitted `[oidc]` section leaves the whole API — GDPR
         // erasure and `POST /api/v1/query/sql` included — open to anyone who can
@@ -803,6 +810,15 @@ mod tests {
     /// A9: unset, the erasure is the tombstone suppression edmd performs, and
     /// the report says the value is the default; `true` — a physical removal
     /// this build does not perform — is refused rather than run as `false`.
+    #[test]
+    fn registry_namespace_requires_a_stable_tenant() {
+        let mut cfg = minimal(serde_json::json!({}));
+        for tenant in ["", "  ", "north\nsouth"] {
+            cfg.identity.tenant = tenant.into();
+            assert!(cfg.validate().iter().any(|f| f.pfad == "identity.tenant"));
+        }
+    }
+
     #[test]
     fn physische_loeschung_defaults_to_false_and_true_is_refused() {
         let cfg = minimal(serde_json::json!({}));

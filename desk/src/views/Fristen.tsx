@@ -74,11 +74,9 @@ function Angaben({ p }: { p: ProcessRow }) {
       {!p.market_reference?.pruefidentifikator && <Angabe name={f.pid}>{p.pid}</Angabe>}
       <Angabe name={f.zustand}>{zustand(p.state)}</Angabe>
       {p.market_reference && <MarketReferenceFields reference={p.market_reference} />}
-      {p.answer_context && (
-        <Angabe name={t.prozessAnsicht.antwortpflicht}>
-          {t.prozessAnsicht.antwortkontext[p.answer_context]}
-        </Angabe>
-      )}
+      <Angabe name={t.prozessAnsicht.antwortpflicht}>
+        {t.prozessAnsicht.antwortkontext[p.answer_context]}
+      </Angabe>
       <Angabe name={f.frist}>{p.deadline_at && t.zeit.uhr(formatInstant(p.deadline_at))}</Angabe>
       <Angabe name={f.fundstelle}>
         {p.deadline_source && <SourceChip quelle={{ dokument: p.deadline_source }} />}

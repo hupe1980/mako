@@ -1148,8 +1148,38 @@ of the change they describe.
 | `de.mako.mabis.submission.failed` | a MaBiS aggregation or BIKO submission failed | `run_id`, `bilanzierungsgebiet_id`, period, `phase`, `attempt_count` (at 3 the scheduler stops retrying) |
 | `de.mako.mabis.korrekturbedarf.opened` | a negative Prüfmitteilung was recorded | `pruefmitteilung_id`, `bilanzierungsgebiet_id`, period, `version` — a corrected Summenzeitreihe is owed within the Clearing window |
 
-Inbound REMADV events arrive on `POST /api/v1/webhooks/remadv`, HMAC-verified against
-`inbound_secret`, and are idempotent.
+## How do I apply a REMADV?
+
+Send the ERP decision to `POST /api/v1/webhooks/remadv`. Use the draft UUID
+and the invoice number from dispatch. An invoicd receipt describes an incoming
+invoice and cannot settle an issued one.
+
+```json
+{
+  "specversion": "1.0",
+  "type": "remadv",
+  "source": "urn:erp:payments",
+  "id": "delivery-42",
+  "tenantid": "stadtwerke-musterstadt",
+  "time": "2026-12-01T10:00:00Z",
+  "dataschema": "urn:mako:netzbilanzd:remadv:1",
+  "dataclassification": "confidential",
+  "data": {
+    "draft_id": "73c66f07-e3b7-443e-8b5a-33227014a973",
+    "invoice_ref": "NNE-2026-000001",
+    "decision": { "paid": { "remadv_ref": "PAY-1" } }
+  }
+}
+```
+
+For a dispute, set `decision` to `{"disputed":{"erc_code":"Z32","reason":"Tarifabweichung"}}`.
+Copy the evidence from the response. Blank values fail validation.
+
+Sign the raw body with `inbound_secret` and set `webhook-id` to `id`. A mismatch
+returns `400 webhook_id_mismatch`. Retry the same bytes with fresh signature
+headers. A committed retry returns `204` without another transition. Changed
+content under the same tenant, source and ID returns `409 remadv_id_conflict`.
+A failed transaction leaves the ID available.
 
 ## Webhooks
 

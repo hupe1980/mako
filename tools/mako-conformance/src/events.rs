@@ -313,8 +313,9 @@ fn record_submission(ctx: &Ctx, probe: Probe, result: anyhow::Result<crate::suit
 
 /// The CloudEvent in `d`, signed under `key`.
 fn judge_envelope(secret: &str, d: &Delivery) -> Result<Value, String> {
-    mako_service::webhook::verify_configured_request(Some(secret), &d.headers, &d.body)
-        .map_err(|e| format!("the signature does not verify (Standard Webhooks): {e}"))?;
+    let signed_id =
+        mako_service::webhook::verify_configured_request(Some(secret), &d.headers, &d.body)
+            .map_err(|e| format!("the signature does not verify (Standard Webhooks): {e}"))?;
     let ce: Value = serde_json::from_slice(&d.body).map_err(|e| format!("not JSON: {e}"))?;
     if ce["specversion"] != "1.0" {
         return Err("specversion is not \"1.0\"".to_owned());
@@ -324,6 +325,11 @@ fn judge_envelope(secret: &str, d: &Delivery) -> Result<Value, String> {
             return Err(format!("the CloudEvent has no `{attr}`"));
         }
     }
+    mako_service::webhook::require_event_id(
+        signed_id.as_ref(),
+        ce["id"].as_str().unwrap_or_default(),
+    )
+    .map_err(|_| "webhook-id does not match the CloudEvent id".to_owned())?;
     Ok(ce)
 }
 
@@ -391,12 +397,12 @@ async fn inbound(ctx: &Ctx, suite: &dyn Suite) {
             .as_str()
             .unwrap_or("conformance")
             .to_owned();
-        let post = async |signed: bool| {
+        let post = async |body: &str, signed: bool| {
             let mut req = ctx
                 .http
                 .post(format!("{}{}", ctx.target.base, route.path))
                 .header("content-type", "application/json")
-                .body(body.clone());
+                .body(body.to_owned());
             if signed {
                 let now = time::OffsetDateTime::now_utc().unix_timestamp();
                 for (h, v) in
@@ -407,9 +413,21 @@ async fn inbound(ctx: &Ctx, suite: &dyn Suite) {
             }
             crate::transport::send(req).await
         };
-        let first = post(true).await.map(|r| r.status.as_u16());
-        let again = post(true).await.map(|r| r.status.as_u16());
-        let unsigned = post(false).await.map(|r| r.status.as_u16());
+        let mut unclassified = route.event.clone();
+        unclassified["dataclassification"] = Value::Null;
+        let refusal = post(&unclassified.to_string(), true)
+            .await
+            .map(|r| r.status.as_u16());
+        if !matches!(refusal, Ok(422)) {
+            ctx.report.broken(
+                name,
+                format!("unclassified delivery expected 422, got {refusal:?}"),
+            );
+            continue;
+        }
+        let first = post(&body, true).await.map(|r| r.status.as_u16());
+        let again = post(&body, true).await.map(|r| r.status.as_u16());
+        let unsigned = post(&body, false).await.map(|r| r.status.as_u16());
         match (first, again, unsigned) {
             (Ok(a), Ok(b), Ok(401)) if (200..300).contains(&a) && (200..300).contains(&b) => {
                 ctx.report.held(name);
@@ -437,6 +455,19 @@ mod tests {
     use super::*;
     use crate::profile::Profile;
     use crate::report::Verdict;
+
+    #[test]
+    fn a_valid_signature_for_another_id_does_not_identify_the_event() {
+        let mut delivery = signed("event", "test", json!({}));
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        for (name, value) in
+            mako_service::webhook::headers(b"secret", "another", now, &delivery.body).unwrap()
+        {
+            delivery.headers.insert(name, value.parse().unwrap());
+        }
+        let error = judge_envelope("secret", &delivery).unwrap_err();
+        assert!(error.contains("webhook-id"), "{error}");
+    }
 
     fn signed(id: &str, ty: &str, data: Value) -> Delivery {
         let body = Bytes::from(

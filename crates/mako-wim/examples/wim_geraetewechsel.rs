@@ -139,45 +139,48 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|e| anyhow::anyhow!(e))?;
     let msg_ref = MessageRef::new(msg.message_ref());
 
-    let (sender, receiver, melo_id, device_id, document_date) = if let AnyMessage::Utilmd(u) = &msg
-    {
-        (
-            MarktpartnerCode::new(
-                u.sender()
-                    .and_then(|n| n.party_id.as_deref())
+    let (sender, receiver, melo_id, device_id, document_date, document_number) =
+        if let AnyMessage::Utilmd(u) = &msg {
+            (
+                MarktpartnerCode::new(
+                    u.sender()
+                        .and_then(|n| n.party_id.as_deref())
+                        .unwrap_or_default(),
+                ),
+                MarktpartnerCode::new(
+                    u.receiver()
+                        .and_then(|n| n.party_id.as_deref())
+                        .unwrap_or_default(),
+                ),
+                // `SG5 LOC+Z17`, not `IDE+24`: the Vorgangsnummer identifies the
+                // *Geschäftsvorfall*, and reading it as a MeLo puts
+                // „VORGANG-0001" into a field that must be 33 characters.
+                MeLo::new(
+                    u.transactions()
+                        .first()
+                        .and_then(|tx| {
+                            tx.locations
+                                .iter()
+                                .find(|l| l.qualifier == "Z17")
+                                .and_then(|l| l.location_id.as_deref())
+                        })
+                        .unwrap_or_default(),
+                ),
+                // The Zähler being replaced. A WiM Anmeldung MSB does not name it —
+                // the Gerätewechsel that follows does — so the example states it.
+                DeviceId::new("ZHR-12345678"),
+                u.dtm()
+                    .iter()
+                    .find(|d| d.is_document_date())
+                    .and_then(|d| d.value.clone())
                     .unwrap_or_default(),
-            ),
-            MarktpartnerCode::new(
-                u.receiver()
-                    .and_then(|n| n.party_id.as_deref())
-                    .unwrap_or_default(),
-            ),
-            // `SG5 LOC+Z17`, not `IDE+24`: the Vorgangsnummer identifies the
-            // *Geschäftsvorfall*, and reading it as a MeLo puts
-            // „VORGANG-0001" into a field that must be 33 characters.
-            MeLo::new(
-                u.transactions()
-                    .first()
-                    .and_then(|tx| {
-                        tx.locations
-                            .iter()
-                            .find(|l| l.qualifier == "Z17")
-                            .and_then(|l| l.location_id.as_deref())
-                    })
-                    .unwrap_or_default(),
-            ),
-            // The Zähler being replaced. A WiM Anmeldung MSB does not name it —
-            // the Gerätewechsel that follows does — so the example states it.
-            DeviceId::new("ZHR-12345678"),
-            u.dtm()
-                .iter()
-                .find(|d| d.is_document_date())
-                .and_then(|d| d.value.clone())
-                .unwrap_or_default(),
-        )
-    } else {
-        unreachable!("fixture is always UTILMD")
-    };
+                u.bgm()
+                    .and_then(|b| b.document_id.clone())
+                    .ok_or_else(|| anyhow::anyhow!("missing BGM"))?,
+            )
+        } else {
+            unreachable!("fixture is always UTILMD")
+        };
 
     let report = msg.validate()?;
     let validation_passed = report.is_valid();
@@ -238,6 +241,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let envs = process
         .run(
             DeviceChangeCommand::ReceiveUtilmd {
+                document_number: document_number.clone(),
                 transaktionsgrund: Some("E03".to_owned()),
                 pid,
                 sender: sender.clone(),
@@ -490,6 +494,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let guard_err = process
         .run(
             DeviceChangeCommand::ReceiveUtilmd {
+                document_number: document_number.clone(),
                 transaktionsgrund: Some("E03".to_owned()),
                 pid,
                 sender: sender.clone(),

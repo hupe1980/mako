@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS webhook_deliveries (
     id               UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant           TEXT        NOT NULL,
     endpoint_id      UUID        NOT NULL REFERENCES webhook_endpoints (id) ON DELETE CASCADE,
+    event_source     TEXT        NOT NULL,
     event_id         TEXT        NOT NULL,
     ce_type          TEXT        NOT NULL,
     event_txid       BIGINT      NOT NULL,
@@ -50,14 +51,14 @@ CREATE TABLE IF NOT EXISTS webhook_deliveries (
     last_error       TEXT,
     latency_ms       INTEGER,
     created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
-    UNIQUE (endpoint_id, event_id)
+    UNIQUE (endpoint_id, event_seq)
 );
 CREATE INDEX IF NOT EXISTS webhook_deliveries_due ON webhook_deliveries (event_txid, event_seq)
     WHERE delivered_at IS NULL AND dead_lettered_at IS NULL;
 CREATE INDEX IF NOT EXISTS webhook_deliveries_key ON webhook_deliveries (endpoint_id, ordering_key, event_txid, event_seq)
     WHERE delivered_at IS NULL AND dead_lettered_at IS NULL AND ordering_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS webhook_deliveries_log ON webhook_deliveries (endpoint_id, created_at DESC, id DESC);
-CREATE INDEX IF NOT EXISTS event_outbox_window ON event_outbox (created_at)
+CREATE INDEX IF NOT EXISTS event_outbox_window ON event_outbox (event_tenant, created_at)
     WHERE kind = 'cloudevent' AND upstream IS NULL;
 -- A window replay can add a delivery for a historical event, and both
 -- replay routes can reset an existing one. Neither writes event_outbox.
@@ -288,6 +289,8 @@ pub struct Delivery {
     #[schemars(extend("format" = "uuid"))]
     #[schema(format = Uuid)]
     pub endpoint_id: String,
+    /// The CloudEvent source that scopes the event ID.
+    pub event_source: String,
     /// The CloudEvent `id`, sent as `webhook-id`.
     pub event_id: String,
     /// The CloudEvent `type`.
@@ -318,6 +321,7 @@ pub struct Delivery {
 pub(crate) struct DeliveryRow {
     pub id: Uuid,
     pub endpoint_id: Uuid,
+    pub event_source: String,
     pub event_id: String,
     pub ce_type: String,
     pub ordering_key: Option<String>,
@@ -331,7 +335,7 @@ pub(crate) struct DeliveryRow {
     pub created_at: OffsetDateTime,
 }
 
-pub(crate) const DELIVERY_COLS: &str = "id, endpoint_id, event_id, ce_type, ordering_key, \
+pub(crate) const DELIVERY_COLS: &str = "id, endpoint_id, event_source, event_id, ce_type, ordering_key, \
      attempts, next_attempt_at, delivered_at, dead_lettered_at, last_status, last_error, \
      latency_ms, created_at";
 
@@ -347,6 +351,7 @@ impl DeliveryRow {
         Delivery {
             id: self.id.to_string(),
             endpoint_id: self.endpoint_id.to_string(),
+            event_source: self.event_source,
             event_id: self.event_id,
             event_type: self.ce_type,
             ordering_key: self.ordering_key,

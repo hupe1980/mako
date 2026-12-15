@@ -70,6 +70,7 @@ pub struct GetSperrParams {
 impl ProcessdMcpHandler {
     #[tool(
         description = "List Sperr-/Entsperraufträge. Filter by status (pending/executed/failed/cancelled), by malo_id, and/or due=true for orders whose requested execution date (ORDERS DTM+203 Ausführungsdatum or DTM+469 frühestes Startdatum) has arrived. GPKE fixes no Werktage deadline for the physical act — the date is the Lieferant's own.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_sperr_orders(
@@ -116,6 +117,7 @@ impl ProcessdMcpHandler {
 
     #[tool(
         description = "Get a single Sperrung/Entsperrung order by UUID. Returns execution timestamps, iftsta_ref (makod process ID or local closure), iftsta_dispatched_at, and associated ORDERS process_id.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_sperr_order(
@@ -140,6 +142,7 @@ impl ProcessdMcpHandler {
 
     #[tool(
         description = "Aggregate counters: pending/executed/failed/cancelled; overdue_pending (past the date the Lieferant asked for) and frist_ueberschritten (past the 6-Werktage window of GPKE Teil 2 Kap. 3.5.1.2 Nr. 1 — the regulatory one); iftsta_outstanding (terminal orders awaiting command acceptance by makod), iftsta_ueberfaellig (of those, past the 1-Werktag window after completion) and iftsta_stuck (its outbox command was dead-lettered, needs a human).",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_sperr_stats(&self) -> Result<CallToolResult, McpError> {
@@ -178,6 +181,7 @@ impl ProcessdMcpHandler {
 
     #[tool(
         description = "The field-dispatch list: pending orders whose requested execution date has arrived. `soll_am` is the Lieferant's DTM+203 Ausführungsdatum (a date they require) or DTM+469 frühestes Startdatum (execute at the next opportunity, not before). `treffpunkt` is where the technician goes.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_due_orders(&self) -> Result<CallToolResult, McpError> {

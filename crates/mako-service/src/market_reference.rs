@@ -6,12 +6,12 @@ use serde::{Deserialize, Serialize};
 /// The document, transaction and addressed parties of the original message.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-#[schemars(extend("if" = serde_json::json!({"required":["pruefidentifikator"],"properties":{"pruefidentifikator":{"pattern":"^(17|19)[0-9]{3}$"}}}), "else" = serde_json::json!({"required":["transaction"]})))]
+#[schemars(extend("if" = serde_json::json!({"required":["pruefidentifikator"],"properties":{"pruefidentifikator":{"pattern":"^(15|17|19|35)[0-9]{3}$"}}}), "else" = serde_json::json!({"required":["transaction"]})))]
 pub struct MarketReference {
     /// BGM document number.
     #[schemars(length(min = 1, max = 35))]
     pub document: String,
-    /// Original CNI or IDE, absent for a single-transaction ORDERS or ORDRSP.
+    /// Original CNI or IDE, omitted for REQOTE, QUOTES, ORDERS and ORDRSP.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -88,7 +88,7 @@ impl MarketReference {
                 None => self
                     .pruefidentifikator
                     .as_deref()
-                    .is_some_and(|pid| pid.starts_with("17") || pid.starts_with("19")),
+                    .is_some_and(|pid| matches!(pid.get(..2), Some("15" | "17" | "19" | "35"))),
             }
             && party(&self.sender)
             && party(&self.receiver)
@@ -137,14 +137,23 @@ mod tests {
                 .any(|key| key == "transaction")
         );
         assert_eq!(schema["properties"]["transaction"]["type"], "string");
+        assert_eq!(
+            schema["if"]["properties"]["pruefidentifikator"]["pattern"],
+            "^(15|17|19|35)[0-9]{3}$"
+        );
         assert_eq!(schema["else"]["required"][0], "transaction");
         let mut value = serde_json::json!({"document":"A", "direction":"inbound",
             "sender":{"id":"9900357000004","role":"NB"}, "receiver":{"id":"9900357000028","role":"MSB"}});
         for (pid, valid) in [
+            ("15004", true),
+            ("35004", true),
             ("17116", true),
             ("19119", true),
             ("21029", false),
             ("17abc", false),
+            ("35", false),
+            ("15abc", false),
+            ("３５００４", false),
         ] {
             value["pruefidentifikator"] = pid.into();
             let address: MarketReference = serde_json::from_value(value.clone()).unwrap();

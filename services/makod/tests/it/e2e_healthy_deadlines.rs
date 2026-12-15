@@ -230,6 +230,7 @@ async fn a_processable_gas_anmeldung_registers_no_aperak_window() {
 
 fn msb_anmeldung(pid: u32) -> DeviceChangeCommand {
     DeviceChangeCommand::ReceiveUtilmd {
+        document_number: "BGM-TEST-1".to_owned(),
         pid: Pruefidentifikator::new(pid).expect("PID"),
         sender: MarktpartnerCode::new(MSBN_ID),
         receiver: MarktpartnerCode::new(NB_ID),

@@ -6,6 +6,94 @@ use en16931_formats::zugferd::Profile;
 
 // ── Records ────────────────────────────────────────────────────────────────────
 
+#[derive(Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChargeMatch {
+    tenant: String,
+    malo_id: String,
+    contract: String,
+    charges: Vec<ChargeProof>,
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChargeProof {
+    charge: String,
+    evidence: String,
+    corrects: Option<String>,
+    kind: Option<String>,
+}
+
+/// Check the entire set in one snapshot without disclosing invoice contents.
+#[utoipa::path(
+    post, path = "/api/v1/billing/charges/match", tag = "records",
+    request_body = ChargeMatch,
+    responses(
+        (status = 200, description = "Every charge matches issued evidence at this supply point", body = bool),
+        (status = 403, description = "Cedar read-billing refused", body = crate::openapi::Problem)
+    )
+)]
+pub async fn match_charges(
+    claims: Claims,
+    Extension(cedar): Extension<Arc<CedarEnforcer>>,
+    Extension(pool): Extension<PgPool>,
+    Extension(deps): Extension<Arc<BillingDeps>>,
+    Json(request): Json<ChargeMatch>,
+) -> BillingResult<Json<bool>> {
+    authorize(&cedar, &claims, "read-billing", &deps.cfg.tenant)?;
+    if request.tenant != deps.cfg.tenant
+        || request.charges.is_empty()
+        || !request.contract.starts_with("mako:vertrag/")
+    {
+        return Ok(Json(false));
+    }
+    let mut pending = std::collections::BTreeMap::new();
+    for proof in &request.charges {
+        if pending.insert(proof.charge.as_str(), proof).is_some() {
+            return Ok(Json(false));
+        }
+    }
+    let references: Vec<_> = pending.keys().copied().collect();
+    let lines: Vec<serde_json::Value> = sqlx::query_scalar(
+        "SELECT line FROM billing_charge_references c
+         JOIN billing_records r ON r.id=c.record_id AND r.tenant=c.tenant
+         CROSS JOIN LATERAL jsonb_array_elements(r.rated_charges) line
+         WHERE c.tenant=$1 AND c.client_reference=ANY($2) AND r.malo_id=$3
+           AND r.dispatched_at IS NOT NULL AND line->>'source_reference'=$4
+           AND line->>'client_reference'=c.client_reference
+           AND (line->>'corrects') IS NOT DISTINCT FROM c.corrects
+           AND (c.corrects IS NULL OR EXISTS (
+             SELECT 1 FROM billing_charge_references o
+             JOIN billing_records b ON b.id=o.record_id AND b.tenant=o.tenant
+             CROSS JOIN LATERAL jsonb_array_elements(b.rated_charges) original
+             WHERE o.tenant=c.tenant AND o.client_reference=c.corrects AND b.malo_id=r.malo_id
+               AND b.dispatched_at IS NOT NULL AND original->>'client_reference'=o.client_reference
+               AND original->>'source_reference'=$4))",
+    )
+    .bind(&request.tenant)
+    .bind(&references)
+    .bind(&request.malo_id)
+    .bind(&request.contract)
+    .fetch_all(&pool)
+    .await?;
+    for line in lines {
+        let Some(proof) = line["client_reference"]
+            .as_str()
+            .and_then(|key| pending.remove(key))
+        else {
+            return Ok(Json(false));
+        };
+        if line["rating_evidence_digest"] != proof.evidence
+            || line["corrects"].as_str() != proof.corrects.as_deref()
+            || proof.kind.as_deref() != crate::rating::correction_kind(&line)
+            || !crate::rating::evidence_matches(&line)?
+        {
+            return Ok(Json(false));
+        }
+    }
+    Ok(Json(pending.is_empty()))
+}
+
 #[utoipa::path(
     get,
     path = "/api/v1/billing",
@@ -13,6 +101,7 @@ use en16931_formats::zugferd::Profile;
     params(
         RecordsQuery,
     ),
+    extensions(("x-mcp" = json!({"tool":"list_billing_records","level":"read","manual":true}))),
     responses(
         (status = 200, description = "Billing records, newest first", body = serde_json::Value),
         (status = 403, description = "Cedar `read-billing` refused", body = crate::openapi::Problem),
@@ -66,6 +155,7 @@ pub struct RecordsQuery {
     params(
         ("id" = uuid::Uuid, Path, description = "The billing record"),
     ),
+    extensions(("x-mcp" = json!({"tool":"get_billing_record","level":"read","manual":true}))),
     responses(
         (status = 200, description = "The record with its BO4E Rechnung", body = serde_json::Value),
         (status = 403, description = "Cedar `read-billing` refused", body = crate::openapi::Problem),
@@ -94,7 +184,8 @@ pub async fn get_record(
     responses(
         (status = 200, description = "Rating evidence with the credited interval quantities", body = serde_json::Value),
         (status = 403, description = "Cedar read-billing refused", body = crate::openapi::Problem),
-        (status = 404, description = "No issued interval evidence for this charge", body = crate::openapi::Problem)
+        (status = 404, description = "No issued interval evidence for this charge", body = crate::openapi::Problem),
+        (status = 409, description = "The stored evidence digest does not match the charge", body = crate::openapi::Problem)
     )
 )]
 pub async fn get_charge_evidence(
@@ -117,7 +208,7 @@ pub async fn get_charge_evidence(
             "No issued interval evidence for this charge.",
         )
     })?;
-    Ok(Json(crate::rating::evidence_document(&line)))
+    Ok(Json(crate::rating::verified_evidence(&line)?))
 }
 
 /// Fetch a record and its stored EN 16931 model, or say precisely which is
@@ -236,6 +327,7 @@ fn papier_oder_verweigerung(
     params(
         ("id" = uuid::Uuid, Path, description = "The billing record"),
     ),
+    extensions(("x-mcp" = json!({"tool":"get_xrechnung","level":"read","manual":true}))),
     responses(
         (status = 200, description = "EN 16931 CII XML rendered from the stored model", content_type = "application/xml", body = String),
         (status = 403, description = "Cedar `read-billing` refused", body = crate::openapi::Problem),

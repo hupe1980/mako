@@ -12,10 +12,12 @@ no grid topology, no EDIFACT and no customer master data.
 | **Database** | PostgreSQL — `billing_records`, `billing_charge_references`, `steuerzeilen`, `unbilled_periods`, `invoice_number_series`, `event_outbox` |
 | **MCP** | 18 tools, 6 prompts at `/mcp` |
 | **Emits** | `de.mako.billing.charge.rated`, `de.mako.billing.rechnung.erstellt`, `de.mako.billing.xrechnung.b2g.ready`, `de.mako.billing.abrechnungsinformation.monatlich`, `de.mako.vpp.settlement.berechnet` |
-| **Consumes** | `de.mako.vpp.dispatch.confirmed` at `POST /api/v1/webhooks/vpp-dispatch` |
+| **Consumes** | `de.mako.vpp.dispatch.confirmed` at `POST /api/v1/webhooks/vpp-dispatch` with `source`, `id` and `data.tx_id`. The signed `webhook-id` must match `id`. |
 | **Depends on** | `productd`, `edmd`, `marktd`, `vertragd`, `outputd`, `accountingd` |
 
-Read unrounded `rated-charge@1` documents in `rated_charges` on previews and billing records. Contract-rated lines identify the contract in `source_reference` as `mako:vertrag/<id>`. A supplier’s out-of-scope fee uses section `fees`. Municipal assessments use `energy.public-fee` and receive a separate Gebührenbescheid. A Storno reverses the booked lines. A replacement emits the difference from the previous valuation and keeps the booked VAT rate for each matching taxable line. A retry returns the existing replacement ID.
+`POST /api/v1/billing/charges/match` checks a complete set of charge references and evidence digests for one tenant, contract and MaLo. It returns a boolean.
+
+Read unrounded `rated-charge@1` documents in `rated_charges` on previews and billing records. Contract-rated lines identify the contract in `source_reference` as `mako:vertrag/<id>`. A supplier’s out-of-scope fee uses section `fees`. Municipal assessments use `energy.public-fee` and receive a separate Gebührenbescheid. A Storno reverses the booked lines. A revised reading emits the difference at the booked price. A price change reverses the outstanding quantity and issues the full new rating. Keep both lines together in that order. A retry returns the existing replacement ID.
 
 A supplier feed-in tariff uses the rates in its product. Einsd settles the Netzbetreiber’s EEG obligation and sends its receipt directly to accountingd. Each entitlement has one issuer.
 
@@ -34,7 +36,7 @@ BILLINGD_CONFIG=deploy/demo/billingd.toml cargo run -p billingd -- --check-confi
 
 Record the plant MeLo as `sharing_community_id` on the supply component in vertragd.
 A `SHARING` invoice requires edmd’s allocation for that plant, participant and complete billing period.
-A measured zero is billable. [Operator guide](https://hupe1980.github.io/mako/docs/services/billingd/)
+Billing checks the quarter-hour trace against the participant and community balances. A measured zero is billable. [Operator guide](https://hupe1980.github.io/mako/docs/services/billingd/)
 
 ## Billing watch
 
@@ -73,5 +75,7 @@ BDEW-/DVGW-Codenummer is not one; absent, BT-34 is omitted); `erp_webhook_url` /
 The [operator guide](https://hupe1980.github.io/mako/docs/services/billingd/)
 covers the billing arithmetic, § 40–§ 40c EnWG compliance, the risk gate,
 scheduled billing runs and the full configuration reference.
+
+Run `just check-konto-bills ../konto` against a local Konto clone containing v0.12.2. It verifies six documents and replays revised readings through REST and signed events in a temporary checkout. Two concurrent deliveries of each event must yield one application and one replay. The inbox must list corrections in booking order. Add `--postgres` to run the signed retries and correction suite in a disposable PostgreSQL 17 container.
 
 The [sharing evidence sender](tools/deliver_sharing_evidence.py) delivers a booked sharing credit’s signed quarter-hour quantities to konto. See the [operator guide](../../site/content/docs/services/billingd.md) for credentials and invocation.

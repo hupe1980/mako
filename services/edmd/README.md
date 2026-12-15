@@ -45,7 +45,7 @@ EDMD_CONFIG=deploy/demo/edmd.toml cargo run -p edmd -- --check-config
 | `DELETE /api/v1/gdpr/erasure/{malo_id}` | Art. 17 DSGVO erasure |
 | `/api/v1/webhooks/*`, `GET /api/v1/events` | webhook endpoints, deliveries and replay on the emitted events; the outbox as a feed |
 
-Sharing allocation settles plants in contractual order against the remaining demand. The participant response includes its credited kWh for each quarter. Each quarter requires a directional electricity reading at the assigned MeLo.
+Sharing allocation settles plants in contractual order against the remaining demand. The participant response gives the credited kWh per quarter and the demand, grid draw and community totals needed to verify the credit. Each quarter requires a directional electricity reading at the assigned MeLo.
 
 ## Configuration
 
@@ -54,7 +54,15 @@ Sharing allocation settles plants in contractual order against the remaining dem
 `[[subscriptions.endpoints]]`) and `[oidc]` (or `allow_insecure_no_auth = true`
 in dev). `[webhook] erp_webhook_url`/`erp_webhook_secret` is the webhook
 endpoint `default`; `[subscriptions] retention_days`/`allow_loopback` govern the
-endpoints registered under `/api/v1/webhooks/endpoints`. `[privacy] erasure_secret` enables erasure. `[policy]`:
+endpoints registered under `/api/v1/webhooks/endpoints`.
+
+Keep `identity.tenant` stable across restarts and key rotations. It selects the
+meterstore namespace for all three tables. Send `reason` to the erasure endpoint.
+The authenticated subject identifies the operator. `[privacy] erasure_secret`
+enables suppression of subsequent deliveries. On rotation, keep the old key in
+`retired_erasure_secrets`. Missing keys for active suppressions block startup.
+
+`[policy]`:
 [`physische_loeschung`](https://hupe1980.github.io/mako/docs/services/edmd/#policy-physische-loeschung).
 
 The [operator guide](https://hupe1980.github.io/mako/docs/services/edmd/)

@@ -1290,12 +1290,23 @@ impl Preistyp {
     /// QUOTES AHB 1.1a ch. 4.3 pp. 22–24, conditions `[83]`–`[85]`.
     #[must_use]
     pub fn from_article(article: &str) -> Option<Self> {
-        match article.as_bytes() {
-            [.., b'0', b'1'] => Some(Self::Einrichtung),
-            [.., b'0', b'2'] => Some(Self::Betrieb),
-            [.., b'0', b'3'] => Some(Self::Transaktion),
+        let (code, suffix) = article.split_once('-')?;
+        if code.len() != 13 || !code.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        match suffix {
+            "01" => Some(Self::Einrichtung),
+            "02" => Some(Self::Betrieb),
+            "03" => Some(Self::Transaktion),
             _ => None,
         }
+    }
+
+    /// Codeliste der Artikelnummern und Artikel-ID 5.6 ch. 3.4 pp. 49–50 binds each price to its Messprodukt.
+    #[must_use]
+    pub fn for_product(article: &str, code: &str) -> Option<Self> {
+        Self::from_article(article)
+            .filter(|_| article.split_once('-').is_some_and(|(id, _)| id == code))
     }
 
     /// QUOTES AHB 1.1a ch. 4.3 pp. 22–24, conditions `[86]`–`[88]`.
@@ -1352,8 +1363,11 @@ impl Angebot {
             .as_deref()
             .is_some_and(|s| !s.trim().is_empty())
             && !self.preise.is_empty()
-            && self.preise.iter().all(|p| {
-                Preistyp::from_article(&p.artikel_id) == Some(p.preistyp)
+            && self.preise.iter().enumerate().all(|(index, p)| {
+                !self.preise[..index]
+                    .iter()
+                    .any(|other| other.preistyp == p.preistyp)
+                    && Preistyp::for_product(&p.artikel_id, product.code) == Some(p.preistyp)
                     && p.einheit == p.preistyp.unit()
                     && !p.betrag.trim().is_empty()
             })
@@ -1831,7 +1845,7 @@ mod tests {
         let priced = Angebot {
             waehrung: Some("EUR".to_owned()),
             preise: vec![Preisposition {
-                artikel_id: "9990001100002".to_owned(),
+                artikel_id: "9991000003056-02".to_owned(),
                 preistyp: Preistyp::Betrieb,
                 betrag: "0.004500".to_owned(),
                 einheit: "DAY".to_owned(),
@@ -1840,6 +1854,13 @@ mod tests {
             einrichtung_bis: None,
         };
         assert!(priced.prices_product("9991000003056"));
+        assert!(!priced.prices_product("9991000003147"));
+        let mut duplicate = priced.clone();
+        duplicate.preise.extend(priced.preise.iter().cloned());
+        assert!(!duplicate.prices_product("9991000003056"));
+        for malformed in ["9990001100002", "9991000003056X02", "9991000003056-04"] {
+            assert_eq!(Preistyp::from_article(malformed), None);
+        }
         for incomplete in [
             Angebot {
                 waehrung: None,

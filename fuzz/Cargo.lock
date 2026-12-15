@@ -551,7 +551,7 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "edi-energy"
-version = "0.56.0"
+version = "0.57.0"
 dependencies = [
  "edifact",
  "rubo4e",
@@ -621,7 +621,7 @@ dependencies = [
 
 [[package]]
 name = "energy-billing"
-version = "0.56.0"
+version = "0.57.0"
 dependencies = [
  "abgaben",
  "billing",
@@ -817,7 +817,7 @@ dependencies = [
 
 [[package]]
 name = "grid-billing"
-version = "0.56.0"
+version = "0.57.0"
 dependencies = [
  "abgaben",
  "bilarem",
@@ -1108,7 +1108,7 @@ dependencies = [
 
 [[package]]
 name = "mako-engine"
-version = "0.56.0"
+version = "0.57.0"
 dependencies = [
  "hex",
  "mako-fristen",
@@ -1127,7 +1127,7 @@ dependencies = [
 
 [[package]]
 name = "mako-fristen"
-version = "0.56.0"
+version = "0.57.0"
 dependencies = [
  "time",
  "time-tz",
@@ -1615,9 +1615,9 @@ dependencies = [
 
 [[package]]
 name = "rubo4e"
-version = "0.15.0"
+version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "59b2c9defd0382fb71ead8a72105b1e8a4c759c40b4da04bf7dc0d182c653ce4"
+checksum = "44e1237c9dbb44c635ea07dda1bfdce2ac956aa6e57af05174b347bab5105612"
 dependencies = [
  "garde",
  "indexmap",

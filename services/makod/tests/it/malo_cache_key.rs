@@ -194,6 +194,7 @@ async fn a_malo_delivered_by_the_marktd_fan_out_is_found_by_the_command_door() {
         .expect("registry"),
     );
     let sync = MaloSync::new(
+        Arc::from(LF),
         reqwest::Client::new(),
         url,
         SecretString::from("marktd-key"),

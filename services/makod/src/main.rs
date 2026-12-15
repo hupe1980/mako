@@ -1373,6 +1373,7 @@ async fn async_main(
     // MaLo list and holds `/health/ready` at 503 until that is done.
     let malo_sync = cli.marktd_url.as_ref().map(|url| {
         Arc::new(malo_sync::MaloSync::new(
+            Arc::clone(&tenant),
             mako_service::http::default_client(),
             url.clone(),
             SecretString::from(cli.marktd_api_key.clone().unwrap_or_default()),
@@ -1558,7 +1559,7 @@ async fn async_main(
 
     // ── Optional: HTTP REST API server (--http-addr) ──────────────────────────
     if let Some(addr) = cli.http_addr {
-        server_handles.push(
+        server_handles.extend(
             startup::servers::serve_http(
                 &server_deps,
                 startup::servers::HttpServerConfig {

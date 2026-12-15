@@ -147,7 +147,7 @@ pub struct ProcessdState {
     pub tenant: String,
     /// This deployment's own MP-IDs, by Marktrolle (`[identity]`).
     pub identitaet: crate::config::Identitaet,
-    /// `marktd` client — used by the §14a Steuerungsauftrag auto-ORDRSP module.
+    /// Market data for the checks owned by this deployment.
     pub marktd: Arc<mako_markt::marktd_client::MarktdClient>,
     /// When `true`, an `Accept` MSB-Wechsel verdict dispatches the Bestätigung
     /// itself; when `false` it goes to the approval queue.
@@ -1034,6 +1034,7 @@ pub(crate) mod rest {
         get,
         path = "/api/v1/decisions",
         tag = "decisions",
+        extensions(("x-mcp" = json!({"tool":"list_decisions","level":"read","manual":true}))),
         responses(
             (status = 200, description = "The latest NB Anmeldung decisions", body = serde_json::Value),
             (status = 403, description = "Cedar `read-decisions` refused", body = ApiError),
@@ -1063,6 +1064,7 @@ pub(crate) mod rest {
         path = "/api/v1/klaerfaelle",
         tag = "klaerfaelle",
         params(("limit" = Option<u32>, Query, description = "Maximum number of cases (default 200, range 1 to 200)"),("originating_process_id" = Option<String>, Query, description = "Only the original operator-decision case of this process, including after closure")),
+        extensions(("x-mcp" = json!({"tool":"list_klaerfaelle","level":"read","manual":true}))),
         responses(
             (status = 200, description = "Role-visible open cases, or the original case of the requested process", body = serde_json::Value),
             (status = 400, description = "Invalid case-list query", body = ApiError),
@@ -1103,6 +1105,7 @@ pub(crate) mod rest {
     /// Reconstruct the NB's reply evidence as it was observable at the requested instant.
     #[utoipa::path(get,path="/api/v1/switches/{id}/briefing",tag="nb",
         params(("id"=String,Path,description="Original Anmeldung process UUID"),("as_of"=String,Query,description="RFC 3339 observation cutoff")),
+        extensions(("x-mcp" = json!({"tool":"get_switch_briefing","level":"read","manual":true}))),
         responses((status=200,description="NB inquiry evidence visible at the cutoff",body=crate::briefing::CaseBriefing),(status=404,description="No visible inquiry at that instant",body=ApiError)))]
     pub async fn get_switch_briefing(
         State(state): State<ProcessdState>,
@@ -1221,6 +1224,7 @@ pub(crate) mod rest {
         path = "/api/v1/klaerfaelle/{id}",
         tag = "klaerfaelle",
         params(("id" = String, Path, description = "The Klärfall id (UUID)")),
+        extensions(("x-mcp" = json!({"tool":"get_klaerfall","level":"read","manual":true}))),
         responses(
             (status = 200, description = "The case with its history", body = serde_json::Value),
             (status = 403, description = "Cedar `read-case` refused", body = ApiError),
@@ -1258,6 +1262,7 @@ pub(crate) mod rest {
         tag = "klaerfaelle",
         params(("id" = String, Path, description = "The Klärfall id (UUID)")),
         request_body = AssignKlaerfallRequest,
+        extensions(("x-mcp" = json!({"tool":"assign_klaerfall","level":"act-with-approval"}))),
         responses(
             (status = 200, description = "The case", body = serde_json::Value),
             (status = 403, description = "Cedar `assign-case` refused", body = ApiError),
@@ -1305,6 +1310,7 @@ pub(crate) mod rest {
         tag = "klaerfaelle",
         params(("id" = String, Path, description = "The Klärfall id (UUID)")),
         request_body = ResolveKlaerfallRequest,
+        extensions(("x-mcp" = json!({"tool":"resolve_klaerfall","level":"act-with-approval"}))),
         responses(
             (status = 200, description = "The closed case", body = serde_json::Value),
             (status = 403, description = "Cedar `resolve-case` refused", body = ApiError),
@@ -1366,6 +1372,7 @@ pub(crate) mod rest {
         tag = "klaerfaelle",
         params(("id" = String, Path, description = "The Klärfall id (UUID)")),
         request_body = serde_json::Value,
+        extensions(("x-mcp" = json!({"tool":"dispatch_klaerfall","level":"act-with-approval"}))),
         responses(
             (status = 200, description = "The case after the correcting command went out", body = serde_json::Value),
             (status = 403, description = "Cedar `dispatch-case` or `decide-queue` refused", body = ApiError),
@@ -1508,7 +1515,7 @@ pub(crate) mod rest {
             &mako_markt::makod_client::ForwardCommand {
                 marktrolle: entry.marktrolle.clone(),
                 command: befehl.clone(),
-                malo_id: entry.malo_id.clone(),
+                malo_id: entry.command_malo_id(&befehl),
                 melo_id: None,
                 payload: payload.clone(),
             },
@@ -1533,7 +1540,7 @@ pub(crate) mod rest {
         let cmd = mako_markt::makod_client::ForwardCommand {
             marktrolle: entry.marktrolle.clone(),
             command: befehl.clone(),
-            malo_id: entry.malo_id.clone(),
+            malo_id: entry.command_malo_id(&befehl),
             melo_id: None,
             payload,
         };
@@ -1558,6 +1565,7 @@ pub(crate) mod rest {
         get,
         path = "/api/v1/queue",
         tag = "queue",
+        extensions(("x-mcp" = json!({"tool":"list_pending_approvals","level":"read","manual":true}))),
         responses(
             (status = 200, description = "The approval-queue entries", body = serde_json::Value),
             (status = 403, description = "Cedar `read-queue` refused", body = ApiError),
@@ -1832,7 +1840,7 @@ pub(crate) mod rest {
         let command = |name: &str, payload: &serde_json::Value| ForwardCommand {
             command: name.to_owned(),
             marktrolle: entry.marktrolle.clone(),
-            malo_id: entry.malo_id.clone(),
+            malo_id: entry.command_malo_id(name),
             melo_id: None,
             payload: payload.clone(),
         };
@@ -2017,7 +2025,7 @@ pub(crate) mod rest {
             &mako_markt::makod_client::ForwardCommand {
                 marktrolle: entry.marktrolle.clone(),
                 command: command.to_owned(),
-                malo_id: entry.malo_id.clone(),
+                malo_id: entry.command_malo_id(command),
                 melo_id: None,
                 payload: payload.clone(),
             },
@@ -2072,7 +2080,7 @@ pub(crate) mod rest {
         let cmd = mako_markt::makod_client::ForwardCommand {
             marktrolle: entry.marktrolle.clone(),
             command: command.to_owned(),
-            malo_id: entry.malo_id.clone(),
+            malo_id: entry.command_malo_id(command),
             melo_id: None,
             payload,
         };
@@ -2128,6 +2136,7 @@ pub(crate) mod rest {
         tag = "queue",
         params(("id" = String, Path, description = "The approval-queue entry id (UUID)")),
         request_body = Option<crate::pg::approval::OperatorAnswer>,
+        extensions(("x-mcp" = json!({"tool":"approve_queue_entry","level":"act-with-approval"}))),
         responses(
             (status = 202, description = "Approval persisted, delivery of the confirmation or dependent notice is pending"),
             (status = 204, description = "Claimed and dispatched"),
@@ -2168,15 +2177,14 @@ pub(crate) mod rest {
 
     /// Reject an approval-queue entry: claim it, then dispatch its refusal.
     ///
-    /// The refusal's Antwortcode is the operator's, stated in the body like an
-    /// escalated approval; what the refusal is addressed by (the `tx_id` of a
-    /// Steuerungsauftrag, the MaLo of the row) comes from the entry.
+    /// The operator supplies the refusal code. The entry fixes the addressed order.
     #[utoipa::path(
         post,
         path = "/api/v1/queue/{id}/reject",
         tag = "queue",
         params(("id" = String, Path, description = "The approval-queue entry id (UUID)")),
         request_body = Option<crate::pg::approval::OperatorAnswer>,
+        extensions(("x-mcp" = json!({"tool":"reject_queue_entry","level":"act-with-approval"}))),
         responses(
             (status = 204, description = "Claimed and its refusal dispatched"),
             (status = 403, description = "Cedar `decide-queue` refused", body = ApiError),

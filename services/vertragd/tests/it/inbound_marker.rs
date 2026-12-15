@@ -1,8 +1,4 @@
 //! Receiving a CloudEvent commits its source-scoped marker with all of its contract writes.
-#![expect(
-    clippy::disallowed_methods,
-    reason = "a test connects straight to its throwaway container; pool sizing and lifetimes are a deployment concern"
-)]
 
 use std::sync::Arc;
 
@@ -10,23 +6,11 @@ use reqwest::StatusCode;
 use sqlx::PgPool;
 use vertragd::pg;
 
-use super::dispatch_integration::{PgContainer, make_kunde, pg_container, vertrag_input};
+use super::dispatch_integration::{make_kunde, test_pool, vertrag_input};
 
-const SCHEMA: &str = include_str!("../../migrations/0001_schema.sql");
 const TENANT: &str = "9800000000023";
 
-async fn test_pool() -> (PgPool, PgContainer) {
-    let (url, container) = pg_container().await.expect("PostgreSQL container");
-    let pool = PgPool::connect(&url).await.expect("PostgreSQL connection");
-    sqlx::raw_sql(SCHEMA)
-        .execute(&pool)
-        .await
-        .expect("apply schema");
-    mako_service::outbox::ensure_schema(&pool)
-        .await
-        .expect("outbox schema");
-    (pool, container)
-}
+const KEY: &str = "the-configured-contract-webhook-key";
 
 fn app(pool: &PgPool) -> axum::Router {
     let cfg: vertragd::config::VertragdConfig = serde_json::from_value(serde_json::json!({
@@ -37,6 +21,7 @@ fn app(pool: &PgPool) -> axum::Router {
         "accountingd_url": "http://accountingd.invalid",
         "edmd_url": "http://edmd.invalid",
         "allow_insecure_no_auth": true,
+        "inbound_secret": KEY,
     }))
     .expect("config");
     let enforcer = mako_service::cedar::CedarEnforcer::from_policy_str(include_str!(
@@ -54,19 +39,50 @@ fn app(pool: &PgPool) -> axum::Router {
 }
 
 async fn post(pool: &PgPool, path: &str, body: &serde_json::Value) -> StatusCode {
+    signed_post(pool, path, body, KEY).await
+}
+
+async fn signed_post(pool: &PgPool, path: &str, body: &serde_json::Value, key: &str) -> StatusCode {
+    signed_as(
+        pool,
+        path,
+        body,
+        key,
+        body["id"].as_str().unwrap_or("missing"),
+    )
+    .await
+}
+
+async fn signed_as(
+    pool: &PgPool,
+    path: &str,
+    body: &serde_json::Value,
+    key: &str,
+    id: &str,
+) -> StatusCode {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let router = app(pool);
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, router).await;
+    let server = tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
     });
-    reqwest::Client::new()
+    let body = serde_json::to_vec(body).unwrap();
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let signature =
+        mako_service::webhook::sign_all(&[key, "another-active-webhook-key"], id, now, &body)
+            .unwrap();
+    let status = reqwest::Client::new()
         .post(format!("http://{addr}{path}"))
-        .json(body)
+        .header(mako_service::webhook::ID_HEADER, id)
+        .header(mako_service::webhook::TIMESTAMP_HEADER, now)
+        .header(mako_service::webhook::SIGNATURE_HEADER, signature)
+        .body(body)
         .send()
         .await
         .unwrap()
-        .status()
+        .status();
+    server.abort();
+    status
 }
 
 async fn sql(pool: &PgPool, stmt: &'static str) {
@@ -88,12 +104,39 @@ async fn a_confirmation_that_fails_once_is_applied_on_redelivery() {
         .await
         .unwrap();
     let ce = serde_json::json!({
+        "dataclassification":"confidential", "datacategory":"standard", "dataregulation":"GDPR",
         "specversion": "1.0",
         "id": "ce-confirm-1",
         "source": "/makod/test",
         "type": mako_events::mako::PROCESS_COMPLETED,
         "data": { "process_id": "P-1", "accepted": true, "malo_id": "51238696012" },
     });
+
+    assert_eq!(
+        signed_post(&pool, "/api/v1/events", &ce, "retired-contract-webhook-key").await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        signed_as(&pool, "/api/v1/events", &ce, KEY, "other").await,
+        StatusCode::BAD_REQUEST
+    );
+    let mut invalid = ce.clone();
+    invalid["specversion"] = "0.3".into();
+    assert_eq!(
+        post(&pool, "/api/v1/events", &invalid).await,
+        StatusCode::BAD_REQUEST
+    );
+    let mut ce = ce;
+    ce["dataclassification"] = "restricted".into();
+    ce["datacategory"] = "sensitive".into();
+    for label in ["public", "internal", "unknown"] {
+        let mut invalid = ce.clone();
+        invalid["dataclassification"] = label.into();
+        assert_eq!(
+            post(&pool, "/api/v1/events", &invalid).await,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
 
     // The work after the marker fails: the follow-up obligations cannot be
     // enqueued.
@@ -129,6 +172,7 @@ async fn an_accepted_angebot_that_fails_once_is_contracted_on_redelivery() {
     let (pool, _pg) = test_pool().await;
     let angebot_id = uuid::Uuid::new_v4();
     let ce = serde_json::json!({
+        "dataclassification":"confidential", "datacategory":"standard", "dataregulation":"GDPR",
         "specversion": "1.0",
         "id": "ce-angebot-1",
         "source": "/productd/test",
@@ -241,7 +285,8 @@ async fn a_confirmation_sends_the_contracts_verbraucher_status() {
             .await
             .unwrap();
         let ce = serde_json::json!({
-            "specversion": "1.0",
+            "dataclassification":"confidential", "datacategory":"standard", "dataregulation":"GDPR",
+        "specversion": "1.0",
             "id": format!("ce-vb-{n}"),
             "source": "/makod/test",
             "type": mako_events::mako::PROCESS_COMPLETED,
@@ -300,7 +345,8 @@ async fn the_grid_operators_answer_is_announced_with_the_callers_reference() {
             .await
             .unwrap();
         let ce = serde_json::json!({
-            "specversion": "1.0", "id": format!("ce-{process}"), "source": "/makod/test",
+            "dataclassification":"confidential", "datacategory":"standard", "dataregulation":"GDPR",
+        "specversion": "1.0", "id": format!("ce-{process}"), "source": "/makod/test",
             "type": mako_events::mako::PROCESS_COMPLETED, "data": data,
         });
         assert_eq!(post(&pool, "/api/v1/events", &ce).await, StatusCode::OK);

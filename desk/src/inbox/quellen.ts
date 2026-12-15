@@ -132,6 +132,9 @@ function useKlaerfaelle(aktiv: boolean): Stand {
     kennung: true,
     detail: [
       k.pid ? `PID ${k.pid}` : null,
+      k.market_reference?.document !== k.message_ref ? k.market_reference?.document : null,
+      k.market_reference?.transaction,
+      k.answer_context ? katalog().prozessAnsicht.antwortkontext[k.answer_context] : null,
       k.origins.map(klaerfallHerkunft).join(", "),
       klaerfallAktion(k.aktion),
       k.occurrences > 1 ? wort().mal(formatCount(k.occurrences)) : null,

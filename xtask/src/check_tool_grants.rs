@@ -4,7 +4,7 @@
 //! An `agentd` manifest grants `tool://einsd/get_plant` with a `mutates` flag
 //! and, when it mutates, `requires_approval: true`. Both facts are *restated*
 //! from the server side, where the tool is declared with rmcp's
-//! `annotations(read_only_hint = …)`. Two statements of one fact drift, and both
+//! `read_only_hint` and `read_meta()`. Two statements of one fact drift, and both
 //! directions of drift are silent:
 //!
 //! * **A read declared mutating** stops for a human on every call, so the
@@ -50,6 +50,10 @@ pub fn run(workspace_root: &Path) -> bool {
     let tools = mcp_tools(workspace_root);
     if tools.is_empty() {
         eprintln!("check-tool-grants: found no MCP tool declarations — has the layout changed?");
+        return false;
+    }
+    if let Err(error) = check_contracts(workspace_root, &tools) {
+        eprintln!("check-tool-grants: {error}");
         return false;
     }
     if !inventory_matches_the_docs(workspace_root, &tools) {
@@ -111,7 +115,7 @@ pub fn run(workspace_root: &Path) -> bool {
     }
     eprintln!(
         "\ncheck-tool-grants: {failures} problem(s). The server's \
-         `annotations(read_only_hint = …)` is the authority; fix the manifest to match, or fix \
+         a read requires both read_meta() and read_only_hint = true; fix the manifest to match, or fix \
          the annotation if the tool was mis-declared."
     );
     false
@@ -222,6 +226,18 @@ fn check_manifest(
             continue;
         };
         let mutating = !read_only;
+        let expected = if *read_only {
+            "read"
+        } else {
+            "act-with-approval"
+        };
+        if let Some(level) = grant.reviewed_authority.as_deref()
+            && level != expected
+        {
+            findings.wrong.push(format!(
+                "{name}: tool://{key} pins reviewed_authority {level:?}, expected {expected:?}"
+            ));
+        }
         if grant.mutates != mutating {
             findings.wrong.push(format!(
                 "{name}: tool://{key} declares mutates: {}, but the server declares it {}",
@@ -292,10 +308,16 @@ struct Execution {
 struct ToolGrant {
     #[serde(rename = "ref")]
     reference: String,
-    #[serde(default)]
+    // Agentplane treats an unspecified grant as mutating.
+    #[serde(default = "default_mutates")]
     mutates: bool,
+    reviewed_authority: Option<String>,
     #[serde(default)]
     requires_approval: bool,
+}
+
+fn default_mutates() -> bool {
+    true
 }
 
 /// One `tool://server/tool` grant, resolved.
@@ -303,6 +325,7 @@ struct Grant {
     server: String,
     tool: String,
     mutates: bool,
+    reviewed_authority: Option<String>,
     requires_approval: bool,
 }
 
@@ -325,11 +348,111 @@ fn parse_manifest(src: &str) -> Option<(bool, Vec<Grant>)> {
                 server: server.to_owned(),
                 tool: tool.to_owned(),
                 mutates: g.mutates,
+                reviewed_authority: g.reviewed_authority,
                 requires_approval: g.requires_approval,
             })
         })
         .collect();
     Some((planned, grants))
+}
+
+/// Check the integrated role set, including tools outside the advisory manifests.
+#[must_use = "unverified tools must fail the grant check"]
+fn check_contracts(
+    root: &Path,
+    tools: &BTreeMap<String, bool>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let services: BTreeSet<_> = tools
+        .keys()
+        .filter_map(|key| key.split_once('/').map(|(svc, _)| svc))
+        .collect();
+    let mut served = BTreeSet::new();
+    let mut twins = 0;
+    for service in services {
+        let dir = root.join("services").join(service);
+        let snapshot: Vec<serde_json::Value> =
+            serde_json::from_slice(&std::fs::read(dir.join("mcp.snapshot.json"))?)?;
+        let document: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join("openapi.json"))?)?;
+        let mut levels = BTreeMap::new();
+        for entry in &snapshot {
+            let name = entry["name"]
+                .as_str()
+                .ok_or_else(|| format!("{service}: tool without a name"))?;
+            let key = format!("{service}/{name}");
+            let read = tools
+                .get(&key)
+                .ok_or_else(|| format!("{key}: absent from router inventory"))?;
+            let level = if *read { "read" } else { "act-with-approval" };
+            if !(entry["_meta"]["x-mcp"]["level"] == level
+                && entry["annotations"]["readOnlyHint"] == *read)
+            {
+                return Err(format!("{key}: snapshot disagrees with routed authority").into());
+            }
+            if !served.insert(key) {
+                return Err(format!("{service}: duplicate tool {name}").into());
+            }
+            levels.insert(name, level);
+        }
+        twins += check_twins(service, &document, &levels)?;
+    }
+    for key in tools.keys() {
+        if !served.contains(key) {
+            return Err(format!("{key}: missing integrated tool snapshot").into());
+        }
+    }
+    println!(
+        "check-tool-grants: {} served tools, {twins} OpenAPI twins checked",
+        served.len()
+    );
+    Ok(())
+}
+
+#[must_use = "inconsistent operation authority must fail the grant check"]
+fn check_twins(
+    service: &str,
+    doc: &serde_json::Value,
+    levels: &BTreeMap<&str, &str>,
+) -> Result<usize, Box<dyn std::error::Error>> {
+    let mut seen = BTreeSet::new();
+    for (path, item) in doc["paths"]
+        .as_object()
+        .ok_or_else(|| format!("{service}: missing paths"))?
+    {
+        for method in [
+            "get", "post", "put", "patch", "delete", "head", "options", "trace",
+        ] {
+            let operation = &item[method];
+            let Some(meta) = operation.get("x-mcp") else {
+                if let Some(id) = operation["operationId"].as_str() {
+                    if levels.contains_key(id) {
+                        return Err(
+                            format!("{service}: {method} {path} needs x-mcp for {id}").into()
+                        );
+                    }
+                }
+                continue;
+            };
+            let name = meta["tool"]
+                .as_str()
+                .ok_or_else(|| format!("{service}: missing MCP name on {path}"))?;
+            // A manual read may POST sensitive criteria to keep them out of URLs.
+            let level = if method == "get"
+                || (method == "post" && meta["manual"] == true && meta["level"] == "read")
+            {
+                "read"
+            } else {
+                "act-with-approval"
+            };
+            if !(levels.get(name) == Some(&level) && meta["level"] == level) {
+                return Err(format!("{service}: {method} {path} disagrees with {name}").into());
+            }
+            if !seen.insert(name) {
+                return Err(format!("{service}: duplicate REST twin for {name}").into());
+            }
+        }
+    }
+    Ok(seen.len())
 }
 
 /// `server/tool` → whether the server declares it read-only.
@@ -357,6 +480,9 @@ fn mcp_tools(workspace_root: &Path) -> BTreeMap<String, bool> {
             )
             .expect("valid service OpenAPI");
             for item in doc["paths"].as_object().expect("OpenAPI paths").values() {
+                if item.pointer("/get/x-mcp/manual") == Some(&serde_json::Value::Bool(true)) {
+                    continue;
+                }
                 if let Some(name) = item
                     .pointer("/get/x-mcp/tool")
                     .and_then(serde_json::Value::as_str)
@@ -376,7 +502,7 @@ fn mcp_tools(workspace_root: &Path) -> BTreeMap<String, bool> {
             // absent from `list_tools` and refused by `call_tool` while a
             // manifest granting it still looks satisfied. Fail here rather than
             // certify a surface no client can call.
-            let misplaced = misplaced_tools_in(&src);
+            let ToolDeclarations { routed, misplaced } = declarations(&src);
             assert!(
                 misplaced.is_empty(),
                 "{}: {} declared `#[tool(…)]` outside the `#[tool_router]` impl — \
@@ -386,7 +512,7 @@ fn mcp_tools(workspace_root: &Path) -> BTreeMap<String, bool> {
                 misplaced.len(),
                 misplaced.join(", "),
             );
-            for (tool, read_only) in tools_in(&src) {
+            for (tool, read_only) in routed {
                 out.insert(format!("{service}/{tool}"), read_only);
             }
         }
@@ -413,15 +539,7 @@ fn in_process_tools_in(src: &str) -> BTreeMap<String, bool> {
         .collect()
 }
 
-/// The sources that make up one service's MCP server, with their paths.
-///
-/// Most daemons keep the server at `src/mcp_server.rs`; makod nests it under
-/// `src/api/`. A server may also be composed of further routers declared in a
-/// module's `mcp.rs` — `#[tool_router(router = obs_tool_router)]` — and added
-/// to the handler's own (`Self::tool_router() + Self::obs_tool_router()`). Such
-/// a file counts only when the server source calls the router it declares: a
-/// router nobody adds is not served, and certifying its tools would certify a
-/// surface no client can reach.
+/// Include a module router only when the server mounts it, regardless of filename.
 fn server_sources(service_dir: &Path) -> Vec<(std::path::PathBuf, String)> {
     let mut out = Vec::new();
     for tail in ["src/mcp_server.rs", "src/api/mcp_server.rs"] {
@@ -434,12 +552,11 @@ fn server_sources(service_dir: &Path) -> Vec<(std::path::PathBuf, String)> {
         return out;
     }
     let server: String = out.iter().map(|(_, s)| s.as_str()).collect();
-    let Ok(modules) = std::fs::read_dir(service_dir.join("src")) else {
-        return out;
-    };
-    let mut extra: Vec<_> = modules
-        .flatten()
-        .map(|m| m.path().join("mcp.rs"))
+    let mut sources = Vec::new();
+    crate::check_workflow_purity::walk_rs(&service_dir.join("src"), &mut sources);
+    let mut extra: Vec<_> = sources
+        .into_iter()
+        .filter(|path| !out.iter().any(|(main, _)| main == path))
         .filter_map(|p| std::fs::read_to_string(&p).ok().map(|src| (p, src)))
         .filter(|(_, src)| {
             declared_routers(src)
@@ -457,7 +574,9 @@ fn server_sources(service_dir: &Path) -> Vec<(std::path::PathBuf, String)> {
 fn declared_routers(src: &str) -> Vec<String> {
     src.lines()
         .map(str::trim_start)
-        .filter(|l| l.starts_with("#[tool_router(") || l.starts_with("#[prompt_router("))
+        .filter_map(|line| line.strip_prefix("#["))
+        .map(|line| line.strip_prefix("rmcp::").unwrap_or(line))
+        .filter(|line| line.starts_with("tool_router(") || line.starts_with("prompt_router("))
         .filter_map(|l| {
             let rest = &l[l.find("router =")? + "router =".len()..];
             let name: String = rest
@@ -962,125 +1081,91 @@ fn specialist_count(workspace_root: &Path) -> usize {
         .unwrap_or(0)
 }
 
-/// Every `#[tool(..)] async fn name` in one file, with its read-only hint.
-///
-/// The wire name is `name = "…"` when the attribute overrides it — `einsd`
-/// declares `get_marktwert_tool` as `get_marktwert`, and a check reading the
-/// function name would report a grant that is in fact correct.
-///
-/// **Only the `#[tool_router]` impl is scanned.** `rmcp` builds the router from
-/// that block alone; a `#[tool(…)]` sitting in the `#[prompt_router]` impl is
-/// collected by nothing, so `list_tools` omits it and `call_tool` rejects it —
-/// while a manifest granting it still looks satisfied. Reading the whole file
-/// made this guard certify six `edmd` tools that no client could reach, four of
-/// them granted. [`misplaced_tools_in`] is the other half: it fails on a tool
-/// declared outside the router rather than silently skipping it.
-fn tools_in(src: &str) -> Vec<(String, bool)> {
-    tools_in_unscoped(tool_router_block(src))
+/// rmcp registers methods on a tool router. A similarly named prompt impl
+/// or an example in a description cannot grant access.
+#[derive(Default)]
+struct ToolDeclarations {
+    routed: Vec<(String, bool)>,
+    misplaced: Vec<String>,
 }
 
-/// [`tools_in`] over whatever slice it is handed, with no router scoping.
-fn tools_in_unscoped(src: &str) -> Vec<(String, bool)> {
-    let mut out = Vec::new();
-    let bytes = src.as_bytes();
-    let mut at = 0usize;
-    while let Some(start) = src[at..].find("#[tool(") {
-        let open = at + start + "#[tool(".len();
-        // Balance parentheses to find the end of the attribute.
-        let mut depth = 1usize;
-        let mut i = open;
-        while i < bytes.len() && depth > 0 {
-            match bytes[i] {
-                b'(' => depth += 1,
-                b')' => depth -= 1,
-                _ => {}
-            }
-            i += 1;
-        }
-        let attr = &src[open..i.saturating_sub(1)];
-        let after = &src[i..];
-        at = i;
+fn is_rmcp(attr: &syn::Attribute, name: &str) -> bool {
+    let path = attr.path();
+    path.is_ident(name)
+        || (path.segments.len() == 2
+            && path.segments[0].ident == "rmcp"
+            && path.segments[1].ident == name)
+}
 
-        let Some(fn_at) = after.find("fn ") else {
+fn declarations(src: &str) -> ToolDeclarations {
+    let file = syn::parse_file(src).expect("parse the MCP server");
+    let mut out = ToolDeclarations::default();
+    for item in file.items {
+        let syn::Item::Impl(block) = item else {
             continue;
         };
-        // Only the declaration immediately following counts; anything further
-        // away means this attribute is on something else.
-        if after[..fn_at].contains('}') {
-            continue;
+        let routed = block.attrs.iter().any(|a| is_rmcp(a, "tool_router"));
+        for member in block.items {
+            let syn::ImplItem::Fn(method) = member else {
+                continue;
+            };
+            for attr in method.attrs.iter().filter(|a| is_rmcp(a, "tool")) {
+                let tool = tool_declaration(attr, method.sig.ident.to_string());
+                if routed {
+                    out.routed.push(tool);
+                } else {
+                    out.misplaced.push(tool.0);
+                }
+            }
         }
-        let rest = &after[fn_at + 3..];
-        let fn_name: String = rest
-            .chars()
-            .take_while(|c| c.is_alphanumeric() || *c == '_')
-            .collect();
-        if fn_name.is_empty() {
-            continue;
-        }
-
-        let wire = attr
-            .find("name")
-            .and_then(|p| attr[p..].find('"').map(|q| p + q + 1))
-            .and_then(|s| attr[s..].find('"').map(|e| attr[s..s + e].to_owned()))
-            .filter(|n| !n.is_empty() && n.chars().all(|c| c.is_alphanumeric() || c == '_'))
-            .unwrap_or(fn_name);
-
-        out.push((wire, attr.contains("read_only_hint = true")));
     }
     out
 }
 
-/// Byte offset of an attribute written at column 0, i.e. the real one.
-///
-/// Matching the bare string finds the *mentions* too: `makod` documents its own
-/// generated fields with `// used by the #[tool_router] macro…`, and a search
-/// that accepts those puts the block boundary 25 lines above the impl and calls
-/// every tool in the file misplaced.
-fn attr_at_line_start(src: &str, attr: &str) -> Option<usize> {
-    if src.starts_with(attr) {
-        return Some(0);
+fn tool_declaration(attr: &syn::Attribute, mut name: String) -> (String, bool) {
+    use syn::{Expr, Lit, Meta, Token, punctuated::Punctuated};
+    let fields = Punctuated::<Meta, Token![,]>::parse_terminated;
+    let mut read = false;
+    let mut advisory = false;
+    for field in attr.parse_args_with(fields).expect("parse #[tool]") {
+        match field {
+            Meta::NameValue(pair) if pair.path.is_ident("name") => {
+                if let Expr::Lit(literal) = pair.value
+                    && let Lit::Str(value) = literal.lit
+                {
+                    name = value.value();
+                }
+            }
+            Meta::NameValue(pair) if pair.path.is_ident("meta") => {
+                if let Expr::Call(call) = pair.value
+                    && call.args.is_empty()
+                    && let Expr::Path(path) = *call.func
+                {
+                    advisory = path.path.segments.iter().map(|s| &s.ident).eq([
+                        "mako_service",
+                        "mcp",
+                        "read_meta",
+                    ]);
+                }
+            }
+            Meta::List(list) if list.path.is_ident("annotations") => {
+                for annotation in list
+                    .parse_args_with(fields)
+                    .expect("parse tool annotations")
+                {
+                    if let Meta::NameValue(pair) = annotation
+                        && pair.path.is_ident("read_only_hint")
+                        && let Expr::Lit(literal) = pair.value
+                        && let Lit::Bool(value) = literal.lit
+                    {
+                        read = value.value;
+                    }
+                }
+            }
+            _ => {}
+        }
     }
-    let needle = format!("\n{attr}");
-    src.find(&needle).map(|at| at + 1)
-}
-
-/// The body of the `#[tool_router]` impl, or the whole file when there is none.
-///
-/// Bounded by the next `#[prompt_router]` / `#[tool_handler]` attribute, which
-/// is how every mako MCP server is laid out.
-fn tool_router_block(src: &str) -> &str {
-    let Some(start) = attr_at_line_start(src, "#[tool_router") else {
-        return src;
-    };
-    let rest = &src[start..];
-    let end = ["#[prompt_router", "#[tool_handler"]
-        .iter()
-        .filter_map(|m| attr_at_line_start(rest, m))
-        .min()
-        .unwrap_or(rest.len());
-    &rest[..end]
-}
-
-/// Tool names declared **outside** the `#[tool_router]` impl.
-///
-/// Such a tool compiles, reads as registered and is unreachable: `rmcp` never
-/// adds it to the router. Returning them lets the caller fail rather than
-/// quietly narrowing what it certifies.
-fn misplaced_tools_in(src: &str) -> Vec<String> {
-    let Some(start) = attr_at_line_start(src, "#[tool_router") else {
-        return Vec::new();
-    };
-    let rest = &src[start..];
-    let router_end = ["#[prompt_router", "#[tool_handler"]
-        .iter()
-        .filter_map(|m| attr_at_line_start(rest, m))
-        .min()
-        .unwrap_or(rest.len());
-    let outside = format!("{}{}", &src[..start], &rest[router_end..]);
-    tools_in_unscoped(&outside)
-        .into_iter()
-        .map(|(name, _)| name)
-        .collect()
+    (name, read && advisory)
 }
 
 #[cfg(test)]
@@ -1089,6 +1174,19 @@ mod tests {
 
     /// A module router is read by the name it declares, in both attribute
     /// spellings rmcp accepts, so a composed server's tools are counted.
+    #[test]
+    fn qualified_rmcp_attributes_count_toward_the_served_surface() {
+        let src = "#[rmcp::tool_router(router = decision_probe_tool_router)] impl H {
+            #[rmcp::tool(meta = mako_service::mcp::read_meta(), annotations(read_only_hint=true))]
+            fn rehearse_decision() {}
+        }";
+        assert_eq!(super::declared_routers(src), ["decision_probe_tool_router"]);
+        assert_eq!(
+            super::declarations(src).routed,
+            [("rehearse_decision".into(), true)]
+        );
+    }
+
     #[test]
     fn a_module_router_is_found_by_its_declared_name() {
         let src = "#[tool_router(router = obs_tool_router, vis = \"pub(crate)\")]\n\
@@ -1105,6 +1203,18 @@ mod tests {
     /// agentd's compiled-in tools are read from their declarations, with the
     /// read-only flag as declared — the fact a grant's `mutates` must match.
     #[test]
+    fn rest_twins_cannot_change_tool_authority() {
+        use super::{BTreeMap, check_twins};
+        let levels = BTreeMap::from([("book", "act-with-approval")]);
+        let mut doc = serde_json::json!({"paths":{"/book":{"post":{"operationId":"book"}}}});
+        assert!(check_twins("svc", &doc, &levels).is_err());
+        doc["paths"]["/book"]["post"]["x-mcp"] = serde_json::json!({"tool":"book","level":"read"});
+        assert!(check_twins("svc", &doc, &levels).is_err());
+        doc["paths"]["/book"]["post"]["x-mcp"]["level"] = "act-with-approval".into();
+        assert_eq!(check_twins("svc", &doc, &levels).unwrap(), 1);
+    }
+
+    #[test]
     fn agentds_own_tools_are_read_from_their_declarations() {
         let src = "pub const WERKZEUGE: &[Werkzeug] = &[\n\
                    Werkzeug {\n name: \"quote_source\",\n read_only: true,\n },\n\
@@ -1120,6 +1230,23 @@ mod tests {
 
     /// Tools in a module router count, and one outside it is still refused.
     #[test]
+    fn a_hint_alone_cannot_authorize_an_advisory_tool() {
+        let src = "#[tool(annotations(read_only_hint = true))] fn hint() {}
+                   #[tool(meta = mako_service::mcp::read_meta())] fn level() {}
+                   #[tool(meta = mako_service::mcp::read_meta(), annotations(read_only_hint=true))] fn both() {}
+#[tool(description=\"meta = mako_service::mcp::read_meta()\", annotations(read_only_hint=true))] fn prose() {}";
+        assert_eq!(
+            super::declarations(&format!("#[tool_router] impl H {{ {src} }}")).routed,
+            [
+                ("hint".into(), false),
+                ("level".into(), false),
+                ("both".into(), true),
+                ("prose".into(), false)
+            ]
+        );
+    }
+
+    #[test]
     fn a_module_routers_tools_are_scoped_to_its_impl() {
         let src = "#[tool_router(router = obs_tool_router)]\n\
                    impl H {\n\
@@ -1131,9 +1258,13 @@ mod tests {
                    #[tool(description = \"y\", annotations(read_only_hint = true))]\n\
                    async fn get_y(&self) {}\n\
                    }\n";
-        let names: Vec<String> = super::tools_in(src).into_iter().map(|(n, _)| n).collect();
+        let names: Vec<String> = super::declarations(src)
+            .routed
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect();
         assert_eq!(names, vec!["get_x".to_owned()]);
-        assert_eq!(super::misplaced_tools_in(src), vec!["get_y".to_owned()]);
+        assert_eq!(super::declarations(src).misplaced, vec!["get_y".to_owned()]);
     }
 
     /// One manifest, checked against a fixture inventory: `einsd/set_x`
@@ -1195,6 +1326,23 @@ mod tests {
                 .iter()
                 .any(|f| f.contains("declares mutates: false")),
             "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn discovery_pins_and_implicit_mutation_match_agentplane() {
+        let read = planned_granting("get_x", false);
+        let check = |manifest: &str| findings_for(manifest, super::Posture::Advisory);
+        assert!(check(&format!("{read}      reviewed_authority: read\n")).is_empty());
+        let mismatch = check(&format!(
+            "{read}      reviewed_authority: act-with-approval\n"
+        ));
+        assert!(mismatch.iter().any(|f| f.contains("reviewed_authority")));
+        let implicit = check(&read.replace("      mutates: false\n", ""));
+        assert!(
+            implicit
+                .iter()
+                .any(|f| f.contains("declares mutates: true"))
         );
     }
 

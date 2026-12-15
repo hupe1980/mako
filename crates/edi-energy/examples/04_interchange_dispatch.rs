@@ -151,7 +151,7 @@ fn utilmd_anmeldung(
         ))
         .marktlokation("51238696012")
         .produktpaket(Produktpaket::bilanzkreis(
-            &edi_energy::utilmd_codes::StromBilanzkreis::new("11XBK-STD------Y").unwrap(),
+            &edi_energy::utilmd_codes::BilanzkreisId::new("11XBK-STD------Y").unwrap(),
         ))
         .stammdaten(utilmd_codes::SEQ_DATEN_DER_MARKTLOKATION)
         .cci("", "Z15")

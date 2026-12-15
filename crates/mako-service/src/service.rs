@@ -240,6 +240,26 @@ pub trait Daemon: Send + 'static {
     ) -> impl std::future::Future<Output = anyhow::Result<axum::Router>> + Send;
 }
 
+/// Bind the operations socket on loopback unless the deployment selects an address.
+///
+/// # Errors
+/// Returns an error for an invalid or unavailable `MAKO_OPERATIONS_ADDR`.
+#[must_use = "the operations socket must be served"]
+pub async fn operations_listener() -> anyhow::Result<tokio::net::TcpListener> {
+    let addr = match std::env::var("MAKO_OPERATIONS_ADDR") {
+        Ok(value) => value
+            .parse::<std::net::SocketAddr>()
+            .context("invalid MAKO_OPERATIONS_ADDR")?,
+        Err(std::env::VarError::NotPresent) => std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+        Err(error) => return Err(error).context("read MAKO_OPERATIONS_ADDR"),
+    };
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .with_context(|| format!("bind operations socket {addr}"))?;
+    tracing::info!(address=%listener.local_addr()?, "operations listener bound");
+    Ok(listener)
+}
+
 /// Run a [`Daemon`]'s full lifecycle: init tracing, load config, connect a tuned
 /// pool (with `application_name`), migrate, build the router + workers, mount the
 /// infra routes, and serve with graceful SIGINT/SIGTERM shutdown.
@@ -350,6 +370,14 @@ fn public_grants(role: &str) -> [String; 4] {
 ///
 /// As [`run`].
 pub async fn serve<D: Daemon>(cfg: D::Config, shutdown: CancellationToken) -> anyhow::Result<()> {
+    serve_bound::<D>(cfg, shutdown, operations_listener().await?).await
+}
+
+async fn serve_bound<D: Daemon>(
+    cfg: D::Config,
+    shutdown: CancellationToken,
+    operations: tokio::net::TcpListener,
+) -> anyhow::Result<()> {
     let einrichtung = Arc::new(validate_config::<D>(&cfg)?);
     let report = &einrichtung.policy;
     report.log(D::NAME, time::OffsetDateTime::now_utc());
@@ -394,7 +422,16 @@ pub async fn serve<D: Daemon>(cfg: D::Config, shutdown: CancellationToken) -> an
 
     let app = mount::<D>(domain, ready_ctx.clone());
 
-    let mut ports = Vec::with_capacity(1 + extra.len());
+    let mut ports = Vec::with_capacity(2 + extra.len());
+    let probes = ready_ctx.clone();
+    let ops = crate::ServiceBuilder::new()
+        .merge(crate::health::operations_routes(move || {
+            readiness::<D>(probes.clone())
+        }))
+        .with_metrics()
+        .with_trace_layer()
+        .build();
+    ports.push(("operations", operations, ops));
     let addr = cfg.bind_addr();
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
@@ -404,11 +441,7 @@ pub async fn serve<D: Daemon>(cfg: D::Config, shutdown: CancellationToken) -> an
         let listener = tokio::net::TcpListener::bind(&l.addr)
             .await
             .with_context(|| format!("bind {} ({})", l.addr, l.name))?;
-        ports.push((
-            l.name,
-            listener,
-            mount_listener::<D>(l.router, ready_ctx.clone()),
-        ));
+        ports.push((l.name, listener, mount::<D>(l.router, ready_ctx.clone())));
     }
     serve_all(ports, shutdown).await
 }
@@ -526,56 +559,36 @@ pub fn check_config<D: Daemon>(
     (out, e.bereit)
 }
 
-/// A further port as [`run`] serves it: `/health/*` merged before the
-/// runner's trace layer, with the daemon's router — and its layers — beside.
-fn mount_listener<D: Daemon>(router: axum::Router, ready_ctx: ServiceContext) -> axum::Router {
-    crate::ServiceBuilder::new()
-        .with_health(move || {
-            let ctx = ready_ctx.clone();
-            async move {
-                let db_ok = match &ctx.pool {
-                    Some(pool) => db_ready(pool).await,
-                    None => true,
-                };
-                db_ok && D::ready(&ctx).await
-            }
-        })
-        .merge(router)
-        .with_trace_layer()
-        .build()
+async fn readiness<D: Daemon>(ctx: ServiceContext) -> bool {
+    let db_ok = match &ctx.pool {
+        Some(pool) => db_ready(pool).await,
+        None => true,
+    };
+    db_ok && D::ready(&ctx).await
 }
 
-/// The daemon's router as [`run`] serves it: the infra routes (health,
-/// metrics, tracing) with the domain router merged in.
-///
-/// One function for [`run`] and [`build_for_test`], so a startup test merges
-/// exactly what production merges — a daemon registering `/metrics` or
-/// `/health/*` collides with the runner here, in the test, rather than at boot.
 fn mount<D: Daemon>(domain: axum::Router, ready_ctx: ServiceContext) -> axum::Router {
-    // Real readiness: a fresh DB ping (bounded, so a stuck pool fails fast) when
-    // the daemon has a database, plus the daemon's own check — never `|| true`.
-    crate::ServiceBuilder::new()
-        .with_health(move || {
-            let ctx = ready_ctx.clone();
-            async move {
-                let db_ok = match &ctx.pool {
-                    Some(pool) => db_ready(pool).await,
-                    None => true,
-                };
-                db_ok && D::ready(&ctx).await
-            }
-        })
-        .with_trace_layer()
-        .with_metrics()
+    // Router::layer wraps only routes already merged. Observe the domain without exporting metrics on it.
+    let app = crate::ServiceBuilder::new()
+        .with_health(move || readiness::<D>(ready_ctx.clone()))
         .merge(domain)
-        .build()
+        .with_trace_layer()
+        .build();
+    #[cfg(feature = "metrics")]
+    let app = {
+        crate::metrics::init_metrics();
+        app.layer(axum::middleware::from_fn(
+            crate::metrics::recording_middleware,
+        ))
+    };
+    app
 }
 
 /// Build `D`'s router the way [`run`] does — [`Daemon::build`], then the infra
 /// routes — without binding a port or reaching a database.
 ///
 /// The startup test every daemon carries. A route axum refuses (a `/:id`
-/// capture under axum 0.8), a merge collision with the runner's `/metrics` or
+/// capture under axum 0.8), a merge collision with the runner's
 /// `/health/*`, or a `build` that panics on its own config all fail here, in
 /// `cargo test`, instead of when the container starts.
 ///
@@ -922,7 +935,9 @@ mod listener_tests {
             extra: format!("127.0.0.1:{extra}"),
         };
         let ct = tokio_util::sync::CancellationToken::new();
-        let task = tokio::spawn(super::serve::<TwoPorts>(cfg, ct.clone()));
+        let operations = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ops = operations.local_addr().unwrap().port();
+        let task = tokio::spawn(super::serve_bound::<TwoPorts>(cfg, ct.clone(), operations));
         let client = reqwest::Client::new();
         let get = |port: u16, path: &str| {
             let url = format!("http://127.0.0.1:{port}{path}");
@@ -941,6 +956,29 @@ mod listener_tests {
         super::probe_readiness(main).await.unwrap();
         assert_eq!(get(extra, "/api/x").await, 401);
         assert_eq!(get(main, "/health/live").await, 200);
+        assert_eq!(get(main, "/metrics").await, 404);
+        assert_eq!(get(extra, "/metrics").await, 401);
+        assert_eq!(get(ops, "/api/x").await, 404);
+        for endpoint in ["/livez", "/readyz", "/metrics"] {
+            assert_eq!(get(ops, endpoint).await, 200);
+        }
+        #[cfg(feature = "metrics")]
+        {
+            let metrics = client
+                .get(format!("http://127.0.0.1:{ops}/metrics"))
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            assert!(
+                metrics
+                    .lines()
+                    .any(|line| line.starts_with("mako_http_requests_total{")
+                        && line.contains("path=\"/api/x\""))
+            );
+        }
         ct.cancel();
         task.await.unwrap().unwrap();
     }

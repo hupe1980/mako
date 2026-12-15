@@ -1292,6 +1292,7 @@ async fn only_the_addressed_signed_confirmation_resumes_its_lfz_handoff() {
         let event = json!({
             "specversion": "1.0", "source": mako_service::source("marktd", tenant),
             "id": Uuid::new_v4(), "time": "2026-11-03T08:00:00Z", "subject": id,
+            "dataclassification": "confidential", "dataregulation": "GDPR", "datacategory": "standard",
             "type": mako_events::mako::PROCESS_COMPLETED,
             "makopid": pid, "makoworkflow": workflow,
             "data": {
@@ -1311,7 +1312,7 @@ async fn only_the_addressed_signed_confirmation_resumes_its_lfz_handoff() {
         other_tenant["source"] = mako_service::source("marktd", "another-tenant").into();
         assert_eq!(
             deliver(&service, &other_tenant, b"signed-lfz").await,
-            StatusCode::UNPROCESSABLE_ENTITY
+            StatusCode::FORBIDDEN
         );
         let mut foreign = event.clone();
         foreign["data"]["grid_operator"] = "9900001000002".into();
@@ -2200,7 +2201,7 @@ async fn commercial_quotes_keep_the_request_receipt_and_prepare_only_the_address
     );
     let mut foreign = event.clone();
     foreign["source"] = mako_service::source("marktd", "another-operator").into();
-    assert_eq!(handle(&foreign).await, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(handle(&foreign).await, StatusCode::FORBIDDEN);
     assert_eq!(handle(&event).await, StatusCode::OK);
     assert_eq!(handle(&event).await, StatusCode::OK);
     event = notice(second, "RFQ-B");

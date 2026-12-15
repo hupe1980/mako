@@ -235,6 +235,7 @@ the same type.
 | `POST` | `/api/v1/dunning/{account_id}/escalate` | Manual Mahnstufe; body `{ "stufe": 1–3, "due_days": ≥ 1 }`, both required |
 | `POST` | `/api/v1/dunning/{id}/resolve` | Resolve a case |
 | `POST` | `/api/v1/dunning/{id}/abwendung/angebot` | Record the Abwendungsvereinbarung offer (§ 41g Abs. 1 S. 2 EnWG) |
+| `PUT` | `/api/v1/dunning/{id}/notices/{notice_id}/approval` | Approve a delivered announcement as a named LF reviewer |
 | `PUT` | `/api/v1/dunning/{id}/notices/{notice_id}/delivery` | Confirm delivery of an issued customer notice |
 | `GET/POST` | `/api/v1/dunning/{id}/locks` | Mahnsperren: history; place one |
 | `POST` | `/api/v1/accounts/{malo_id}/locks` | Place one on an account with no dunning case (e.g. `insolvenz`) |
@@ -406,6 +407,28 @@ For a Mahnstufe-3 household case, the LF worker checks the account and its curre
 | Sperrankündigung | Four weeks after the delivered warning, the ERP receives the concrete date to announce by post. Configure additional Werktage for postal transit. |
 | Sperrauftrag | A postal receipt must leave at least eight Werktage until the announced date and six market Werktage for commissioning. The LF orders 17115 with its contact and the announced Berlin date as the earliest interruption. An expired announcement requires a fresh letter. |
 | Stand-down and Entsperrung | When the grounds lapse, accountingd asks makod to cancel the exact order. A confirmed cancellation, refusal or unsuccessful execution closes it. An outstanding cancellation remains under observation. A confirmed physical interruption triggers 17117 with the operator's selected working hours. |
+
+**Who can approve a Sperrauftrag?** Set the top-level `suspension_reviewers`
+array to individual OIDC subject IDs for authorized LF staff. Keep service
+identities out of the list. An empty list holds new orders. Opaque keys,
+demo identities and disabled authentication cannot approve.
+
+When `pending_evidence` is `suspension_approval`, check the delivered
+Sperrankündigung against the current debt and the customer’s circumstances.
+With your personal LF token, send
+`PUT /api/v1/dunning/{id}/notices/{notice_id}/approval` using the case
+and notice IDs from the announcement. Include only `malo_id`, `lf_mp_id`,
+`amount_due_ct` (integer cents) and `geplantes_sperrdatum` (YYYY-MM-DD).
+A 204 records the decision. A 409 requires a fresh review. The worker
+rechecks the approved facts and reviewer before dispatch. Cancellation
+and restoration do not require this approval.
+
+For a commissioned Strom case, read
+`GET /api/v1/dunning/{id}/supplier-execution` with `read-books`.
+Give accountingd’s makod identity `ReadProcess` for `gpke-sperrung-lf`.
+Each receipt must match its frozen order, supplier, MaLo and operation.
+Only a successful NB report sets `executed_at`. A missing order returns
+404 and conflicting evidence returns 409.
 
 The customer periods and notice content follow [EnWG § 41f(1), (4)–(7)](https://www.gesetze-im-internet.de/enwg_2005/__41f.html). The LF lead time follows GPKE Teil 2, ch. 3.5.1.2, pp. 105–106. Makod obtains the NB from the active assignment for the MaLo.
 
@@ -1096,22 +1119,29 @@ einsd attributes each to its plant, month and head.
 
 ---
 
-## GDPR Art. 17
+## How do I erase an account’s payment details?
+
+Select the account by MaLo and the MP-ID of the role that keeps it. The
+default is the Lieferant. For an EEG plant pass the Netzbetreiber’s MP-ID
+as `?mp_id=…`. The caller needs `erase-pii`.
 
 ```bash
 curl -X POST "http://accountingd:9380/api/v1/accounts/51238696012/anonymize" \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{ "requested_by": "operator-1", "legal_basis": "GDPR Art. 17 - customer request #42" }'
+  -d '{ "legal_basis": "Customer request #42" }'
 ```
 
-Pseudonymized: `accounts.iban` and `sepa_mandates.iban`/`kontoinhaber` →
-`ANONYMIZED`; `mandatsref`, `zahlungsinformation`, `vorauszahlung`, `addr_*`,
-`bic`, `debtor_*` and the creditor einsd forwarded on each EEG receipt
-(`eeg_belege.bank_iban` / `zahlungsempfaenger` / `creditor_*`) → `NULL`. The ledger is untouched (Art. 17(3)(b); § 257
-Abs. 1, 4 HGB and § 147 Abs. 1, 3 AO — ten years for the books, eight for the
-Buchungsbelege), as are the address snapshots on `eeg_payout_orders`, which
-are Buchungsbelege. Each erasure is logged in `anonymization_log`; a repeat is
-`409`.
+The audit takes the operator from the authenticated session. Omit
+`requested_by`. A blank basis returns `422`. A repeat returns `409`.
+
+Erasure removes the customer number, IBAN and lookup hash, payment details,
+advance payment data, addresses and EEG routing details. It revokes mandates
+and excludes the account from automatic payment matching. Mandate references
+stay reserved to the original account in this tenant.
+
+Ledger entries and payout orders retain their booking evidence. A later EEG
+correction updates the amount without restoring the payee.
 
 ---
 

@@ -22,6 +22,25 @@
 
 pub mod read_tools;
 
+/// Declare advisory access on an MCP tool. The caller still needs the service grant.
+#[must_use]
+pub fn read_meta() -> rmcp::model::MetaObject {
+    authority_meta("read")
+}
+
+/// Require approval of the exact call before an agent may dispatch it.
+#[must_use]
+pub fn approval_meta() -> rmcp::model::MetaObject {
+    authority_meta("act-with-approval")
+}
+
+fn authority_meta(level: &str) -> rmcp::model::MetaObject {
+    rmcp::model::MetaObject(serde_json::Map::from_iter([(
+        "x-mcp".to_owned(),
+        serde_json::json!({"level":level}),
+    )]))
+}
+
 use std::borrow::Cow;
 use std::sync::Arc;
 
@@ -379,6 +398,18 @@ pub mod conformance {
         } else {
             "get"
         };
+        let twin = &route[method]["x-mcp"];
+        assert_eq!(twin["tool"], tool, "missing MCP twin on {path}");
+        let level = declared
+            .meta
+            .as_ref()
+            .and_then(|m| m.0.get("x-mcp"))
+            .and_then(|meta| meta["level"].as_str())
+            .expect("declared MCP authority");
+        assert_eq!(
+            twin["level"], level,
+            "authority mismatch for {tool} on {path}"
+        );
         let rest = &route[method]["responses"]["200"]["content"]["application/json"]["schema"];
         assert!(
             !rest.is_null(),
@@ -842,10 +873,10 @@ mod tests {
             pub tage: Vec<Tag>,
         }
 
-        #[utoipa::path(get, path = "/api/v1/stand", responses((status = 200, body = Stand)))]
+        #[utoipa::path(get, path = "/api/v1/stand", extensions(("x-mcp" = json!({"tool":"stand","level":"read"}))), responses((status = 200, body = Stand)))]
         pub async fn stand() {}
 
-        #[utoipa::path(get, path = "/api/v1/ohne", responses((status = 200, body = OhneFormat)))]
+        #[utoipa::path(get, path = "/api/v1/ohne", extensions(("x-mcp" = json!({"tool":"stand","level":"read"}))), responses((status = 200, body = OhneFormat)))]
         pub async fn ohne() {}
     }
 
@@ -864,6 +895,7 @@ mod tests {
             "a typed read",
             std::sync::Arc::new(serde_json::Map::new()),
         )
+        .with_meta(super::read_meta())
         .with_output_schema::<rest_twin::Stand>()];
         super::conformance::assert_rest_twin(&tools, "stand", &doc, "/api/v1/stand");
         let differs = std::panic::catch_unwind(|| {

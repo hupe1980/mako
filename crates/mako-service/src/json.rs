@@ -12,8 +12,8 @@
 //! | What went wrong | Status | `detail` |
 //! |---|---|---|
 //! | not JSON at all | 400 | `serde_json`'s syntax message |
-//! | JSON, but not this type | 422 | the field and why |
-//! | a key the type does not declare, at any depth | 422 | the key's path; `code: "unknown_field"`, `paths: [...]` |
+//! | rejected by the target type, including `deny_unknown_fields` | 422 | the field and why (`invalid_request_body` unless the type supplies a code) |
+//! | a key ignored by the target type, at any depth | 422 | the key's path; `code: "unknown_field"`, `paths: [...]` |
 //! | no/foreign `Content-Type` | 415 | what was expected |
 //! | the body could not be read | 400 | the transport's message |
 //!
@@ -253,9 +253,13 @@ fn map_rejection(rejection: &JsonRejection) -> ApiError {
         return ApiError::unprocessable_with(sentence, detail);
     }
     match rejection.status() {
-        StatusCode::UNPROCESSABLE_ENTITY => ApiError::unprocessable(text),
-        StatusCode::UNSUPPORTED_MEDIA_TYPE => ApiError::UnsupportedMediaType(text),
-        _ => ApiError::bad_request(text),
+        StatusCode::UNPROCESSABLE_ENTITY => {
+            ApiError::unprocessable(text).with_code("invalid_request_body")
+        }
+        StatusCode::UNSUPPORTED_MEDIA_TYPE => {
+            ApiError::UnsupportedMediaType(text).with_code("unsupported_media_type")
+        }
+        _ => ApiError::bad_request(text).with_code("invalid_request_body"),
     }
 }
 
@@ -415,6 +419,14 @@ mod tests {
             assert_eq!(status, want, "body {body:?} → {json}");
             assert!(json.get("error").is_some(), "no problem body: {json}");
             assert!(json.get("detail").is_some(), "no detail: {json}");
+            assert_eq!(
+                json["code"],
+                if want == 415 {
+                    "unsupported_media_type"
+                } else {
+                    "invalid_request_body"
+                }
+            );
         }
     }
 

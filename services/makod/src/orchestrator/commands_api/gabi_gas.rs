@@ -239,13 +239,13 @@ pub(super) async fn dispatch_gabi_nominierung_senden(
     );
     let lock = crate::ingest_dispatcher::business_key_locks();
     let _guard = lock.acquire(&business_key).await;
-    if let Some(known) = state
-        .store
-        .as_process_registry()
-        .lookup_correlated(state.tenant_id, &business_key)
-        .await?
-        .into_iter()
-        .find(|id| id.workflow_id.name.as_ref() == GABI_GAS_NOMINATION_WORKFLOW_NAME)
+    if let Some(known) = super::correlated_owner(
+        state,
+        &business_key,
+        Some(GABI_GAS_NOMINATION_WORKFLOW_NAME),
+        None,
+    )
+    .await?
     {
         return Err(DispatchError::DuplicateProcess {
             process_id: known.process_id,
@@ -540,15 +540,8 @@ pub(super) fn cmd_gabi_allokationsliste_abonnieren<'a>(
         let _guard = crate::ingest_dispatcher::business_key_locks()
             .acquire(&key)
             .await;
-        use mako_engine::registry::ProcessRegistry as _;
-        if let Some(original) = state
-            .store
-            .as_process_registry()
-            .lookup_correlated(state.tenant_id, &key)
-            .await
-            .map_err(DispatchError::Engine)?
-            .into_iter()
-            .find(|id| id.workflow_id.name.as_ref() == WORKFLOW_NAME)
+        if let Some(original) =
+            super::correlated_owner(state, &key, Some(WORKFLOW_NAME), None).await?
         {
             let process_id = original.process_id;
             let issued =

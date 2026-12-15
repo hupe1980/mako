@@ -10,7 +10,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.56.0"
+    "version": "0.57.0"
   },
   "paths": {
     "/api/v1/billing": {
@@ -91,6 +91,52 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_billing_records",
+          "level": "read",
+          "manual": true
+        }
+      }
+    },
+    "/api/v1/billing/charges/match": {
+      "post": {
+        "tags": [
+          "records"
+        ],
+        "summary": "Check the entire set in one snapshot without disclosing invoice contents.",
+        "operationId": "match_charges",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChargeMatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Every charge matches issued evidence at this supply point",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cedar read-billing refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
         }
       }
     },
@@ -140,6 +186,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "The stored evidence digest does not match the charge",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           }
         }
       }
@@ -173,6 +229,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "summarize_billing_deadlines",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -353,6 +414,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_review_queue",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -587,6 +653,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_unbilled_periods",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -726,6 +797,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_billing_record",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -1438,6 +1514,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_xrechnung",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -2337,6 +2418,16 @@
           "202": {
             "description": "Accepted — settled, or recorded as not this aggregator's to settle"
           },
+          "400": {
+            "description": "Invalid event or dispatch identity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "401": {
             "description": "The signature does not verify",
             "content": {
@@ -2347,8 +2438,18 @@
               }
             }
           },
+          "409": {
+            "description": "Delivery identifies different dispatch data",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "422": {
-            "description": "Dispatch power or the execution window is missing or invalid",
+            "description": "Event handling metadata, dispatch power or the execution window is missing or invalid",
             "content": {
               "application/json": {
                 "schema": {
@@ -2404,6 +2505,61 @@
           }
         },
         "additionalProperties": true
+      },
+      "ChargeMatch": {
+        "type": "object",
+        "required": [
+          "tenant",
+          "malo_id",
+          "contract",
+          "charges"
+        ],
+        "properties": {
+          "charges": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChargeProof"
+            }
+          },
+          "contract": {
+            "type": "string"
+          },
+          "malo_id": {
+            "type": "string"
+          },
+          "tenant": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ChargeProof": {
+        "type": "object",
+        "required": [
+          "charge",
+          "evidence"
+        ],
+        "properties": {
+          "charge": {
+            "type": "string"
+          },
+          "corrects": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "evidence": {
+            "type": "string"
+          },
+          "kind": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
       },
       "CorrectionRequest": {
         "type": "object",
@@ -2501,6 +2657,7 @@
         "required": [
           "id",
           "endpoint_id",
+          "event_source",
           "event_id",
           "event_type",
           "status",
@@ -2526,6 +2683,10 @@
           "event_id": {
             "type": "string",
             "description": "The CloudEvent `id`, sent as `webhook-id`."
+          },
+          "event_source": {
+            "type": "string",
+            "description": "The CloudEvent source that scopes the event ID."
           },
           "event_type": {
             "type": "string",
@@ -2885,6 +3046,7 @@
               "required": [
                 "id",
                 "endpoint_id",
+                "event_source",
                 "event_id",
                 "event_type",
                 "status",
@@ -2910,6 +3072,10 @@
                 "event_id": {
                   "type": "string",
                   "description": "The CloudEvent `id`, sent as `webhook-id`."
+                },
+                "event_source": {
+                  "type": "string",
+                  "description": "The CloudEvent source that scopes the event ID."
                 },
                 "event_type": {
                   "type": "string",

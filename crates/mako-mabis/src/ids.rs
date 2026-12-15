@@ -6,8 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
-pub use edi_energy::utilmd_codes::StromBilanzkreis as BilanzkreisId;
-pub use rubo4e::identifiers::BilanzierungsgebietId;
+pub use rubo4e::identifiers::{BilanzierungsgebietId, BilanzkreisId};
 
 // ── MabisZaehlpunktId ─────────────────────────────────────────────────────────
 

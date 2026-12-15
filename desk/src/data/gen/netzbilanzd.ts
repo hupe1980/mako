@@ -61,6 +61,10 @@ export interface NetzbilanzdTools {
          */
         event_id: string;
         /**
+         * The CloudEvent source that scopes the event ID.
+         */
+        event_source: string;
+        /**
          * The CloudEvent `type`.
          */
         event_type: string;
@@ -245,4 +249,4 @@ export interface TotalEstimate1 {
 export const netzbilanzdUntyped = ["get_billing_summary","get_draft","get_policy","get_submission_run","get_submission_status","list_corrections","list_disputed","list_drafts","list_failed_submissions","list_kostenblatt_gaps","list_pending_kostenblatt","list_undispatched"] as const;
 
 /** Each typed tool's fingerprint (src/data/oberflaeche.ts): what the drift banner compares. */
-export const netzbilanzdOberflaeche: Record<string, string> = {"list_korrekturbedarf":"4e7f44c1","list_webhook_deliveries":"e800e762","list_webhook_endpoints":"834d761c"};
+export const netzbilanzdOberflaeche: Record<string, string> = {"list_korrekturbedarf":"4e7f44c1","list_webhook_deliveries":"83cc44d8","list_webhook_endpoints":"834d761c"};

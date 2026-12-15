@@ -92,6 +92,7 @@ CREATE TABLE kunden (
                          || ' ' || COALESCE(person->>'nachname', geschaeftspartner->>'nachname', '')
                          || ' ' || COALESCE(geschaeftspartner->>'name1', '')
                          || ' ' || COALESCE(kunden_nr, ''))) STORED,
+    UNIQUE (tenant, id),
     UNIQUE (tenant, kunden_nr)
 );
 
@@ -121,7 +122,7 @@ CREATE UNIQUE INDEX kunden_erp_unique ON kunden (tenant, erp_customer_id)
 
 CREATE TABLE kunden_identitaeten (
     id              UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
-    customer_id       UUID        NOT NULL REFERENCES kunden(id) ON DELETE CASCADE,
+    customer_id     UUID        NOT NULL,
     tenant          TEXT        NOT NULL,
     oidc_sub        TEXT        NOT NULL,
     email           TEXT,
@@ -134,6 +135,8 @@ CREATE TABLE kunden_identitaeten (
     letzter_login   TIMESTAMPTZ,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    FOREIGN KEY (tenant, customer_id) REFERENCES kunden(tenant, id) ON DELETE CASCADE,
+    CHECK (btrim(oidc_sub) <> ''),
     UNIQUE (tenant, oidc_sub)
 );
 
@@ -516,14 +519,14 @@ CREATE TABLE vertragskomponenten (
     lf_mp_id                TEXT        NOT NULL,
     nb_mp_id                TEXT,
     -- The Bilanzkreis this supply runs in, the Lieferant's choice per
-    -- contract: an X-type EIC for Strom, the Marktgebietsverantwortlicher's
+    -- contract: an X- or Y-type EIC for Strom, the Marktgebietsverantwortlicher's
     -- code for Gas (`domain::pruefe_bilanzkreis` checks the EIC's check
     -- character). NULL leaves it to processd's single `standard`
     -- `[[lf.bilanzkreise]]` entry, which refuses the Anmeldung when there is
     -- none (UTILMD AHB Strom 2.2 Kap. 5.3 makes it Muss on a 55001).
     bilanzkreis             TEXT        CHECK (bilanzkreis IS NULL OR (
                                 sparte IN ('STROM','GAS') AND bilanzkreis <> ''
-                                AND (sparte <> 'STROM' OR bilanzkreis ~ '^[0-9]{2}X[0-9A-Z-]{13}$'))),
+                                AND (sparte <> 'STROM' OR bilanzkreis ~ '^[A-Z0-9]{2}[XY][A-Z0-9-]{12}[A-Z0-9]$'))),
     lieferbeginn            DATE        NOT NULL,
     lieferende              DATE
                         CHECK (lieferende IS NULL OR lieferbeginn <= lieferende),
@@ -975,7 +978,17 @@ CREATE TABLE konto_order_items (
     binding_id TEXT,
     malo_id TEXT,
     legal_evidence JSONB,
-    state TEXT NOT NULL CHECK (state IN ('held','rejected','completed','cancelled')),
+    sector_case UUID,
+    sector_process UUID,
+    linked_by TEXT,
+    linked_at TIMESTAMPTZ,
+    executed_at TIMESTAMPTZ,
+    restored_at TIMESTAMPTZ,
+    restoration_process UUID,
+    UNIQUE (tenant, sector_case),
+    UNIQUE (tenant, sector_process),
+    UNIQUE (tenant, restoration_process),
+    state TEXT NOT NULL CHECK (state IN ('held','rejected','completed','cancelled','failed')),
     reason TEXT,
     original_reference TEXT,
     original_item_id TEXT,
@@ -983,9 +996,17 @@ CREATE TABLE konto_order_items (
     FOREIGN KEY (tenant, reference) REFERENCES konto_orders ON DELETE CASCADE,
     FOREIGN KEY (tenant, original_reference, original_item_id) REFERENCES konto_order_items (tenant,reference,item_id),
     CHECK ((original_reference IS NULL) = (original_item_id IS NULL)),
-    CHECK ((state = 'completed') = (original_reference IS NOT NULL)),
-    CHECK (state <> 'completed' OR action = 'resume'),
-    CHECK (state <> 'cancelled' OR action = 'suspend'),
+    CHECK (original_reference IS NULL OR action='resume'),
+    CHECK (action<>'resume' OR state<>'completed' OR original_reference IS NOT NULL),
+    CHECK (num_nonnulls(sector_case,sector_process,linked_by,linked_at) IN (0,4)),
+    CHECK (sector_case IS NULL OR (action='suspend' AND binding_id IS NOT NULL AND legal_evidence IS NOT NULL
+       AND (state='completed' OR (state='held' AND reason IS NOT DISTINCT FROM 'physical_outcome_required')
+         OR (state IN ('failed','rejected','cancelled') AND reason IS NOT DISTINCT FROM 'supplier_not_executed')))),
+    CHECK ((state='completed' AND action='suspend') = (executed_at IS NOT NULL)),
+    CHECK (executed_at IS NULL OR sector_case IS NOT NULL),
+    CHECK ((restored_at IS NULL) = (restoration_process IS NULL)),
+    CHECK (restored_at IS NULL OR (executed_at IS NOT NULL AND restored_at >= executed_at)),
+    CHECK (state NOT IN ('cancelled','failed') OR action = 'suspend'),
     CHECK (binding_id IS NULL OR (component IS NOT NULL AND contract IS NOT NULL AND malo_id IS NOT NULL))
 );
 CREATE INDEX konto_suspended_sites ON konto_order_items (tenant, product, component)

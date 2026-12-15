@@ -76,12 +76,13 @@ impl Subscriptions {
             "SELECT id, txid, seq, event_id, ce_type, envelope, ordering_key
                FROM event_outbox
               WHERE fanned_out_at IS NULL AND kind = 'cloudevent' AND upstream IS NULL
-                AND txid < {COMMITTED_BELOW}
+                AND event_tenant = $2 AND txid < {COMMITTED_BELOW}
               ORDER BY txid, seq
               LIMIT $1
               FOR UPDATE SKIP LOCKED"
         )))
         .bind(self.inner.policy.batch_size)
+        .bind(&self.inner.tenant)
         .fetch_all(&mut *tx)
         .await?;
         if events.is_empty() {
@@ -104,9 +105,9 @@ impl Subscriptions {
             }) {
                 sqlx::query(
                     "INSERT INTO webhook_deliveries
-                         (tenant, endpoint_id, event_id, ce_type, event_txid, event_seq, ordering_key)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7)
-                     ON CONFLICT (endpoint_id, event_id) DO NOTHING",
+                         (tenant, endpoint_id, event_id, ce_type, event_txid, event_seq, ordering_key, event_source)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                     ON CONFLICT (endpoint_id, event_seq) DO NOTHING",
                 )
                 .bind(&self.inner.tenant)
                 .bind(endpoint.id)
@@ -115,7 +116,8 @@ impl Subscriptions {
                 .bind(event.txid)
                 .bind(event.seq)
                 .bind(&event.ordering_key)
-                .execute(&mut *tx)
+                .bind(envelope.source())
+            .execute(&mut *tx)
                 .await?;
             }
         }
@@ -177,7 +179,7 @@ impl Subscriptions {
                              SELECT 1 FROM event_outbox o
                               WHERE o.fanned_out_at IS NULL
                                 AND o.kind = 'cloudevent' AND o.upstream IS NULL
-                                AND o.ordering_key = d.ordering_key
+                                AND o.event_tenant = d.tenant AND o.ordering_key = d.ordering_key
                                 AND (o.txid, o.seq) < (d.event_txid, d.event_seq))))
                   ORDER BY d.event_txid, d.event_seq
                   LIMIT $2
@@ -188,14 +190,14 @@ impl Subscriptions {
                         next_attempt_at = now() + ($1 * INTERVAL '1 second')
                    FROM due
                   WHERE d.id = due.id
-                  RETURNING d.id, d.endpoint_id, d.event_id, d.attempts
+                  RETURNING d.id, d.endpoint_id, d.event_id, d.event_seq, d.attempts
              )
              SELECT c.id, c.endpoint_id, c.event_id, c.attempts, o.envelope, w.url, w.owner,
                     w.secret, w.previous_secret,
                     COALESCE(w.previous_secret_expires_at > now(), false) AS previous_active
                FROM claimed c
                JOIN webhook_endpoints w ON w.id = c.endpoint_id
-               JOIN event_outbox o ON o.event_id = c.event_id",
+               JOIN event_outbox o ON o.seq = c.event_seq",
         )
         .bind(lease)
         .bind(self.inner.policy.batch_size)
@@ -448,14 +450,15 @@ impl Subscriptions {
         let pruned = sqlx::query(
             "DELETE FROM event_outbox o
               WHERE o.kind = 'cloudevent' AND o.upstream IS NULL
-                AND o.fanned_out_at IS NOT NULL
+                AND o.event_tenant = $2 AND o.fanned_out_at IS NOT NULL
                 AND GREATEST(o.delivered_at, o.dead_lettered_at, o.fanned_out_at) < now() - ($1 * INTERVAL '1 second')
                 AND (o.delivered_at IS NOT NULL OR o.dead_lettered_at IS NOT NULL OR o.attempts = 0)
                 AND NOT EXISTS (
                     SELECT 1 FROM webhook_deliveries d
-                     WHERE d.event_id = o.event_id)",
+                     WHERE d.event_seq = o.seq)",
         )
         .bind(secs)
+        .bind(&self.inner.tenant)
         .execute(&mut *tx)
         .await?
         .rows_affected();

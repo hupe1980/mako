@@ -1977,7 +1977,7 @@ fn a_strom_anmeldung_round_trips_its_bilanzkreis_produktpaket() {
             transaktionsgrund::WECHSEL,
         ))
         .produktpaket(Produktpaket::bilanzkreis(
-            &edi_energy::utilmd_codes::StromBilanzkreis::new("11XBK-STD------Y").unwrap(),
+            &edi_energy::utilmd_codes::BilanzkreisId::new("11XBK-STD------Y").unwrap(),
         ))
         .marktlokation("51238696781")
         // What the 55001 column demands beyond the Bilanzkreis: the
@@ -2059,7 +2059,7 @@ fn two_products_in_one_produktpaket_keep_their_own_values() {
                 wert: Some("40".to_owned()),
             },
             Produkt::bilanzkreis(
-                &edi_energy::utilmd_codes::StromBilanzkreis::new("11XBK-STD------Y").unwrap(),
+                &edi_energy::utilmd_codes::BilanzkreisId::new("11XBK-STD------Y").unwrap(),
             ),
         ],
         umsetzung: edi_energy::utilmd_codes::Umsetzungsgrad::Vollumfaenglich,

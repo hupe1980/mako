@@ -98,6 +98,7 @@ async fn get_einrichtung(
     get,
     path = "/api/v1/policy",
     tag = "admin",
+    extensions(("x-mcp" = json!({"tool":"get_policy","level":"read","manual":true}))),
     responses(
         (status = 200, description = "The policy report: each `[policy]` setting with its value and source, `deployment.rollen`, every `allow_*` posture", body = serde_json::Value),
         (status = 401, description = "No valid bearer token", body = mako_service::ApiError),

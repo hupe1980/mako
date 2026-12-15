@@ -7,6 +7,10 @@ use serde::Deserialize;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KontoConfig {
+    /// HTTPS base URL for matching issued charges in this tenant.
+    pub billingd_url: String,
+    /// Dedicated billingd credential with read-billing permission.
+    pub billingd_token: secrecy::SecretString,
     pub url: String,
     pub token: secrecy::SecretString,
 }

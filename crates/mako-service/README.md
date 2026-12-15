@@ -9,6 +9,10 @@ HEARTBEAT_CONFIG=crates/mako-service/examples/heartbeat.toml \
   cargo run -p mako-service --example heartbeat -- --check-config
 ```
 
+Use `webhook::verify_cloud_event` before dispatch. It binds the signed ID and
+tenant claim to the delivery and checks `de.mako.*` handling labels against the
+catalogue. Validate external profiles against the receiver’s own schema.
+
 ## What it covers
 
 | Module | Key items | Purpose |
@@ -21,8 +25,8 @@ HEARTBEAT_CONFIG=crates/mako-service/examples/heartbeat.toml \
 | `json` | `Json`, `Lenient`, `nur_json` | request bodies; an undeclared key is a 422 naming its JSON path; a state-changing route without a body still requires `application/json` (`415 json_required`) |
 | `headers`, `dates` | `single_str`, `parse_iso_date` | a repeated header and a malformed date are refused by name |
 | `config` | `load_config`, `DatabaseConfig`, `HttpConfig` | layered TOML and environment config |
-| `webhook` | `sign`, `sign_all`, `signing_key`, `headers`, `verify_request`, `verify_retained_record` | Signs UTF-8 bodies and verifies HTTP deliveries and retained Kafka records with the [Standard Webhooks SDK](https://docs.rs/standardwebhooks/). |
-| `cloudevent` | `CloudEvent`, `CloudEvent::typed`, `EventPayload`, `source`, `post_ce_with_retry` | CloudEvents 1.0 with the catalogue’s handling classification and the business aggregate as `partitionkey`. `CloudEvent<E>` decodes envelope extensions into `E`. Typed producers publish closed payload records and can point `DATASCHEMA` at a shared profile. |
+| `webhook` | `sign`, `sign_all`, `signing_key`, `configured_headers`, `verify_cloud_event`, `verify_configured_request`, `verify_retained_record` | Use `verify_cloud_event` for HTTP CloudEvents. It checks the signature, delivery ID and tenant claims before routing. Retained Kafka records use detached verification. |
+| `cloudevent` | `CloudEvent`, `CloudEvent::typed`, `EventPayload`, `source`, `post_ce_with_retry` | CloudEvents 1.0 with the catalogue’s handling classification and the business aggregate as `partitionkey`. `CloudEvent<E>` decodes envelope extensions into `E`. Build the source with `source(service, tenant)`. Events deduplicate on `(source, id)`. Use `has_valid_handling()` to check a received catalogue event before processing. Typed producers publish closed payload records and can point `DATASCHEMA` at a shared profile. |
 | `outbox` | `enqueue`, `OutboxWorker`, `ensure_schema` | transactional outbox in commit order (`txid`, `seq`) with an ordering key, drained by a worker |
 | `subscriptions` | `Subscriptions`, `SubscriptionsConfig`, `Partner` | webhook endpoints, signed fan-out ordered per key, rotation, replay and `GET /api/v1/events` on the outbox (features `cedar` + `oidc`) |
 | `openapi` | `serve`, `assert_committed`, `ApiError` as a schema | `GET /api/v1/openapi.json`, the committed copy held to it |
@@ -35,6 +39,11 @@ HEARTBEAT_CONFIG=crates/mako-service/examples/heartbeat.toml \
 | `schema_check`, `sql` | `check_values_in`, `dynamic` | hold a SQL `CHECK` list against Rust; the one runtime-SQL assertion |
 
 ## Features
+
+Set `MAKO_OPERATIONS_ADDR` per process (for example `127.0.0.1:9101`) for a
+stable scrape target. The default binds a free loopback port and logs the
+address. Keep `/livez`, `/readyz` and `/metrics` on a private network.
+The API serves `/health/live` and `/health/ready`.
 
 | Feature | Enables |
 |---|---|
@@ -50,3 +59,8 @@ Webhook contract: [ERP Integration](https://hupe1980.github.io/mako/docs/archite
 Operator settings: [Operator policy](https://hupe1980.github.io/mako/docs/reference/operator-policy/)
 
 License: MIT OR Apache-2.0
+
+For MCP tools, pair `mcp::read_meta()` with `read_only_hint = true` or
+`mcp::approval_meta()` with `read_only_hint = false`. Validate the complete
+router at startup with `mcp::read_tools::validate_authority`. Enforce access
+in the handler even when the client advertises an approval policy.

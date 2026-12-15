@@ -133,6 +133,7 @@ pub(crate) fn commissioning_instruction(
         .filter(|v| !v.is_empty())
         .ok_or_else(bad)?;
     Ok(mako_wim::commissioning::Commitment {
+        document: super::document_number(msg).ok_or_else(bad)?.to_owned(),
         sector,
         nb: MarktpartnerCode::new(nb),
         gmsb: MarktpartnerCode::new(gmsb),
@@ -695,6 +696,7 @@ pub fn wim_registry(received_at: time::OffsetDateTime) -> AdapterRegistry<WimDev
             );
 
             Ok(DeviceChangeCommand::ReceiveUtilmd {
+                document_number: super::document_number(msg).unwrap_or_default().to_owned(),
                 pid,
                 sender: MarktpartnerCode::new(
                     u.sender().and_then(|n| n.party_id.as_deref()).unwrap_or(""),
@@ -1201,14 +1203,19 @@ fn esa_freitext(msg: &AnyMessage, qualifier: &str) -> Option<String> {
 /// often it is replayed. Anchoring on arrival would hand a stale offer a fresh
 /// Bindungsfrist.
 fn extract_dauer(msg: &AnyMessage, qualifier: &str) -> Option<time::OffsetDateTime> {
-    let anchor = mako_fristen::berlin_midnight(extract_dtm_date(msg, "137")?);
+    let document = msg
+        .segments()
+        .iter()
+        .find(|s| s.tag == "DTM" && s.component_str(0, 0) == Some("137"))?;
+    let anchor =
+        super::parse_dtm_datetime(document.component_str(0, 1)?, document.component_str(0, 2))?;
     msg.segments()
         .iter()
         .find(|s| s.tag == "DTM" && s.component_str(0, 0) == Some(qualifier))
         .and_then(|s| {
-            let count: i64 = s.component_str(0, 1)?.trim().parse().ok()?;
+            let count: std::num::NonZeroU32 = s.component_str(0, 1)?.trim().parse().ok()?;
             let einheit = edi_energy::builders::DauerEinheit::from_code(s.component_str(0, 2)?)?;
-            einheit.resolve_from(anchor, count)
+            einheit.resolve_from(anchor, i64::from(count.get()))
         })
 }
 
@@ -1743,9 +1750,8 @@ pub fn wim_preisliste_registry() -> AdapterRegistry<WimPreislisteWorkflow> {
 /// the MSB's answers arriving at the **Störungsmelder**.
 ///
 /// The INSRPT AHB is Sparte-neutral, so `sparte` comes from the recipient
-/// MP-ID. `messtechnik` sizes the Antwort- and the Ergebnisfrist; neither is in
-/// the message, and the MSB's own device registry is the only source. Passing
-/// the fastest branch keeps an alert early rather than late.
+/// MP-ID. The inbound meter classification sizes the first response window.
+/// A Strom confirmation supplies the meter registry class for the result window.
 #[must_use]
 pub fn wim_insrpt_registry(
     received_at: time::OffsetDateTime,

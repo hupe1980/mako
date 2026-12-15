@@ -10,7 +10,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.56.0"
+    "version": "0.57.0"
   },
   "paths": {
     "/api/v1/disputes": {
@@ -44,6 +44,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_disputes",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -185,6 +190,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_overdue_remadv",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -326,6 +336,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_receipt",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -1239,6 +1254,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_zahlungsstatus",
+          "level": "read",
+          "manual": true
         }
       }
     }
@@ -1283,6 +1303,7 @@
         "required": [
           "id",
           "endpoint_id",
+          "event_source",
           "event_id",
           "event_type",
           "status",
@@ -1308,6 +1329,10 @@
           "event_id": {
             "type": "string",
             "description": "The CloudEvent `id`, sent as `webhook-id`."
+          },
+          "event_source": {
+            "type": "string",
+            "description": "The CloudEvent source that scopes the event ID."
           },
           "event_type": {
             "type": "string",
@@ -1589,6 +1614,7 @@
               "required": [
                 "id",
                 "endpoint_id",
+                "event_source",
                 "event_id",
                 "event_type",
                 "status",
@@ -1614,6 +1640,10 @@
                 "event_id": {
                   "type": "string",
                   "description": "The CloudEvent `id`, sent as `webhook-id`."
+                },
+                "event_source": {
+                  "type": "string",
+                  "description": "The CloudEvent source that scopes the event ID."
                 },
                 "event_type": {
                   "type": "string",

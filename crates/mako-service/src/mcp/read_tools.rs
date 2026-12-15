@@ -8,7 +8,7 @@ use axum::{
 use rmcp::{
     ErrorData,
     handler::server::router::tool::{ToolRoute, ToolRouter},
-    model::{CallToolResult, ContentBlock, MetaObject, Tool, ToolAnnotations},
+    model::{CallToolResult, ContentBlock, Tool, ToolAnnotations},
 };
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
@@ -32,35 +32,80 @@ pub fn register<S: Send + Sync + 'static>(
     register_operations(tools, api, document).map_err(|error| InvalidReadTool(error.to_string()))
 }
 
+/// Refuse unclassified tools before exposing an MCP endpoint.
+///
+/// # Errors
+/// Returns the first tool whose hint and authority are missing or inconsistent.
+#[must_use = "invalid tool authority must prevent startup"]
+pub fn validate_authority(tools: Vec<Tool>) -> Result<(), InvalidReadTool> {
+    for tool in tools {
+        let hint = tool.annotations.as_ref().and_then(|a| a.read_only_hint);
+        let level = tool
+            .meta
+            .as_ref()
+            .and_then(|m| m.0.get("x-mcp"))
+            .and_then(|m| m["level"].as_str());
+        if !crate::mcp_snapshot::valid_authority(hint, level) {
+            return Err(InvalidReadTool(format!(
+                "{}: missing or inconsistent readOnlyHint and _meta.x-mcp.level",
+                tool.name
+            )));
+        }
+    }
+    Ok(())
+}
+
+// A payment suggestion posts its criteria to keep the payer's IBAN out of URLs.
+fn manual_twin_matches(method: &str, declaration: &Value, tool: Option<&Tool>) -> bool {
+    let hint = tool.and_then(|t| t.annotations.as_ref()?.read_only_hint);
+    let allowed = match method {
+        "get" => hint == Some(true),
+        "post" if declaration["manual"] == true => true,
+        "post" | "put" | "patch" | "delete" => hint == Some(false),
+        _ => false,
+    };
+    allowed && crate::mcp_snapshot::valid_authority(hint, declaration["level"].as_str())
+}
+
 fn register_operations<S: Send + Sync + 'static>(
     tools: &mut ToolRouter<S>,
     api: &Router,
     document: &utoipa::openapi::OpenApi,
 ) -> anyhow::Result<()> {
+    validate_authority(tools.list_all())?;
     for (path, item) in &document.paths.paths {
-        for (is_get, operation) in [
-            (true, &item.get),
-            (false, &item.post),
-            (false, &item.put),
-            (false, &item.patch),
-            (false, &item.delete),
-            (false, &item.head),
-            (false, &item.options),
-            (false, &item.trace),
+        for (method, operation) in [
+            ("get", &item.get),
+            ("post", &item.post),
+            ("put", &item.put),
+            ("patch", &item.patch),
+            ("delete", &item.delete),
+            ("head", &item.head),
+            ("options", &item.options),
+            ("trace", &item.trace),
         ] {
             let Some(operation) = operation else { continue };
             let Some(declaration) = operation.extensions.as_ref().and_then(|e| e.get("x-mcp"))
             else {
                 continue;
             };
-            anyhow::ensure!(
-                is_get && declaration["level"] == "read",
-                "only GET reads can generate an MCP tool: {path}"
-            );
             let name = declaration["tool"]
                 .as_str()
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| anyhow::anyhow!("missing MCP tool name on {path}"))?;
+            let is_get = method == "get";
+            if !is_get || declaration["manual"] == true {
+                // A manual twin must never silently become a generated route.
+                anyhow::ensure!(
+                    manual_twin_matches(method, declaration, tools.get(name)),
+                    "MCP declaration for {name} on {path} needs a matching handler"
+                );
+                continue;
+            }
+            anyhow::ensure!(
+                declaration["level"] == "read",
+                "only reads can generate an MCP tool: {path}"
+            );
             anyhow::ensure!(!tools.has_route(name), "duplicate MCP tool {name}");
             let mut fields = Map::new();
             let mut required = Vec::new();
@@ -96,10 +141,7 @@ fn register_operations<S: Send + Sync + 'static>(
             if let Some(schema) = output_schema(operation, document)? {
                 tool = tool.with_raw_output_schema(Arc::new(schema));
             }
-            tool.meta = Some(MetaObject(Map::from_iter([(
-                "x-mcp".to_owned(),
-                json!({"level":"read"}),
-            )])));
+            tool.meta = Some(super::read_meta());
             let api = api.clone();
             let path = path.clone();
             tools.add_route(ToolRoute::new_dyn(tool, move |context| {

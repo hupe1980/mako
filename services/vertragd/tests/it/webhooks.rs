@@ -1,10 +1,6 @@
 //! vertragd's `de.mako.vertrag.*` CloudEvents reach the webhook endpoint `default`
 //! — the configured `erp_webhook_url` — through the shared subscription module,
 //! signed with `erp_hmac_secret` per Standard Webhooks.
-#![expect(
-    clippy::disallowed_methods,
-    reason = "a test connects straight to its throwaway container; pool sizing and lifetimes are a deployment concern"
-)]
 
 use std::sync::Arc;
 
@@ -47,10 +43,7 @@ async fn receiver() -> (String, mpsc::Receiver<(HeaderMap, Bytes)>) {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_contract_event_reaches_the_default_endpoint_signed() {
-    let Some((url, _pg)) = crate::dispatch_integration::pg_container().await else {
-        return;
-    };
-    let pool = sqlx::PgPool::connect(&url).await.expect("connect");
+    let (pool, url, _pg) = crate::dispatch_integration::pg_container().await;
     let (target, mut deliveries) = receiver().await;
     let secret = format!(
         "whsec_{}",

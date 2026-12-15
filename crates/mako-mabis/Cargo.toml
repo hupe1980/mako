@@ -22,7 +22,6 @@ mako-engine  = { workspace = true }
 # it rather than carrying free text.
 mako-pruefung = { workspace = true, features = ["role-mabis"] }
 metering     = { workspace = true, features = ["serde"] }
-edi-energy   = { workspace = true }
 rubo4e       = { workspace = true }
 rust_decimal = { workspace = true }
 serde        = { workspace = true }

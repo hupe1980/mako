@@ -6,10 +6,6 @@
 //! offer. The tests without a database need none — the refusal they check
 //! happens before the first query; the rest are `#[ignore]`d and run by
 //! `just test-vertragd-db`.
-#![expect(
-    clippy::disallowed_methods,
-    reason = "a test connects straight to its throwaway container; pool sizing and lifetimes are a deployment concern"
-)]
 
 use std::sync::Arc;
 
@@ -18,24 +14,12 @@ use sqlx::PgPool;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use super::dispatch_integration::{PgContainer, pg_container};
+use super::dispatch_integration::test_pool;
 
 const TENANT: &str = "9900357000004";
 const MALO: &str = "51238696012";
 const ANGEBOT_SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const PRODUCT_VERSION: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-
-const SCHEMA: &str = include_str!("../../migrations/0001_schema.sql");
-
-async fn test_pool() -> Option<(PgPool, PgContainer)> {
-    let (url, container) = pg_container().await?;
-    let pool = PgPool::connect(&url).await.ok()?;
-    sqlx::raw_sql(SCHEMA).execute(&pool).await.expect("schema");
-    mako_service::outbox::ensure_schema(&pool)
-        .await
-        .expect("outbox schema");
-    Some((pool, container))
-}
 
 /// The frozen offer the fake `productd` serves.
 fn angebot(id: Uuid, gueltig_bis: OffsetDateTime) -> Value {
@@ -314,9 +298,7 @@ async fn the_generic_route_cannot_create_an_online_consumer_contract() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_consumer_online_contract_without_bestellnachweis_is_refused() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let kunde = super::dispatch_integration::make_kunde(&pool, TENANT).await;
     let err = sqlx::query(
         "INSERT INTO versorgungsvertraege
@@ -359,9 +341,7 @@ async fn a_consumer_online_contract_without_bestellnachweis_is_refused() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_complete_order_concludes_the_contract_with_its_nachweis() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let productd = fake_productd(OffsetDateTime::now_utc() + time::Duration::days(14)).await;
     let base = serve(
         pool.clone(),
@@ -475,9 +455,7 @@ async fn a_complete_order_concludes_the_contract_with_its_nachweis() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_hundred_concurrent_replays_conclude_one_contract() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let productd = fake_productd(OffsetDateTime::now_utc() + time::Duration::days(14)).await;
     let base = serve(
         pool.clone(),
@@ -512,9 +490,7 @@ async fn a_hundred_concurrent_replays_conclude_one_contract() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_refused_order_stores_nothing_and_names_why() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let productd = fake_productd(OffsetDateTime::now_utc() + time::Duration::days(14)).await;
     let base = serve(
         pool.clone(),
@@ -579,9 +555,7 @@ async fn a_refused_order_stores_nothing_and_names_why() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_registered_agb_resolves_by_its_hash() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let base = serve(pool.clone(), config("", "http://127.0.0.1:1")).await;
     let http = reqwest::Client::new();
     let text = "AGB der Stadtwerke, Fassung 1";
@@ -628,9 +602,7 @@ async fn a_registered_agb_resolves_by_its_hash() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn without_the_request_supply_cannot_start_inside_the_widerrufsfrist() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let productd = fake_productd(OffsetDateTime::now_utc() + time::Duration::days(14)).await;
     let base = serve(
         pool.clone(),
@@ -712,9 +684,7 @@ async fn without_the_request_supply_cannot_start_inside_the_widerrufsfrist() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn under_mit_annahme_the_contract_exists_only_after_acceptance() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let productd = fake_productd(OffsetDateTime::now_utc() + time::Duration::days(14)).await;
     let base = serve(
         pool.clone(),
@@ -879,9 +849,7 @@ async fn post_widerruf(http: &reqwest::Client, url: String, body: &Value) -> (u1
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_widerruf_sent_on_the_last_day_before_lieferbeginn_withdraws_the_anmeldung() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let productd = fake_productd(OffsetDateTime::now_utc() + time::Duration::days(14)).await;
     let base = serve(
         pool.clone(),
@@ -944,6 +912,7 @@ async fn a_widerruf_sent_on_the_last_day_before_lieferbeginn_withdraws_the_anmel
         events(&pool, "de.mako.vertrag.widerruf.eingegangen").await,
         2
     );
+    super::capture_sales_events(&pool).await;
 }
 
 /// One day late is recorded, its receipt confirmed, and refused with
@@ -951,9 +920,7 @@ async fn a_widerruf_sent_on_the_last_day_before_lieferbeginn_withdraws_the_anmel
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_late_widerruf_is_refused_with_the_dates() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let productd = fake_productd(OffsetDateTime::now_utc() + time::Duration::days(14)).await;
     let base = serve(
         pool.clone(),
@@ -999,9 +966,7 @@ async fn a_late_widerruf_is_refused_with_the_dates() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn after_lieferbeginn_supply_ends_on_the_lieferende_path() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let productd = fake_productd(OffsetDateTime::now_utc() + time::Duration::days(14)).await;
     let base = serve(
         pool.clone(),
@@ -1068,9 +1033,7 @@ async fn after_lieferbeginn_supply_ends_on_the_lieferende_path() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_unaccepted_bestellung_closes_widerrufen() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let productd = fake_productd(OffsetDateTime::now_utc() + time::Duration::days(14)).await;
     let base = serve(
         pool.clone(),
@@ -1108,9 +1071,7 @@ async fn an_unaccepted_bestellung_closes_widerrufen() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_second_order_for_the_same_kunde_makes_no_second_kunde() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let productd = fake_productd(OffsetDateTime::now_utc() + time::Duration::days(14)).await;
     let base = serve(
         pool.clone(),
@@ -1151,9 +1112,7 @@ async fn a_second_order_for_the_same_kunde_makes_no_second_kunde() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn one_frozen_offer_tracks_each_supply_point_until_the_order_is_settled() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let productd = productd_for(OffsetDateTime::now_utc() + time::Duration::days(14), true).await;
     let base = serve(
         pool.clone(),
@@ -1216,7 +1175,8 @@ async fn one_frozen_offer_tracks_each_supply_point_until_the_order_is_settled() 
             } else {
                 json!({"process_id":process,"accepted":false,"outcome":"rejected","antwortcode":"A02","codeliste":"E_0622"})
             };
-            let ce = json!({"specversion":"1.0","source":"/makod/test","id":cause,"type":mako_events::mako::PROCESS_COMPLETED,"data":data});
+            let ce = json!({"dataclassification":"confidential", "datacategory":"standard", "dataregulation":"GDPR",
+        "specversion":"1.0","source":"/makod/test","id":cause,"type":mako_events::mako::PROCESS_COMPLETED,"data":data});
             for _ in 0..2 {
                 let res = http
                     .post(format!("{base}/api/v1/events"))
@@ -1338,6 +1298,7 @@ async fn one_frozen_offer_tracks_each_supply_point_until_the_order_is_settled() 
         // Each scenario books the same points for a distinct term.
         sqlx::query("UPDATE vertragskomponenten SET lieferende=lieferbeginn,status='BEENDET' WHERE vertrag_id=$1 AND status='BESTAETIGT'").bind(id).execute(&pool).await.unwrap();
     }
+    super::capture_sales_events(&pool).await;
 }
 
 #[tokio::test]
@@ -1345,9 +1306,7 @@ async fn one_frozen_offer_tracks_each_supply_point_until_the_order_is_settled() 
 async fn a_framework_termination_and_its_withdrawal_keep_the_product_identity() {
     use super::dispatch_integration::{activate, make_kunde, vertrag_input};
 
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let base = serve(pool.clone(), config("", "http://127.0.0.1:1")).await;
     let customer = make_kunde(&pool, TENANT).await;
     let framework = Uuid::new_v4();
@@ -1434,7 +1393,7 @@ async fn a_framework_termination_and_its_withdrawal_keep_the_product_identity() 
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_acceptance_retry_after_an_outbox_failure_issues_the_pair_once() {
-    let (pool, _database) = test_pool().await.expect("PostgreSQL");
+    let (pool, _database) = test_pool().await;
     let productd = fake_productd(OffsetDateTime::now_utc() + time::Duration::days(14)).await;
     let base = serve(
         pool.clone(),

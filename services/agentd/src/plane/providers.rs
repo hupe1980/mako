@@ -1,26 +1,5 @@
-//! Model drivers, built from `[providers.*]`.
-//!
-//! Two names are in play and keeping them apart is the whole design of this
-//! module. The **table key** is what a manifest's `spec.models` refers to; the
-//! `backend` field is which wire that driver speaks. So a deployment may
-//! register `[providers.anthropic]` backed by `chat-completions` against its own
-//! vLLM, and not one of the 28 manifests changes — which matters because a
-//! manifest edit is a digest change and a review.
-//!
-//! ## Why the self-hosted wire is not an afterthought
-//!
-//! `chat-completions` reaches TGI, vLLM, Ollama and llama.cpp. For a German
-//! utility that is the difference between an easy conversation with a data
-//! protection officer and a hard one: customer data reaching a third-party
-//! inference endpoint is an Art. 28 / Art. 44 DSGVO question, and *the endpoint
-//! is ours* answers it without a contract.
-//!
-//! ## An unknown backend refuses to start
-//!
-//! A `[providers.x] backend = "opnai"` that logged a warning and carried on
-//! would present as every run of every manifest naming `x` failing at its first
-//! model call — the same wiring mistake reported once per request instead of
-//! once.
+//! A manifest names a provider table. Its backend selects the wire protocol.
+//! Only the key on that table may be sent to its endpoint.
 
 use std::sync::Arc;
 
@@ -36,28 +15,37 @@ use crate::config::ProviderConfig;
 /// When the backend name is unknown, a required field is missing, or the driver
 /// itself refuses to construct. All three are deployment faults.
 pub async fn build(name: &str, cfg: &ProviderConfig) -> Result<Arc<dyn ModelProvider>, String> {
-    let key = cfg.api_key.expose_secret();
+    if let Some((field, reason)) = cfg.endpoint_error() {
+        return Err(format!("providers.{name}.{field}: {reason}"));
+    }
+    let key = cfg.api_key.as_ref().map(|key| key.expose_secret());
     let fail = |what: &str| format!("providers.{name}: {what}");
 
     match cfg.backend.as_str() {
         "anthropic" => {
-            let mut d = agentplane::model::anthropic::Anthropic::new(require_key(key, name)?)
-                .map_err(|e| fail(&e.to_string()))?;
+            let mut d =
+                agentplane::model::anthropic::Anthropic::new(key.expect("validated API key"))
+                    .map_err(|e| fail(&e.to_string()))?;
             if let Some(base) = &cfg.api_base {
                 d = d.base(base.clone());
             }
             Ok(Arc::new(d) as Arc<dyn ModelProvider>)
         }
         "openai" => {
-            let mut d = agentplane::model::openai::OpenAi::new(require_key(key, name)?)
-                .map_err(|e| fail(&e.to_string()))?;
-            if let Some(base) = &cfg.api_base {
-                d = d.base(base.clone());
-            }
+            use agentplane::model::openai::OpenAi;
+            let d = if let Some(base) = &cfg.api_base {
+                let driver = OpenAi::at(base).map_err(|e| fail(&e.to_string()))?;
+                match key {
+                    Some(token) => driver.bearer(token),
+                    None => driver,
+                }
+            } else {
+                OpenAi::new(key.expect("validated API key")).map_err(|e| fail(&e.to_string()))?
+            };
             Ok(Arc::new(d) as Arc<dyn ModelProvider>)
         }
         "gemini" => {
-            let mut d = agentplane::model::gemini::Gemini::new(require_key(key, name)?)
+            let mut d = agentplane::model::gemini::Gemini::new(key.expect("validated API key"))
                 .map_err(|e| fail(&e.to_string()))?;
             if let Some(base) = &cfg.api_base {
                 d = d.base(base.clone());
@@ -68,15 +56,11 @@ pub async fn build(name: &str, cfg: &ProviderConfig) -> Result<Arc<dyn ModelProv
         // is required rather than defaulted: there is no sensible default for
         // "your own server", and guessing one would send prompts somewhere.
         "chat-completions" => {
-            let base = cfg.api_base.as_ref().ok_or_else(|| {
-                fail("chat-completions needs `api_base` — the endpoint you run it on")
-            })?;
+            let base = cfg.api_base.as_ref().expect("validated endpoint");
             let mut d = agentplane::model::chat_completions::ChatCompletions::new(base.clone())
                 .map_err(|e| fail(&e.to_string()))?;
-            // A local server usually wants no bearer at all; a hosted router
-            // does. Empty means none rather than an empty `Authorization`.
-            if !key.is_empty() {
-                d = d.bearer(key.to_owned());
+            if let Some(token) = key {
+                d = d.bearer(token.to_owned());
             }
             Ok(Arc::new(d) as Arc<dyn ModelProvider>)
         }
@@ -103,21 +87,6 @@ pub async fn build(name: &str, cfg: &ProviderConfig) -> Result<Arc<dyn ModelProv
              chat-completions, bedrock"
         ))),
     }
-}
-
-/// An API key that is actually present.
-///
-/// Refused rather than defaulted to the empty string: an empty bearer is a 401
-/// per model call, discovered as "the agent is broken" rather than as "the key
-/// is missing".
-fn require_key<'a>(key: &'a str, name: &str) -> Result<&'a str, String> {
-    if key.is_empty() {
-        return Err(format!(
-            "providers.{name}: no api_key configured (use `api_key = \"env:VAR\"` to read \
-             one from the environment)"
-        ));
-    }
-    Ok(key)
 }
 
 /// Build every configured driver.
@@ -151,7 +120,7 @@ mod tests {
         ProviderConfig {
             backend: backend.to_owned(),
             api_base: base.map(str::to_owned),
-            api_key: SecretString::from(key.to_owned()),
+            api_key: (!key.is_empty()).then(|| SecretString::from(key.to_owned())),
             aws_region: None,
         }
     }
@@ -214,6 +183,89 @@ mod tests {
         )
         .await
         .expect("a local server needs no bearer");
+    }
+
+    #[tokio::test]
+    async fn responses_accepts_an_explicit_keyless_base_and_rejects_ambiguous_credentials() {
+        for base in ["http://localhost:8000", "http://localhost:8000/v1/"] {
+            let mut provider = cfg("openai", "", Some(base));
+            build("local", &provider).await.unwrap();
+            provider.api_key = Some(SecretString::from(" ".to_string()));
+            assert!(
+                build("local", &provider)
+                    .await
+                    .unwrap_err()
+                    .contains("api_key")
+            );
+        }
+        for base in [
+            "",
+            "file:///tmp",
+            "https://secret@localhost",
+            "https://localhost?token=secret",
+            "http://localhost/#secret",
+        ] {
+            let provider = cfg("openai", "k", Some(base));
+            let err = build("local", &provider).await.unwrap_err();
+            assert!(err.contains("providers.local.api_base") && !err.contains("secret"));
+            assert!(!format!("{provider:?}").contains("secret"));
+        }
+    }
+
+    #[tokio::test]
+    async fn responses_sends_only_the_configured_gateway_key() {
+        use agentplane::model::{ModelId, Request};
+        use axum::{
+            Router,
+            http::{HeaderMap, StatusCode},
+            routing::post,
+        };
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (send, mut seen) = tokio::sync::mpsc::unbounded_channel();
+        let app = Router::new().route(
+            "/v1/responses",
+            post(move |headers: HeaderMap| async move {
+                send.send(headers.get("authorization").cloned()).unwrap();
+                StatusCode::BAD_REQUEST
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let model = ModelId::new("openai", "gpt-5");
+        let prompt = serde_json::json!("hello");
+        for (suffix, key, expected) in [
+            ("", "", None),
+            ("/v1/", "gateway-key", Some("Bearer gateway-key")),
+        ] {
+            let driver = build(
+                "local",
+                &cfg("openai", key, Some(&format!("{base}{suffix}"))),
+            )
+            .await
+            .unwrap();
+            let request = Request {
+                model: &model,
+                prompt: &prompt,
+                max_output_tokens: 16,
+                reasoning_effort: None,
+                reasoning_summary: false,
+                schema: None,
+                tools: &[],
+                exchanges: &[],
+                told: &[],
+                continuation: None,
+                compaction: None,
+                stream: None,
+                stop: None,
+            };
+            assert!(driver.complete(request).await.is_err());
+            let auth = seen
+                .try_recv()
+                .expect("the local Responses route receives the request");
+            assert_eq!(auth.as_ref().map(|value| value.to_str().unwrap()), expected);
+        }
+        server.abort();
     }
 
     /// No providers at all is refused, with the reason.

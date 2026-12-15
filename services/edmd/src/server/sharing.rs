@@ -457,24 +457,54 @@ pub async fn community_participations(
     Ok(found)
 }
 
-/// `GET /api/v1/sharing/participants/{malo_id}/allocation?from=RFC3339&to=RFC3339`
+/// A participant's capped credits and the balances that bound them, in decimal kWh.
+#[derive(serde::Serialize, utoipa::ToSchema)]
+struct ParticipantAllocation {
+    malo_id: String,
+    community_id: String,
+    tenant_melo_id: String,
+    key: serde_json::Value,
+    /// Inclusive RFC 3339 instant.
+    from: String,
+    /// Exclusive RFC 3339 instant.
+    to: String,
+    interval_count: usize,
+    allocated_kwh: String,
+    /// Participant demand after clamping each quarter at zero.
+    consumption_kwh: String,
+    /// Demand left after the credit.
+    net_grid_draw_kwh: String,
+    /// Signed generation across all contracted plants.
+    total_production_kwh: String,
+    /// Generation clamped at zero per plant and quarter.
+    total_pool_kwh: String,
+    /// Credits across all participants.
+    total_allocated_kwh: String,
+    /// Community pool left after all credits.
+    unallocated_kwh: String,
+    trace: AllocationTrace,
+}
+
+#[derive(serde::Serialize, utoipa::ToSchema)]
+struct AllocationTrace {
+    /// First quarter in UTC.
+    from: String,
+    step_minutes: u8,
+    unit: &'static str,
+    /// One allocated quantity per quarter in chronological order.
+    values: Vec<String>,
+}
+
+/// Get a participant's quarter-hour allocation for billing.
 ///
-/// One participant's allocation, found by the Marktlokation its consumption is
-/// filed under: the community is the `COMMUNITY_SHARE` rule whose tenant
-/// Messlokation that MaLo sources, and the figure is the participant's sum of
-/// capped interval shares from [`community_allocation`] — the quantity a
-/// § 42c invoice credits.
-///
-/// `404` when no community names the MaLo, and `422` when two do: one invoice
-/// credits one community's allocation, and picking either would credit the
-/// wrong one.
+/// Supply the plant MeLo as `community_id` when the MaLo belongs to several communities.
 #[utoipa::path(
     get,
     path = "/api/v1/sharing/participants/{malo_id}/allocation",
     tag = "sharing",
     params(("malo_id" = String, Path, description = "11-digit Marktlokations-ID"), ParticipantParams),
     responses(
-        (status = 200, description = "OK", body = serde_json::Value),
+        (status = 200, description = "Participant credit and community totals", body = ParticipantAllocation),
         (status = 400, description = "Malformed request", body = mako_service::ApiError),
         (status = 401, description = "No or unverifiable token", body = mako_service::ApiError),
         (status = 403, description = "Cedar refused the action", body = mako_service::ApiError),
@@ -620,33 +650,54 @@ fn participant_document(
     malo: &metering::MaloId,
     from: OffsetDateTime,
     to: OffsetDateTime,
-) -> ApiResult<serde_json::Value> {
-    let participant = community
+) -> ApiResult<ParticipantAllocation> {
+    let totals = community.allocation.totals();
+    let participant = totals.members.get(tenant).ok_or_else(|| {
+        ApiError::unprocessable("the participant is absent from the resolved sharing roster")
+            .with_code("sharing_roster_changes")
+            .with_fields(serde_json::json!({"community_id":plant.as_str()}))
+    })?;
+    let values = community
         .allocation
-        .totals()
-        .members
-        .get(tenant)
-        .ok_or_else(|| {
-            ApiError::unprocessable("the participant is absent from the resolved sharing roster")
-                .with_code("sharing_roster_changes")
-        })?;
-    Ok(serde_json::json!({
-            "malo_id":              malo.as_str(),
-            "community_id":         plant.as_str(),
-            "tenant_melo_id":       tenant.as_str(),
-            "key":                  serde_json::to_value(&community.key).unwrap_or_default(),
-            "from":                 from.format(&Rfc3339).map_err(ApiError::internal)?,
-            "to":                   to.format(&Rfc3339).map_err(ApiError::internal)?,
-            "interval_count":       community.allocation.rows().len(),
-            "allocated_kwh":        participant.allocated.to_string(),
-            "trace": {
-                "from": from.to_offset(time::UtcOffset::UTC).format(&Rfc3339).map_err(ApiError::internal)?,
-                "step_minutes": 15, "unit": "KWH",
-                "values": community.allocation.rows().iter().map(|row| row.balance.members[tenant].allocated.to_string()).collect::<Vec<_>>()
-            },
-            "total_production_kwh": signed_generation(community.allocation.totals(), plant, &community.plant_malo)?.to_string(),
-            "total_pool_kwh":       community.allocation.totals().pool.to_string(),
-    }))
+        .rows()
+        .iter()
+        .map(|row| {
+            row.balance
+                .members
+                .get(tenant)
+                .map(|share| share.allocated.to_string())
+                .ok_or_else(|| {
+                    ApiError::internal(anyhow::anyhow!(
+                        "allocation row lacks its resolved participant"
+                    ))
+                })
+        })
+        .collect::<ApiResult<Vec<_>>>()?;
+    Ok(ParticipantAllocation {
+        malo_id: malo.as_str().to_owned(),
+        community_id: plant.as_str().to_owned(),
+        tenant_melo_id: tenant.as_str().to_owned(),
+        key: serde_json::to_value(&community.key).map_err(ApiError::internal)?,
+        from: from.format(&Rfc3339).map_err(ApiError::internal)?,
+        to: to.format(&Rfc3339).map_err(ApiError::internal)?,
+        interval_count: values.len(),
+        allocated_kwh: participant.allocated.to_string(),
+        consumption_kwh: participant.demand.to_string(),
+        net_grid_draw_kwh: participant.supplementary_supply.to_string(),
+        total_production_kwh: signed_generation(totals, plant, &community.plant_malo)?.to_string(),
+        total_pool_kwh: totals.pool.to_string(),
+        total_allocated_kwh: totals.allocated.to_string(),
+        unallocated_kwh: totals.residual.to_string(),
+        trace: AllocationTrace {
+            from: from
+                .to_offset(time::UtcOffset::UTC)
+                .format(&Rfc3339)
+                .map_err(ApiError::internal)?,
+            step_minutes: 15,
+            unit: "KWH",
+            values,
+        },
+    })
 }
 
 /// `GET /api/v1/sharing/{community_id}/allocation?from=RFC3339&to=RFC3339`
@@ -738,7 +789,8 @@ fn community_document(
             intervals.push(serde_json::json!({
                 "from": crate::calendar::as_time(row.from),
                 "to": crate::calendar::as_time(row.to),
-                "consumption_kwh": share.consumption.to_string(),
+                "consumption_kwh": share.demand.to_string(),
+                "metered_import_kwh": share.consumption.to_string(),
                 "generation_kwh": signed_generation(&row.balance, plant, &community.plant_malo)?.to_string(),
                 "net_grid_draw_kwh": share.supplementary_supply.to_string(),
                 "allocated_kwh": share.allocated.to_string(),
@@ -779,7 +831,7 @@ fn community_document(
             "plant_order": community.allocation.plant_order(),
             "legal_basis":          community.legal_basis.as_deref().unwrap_or(
                 "§42c EnWG · §42b Abs. 5 EnWG (Pos()-Deckel) · BNetzA Mitteilung Nr. 73"),
-            "key":                  serde_json::to_value(&community.key).unwrap_or_default(),
+            "key":                  serde_json::to_value(&community.key).map_err(ApiError::internal)?,
             "from":                 from.format(&Rfc3339).map_err(ApiError::internal)?,
             "to":                   to.format(&Rfc3339).map_err(ApiError::internal)?,
             "resolution":           community.plant.resolution().to_string(),
@@ -1144,10 +1196,40 @@ mod tests {
         let plant = melo(1);
         let malo = "51238696012".parse().unwrap();
         let id = melo(2);
+        use metering::allocation::sharing::{Plant, SharingError, allocate};
+        let at = |minute| {
+            crate::calendar::as_timestamp(
+                datetime!(2026-06-01 12:00 UTC) + time::Duration::minutes(minute),
+            )
+            .unwrap()
+        };
+        let series = |value| {
+            let slots = [0, 15]
+                .into_iter()
+                .map(|minute| {
+                    MeterInterval::quarter_hour(at(minute), value, QualityFlag::Measured).unwrap()
+                })
+                .collect();
+            Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, slots).unwrap()
+        };
+        let supply = series(Decimal::ZERO);
+        let demand = series(Decimal::MAX);
+        let result = allocate(
+            (at(0), at(30)),
+            &[Plant {
+                id: plant,
+                generation: &supply,
+                members: &[id],
+                key: &AllocationKey::EqualShares,
+            }],
+            &[(id, &demand)],
+            ShareRounding::Quantity,
+        );
+        let SharingError::Allocation(source) = result.unwrap_err() else {
+            panic!("expected an allocation overflow")
+        };
         let error = super::allocation_refusal(
-            super::AllocationError::TotalOverflow {
-                meter: super::AllocationSource::Participant(id),
-            },
+            source,
             &plant,
             (&plant, &"51238696781".parse().unwrap()),
             std::iter::once((&id, &malo)),

@@ -166,19 +166,22 @@ async fn committed_event_is_delivered_and_signed() {
 
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
-async fn duplicate_enqueue_is_idempotent_on_event_id() {
+async fn event_and_command_identity_are_independent() {
     let (pool, _postgres) = boot().await;
     let ce = sample_event();
     for _ in 0..3 {
         let mut tx = pool.begin().await.unwrap();
         outbox::enqueue(&mut tx, &ce).await.unwrap();
+        outbox::enqueue_command(&mut tx, &sample_command(&ce.id))
+            .await
+            .unwrap();
         tx.commit().await.unwrap();
     }
     let n: i64 = sqlx::query_scalar("SELECT count(*) FROM event_outbox")
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(n, 1, "same CloudEvent id must not double-enqueue");
+    assert_eq!(n, 2, "one command and one event survive repeated enqueue");
 }
 
 #[tokio::test]

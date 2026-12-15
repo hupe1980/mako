@@ -7,6 +7,7 @@
     "participant": 1,
     "command": {
       "ReceiveUtilmd": {
+        "document_number": "00055042",
         "pid": 55042,
         "sender": "4012345000023",
         "receiver": "9900357000004",
@@ -24,22 +25,22 @@
     },
     "events": [
       {
-        "event_id": "b9cb819a-10e1-4eb9-be91-f2164c1910c2",
-        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/3d7f1ffe-bf70-4c71-9967-374726b7abfe",
+        "event_id": "6b612822-6338-40cb-b1af-96bc9de5f9b8",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/58b009ca-74d1-4318-811b-675fe5bf855a",
         "sequence_number": 1,
-        "timestamp": "2026-12-13T20:25:48.762055Z",
+        "timestamp": "2026-12-15T05:23:48.925518Z",
         "deadlines": [
           {
-            "id": "6e7e8c84-f22d-4b15-8e38-5c54e6e43e80",
+            "id": "096100de-8827-45be-8a27-7ba29093eae6",
             "label": "wim-device-change-antwort-frist",
             "due_at": "2026-04-22T23:59:59.999999999+02:00",
             "fired": false
           }
         ],
-        "correlation_id": "280c92b0-65b1-4b09-a852-8343527edbf1",
+        "correlation_id": "1ca9c5ac-133b-463f-9911-af4626223a0c",
         "causation_id": null,
-        "conversation_id": "666989e4-b627-4119-b379-a28adb6f725e",
-        "process_id": "3d7f1ffe-bf70-4c71-9967-374726b7abfe",
+        "conversation_id": "9d15f995-7c34-43de-a8e8-f187d1ce34b0",
+        "process_id": "58b009ca-74d1-4318-811b-675fe5bf855a",
         "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
         "workflow_id": {
           "name": "wim-device-change",
@@ -50,6 +51,7 @@
         "payload": {
           "type": "Initiated",
           "data": {
+            "document_number": "00055042",
             "melo_id": "DE0001000001234567890000000000001",
             "incoming_msb": "4012345000023",
             "grid_operator": "9900357000004",
@@ -73,14 +75,14 @@
         }
       },
       {
-        "event_id": "06552e15-670f-425e-a25a-5a8d3ff45acb",
-        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/3d7f1ffe-bf70-4c71-9967-374726b7abfe",
+        "event_id": "7686d8ce-d871-46ec-83ec-ab7f024af4a4",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/58b009ca-74d1-4318-811b-675fe5bf855a",
         "sequence_number": 2,
-        "timestamp": "2026-12-13T20:25:48.762055Z",
-        "correlation_id": "280c92b0-65b1-4b09-a852-8343527edbf1",
+        "timestamp": "2026-12-15T05:23:48.925518Z",
+        "correlation_id": "1ca9c5ac-133b-463f-9911-af4626223a0c",
         "causation_id": null,
-        "conversation_id": "666989e4-b627-4119-b379-a28adb6f725e",
-        "process_id": "3d7f1ffe-bf70-4c71-9967-374726b7abfe",
+        "conversation_id": "9d15f995-7c34-43de-a8e8-f187d1ce34b0",
+        "process_id": "58b009ca-74d1-4318-811b-675fe5bf855a",
         "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
         "workflow_id": {
           "name": "wim-device-change",
@@ -109,6 +111,7 @@
     "state": {
       "status": "ValidationPassed",
       "data": {
+        "document_number": "00055042",
         "melo_id": "DE0001000001234567890000000000001",
         "incoming_msb": "4012345000023",
         "grid_operator": "9900357000004",
@@ -141,14 +144,14 @@
     },
     "events": [
       {
-        "event_id": "c1ae56e0-fb5a-40e4-aaa8-8f73d8ee8daa",
-        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/3d7f1ffe-bf70-4c71-9967-374726b7abfe",
+        "event_id": "6600afdf-c172-4b35-824f-fed4730643e8",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/58b009ca-74d1-4318-811b-675fe5bf855a",
         "sequence_number": 3,
-        "timestamp": "2026-12-13T20:25:48.762514Z",
-        "correlation_id": "51a687fe-1253-4a50-ba96-510ac7deaa8e",
+        "timestamp": "2026-12-15T05:23:48.926443Z",
+        "correlation_id": "1060e9e7-26ca-48b1-99e7-656e2c085976",
         "causation_id": null,
-        "conversation_id": "1f8a9986-e7ed-460e-9839-111cc596fcf4",
-        "process_id": "3d7f1ffe-bf70-4c71-9967-374726b7abfe",
+        "conversation_id": "4c09602b-d3e8-4b81-b114-7f544bf9a71f",
+        "process_id": "58b009ca-74d1-4318-811b-675fe5bf855a",
         "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
         "workflow_id": {
           "name": "wim-device-change",

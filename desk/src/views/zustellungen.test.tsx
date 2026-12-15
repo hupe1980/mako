@@ -64,6 +64,7 @@ function stub(posts: { url: string; body: unknown }[]) {
             {
               id: "d-1",
               endpoint_id: "ep-1",
+              event_source: "urn:mako:edmd:tenant:test",
               event_id: "ev-1",
               event_type: "de.mako.messwerte.eingegangen",
               status: "dead_lettered",
@@ -155,6 +156,12 @@ describe("Zustellungen", () => {
         /verworfen/,
       )
     ).closest("li") as HTMLElement;
+    fireEvent.click(within(zeile).getByText("de.mako.messwerte.eingegangen"));
+    expect(within(zeile).getByText("urn:mako:edmd:tenant:test").closest("details")?.open).toBe(
+      true,
+    );
+    expect(within(zeile).getByText("ev-1")).toBeTruthy();
+    expect(posts).toHaveLength(0);
     fireEvent.click(within(zeile).getByRole("button", { name: "Erneut senden" }));
     await waitFor(() =>
       expect(posts.map((p) => p.url)).toContain("/svc/edmd/api/v1/webhooks/deliveries/d-1/replay"),

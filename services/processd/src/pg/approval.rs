@@ -140,8 +140,7 @@ pub struct ApprovalQueueEntry {
     /// must draw its Antwortcode from. A code means something only inside its
     /// tree, so the decision routes check an operator's code against it.
     ///
-    /// `None` where the answer carries no EBD code, e.g. a commercial offer or the
-    /// API-Webdienste Steuerungsauftrag.
+    /// A commercial offer carries no EBD code.
     pub ablehnung_ebd: Option<String>,
     #[serde(with = "time::serde::rfc3339")]
     pub expires_at: OffsetDateTime,
@@ -212,6 +211,15 @@ impl ApprovalQueueEntry {
             },
             vorschlag_sha256: None,
             gesendet_sha256: None,
+        }
+    }
+
+    /// The queue can display a MaLo even when the answer addresses only a MeLo.
+    pub(crate) fn command_malo_id(&self, command: &str) -> Option<String> {
+        if device_answer(command) {
+            None
+        } else {
+            self.malo_id.clone()
         }
     }
 
@@ -674,9 +682,6 @@ pub enum Pflichtfeld {
     MeloId,
     /// One of `malo_id` / `melo_id` / `lokations_id` — the ESA location key.
     Lokation,
-    /// `tx_id` — the API-Webdienste transaction a Steuerungsauftrag answer is
-    /// addressed by.
-    TxId,
     /// `antwort_code` — the EBD Antwortcode of `SG4 STS+E01` / `AJT`.
     Antwortcode,
     /// `bilanzkreis` — the LF's Bilanzkreis on an E/G Zustimmung (Strom
@@ -737,7 +742,6 @@ impl Pflichtfeld {
             Self::MaloId => has("malo_id"),
             Self::MeloId => has("melo_id"),
             Self::Lokation => has("malo_id") || has("melo_id") || has("lokations_id"),
-            Self::TxId => has("tx_id"),
             Self::Antwortcode => has("antwort_code"),
             Self::Bilanzkreis => has("bilanzkreis"),
             Self::Versorgungsart => has("versorgungsart"),
@@ -764,7 +768,6 @@ impl Pflichtfeld {
             Self::MaloId => "malo_id",
             Self::MeloId => "melo_id",
             Self::Lokation => "malo_id | melo_id | lokations_id",
-            Self::TxId => "tx_id",
             Self::Antwortcode => "antwort_code",
             Self::Bilanzkreis => "bilanzkreis",
             Self::Versorgungsart => "versorgungsart",
@@ -784,7 +787,7 @@ impl Pflichtfeld {
 /// command this table does not hold.
 pub const ANSWER_CONTRACTS: &[(&str, &[Pflichtfeld])] = {
     use Pflichtfeld::{
-        Abrechnungsintervall, Antwortcode, Bilanzkreis, Enfg, Lokation, MaloId, MeloId, TxId,
+        Abrechnungsintervall, Antwortcode, Bilanzkreis, Enfg, Lokation, MaloId, MeloId,
         Versorgungsart,
     };
     use mako_markt::commands as c;
@@ -843,9 +846,6 @@ pub const ANSWER_CONTRACTS: &[(&str, &[Pflichtfeld])] = {
             c::WIM_PREISANFRAGE_ANFRAGE_ABLEHNEN,
             &[Pflichtfeld::QuoteLocation, Pflichtfeld::QuoteDocument],
         ),
-        // §14a Steuerungsauftrag (`dispatch_steuerungsauftrag_endantwort`).
-        (c::WIM_STEUERUNGSAUFTRAG_BESTAETIGEN, &[TxId]),
-        (c::WIM_STEUERUNGSAUFTRAG_ABLEHNEN, &[TxId]),
         // ESA Wertebestellung (`extract_esa_location`, `esa_antwort_code`).
         // `anbieten` is not here: the Angebot needs `preise` and `obis`
         // (QUOTES AHB 1.1a Kap. 4.3, Muss), which no queue entry holds.
@@ -1076,6 +1076,14 @@ pub(crate) fn accepts_note(command: &str) -> bool {
     )
 }
 
+fn device_answer(command: &str) -> bool {
+    use mako_markt::commands as c;
+    matches!(
+        command,
+        c::WIM_GERAETEWECHSEL_BESTAETIGEN | c::WIM_GERAETEWECHSEL_ABLEHNEN
+    )
+}
+
 /// The body `command` is dispatched with when an operator decides `entry`.
 ///
 /// `frozen` is the entry's [`ApprovalQueueEntry::answer_payload`] or
@@ -1137,6 +1145,7 @@ pub fn decision_body(
             continue;
         };
         if contract.contains(&Pflichtfeld::QuoteDocument)
+            || device_answer(command) && matches!(key, "antwort_tree" | "antwort_codeliste")
             || key == "bemerkung" && !accepts_note(command)
         {
             return Err(DecisionRefusal::FactNotTaken {
@@ -1146,7 +1155,9 @@ pub fn decision_body(
         }
         // What was frozen is what is decided: a stated field may fill a gap,
         // never replace the answer the operator was shown.
-        if body.contains_key(key) {
+        if body.contains_key(key)
+            || device_answer(command) && key == "antwort_code" && body.contains_key("antwortcode")
+        {
             return Err(DecisionRefusal::AnswerFrozen);
         }
         body.insert(key.to_owned(), serde_json::Value::String(value.clone()));
@@ -1242,14 +1253,16 @@ pub fn decision_body(
     }
     // The operator's Erläuterung is the Begründung of a refusal that carries
     // no Antwortcode.
-    if let Some(text) = operator.bemerkung.as_ref().filter(|t| !t.is_empty()) {
+    if !device_answer(command)
+        && let Some(text) = operator.bemerkung.as_ref().filter(|t| !t.is_empty())
+    {
         body.entry("reason")
             .or_insert_with(|| serde_json::Value::String(text.clone()));
     }
     body.insert("process_id".into(), serde_json::json!(entry.process_id));
-    if let Some(malo) = entry.malo_id.as_ref().filter(|m| !m.is_empty()) {
+    if let Some(malo) = entry.command_malo_id(command).filter(|m| !m.is_empty()) {
         body.entry("malo_id")
-            .or_insert_with(|| serde_json::Value::String(malo.clone()));
+            .or_insert_with(|| serde_json::Value::String(malo));
     }
     let missing: Vec<&'static str> = contract
         .iter()
@@ -1375,6 +1388,15 @@ mod decision_tests {
         };
         let mut row = entry(CONFIRM, REJECT);
         row.pid = 55168;
+        row.malo_id = Some("51238696012".into());
+        let note = OperatorAnswer {
+            bemerkung: Some("Prüfung".into()),
+            ..OperatorAnswer::default()
+        };
+        let address = serde_json::json!({"melo_id":"DE0001000001234567890000000000001"});
+        let body = decision_body(&row, REJECT, Some(&address), &note).unwrap();
+        assert_eq!(body["bemerkung"], "Prüfung");
+        assert!(body.get("reason").is_none() && body.get("malo_id").is_none());
         let frozen = serde_json::json!({"process_id":row.process_id,"melo_id":"DE0001000001234567890000000000001"});
         let view = crate::freigabe::Freigabe::from_entry(&row);
         assert!(view.fakten_freigeben.iter().any(|f| f.feld == "stammdaten"));
@@ -1548,23 +1570,19 @@ mod decision_tests {
         assert_eq!(body["antwort_code"], "A01");
     }
 
+    #[test]
+    fn product_eligibility_cannot_answer_a_control_order() {
+        for command in [
+            mako_markt::commands::WIM_STEUERUNGSAUFTRAG_BESTAETIGEN,
+            mako_markt::commands::WIM_STEUERUNGSAUFTRAG_ABLEHNEN,
+        ] {
+            assert!(answer_contract(command).is_none());
+        }
+    }
+
     /// A refusal's Antwortcode is the operator's; the business key is frozen.
     #[test]
     fn a_reject_carries_every_field_makod_requires() {
-        let e = entry(
-            mako_markt::commands::WIM_STEUERUNGSAUFTRAG_BESTAETIGEN,
-            mako_markt::commands::WIM_STEUERUNGSAUFTRAG_ABLEHNEN,
-        )
-        .with_reject_payload(serde_json::json!({ "tx_id": "tx-1" }));
-        let body = decision_body(
-            &e,
-            mako_markt::commands::WIM_STEUERUNGSAUFTRAG_ABLEHNEN,
-            e.reject_payload.as_ref(),
-            &OperatorAnswer::default(),
-        )
-        .expect("the tx_id is frozen");
-        assert_eq!(body["tx_id"], "tx-1");
-
         let gpke = entry(
             mako_markt::commands::GPKE_LIEFERBEGINN_BESTAETIGEN,
             mako_markt::commands::GPKE_LIEFERBEGINN_ABLEHNEN,

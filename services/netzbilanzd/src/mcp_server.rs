@@ -230,6 +230,7 @@ impl NetzbilanzMcpHandler {
 
     #[tool(
         description = "The operator policy and posture this netzbilanzd deployment runs under: each setting with its value, whether it was set or defaulted, and the primary source of the value. Read-only; a setting changes only by editing the config and restarting.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_policy(&self) -> Result<CallToolResult, McpError> {
@@ -244,6 +245,7 @@ impl NetzbilanzMcpHandler {
                        MSB-Rechnung (31009) and GeLi Gas AWH (31011). Filter by MaLo, party, \
                        Prüfidentifikator, Sparte, status, Rechnungsart or invoic-checker verdict. \
                        Returns summaries; use get_draft for the full document.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_drafts(
@@ -272,6 +274,7 @@ impl NetzbilanzMcpHandler {
         description = "Fetch one invoice in full: the BO4E Rechnung, the settlement input it was \
                        computed from, every invoic-checker finding, and every engine warning \
                        (an omitted levy, a Konzessionsabgabe above the KAV §2 ceiling).",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_draft(
@@ -297,6 +300,7 @@ impl NetzbilanzMcpHandler {
         description = "List invoices the counterparty rejected by REMADV (33002/33003/33004), with \
                        the EDIFACT ERC code and the stated reason. These need a Storno plus a \
                        Korrekturrechnung, or a COMDIS 29001 escalation.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_disputed(
@@ -323,6 +327,7 @@ impl NetzbilanzMcpHandler {
     #[tool(
         description = "List drafts still undispatched after N hours (default 48). Drafts the checker \
                        disputed are excluded — those are blocked, not overdue.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_undispatched(
@@ -343,6 +348,7 @@ impl NetzbilanzMcpHandler {
     #[tool(
         description = "List Stornorechnungen and Korrekturrechnungen — the § 147 AO / GoBD \
                        correction chain. Each links to the invoice it corrects and records why.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_corrections(
@@ -367,6 +373,7 @@ impl NetzbilanzMcpHandler {
         description = "Monthly billing totals — net, Umsatzsteuer and gross — grouped by \
                        Prüfidentifikator, Sparte, status and Rechnungsart. Amounts are in units \
                        of 10⁻⁵ EUR, so divide by 100000 for euro.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_billing_summary(
@@ -389,6 +396,7 @@ impl NetzbilanzMcpHandler {
     #[tool(
         description = "List Redispatch 2.0 Kostenblatt records still pending submission to the ÜNB. \
                        BK6-20-061 §4.2 makes them due on the 15th of the following month.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_pending_kostenblatt(
@@ -419,6 +427,7 @@ impl NetzbilanzMcpHandler {
         description = "List Redispatch activations registered for a month whose dispatched energy \
                        was never established. Each needs a compute call before the 15th, or its \
                        Einsatzkosten go to the ÜNB as zero.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_kostenblatt_gaps(
@@ -440,6 +449,7 @@ impl NetzbilanzMcpHandler {
 
     #[tool(
         description = "MaBiS submission health snapshot: the most recent Summenzeitreihe runs (with status, Datenstatus and attempt_count), plus failed-run and open-Korrekturbedarf counts. BK6-24-174 Anlage 3 Kap. 3.10: Erstaufschlag closes 10 Werktage after month end, Clearing 30.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_submission_status(
@@ -481,6 +491,7 @@ impl NetzbilanzMcpHandler {
 
     #[tool(
         description = "List failed Summenzeitreihe submission runs, newest first. attempt_count >= 3 means the scheduler has stopped retrying (retry-exhausted) and an operator must act. error_msg carries the aggregation or BIKO submission failure.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_failed_submissions(
@@ -505,6 +516,7 @@ impl NetzbilanzMcpHandler {
 
     #[tool(
         description = "Get a single Summenzeitreihe submission run by UUID, including version (RFC 3339), phase, Datenstatus, MSCONS message_ref and error_msg.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_submission_run(
@@ -531,6 +543,7 @@ impl NetzbilanzMcpHandler {
 Kap. 9.8.1) with no correcting submission yet, the earliest received first. Each is answered by a \
 corrected Summenzeitreihe under a higher version, filed by an operator through \
 POST /api/v1/mabis/sync with corrects_run_id.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<KorrekturbedarfListe>()
     )]

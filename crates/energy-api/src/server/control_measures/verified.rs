@@ -19,7 +19,9 @@ use sha2::{Digest, Sha256, Sha384, Sha512};
 use std::sync::Arc;
 use url::Url;
 
-/// Build a receiver with a fixed public HTTPS origin and DER trust anchors and intermediates.
+/// Authenticate each request against the public HTTPS origin and DER trust anchors.
+/// The handler owns deduplication and any local freshness policy. On a callback,
+/// `referenceId` identifies the order and `meta.reference_id()` identifies the callback across retries.
 pub fn verified_router<S: ControlMeasuresHandler>(
     handler: Arc<S>,
     origin: Url,
@@ -189,7 +191,7 @@ impl SignatureVerificationAlgorithm for BrainpoolCa {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::electricity::{CommandRegular, LocationId, RequestMeta};
+    use crate::models::electricity::{CommandRegular, LocationId, RequestMeta, StatePositive};
     use axum::{body::Body, http::Request};
     use bp256::pkcs8::DecodePrivateKey as _;
     use tower::ServiceExt as _;
@@ -217,8 +219,12 @@ mod tests {
     }
 
     fn request(body: Body) -> Request<Body> {
+        signed_request(PATH, body)
+    }
+
+    fn signed_request(path: &str, body: Body) -> Request<Body> {
         let inputs = cs::SignedInputs {
-            uri: &format!("https://msb.example{PATH}"),
+            uri: &format!("https://msb.example{path}"),
             payload: &[],
             creation_date_time: CREATED,
             transaction_id: TX,
@@ -226,7 +232,7 @@ mod tests {
         };
         let key = cs::ContentSigningKey::from_pkcs8_der(KEY).unwrap();
         let (digest, signature) = cs::sign_request(&inputs, &key).unwrap();
-        Request::post(PATH)
+        Request::post(path)
             .header(cs::HEADER_CERT, cs::cert_header_value(CERT))
             .header(cs::HEADER_SIGNATURE, signature)
             .header(cs::HEADER_DIGEST, digest)
@@ -235,6 +241,57 @@ mod tests {
             .header("initialTransactionId", ORIGINAL)
             .body(body)
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_signed_callback_can_reach_the_handler_twice_with_the_same_identity() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct Callback(AtomicUsize);
+        const ORDER: &str = "00000000-0000-4000-8000-000000000003";
+        impl ControlMeasuresHandler for Callback {
+            async fn on_positive_antwort(
+                &self,
+                meta: RequestMeta,
+                reference: String,
+                _: LocationId,
+                _: StatePositive,
+            ) -> Result<(), Error> {
+                assert_eq!(reference, ORDER);
+                assert_eq!(meta.reference_id().to_string(), ORIGINAL);
+                assert_eq!(meta.transaction_id.to_string(), TX);
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            }
+        }
+        let handler = Arc::new(Callback(AtomicUsize::new(0)));
+        let router = verified_router(
+            handler.clone(),
+            Url::parse("https://msb.example").unwrap(),
+            &[ROOT.to_vec()],
+            &[],
+        )
+        .unwrap();
+        let path = format!(
+            "/[Post]/steuerbefehl/positiveAntwort/?referenceId={ORDER}&locationId=C1137355923&resultPositive=%7B%22statePositive%22%3A%22succeeded%22%7D"
+        );
+        let (mut parts, _) = signed_request(&path, Body::empty()).into_parts();
+        for _ in 0..2 {
+            let response = router
+                .clone()
+                .oneshot(Request::from_parts(parts.clone(), Body::empty()))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::ACCEPTED);
+        }
+        parts
+            .headers
+            .insert("creationDateTime", "2026-09-01T00:01:00Z".parse().unwrap());
+        let response = router
+            .oneshot(Request::from_parts(parts, Body::empty()))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(handler.0.load(Ordering::Relaxed), 2);
     }
 
     #[tokio::test]

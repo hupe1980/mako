@@ -228,7 +228,7 @@ async fn exercise(first: bool, port: u16, path: PathBuf) -> Result<()> {
     let (endpoint_id, envelope): (Uuid, Value) = sqlx::query_as(
         "SELECT w.id, e.envelope FROM webhook_deliveries d
           JOIN webhook_endpoints w ON w.id=d.endpoint_id AND w.tenant=d.tenant
-          JOIN event_outbox e ON e.event_id=d.event_id AND e.ce_type=d.ce_type
+          JOIN event_outbox e ON e.seq=d.event_seq AND e.event_id=d.event_id AND e.ce_type=d.ce_type
          WHERE d.delivered_at IS NULL AND d.dead_lettered_at IS NULL AND d.attempts=$1
            AND e.fanned_out_at IS NOT NULL AND w.active AND w.name='default' AND w.owner='config'
            AND w.tenant=$2 AND w.url=$3 AND w.secret=$4 AND w.previous_secret IS NULL
@@ -321,8 +321,10 @@ async fn exercise(first: bool, port: u16, path: PathBuf) -> Result<()> {
     }
     server.abort();
     let attempts: i16 =
-        sqlx::query_scalar("SELECT attempts FROM webhook_deliveries WHERE event_id=$1")
+        sqlx::query_scalar("SELECT attempts FROM webhook_deliveries WHERE event_id=$1 AND event_source=$2 AND endpoint_id=$3")
             .bind(event_id)
+            .bind(mako_service::source("billingd", TENANT))
+            .bind(endpoint_id)
             .fetch_one(&billing)
             .await?;
     ensure!(

@@ -101,7 +101,7 @@ graph LR
 | `POST` | `/api/v1/angebote/expire` | Sweeps ANGELEGT and VERSANDT Angebote past `gueltig_bis` to ABGELAUFEN |
 | | `/api/v1/webhooks/…` · `/api/v1/events` | Webhook endpoints, deliveries and the event feed — see [Webhooks](#webhooks) |
 | `GET` | `/api/v1/openapi.json` | This table as an OpenAPI 3.1 document; committed as `services/productd/openapi.json` |
-| `GET` | `/health/live` · `/health/ready` · `/metrics` | From the `mako_service` runner |
+| `GET` | `/health/live` · `/health/ready` · `/metrics` (operations listener) | From the `mako_service` runner |
 
 ---
 

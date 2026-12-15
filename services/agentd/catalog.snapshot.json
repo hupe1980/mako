@@ -1035,13 +1035,12 @@
       "titel": "Smart-Meter-Gateways",
       "zweck": "Findet ablaufende Zertifikate, Kommunikationsfehler und stockende Rollouts der Gateways.",
       "version": "2.0.0",
-      "digest": "5b6c2aadfcabba5fb6590aeb63fe0b71419b7264343b06d535fb537155a36a1b",
+      "digest": "6f44653129929762b91491ba9d88f1caccd1848323c8d323280aabe1b52c2291",
       "ausloeser": [
         "de.mako.messwert.cls.compliance-issue",
         "de.mako.messwert.smgw.cert.expiry-warning",
         "de.mako.messwert.reading.quality.warning",
         "de.mako.messwert.reading.direct.stored",
-        "de.mako.engine.process.initiated",
         "de.mako.markt.geraet.konfiguration.updated"
       ],
       "modell": "anthropic/claude-sonnet-5",

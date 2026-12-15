@@ -510,7 +510,6 @@ const SMGW_DIAGNOSTICS_AGENT: Specialist = Specialist {
         mako_events::messwert::SMGW_CERT_EXPIRY_WARNING,
         mako_events::messwert::READING_QUALITY_WARNING,
         mako_events::messwert::READING_DIRECT_STORED,
-        mako_events::mako::PROCESS_INITIATED,
         mako_events::markt::GERAET_KONFIGURATION_UPDATED,
     ],
 };

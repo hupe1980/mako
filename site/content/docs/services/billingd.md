@@ -23,7 +23,18 @@ customer from `vertragd`. Given the same inputs a run produces the same
 
 Preview returns one `rated-charge@1` document per priced line in `rated_charges`. Each carries the signed net amount, supply period, tax category, source and evidence digest. Issuance publishes the same lines on `de.mako.billing.charge.rated`. The subject identifies the line and the partition key identifies its settlement source. For a contract-rated line, `source_reference` is `mako:vertrag/<id>` using the contract number or, when absent, its ID. A dispatch keeps its own reference. A held invoice publishes on release.
 
-For a sharing credit, `GET /api/v1/billing/charges/{reference}/evidence` returns the issued rating document under its SHA-256 digest. The quarter-hour quantities sum to the signed KWH quantity. This read requires `read-billing`. After konto accepts the charge, set `BILLINGD_READ_TOKEN` and `KONTO_PRODUCER_TOKEN` and run the following command. A cancellation delivers the original evidence first. The same delivery can be retried.
+Use `POST /api/v1/billing/charges/match` with `read-billing` to verify a
+Konto suspension trace. Supply `tenant`, `contract`, `malo_id` and a nonempty
+`charges` array of `charge` and `evidence` pairs. Each correction also names
+`corrects` and `kind`. Konto classifies corrections as `difference`, `reversal` or `rerating`. Each names the original charge.
+The response is `true` only when every distinct line matches its issued
+evidence at that site. A draft, duplicate, unsupported correction or mismatch
+returns `false`. Send the full set in one request (8 MiB maximum). Vertragd
+holds larger sets for local review. A match conveys no authority to disconnect.
+
+To check the billing handoff offline, run `just check-konto-bills ../konto` with a Konto clone containing v0.12.2. The check verifies that concurrent signed retries leave each correction in its original booking position. The synthetic bills cover the household total, the preceding invoice for a correction, a separate fee statement and reverse charge. Add `--postgres` to run the signed retries and correction suite in a disposable PostgreSQL 17 container.
+
+For a sharing credit, `GET /api/v1/billing/charges/{reference}/evidence` returns the issued rating document under its SHA-256 digest. The quarter-hour quantities sum to the signed KWH quantity. This read requires `read-billing`. After konto accepts the charge, set `BILLINGD_READ_TOKEN` and `KONTO_PRODUCER_TOKEN` and run the following command. The sender follows the selected charge back to its original and delivers each full trace in booking order. A Storno has a zero trace. Retries are safe.
 
 ```sh
 python3 services/billingd/tools/deliver_sharing_evidence.py "$reference" --billingd "$billingd_url" --konto "$konto_url"
@@ -33,8 +44,10 @@ python3 services/billingd/tools/deliver_sharing_evidence.py "$reference" --billi
 | Operation | Effect on rated charges |
 |---|---|
 | Standalone Storno | Reverse each booked line. |
-| Replacement | Emit the difference from the preceding valuation. Each `corrects` names an original issued line in the same tenant. |
-| Revised reading | Keep the booked VAT rate for matching taxable lines. A change of tax category reverses the old line and opens a new one. |
+| Price change | Reverse the outstanding quantity at the old price, then rate the full quantity at the new price. Both lines name the original charge in `corrects`. |
+| Revised reading | Send the difference from the preceding reading. Keep the booked VAT rate for matching taxable lines. A change of tax category reverses the old line and opens a new one. |
+
+Forward the ordered `rated_charges` array in one `POST /v1/charges` or one ordered event batch. On `409 correction_conflict`, retry the same delivery unchanged. A line permits 100 corrections. A price change uses two positions. A revised reading may reach zero but cannot switch sign.
 
 Line references are unique per tenant. Quantity and price appear together when their exact product equals the net amount. Calendar fees use the agreed tariff times the share of active days. A recurring share converts once to decimal working precision. A product or correction difference that exceeds decimal precision stops issuance with HTTP 422 (`RATED_PRODUCT_UNREPRESENTABLE` or `RATED_DIFFERENCE_UNREPRESENTABLE`).
 
@@ -124,7 +137,19 @@ Energiesteuer rate.
 | `EEG` | LF-side feed-in Gutschrift (Vergütung, Marktprämie) |
 | `EINSPEISUNG` | Direktvermarktung: Marktwert − Vermarktungsgebühr |
 | `HEMS` · `EMOBILITY` · `ENERGIEDIENSTLEISTUNG` | Platform/operating fees plus per-event or per-kWh charges |
-| `SHARING` | A `STROM` supply plus a credit for edmd’s allocation. Record the plant MeLo in the contract component’s `sharing_community_id`. Billing checks the plant, participant, exact bounds and quarter count. A measured zero is billable. edmd refusals retain their code and fields. |
+| `SHARING` | A `STROM` supply plus a credit for edmd’s allocation. Record the plant MeLo in the contract component’s `sharing_community_id`. A measured zero is billable. |
+
+Billing checks the plant, participant and exact period before issuing a sharing credit. On a Berlin clock-change day, expect 92 quarters in spring or 100 in autumn.
+
+| Refusal | What to check |
+|---|---|
+| `SHARING_TRACE_INVALID` | Check the UTC start, 15-minute steps, unit and sum of the quarter-hour values. |
+| `SHARING_BALANCE_INVALID` | Check the [participant and community balances](@/docs/services/edmd.md). The credit must fit within both. |
+| `SHARING_ALLOCATION_INCOMPLETE` | Compare the expected and received quarter counts. |
+
+A changed charge or trace stops issuance and evidence retrieval with HTTP 409 `RATING_EVIDENCE_MISMATCH`. Check the stored rating inputs against the recorded digest.
+
+Allocation refusals from edmd retain their code and source fields. To reproduce an issued credit after a roster change, retrieve the [recorded charge evidence](#rated-charges).
 
 `productd`'s `BUNDLE` is decomposed into its components; it never appears as a
 billed category. `Product` deserialises from productd's JSON on the
@@ -924,7 +949,7 @@ with its `stichtage`.
 
 The webhook and manual endpoint share one dispatch ledger. Supply a distinct, nonempty `tx_id` for each manual dispatch. The response counts previously settled IDs in `skipped_already_settled`. If a concurrent settlement wins, retry the batch after `409 DISPATCH_ALREADY_SETTLED`. A repeated webhook delivery answers `202`.
 
-An event with neither `data.tx_id` nor a CloudEvent `id` is `400`. With automatic billing disabled, an eligible dispatch stays available for manual settlement under the same ID. A dispatch without a contract is recorded as excluded. agentd's `vpp-billing-agent` checks completeness, arithmetic and the
+Supply a CloudEvents 1.0 `source` and `id` plus the dispatch’s `data.tx_id`. Missing identifiers return `400`. A signed `webhook-id` that differs from `id` returns `400 webhook_id_mismatch` before settlement. Reusing the same source and ID with different dispatch data returns `409 dispatch_delivery_conflict`. With automatic billing disabled, an eligible dispatch stays available for manual settlement under the same ID. A dispatch without a contract is recorded as excluded. agentd's `vpp-billing-agent` checks completeness, arithmetic and the
 Art. 17 audit fields.
 
 ---
@@ -936,8 +961,9 @@ Every invoice can be recomputed to the cent from what it states
 from the lines, each Steuerbetrag from base × rate, `gesamtsteuer`,
 `gesamtbrutto` and `zuZahlen` less the Vorauszahlungen. Each line carries its
 inputs — quantity and how it was obtained (`quantity_source`, `estimated` for
-an estimate or Ersatzwert), unit price and its source, the rules. Recomputing
-proves the arithmetic, not the inputs.
+an estimate or Ersatzwert), unit price and its source, the rules. The arithmetic check reproduces the totals. For issued records with charges,
+`rating_evidence_holds` separately reports whether the stored inputs match
+their digests. It does not re-fetch readings or community membership.
 
 At issue the record is **sealed**: SHA-256 over the RFC 8785 form of
 `rechnung_json` (`seal_sha256`); the verdict says whether it still holds. With

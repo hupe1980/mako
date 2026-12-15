@@ -90,7 +90,7 @@ fn rolle_von(answered_by: &str) -> Option<(&'static str, bool)> {
 #[must_use]
 pub fn schuldner(pid: u32, eigene: Option<&str>, context: Option<AnswerContext>) -> Schuldner {
     if pid == mako_fristen::antwort::ERSTEINBAU_VORABINFORMATION_PID
-        || matches!(pid, 55238 | 55240 | 55242)
+        || matches!(pid, 17116 | 55238 | 55240 | 55242)
     {
         return match context {
             Some(AnswerContext::Owed) => Schuldner::Wir,
@@ -152,7 +152,7 @@ impl Row {
         // notification or queued LF/NB notices can end without a business reply.
         self.answered_at.or_else(|| {
             self.completed_at.filter(|_| {
-                self.answer_context.is_none()
+                !matches!(self.pid, 21029 | 55238 | 55240 | 55242 | 17116)
                     && matches!(self.state.as_str(), "completed" | "rejected")
             })
         })
@@ -730,6 +730,7 @@ fn authorize_akte(
         ("von" = Option<String>, Query, description = "Start of the period, `YYYY-MM-DD`"),
         ("bis" = Option<String>, Query, description = "End of the period, `YYYY-MM-DD`"),
     ),
+    extensions(("x-mcp" = json!({"tool":"list_counterparties","level":"read","manual":true}))),
     responses(
         (status = 200, description = "Every counterparty and role with processes it owes in the period", body = serde_json::Value),
         (status = 403, description = "Cedar `read-counterparty` refused", body = mako_service::ApiError),
@@ -771,6 +772,7 @@ pub(crate) async fn get_counterparties(
         ("bis" = Option<String>, Query, description = "End of the period, `YYYY-MM-DD`"),
         ("format" = Option<String>, Query, description = "`csv` answers the export of every process behind the figures"),
     ),
+    extensions(("x-mcp" = json!({"tool":"get_counterparty_record","level":"read","manual":true}))),
     responses(
         (status = 200, description = "The counterparty's record, or its CSV export", body = serde_json::Value),
         (status = 403, description = "Cedar `read-counterparty` refused", body = mako_service::ApiError),
@@ -857,6 +859,7 @@ impl crate::mcp_server::ProcessdMcpHandler {
                        in `ausserhalb`. `prozesse` lists every process a figure counts; \
                        `definitionen` says how each figure is computed. Below 20 answered \
                        processes no share is stated.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<CounterpartyRecord>()
     )]
@@ -901,6 +904,7 @@ impl crate::mcp_server::ProcessdMcpHandler {
         description = "Every counterparty and Marktrolle that owed us answers in a period of \
                        Berlin calendar days, the most late and unanswered first, with its \
                        counts. Read one with get_counterparty_record.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<Counterparties>()
     )]

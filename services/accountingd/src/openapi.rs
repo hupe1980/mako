@@ -35,6 +35,7 @@ pub fn api_router() -> (Router, utoipa::openapi::OpenApi) {
         .routes(routes!(handlers::get_ledger))
         .routes(routes!(handlers::get_offene_posten))
         .routes(routes!(handlers::get_dunning))
+        .routes(routes!(crate::suspension_evidence::get))
         .routes(routes!(handlers::match_payment))
         .routes(routes!(handlers::get_unmatched_payments))
         .routes(routes!(handlers::assign_payment))
@@ -80,6 +81,7 @@ pub fn api_router() -> (Router, utoipa::openapi::OpenApi) {
         .routes(routes!(handlers::escalate_dunning))
         .routes(routes!(handlers::resolve_dunning))
         .routes(routes!(handlers::confirm_notice_delivery))
+        .routes(routes!(handlers::approve_suspension))
         // §41g Abs. 1 S. 2 — the offer of an Abwendungsvereinbarung, recorded
         // separately from its acceptance: a supplier that never offered one
         // was otherwise indistinguishable from one that offered and was

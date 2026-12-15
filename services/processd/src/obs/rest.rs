@@ -126,7 +126,11 @@ async fn metrics(State(state): State<ObsState>) -> impl IntoResponse {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ProcessQueryParams {
+    document: Option<String>,
+    transaction: Option<String>,
+    answer_context: Option<super::domain::AnswerContext>,
     state: Option<String>,
     pid: Option<u32>,
     family: Option<String>,
@@ -177,6 +181,9 @@ async fn get_processes(
 
     let q = ObsQuery {
         state: obs_state,
+        document: params.document,
+        transaction: params.transaction,
+        answer_context: params.answer_context,
         pid: params.pid,
         family: params.family,
         partner_mp_id: params.partner_mp_id,
@@ -186,6 +193,8 @@ async fn get_processes(
         limit: params.limit.unwrap_or(100).min(1000),
     };
 
+    q.validate()
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
     let processes = state
         .repo
         .query(&q)

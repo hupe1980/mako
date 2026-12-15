@@ -458,6 +458,13 @@ export type NetzbilanzdDeliveryStatus2 = "pending" | "delivered" | "dead_lettere
  * Who owns an endpoint.
  */
 export type NetzbilanzdOwner2 = "config" | "api";
+export type NetzbilanzdRemadvDecision =
+  | {
+      paid: NetzbilanzdMarkPaidRequest;
+    }
+  | {
+      disputed: NetzbilanzdMarkDisputedRequest;
+    };
 /**
  * `pending`, `delivered` or `dead_lettered`.
  */
@@ -2021,6 +2028,44 @@ export interface Api {
         };
       };
     };
+    "/svc/accountingd/api/v1/dunning/{id}/notices/{notice_id}/approval": {
+      put: {
+        parameters: {
+          path: {
+            id: string;
+            notice_id: string;
+          };
+        };
+        requestBody: {
+          content: {
+            "application/json": AccountingdSuspensionApproval;
+          };
+        };
+        responses: {
+          204: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+          };
+          403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": AccountingdApiError;
+            };
+          };
+          409: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": AccountingdApiError;
+            };
+          };
+        };
+      };
+    };
     "/svc/accountingd/api/v1/dunning/{id}/notices/{notice_id}/delivery": {
       put: {
         parameters: {
@@ -2089,6 +2134,41 @@ export interface Api {
             };
           };
           404: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": AccountingdApiError;
+            };
+          };
+        };
+      };
+    };
+    "/svc/accountingd/api/v1/dunning/{id}/supplier-execution": {
+      get: {
+        parameters: {
+          path: {
+            id: string;
+          };
+        };
+        responses: {
+          200: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": AccountingdEvidence;
+            };
+          };
+          404: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": AccountingdApiError;
+            };
+          };
+          409: {
             headers: {
               [k: string]: unknown | undefined;
             };
@@ -3825,6 +3905,31 @@ export interface Api {
         };
       };
     };
+    "/svc/billingd/api/v1/billing/charges/match": {
+      post: {
+        parameters: {};
+        requestBody: {
+          content: {
+            "application/json": BillingdChargeMatch;
+          };
+        };
+        responses: {
+          200: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+          };
+          403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": BillingdProblem;
+            };
+          };
+        };
+      };
+    };
     "/svc/billingd/api/v1/billing/charges/{reference}/evidence": {
       get: {
         parameters: {
@@ -3850,6 +3955,14 @@ export interface Api {
             };
           };
           404: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": BillingdProblem;
+            };
+          };
+          409: {
             headers: {
               [k: string]: unknown | undefined;
             };
@@ -5308,7 +5421,23 @@ export interface Api {
               [k: string]: unknown | undefined;
             };
           };
+          400: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": BillingdProblem;
+            };
+          };
           401: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": BillingdProblem;
+            };
+          };
+          409: {
             headers: {
               [k: string]: unknown | undefined;
             };
@@ -6173,7 +6302,7 @@ export interface Api {
         };
         requestBody: {
           content: {
-            "application/json": unknown;
+            "application/json": EdmdGdprErasureRequest;
           };
         };
         responses: {
@@ -7581,7 +7710,7 @@ export interface Api {
               [k: string]: unknown | undefined;
             };
             content: {
-              "application/json": unknown;
+              "application/json": EdmdParticipantAllocation;
             };
           };
           400: {
@@ -12045,6 +12174,35 @@ export interface Api {
             };
           };
           500: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+          };
+        };
+      };
+    };
+    "/svc/makod/api/v1/processes/{process_id}/supplier-execution": {
+      get: {
+        parameters: {
+          path: {
+            process_id: string;
+          };
+        };
+        responses: {
+          200: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": MakodSupplierExecution;
+            };
+          };
+          403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+          };
+          404: {
             headers: {
               [k: string]: unknown | undefined;
             };
@@ -17655,7 +17813,7 @@ export interface Api {
         };
         requestBody: {
           content: {
-            "application/json": unknown;
+            "application/json": NetzbilanzdMarkDisputedRequest;
           };
         };
         responses: {
@@ -17695,7 +17853,7 @@ export interface Api {
         };
         requestBody: {
           content: {
-            "application/json": unknown;
+            "application/json": NetzbilanzdMarkPaidRequest;
           };
         };
         responses: {
@@ -19265,7 +19423,31 @@ export interface Api {
               [k: string]: unknown | undefined;
             };
           };
+          400: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdApiError;
+            };
+          };
           401: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdApiError;
+            };
+          };
+          404: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdApiError;
+            };
+          };
+          409: {
             headers: {
               [k: string]: unknown | undefined;
             };
@@ -24189,6 +24371,36 @@ export interface Api {
         };
       };
     };
+    "/svc/vertragd/api/v1/konto/suspensions/reconcile": {
+      post: {
+        parameters: {};
+        requestBody: {
+          content: {
+            "application/json": VertragdLink;
+          };
+        };
+        responses: {
+          200: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": VertragdReconciliation;
+            };
+          };
+          403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+          };
+          409: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+          };
+        };
+      };
+    };
     "/svc/vertragd/api/v1/kunden": {
       get: {
         parameters: {
@@ -27023,6 +27235,8 @@ export interface Api {
       "accountingd.EinwandArt": AccountingdEinwandArt;
       "accountingd.EinwandRequest": AccountingdEinwandRequest;
       "accountingd.EscalateDunningRequest": AccountingdEscalateDunningRequest;
+      "accountingd.Evidence": AccountingdEvidence;
+      "accountingd.Execution": AccountingdExecution;
       "accountingd.Gegenforderung": AccountingdGegenforderung;
       "accountingd.GuthabenAusgezahlt": AccountingdGuthabenAusgezahlt;
       "accountingd.Guthabenauszahlung": AccountingdGuthabenauszahlung;
@@ -27050,6 +27264,7 @@ export interface Api {
       "accountingd.SepaFormat": AccountingdSepaFormat;
       "accountingd.SetVerbraucherRequest": AccountingdSetVerbraucherRequest;
       "accountingd.Status": AccountingdStatus;
+      "accountingd.SuspensionApproval": AccountingdSuspensionApproval;
       "accountingd.UeberfaelligeKonten": AccountingdUeberfaelligeKonten;
       "accountingd.UeberfaelligesKonto": AccountingdUeberfaelligesKonto;
       "accountingd.UnzugeordneteZahlung": AccountingdUnzugeordneteZahlung;
@@ -27062,6 +27277,8 @@ export interface Api {
       "agentd.ErasureRequest": AgentdErasureRequest;
       "agentd.RunRequest": AgentdRunRequest;
       "billingd.ApiError": BillingdApiError;
+      "billingd.ChargeMatch": BillingdChargeMatch;
+      "billingd.ChargeProof": BillingdChargeProof;
       "billingd.CorrectionRequest": BillingdCorrectionRequest;
       "billingd.DeadlineSummary": BillingdDeadlineSummary;
       "billingd.DeadlineSummaryRow": BillingdDeadlineSummaryRow;
@@ -27098,6 +27315,7 @@ export interface Api {
       "edmd.Abdeckung": EdmdAbdeckung;
       "edmd.Ablesehindernis": EdmdAblesehindernis1;
       "edmd.AblesehindernisEintrag": EdmdAblesehindernisEintrag;
+      "edmd.AllocationTrace": EdmdAllocationTrace;
       "edmd.ApiError": EdmdApiError;
       "edmd.Delivery": EdmdDelivery;
       "edmd.DeliveryFilter": EdmdDeliveryFilter;
@@ -27107,6 +27325,7 @@ export interface Api {
       "edmd.EndpointCreated": EdmdEndpointCreated;
       "edmd.EndpointUpdate": EdmdEndpointUpdate;
       "edmd.ExternalRefRequest": EdmdExternalRefRequest;
+      "edmd.GdprErasureRequest": EdmdGdprErasureRequest;
       "edmd.Korrektur": EdmdKorrektur;
       "edmd.Korrekturen": EdmdKorrekturen;
       "edmd.Messwert": EdmdMesswert;
@@ -27117,6 +27336,7 @@ export interface Api {
       "edmd.Page_Delivery": EdmdPageDelivery;
       "edmd.Page_Endpoint": EdmdPageEndpoint;
       "edmd.Page_Value": EdmdPageValue;
+      "edmd.ParticipantAllocation": EdmdParticipantAllocation;
       "edmd.Qualitaetsbefund": EdmdQualitaetsbefund;
       "edmd.ReplayWindow": EdmdReplayWindow;
       "edmd.Replayed": EdmdReplayed;
@@ -27207,6 +27427,7 @@ export interface Api {
       "makod.SourceDoc": MakodSourceDoc;
       "makod.StatsResponse": MakodStatsResponse;
       "makod.Stufe": MakodStufe1;
+      "makod.SupplierExecution": MakodSupplierExecution;
       "makod.TenantStats": MakodTenantStats;
       "makod.UpsertRequest": MakodUpsertRequest;
       "makod.UpsertResponse": MakodUpsertResponse;
@@ -27307,6 +27528,8 @@ export interface Api {
       "netzbilanzd.LocationRequest": NetzbilanzdLocationRequest;
       "netzbilanzd.LocationResponse": NetzbilanzdLocationResponse;
       "netzbilanzd.LocationTr": NetzbilanzdLocationTr;
+      "netzbilanzd.MarkDisputedRequest": NetzbilanzdMarkDisputedRequest;
+      "netzbilanzd.MarkPaidRequest": NetzbilanzdMarkPaidRequest;
       "netzbilanzd.Message": NetzbilanzdMessage1;
       "netzbilanzd.MonthlyWeather": NetzbilanzdMonthlyWeather;
       "netzbilanzd.Owner": NetzbilanzdOwner2;
@@ -27317,6 +27540,8 @@ export interface Api {
       "netzbilanzd.Party": NetzbilanzdParty2;
       "netzbilanzd.Period": NetzbilanzdPeriod;
       "netzbilanzd.Receipt": NetzbilanzdReceipt;
+      "netzbilanzd.RemadvData": NetzbilanzdRemadvData;
+      "netzbilanzd.RemadvDecision": NetzbilanzdRemadvDecision;
       "netzbilanzd.ReplayWindow": NetzbilanzdReplayWindow;
       "netzbilanzd.Replayed": NetzbilanzdReplayed;
       "netzbilanzd.RotateSecret": NetzbilanzdRotateSecret;
@@ -27430,12 +27655,14 @@ export interface Api {
       "vertragd.KuendigungInput": VertragdKuendigungInput;
       "vertragd.Kuendigungsgrund": VertragdKuendigungsgrund1;
       "vertragd.Lieferbeginnanlass": VertragdLieferbeginnanlass;
+      "vertragd.Link": VertragdLink;
       "vertragd.Owner": VertragdOwner2;
       "vertragd.Page_Delivery": VertragdPageDelivery;
       "vertragd.Page_Endpoint": VertragdPageEndpoint;
       "vertragd.Page_Value": VertragdPageValue;
       "vertragd.PassThrough": VertragdPassThrough1;
       "vertragd.PreisPosition": VertragdPreisPosition;
+      "vertragd.Reconciliation": VertragdReconciliation;
       "vertragd.ReplayWindow": VertragdReplayWindow;
       "vertragd.Replayed": VertragdReplayed;
       "vertragd.RotateSecret": VertragdRotateSecret;
@@ -27529,10 +27756,6 @@ export interface AccountingdAnonymizeRequest {
    * Legal basis for erasure (e.g. `"GDPR Art. 17 - customer request #42"`).
    */
   legal_basis: string;
-  /**
-   * Operator identity for the GDPR Art. 5(2) audit log.
-   */
-  requested_by: string;
 }
 /**
  * The account's open-items balance (`get_balance`,
@@ -27939,12 +28162,37 @@ export interface AccountingdEinwandRequest {
   note?: string | null;
 }
 /**
+ * The facts the reviewer sees on the announced interruption.
+ */
+export interface AccountingdSuspensionApproval {
+  amount_due_ct: number;
+  geplantes_sperrdatum: BusinessDate;
+  lf_mp_id: string;
+  malo_id: string;
+}
+/**
  * Delivery confirmed by the service that delivered the named customer notice.
  */
 export interface AccountingdNoticeDelivery {
   channel: AccountingdNoticeChannel;
   delivered_at: Instant;
   receipt: string;
+}
+export interface AccountingdEvidence {
+  restoration?: null | AccountingdExecution;
+  suspension: AccountingdExecution;
+}
+export interface AccountingdExecution {
+  earliest_start?: number | null;
+  executed_at?: number | null;
+  issued_at: number;
+  lf_mp_id: string;
+  malo_id: string;
+  order_id: string;
+  pid: number;
+  process_id: string;
+  tenant: string;
+  unfulfilled?: string | null;
 }
 /**
  * A recorded Aufrechnung, as the operator declares it.
@@ -28593,6 +28841,18 @@ export interface BillingdResellerEvidenceGap {
   party: BillingdResellerParty;
   reason: BillingdResellerEvidenceReason;
 }
+export interface BillingdChargeMatch {
+  charges: BillingdChargeProof[];
+  contract: string;
+  malo_id: string;
+  tenant: string;
+}
+export interface BillingdChargeProof {
+  charge: string;
+  corrects?: string | null;
+  evidence: string;
+  kind?: string | null;
+}
 /**
  * `summarize_billing_deadlines`' answer.
  */
@@ -29137,6 +29397,10 @@ export interface BillingdPageDelivery {
      */
     event_id: string;
     /**
+     * The CloudEvent source that scopes the event ID.
+     */
+    event_source: string;
+    /**
      * The CloudEvent `type`.
      */
     event_type: string;
@@ -29376,6 +29640,15 @@ export interface EdmdTotalEstimate {
   count: number;
 }
 /**
+ * The operator comes from the authenticated request.
+ */
+export interface EdmdGdprErasureRequest {
+  /**
+   * Human-readable reason for erasure (required for the audit trail).
+   */
+  reason: string;
+}
+/**
  * The quality verdict over a window, recomputed from the version-resolved
  * series by the scorer the ingest and rescore paths run.
  */
@@ -29439,6 +29712,62 @@ export interface EdmdExternalRefRequest {
    * per tenant.
    */
   external_ref: string;
+}
+/**
+ * A participant's capped credits and the balances that bound them, in decimal kWh.
+ */
+export interface EdmdParticipantAllocation {
+  allocated_kwh: string;
+  community_id: string;
+  /**
+   * Participant demand after clamping each quarter at zero.
+   */
+  consumption_kwh: string;
+  /**
+   * Inclusive RFC 3339 instant.
+   */
+  from: string;
+  interval_count: number;
+  key: unknown;
+  malo_id: string;
+  /**
+   * Demand left after the credit.
+   */
+  net_grid_draw_kwh: string;
+  tenant_melo_id: string;
+  /**
+   * Exclusive RFC 3339 instant.
+   */
+  to: string;
+  /**
+   * Credits across all participants.
+   */
+  total_allocated_kwh: string;
+  /**
+   * Generation clamped at zero per plant and quarter.
+   */
+  total_pool_kwh: string;
+  /**
+   * Signed generation across all contracted plants.
+   */
+  total_production_kwh: string;
+  trace: EdmdAllocationTrace;
+  /**
+   * Community pool left after all credits.
+   */
+  unallocated_kwh: string;
+}
+export interface EdmdAllocationTrace {
+  /**
+   * First quarter in UTC.
+   */
+  from: string;
+  step_minutes: number;
+  unit: string;
+  /**
+   * One allocated quantity per quarter in chronological order.
+   */
+  values: string[];
 }
 /**
  * The version-resolved series of a Marktlokation over a window.
@@ -29778,6 +30107,10 @@ export interface EdmdPageDelivery {
      * The CloudEvent `id`, sent as `webhook-id`.
      */
     event_id: string;
+    /**
+     * The CloudEvent source that scopes the event ID.
+     */
+    event_source: string;
     /**
      * The CloudEvent `type`.
      */
@@ -31006,6 +31339,10 @@ export interface InvoicdPageDelivery {
      */
     event_id: string;
     /**
+     * The CloudEvent source that scopes the event ID.
+     */
+    event_source: string;
+    /**
      * The CloudEvent `type`.
      */
     event_type: string;
@@ -31650,6 +31987,18 @@ export interface MakodDeliveryLeg1 {
    * Receiving market participant.
    */
   recipient: string;
+}
+export interface MakodSupplierExecution {
+  earliest_start?: number | null;
+  executed_at?: number | null;
+  issued_at: number;
+  lf_mp_id: string;
+  malo_id: string;
+  order_id: string;
+  pid: number;
+  process_id: string;
+  tenant: string;
+  unfulfilled?: string | null;
 }
 export interface MakodIngestResponse {
   /**
@@ -33286,6 +33635,10 @@ export interface MarktdPageDelivery {
      */
     event_id: string;
     /**
+     * The CloudEvent source that scopes the event ID.
+     */
+    event_source: string;
+    /**
      * The CloudEvent `type`.
      */
     event_type: string;
@@ -33482,6 +33835,28 @@ export interface NetzbilanzdApiError {
    */
   upstream?: string;
   [k: string]: unknown | undefined;
+}
+/**
+ * Request body for `mark-disputed`.
+ */
+export interface NetzbilanzdMarkDisputedRequest {
+  /**
+   * The EDIFACT ERC code from the REMADV Abweisung.
+   */
+  erc_code: string;
+  /**
+   * The counterparty's stated reason.
+   */
+  reason: string;
+}
+/**
+ * Request body for `mark-paid`.
+ */
+export interface NetzbilanzdMarkPaidRequest {
+  /**
+   * The reference carried on the REMADV 33001.
+   */
+  remadv_ref: string;
 }
 /**
  * One page of a list.
@@ -34048,6 +34423,10 @@ export interface NetzbilanzdPageDelivery {
      * The CloudEvent `id`, sent as `webhook-id`.
      */
     event_id: string;
+    /**
+     * The CloudEvent source that scopes the event ID.
+     */
+    event_source: string;
     /**
      * The CloudEvent `type`.
      */
@@ -35014,6 +35393,10 @@ export interface ProcessdPageDelivery {
      */
     event_id: string;
     /**
+     * The CloudEvent source that scopes the event ID.
+     */
+    event_source: string;
+    /**
      * The CloudEvent `type`.
      */
     event_type: string;
@@ -35522,6 +35905,10 @@ export interface ProductdPageDelivery {
      */
     event_id: string;
     /**
+     * The CloudEvent source that scopes the event ID.
+     */
+    event_source: string;
+    /**
      * The CloudEvent `type`.
      */
     event_type: string;
@@ -35899,6 +36286,20 @@ export interface VertragdTotalEstimate {
    */
   count: number;
 }
+export interface VertragdLink {
+  account: string;
+  binding_id: string;
+  case_id: string;
+  client_reference: string;
+  evidence_digest: string;
+  item: string;
+}
+export interface VertragdReconciliation {
+  case_id: string;
+  restored_at?: number | null;
+  suspended_at?: number | null;
+  unfulfilled?: string | null;
+}
 /**
  * Body of the erasure request.
  */
@@ -36268,6 +36669,10 @@ export interface VertragdPageDelivery {
      */
     event_id: string;
     /**
+     * The CloudEvent source that scopes the event ID.
+     */
+    event_source: string;
+    /**
      * The CloudEvent `type`.
      */
     event_type: string;
@@ -36437,6 +36842,10 @@ export interface BillingdDelivery {
    */
   event_id: string;
   /**
+   * The CloudEvent source that scopes the event ID.
+   */
+  event_source: string;
+  /**
    * The CloudEvent `type`.
    */
   event_type: string;
@@ -36522,6 +36931,10 @@ export interface EdmdDelivery {
    * The CloudEvent `id`, sent as `webhook-id`.
    */
   event_id: string;
+  /**
+   * The CloudEvent source that scopes the event ID.
+   */
+  event_source: string;
   /**
    * The CloudEvent `type`.
    */
@@ -36619,6 +37032,10 @@ export interface InvoicdDelivery {
    * The CloudEvent `id`, sent as `webhook-id`.
    */
   event_id: string;
+  /**
+   * The CloudEvent source that scopes the event ID.
+   */
+  event_source: string;
   /**
    * The CloudEvent `type`.
    */
@@ -36776,6 +37193,10 @@ export interface MarktdDelivery {
    * The CloudEvent `id`, sent as `webhook-id`.
    */
   event_id: string;
+  /**
+   * The CloudEvent source that scopes the event ID.
+   */
+  event_source: string;
   /**
    * The CloudEvent `type`.
    */
@@ -36936,6 +37357,10 @@ export interface NetzbilanzdDelivery {
    */
   event_id: string;
   /**
+   * The CloudEvent source that scopes the event ID.
+   */
+  event_source: string;
+  /**
    * The CloudEvent `type`.
    */
   event_type: string;
@@ -37011,6 +37436,14 @@ export interface NetzbilanzdParty2 {
   partnerRole: string;
 }
 /**
+ * ERP evidence for one issued invoice.
+ */
+export interface NetzbilanzdRemadvData {
+  decision: NetzbilanzdRemadvDecision;
+  draft_id: string;
+  invoice_ref: string;
+}
+/**
  * A count bounded at [`COUNT_CAP`]: a list over a million rows reports
  * `{count: 10000, capped: true}` rather than counting them.
  */
@@ -37044,6 +37477,10 @@ export interface ProcessdDelivery {
    * The CloudEvent `id`, sent as `webhook-id`.
    */
   event_id: string;
+  /**
+   * The CloudEvent source that scopes the event ID.
+   */
+  event_source: string;
   /**
    * The CloudEvent `type`.
    */
@@ -37130,6 +37567,10 @@ export interface ProductdDelivery {
    * The CloudEvent `id`, sent as `webhook-id`.
    */
   event_id: string;
+  /**
+   * The CloudEvent source that scopes the event ID.
+   */
+  event_source: string;
   /**
    * The CloudEvent `type`.
    */
@@ -37288,6 +37729,10 @@ export interface VertragdDelivery {
    * The CloudEvent `id`, sent as `webhook-id`.
    */
   event_id: string;
+  /**
+   * The CloudEvent source that scopes the event ID.
+   */
+  event_source: string;
   /**
    * The CloudEvent `type`.
    */

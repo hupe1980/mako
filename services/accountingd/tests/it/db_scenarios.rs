@@ -1936,7 +1936,9 @@ async fn market_orders_require_postal_and_execution_evidence() {
         "sperrkosten_ct":0,"entsperrkosten_ct":0,"disconnection_customer_contact":"service@example.org",
         "disconnection_contact":{"name":"Service","email":"service@example.org"}
     })).unwrap();
-    let run = |cfg| accountingd::sperr::run_sperr_sequence(&pool, &client, cfg);
+    let run = async |cfg: &accountingd::config::AccountingdConfig| {
+        accountingd::sperr::run_sperr_sequence(&pool, &client, cfg).await
+    };
     assert_eq!(run(&cfg).await.unwrap().androhungen, 1);
     let warning:Uuid=sqlx::query_scalar("WITH queued AS (UPDATE dunning_cases SET sperrandrohung_at=now()-INTERVAL '30 days' WHERE tenant=$1 AND id=$2 RETURNING sperrandrohung_at) UPDATE dunning_notices SET queued_at=(SELECT sperrandrohung_at FROM queued) WHERE tenant=$1 AND case_id=$2 AND kind='warning' RETURNING notice_id")
         .bind(TENANT).bind(case).fetch_one(&pool).await.unwrap();
@@ -1957,6 +1959,19 @@ async fn market_orders_require_postal_and_execution_evidence() {
     assert_eq!(run(&cfg).await.unwrap().ankuendigungen, 1);
     let (notice,planned):(Uuid,time::Date)=sqlx::query_as("SELECT n.notice_id,dc.geplantes_sperrdatum FROM dunning_notices n JOIN dunning_cases dc ON dc.id=n.case_id AND dc.tenant=n.tenant WHERE n.tenant=$1 AND n.case_id=$2 AND n.kind='announcement'")
         .bind(TENANT).bind(case).fetch_one(&pool).await.unwrap();
+    use accountingd::handlers::{SuspensionApproval, record_approval};
+    cfg.suspension_reviewers = vec!["reviewer".into()];
+    let review = SuspensionApproval {
+        malo_id: malo.into(),
+        lf_mp_id: supplier.into(),
+        amount_due_ct: 15_000,
+        geplantes_sperrdatum: planned.to_string(),
+    };
+    assert!(
+        record_approval(&pool, &cfg, "reviewer", case, notice, &review)
+            .await
+            .is_err()
+    );
     assert_eq!(run(&cfg).await.unwrap().sperrauftraege, 0);
     assert!(requests.lock().unwrap().is_empty());
     assert!(
@@ -1972,8 +1987,78 @@ async fn market_orders_require_postal_and_execution_evidence() {
         .await
         .unwrap()
     );
+    assert_eq!(run(&cfg).await.unwrap().sperrauftraege, 0);
+    assert!(requests.lock().unwrap().is_empty());
+    let pending = pg::list_open_dunning(&pool, TENANT, 10, &cfg.suspension_reviewers)
+        .await
+        .unwrap();
+    assert_eq!(
+        pending[0].pending_evidence.as_deref(),
+        Some("suspension_approval")
+    );
+    for (actor, id, facts) in [
+        ("other", notice, review.clone()),
+        ("reviewer", Uuid::new_v4(), review.clone()),
+        (
+            "reviewer",
+            notice,
+            SuspensionApproval {
+                amount_due_ct: 15_001,
+                ..review.clone()
+            },
+        ),
+        (
+            "reviewer",
+            notice,
+            SuspensionApproval {
+                malo_id: "other".into(),
+                ..review.clone()
+            },
+        ),
+        (
+            "reviewer",
+            notice,
+            SuspensionApproval {
+                lf_mp_id: "other".into(),
+                ..review.clone()
+            },
+        ),
+        (
+            "reviewer",
+            notice,
+            SuspensionApproval {
+                geplantes_sperrdatum: "2000-01-01".into(),
+                ..review.clone()
+            },
+        ),
+    ] {
+        assert!(
+            record_approval(&pool, &cfg, actor, case, id, &facts)
+                .await
+                .is_err()
+        );
+    }
+    for _ in 0..2 {
+        record_approval(&pool, &cfg, "reviewer", case, notice, &review)
+            .await
+            .unwrap();
+    }
+    let approvals: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM suspension_approvals WHERE tenant=$1 AND case_id=$2",
+    )
+    .bind(TENANT)
+    .bind(case)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(approvals, 1);
+    cfg.suspension_reviewers.clear();
+    assert_eq!(run(&cfg).await.unwrap().sperrauftraege, 0);
+    assert!(requests.lock().unwrap().is_empty());
+    cfg.suspension_reviewers.push("reviewer".into());
     assert_eq!(run(&cfg).await.unwrap().sperrauftraege, 1);
     assert_eq!(run(&cfg).await.unwrap().sperrauftraege, 0);
+    cfg.suspension_reviewers.clear();
     let order = requests.lock().unwrap()[0].1.clone();
     assert_eq!(order["payload"]["order_id"], case.to_string());
     assert_eq!(order["payload"]["lf_mp_id"], supplier);
@@ -2511,7 +2596,7 @@ async fn interest_for_the_same_period_is_charged_once() {
 /// no-op — but it returns `Ok`, so announcing on that alone re-sends the event
 /// every time the 23-hour scheduler drifts across midnight. The CloudEvent id
 /// is derived from the same `(MaLo, month)` key the ledger uses, and
-/// `outbox::enqueue` is `ON CONFLICT (event_id) DO NOTHING`.
+/// `outbox::enqueue` deduplicates by source and event ID.
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_replayed_abschlag_is_announced_once() {
@@ -5099,4 +5184,209 @@ async fn an_escalation_that_fails_leaves_the_old_mahnstufe_open() {
         resolved.is_none(),
         "the old Mahnstufe stays open until the next one exists"
     );
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn only_the_two_case_owned_processes_can_prove_physical_execution() {
+    use accountingd::suspension_evidence::read_case;
+    use mako_service::http::{Upstream, default_client};
+    use serde_json::{Value, json};
+    use std::sync::{Arc, Mutex};
+    let (pool, ledger, _db) = setup().await;
+    let malo = "51238696012";
+    let lf = "9900357000004";
+    let case = seed_supplier_case(&pool, &ledger, malo, lf, 15_000).await;
+    let process = Uuid::new_v4();
+    let restoration = Uuid::new_v4();
+    let second = Uuid::new_v4();
+    let first = json!({"tenant":TENANT,"process_id":process,"order_id":case,"lf_mp_id":lf,"malo_id":malo,
+        "pid":17115,"issued_at":100,"earliest_start":200,"executed_at":null});
+    let restore = json!({"tenant":TENANT,"process_id":second,"order_id":restoration,"lf_mp_id":lf,"malo_id":malo,
+        "pid":17117,"issued_at":300,"earliest_start":null,"executed_at":400});
+    let pending = Arc::new(Mutex::new(first.clone()));
+    let response = pending.clone();
+    let app = axum::Router::new().route(
+        "/api/v1/processes/{id}/supplier-execution",
+        axum::routing::get(
+            move |axum::extract::Path(id): axum::extract::Path<Uuid>,
+                  headers: axum::http::HeaderMap| {
+                assert_eq!(headers["authorization"], "Bearer reader");
+                let body = if id == process {
+                    response.lock().unwrap().clone()
+                } else {
+                    assert_eq!(id, second);
+                    restore.clone()
+                };
+                async move { axum::Json(body) }
+            },
+        ),
+    );
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api = Upstream::new(
+        "makod",
+        &format!("http://{}", socket.local_addr().unwrap()),
+        Some("reader".to_owned().into()),
+        default_client(),
+    );
+    let server = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+    assert!(read_case(&pool, TENANT, case, &api).await.is_err());
+    sqlx::query("UPDATE dunning_cases SET suspension_request=$1,sperrauftrag_ce_id=$2 WHERE id=$3")
+        .bind(json!({"lf_mp_id":lf,"order_id":case,"earliest_start":"1970-01-01T00:03:20Z"}))
+        .bind(process.to_string())
+        .bind(case)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(read_case(&pool, "another", case, &api).await.is_err());
+    let evidence =
+        serde_json::to_value(read_case(&pool, TENANT, case, &api).await.unwrap()).unwrap();
+    assert_eq!(evidence["suspension"], first);
+    for (field, bad) in [
+        ("tenant", json!("another")),
+        ("order_id", json!(restoration)),
+        ("process_id", json!(second)),
+        ("pid", json!(17117)),
+        ("malo_id", json!("51238696020")),
+        ("lf_mp_id", json!("9900257000001")),
+        ("earliest_start", json!(201)),
+        ("executed_at", json!(199)),
+    ] {
+        let mut wrong = first.clone();
+        wrong[field] = bad;
+        *pending.lock().unwrap() = wrong;
+        assert!(
+            read_case(&pool, TENANT, case, &api).await.is_err(),
+            "{field}"
+        );
+    }
+    *pending.lock().unwrap() = first;
+    sqlx::query(
+        "UPDATE dunning_cases SET restoration_request=$1,entsperrauftrag_ce_id=$2 WHERE id=$3",
+    )
+    .bind(json!({"lf_mp_id":lf,"order_id":restoration}))
+    .bind(second.to_string())
+    .bind(case)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(read_case(&pool, TENANT, case, &api).await.is_err());
+    pending.lock().unwrap()["executed_at"] = Value::from(201);
+    let evidence =
+        serde_json::to_value(read_case(&pool, TENANT, case, &api).await.unwrap()).unwrap();
+    assert_eq!(evidence["suspension"]["executed_at"], 201);
+    assert_eq!(evidence["restoration"]["executed_at"], 400);
+    server.abort();
+}
+
+/// umbrella-handoff/SR-217: a shared MaLo, IBAN and mandate reference never establish ownership.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn erasure_is_serialized_and_removes_only_the_owned_payment_aliases() {
+    let (pool, _ledger, _pg) = setup().await;
+    let key = accountingd::ledger::iban_hash_key("test-secret");
+    let iban = "DE89370400440532013000";
+    let malo = "51238696012";
+    let other = "other-tenant";
+    let mandate = |location: &str| pg::CreateMandateRequest {
+        malo_id: location.to_owned(),
+        lf_mp_id: "LF1".to_owned(),
+        iban: iban.to_owned(),
+        bic: None,
+        kontoinhaber: Some("Erika Mustermann".to_owned()),
+        mandatsref: "REF123456".to_owned(),
+        sequence_type: "FRST".to_owned(),
+        scheme: "CORE".to_owned(),
+        signed_at: "2026-01-15".to_owned(),
+        debtor_address: Default::default(),
+    };
+    for tenant in [TENANT, other] {
+        pg::create_mandate(&pool, tenant, Some(&key), mandate(malo))
+            .await
+            .unwrap();
+        assert_eq!(
+            pg::set_account_kunden_nr(&pool, malo, "LF1", tenant, "K-1")
+                .await
+                .unwrap(),
+            1
+        );
+    }
+    let id = pg::fetch_account(&pool, malo, "LF1", TENANT)
+        .await
+        .unwrap()
+        .unwrap()
+        .account_id;
+    let conflicting = uniq("MALO");
+    assert!(
+        pg::create_mandate(&pool, TENANT, Some(&key), mandate(&conflicting))
+            .await
+            .is_err()
+    );
+    assert!(
+        pg::fetch_account(&pool, &conflicting, "LF1", TENANT)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        pg::anonymize_account(&pool, id, other, "user", "case")
+            .await
+            .is_err()
+    );
+    let erase = || pg::anonymize_account(&pool, id, TENANT, "operator", "case");
+    let (first, second) = tokio::join!(erase(), erase());
+    let conflict = match (first, second) {
+        (Ok(_), Err(e)) | (Err(e), Ok(_)) => e,
+        _ => panic!("exactly one request must erase the account"),
+    };
+    assert_eq!(conflict.to_string(), "account already anonymized");
+    let audits: Vec<(String, String)> =
+        sqlx::query_as("SELECT tenant, requested_by FROM anonymization_log WHERE account_id=$1")
+            .bind(id)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(audits, [(TENANT.to_owned(), "operator".to_owned())]);
+    assert!(
+        pg::create_mandate(&pool, TENANT, Some(&key), mandate(malo))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        pg::set_account_kunden_nr(&pool, malo, "LF1", TENANT, "K-1")
+            .await
+            .unwrap(),
+        0
+    );
+    for tenant in [TENANT, other] {
+        let active = tenant == other;
+        let account = pg::fetch_account(&pool, malo, "LF1", tenant)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(account.kunden_nr.is_some(), active);
+        assert_eq!(account.iban.is_some(), active);
+        let hash = accountingd::ledger::iban_hash(Some(&key), iban);
+        for (iban_hash, end_to_end_id, remittance) in [
+            (Some(hash.as_str()), None, None),
+            (None, Some("REF123456"), None),
+            (None, None, Some("REF123456")),
+        ] {
+            let hit = pg::resolve_account_for_payment(
+                &pool,
+                tenant,
+                pg::PaymentClues {
+                    iban_hash,
+                    end_to_end_id,
+                    remittance,
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(hit.is_some(), active);
+        }
+        let live: bool = sqlx::query_scalar("SELECT revoked_at IS NULL AND iban=$2 AND kontoinhaber=$3 FROM sepa_mandates WHERE tenant=$1 AND mandatsref='REF123456'")
+            .bind(tenant).bind(iban).bind("Erika Mustermann").fetch_one(&pool).await.unwrap();
+        assert_eq!(live, active);
+    }
 }

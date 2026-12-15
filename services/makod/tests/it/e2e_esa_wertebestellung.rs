@@ -74,6 +74,14 @@ async fn consent_registry(
     active: bool,
     pause: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
 ) -> Arc<mako_markt::marktd_client::MarktdClient> {
+    consent_endpoint(active, pause, None).await
+}
+
+async fn consent_endpoint(
+    active: bool,
+    pause: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
+    inbound: Option<tokio::sync::mpsc::UnboundedSender<String>>,
+) -> Arc<mako_markt::marktd_client::MarktdClient> {
     use axum::{Router, extract::Query, routing::get};
     use mako_markt::repository::{ConsentCode, ConsentDecision};
     use std::collections::HashMap;
@@ -82,15 +90,24 @@ async fn consent_registry(
         "/api/v1/esa/consent-check",
         get(move |Query(query): Query<HashMap<String, String>>| {
             let pause = pause.clone();
+            let inbound = inbound.clone();
             async move {
                 if let Some((checking, resume)) = pause {
                     checking.notify_one();
                     resume.notified().await;
                 }
+                let perspective = if let Some(inbound) = inbound {
+                    inbound
+                        .send(query.get("location_id").cloned().unwrap_or_default())
+                        .unwrap();
+                    "msb_inbound"
+                } else {
+                    "esa_outbound"
+                };
                 let code = if query.get("esa_mp_id").map(String::as_str) != Some(ESA_MP_ID)
                     || query.get("msb_mp_id").map(String::as_str) != Some(MSB_MP_ID)
                     || query.get("location_id").map(String::as_str) != Some(MALO_ID)
-                    || query.get("perspective").map(String::as_str) != Some("esa_outbound")
+                    || query.get("perspective").map(String::as_str) != Some(perspective)
                 {
                     ConsentCode::NoConsent
                 } else if active {
@@ -516,7 +533,45 @@ async fn issue_offer(state: &CommandsApiState, product: &str) {
     body["contact"] = "Messservice".into();
     body["contact_comm"] = "msb@example.de".into();
     body["obis"] = serde_json::json!(["1-1:1.29.0"]);
-    body["preise"] = serde_json::json!([{ "artikel_id": "9990001100002", "betrag": "0.004500" }]);
+    body["preise"] =
+        serde_json::json!([{ "artikel_id": format!("{product}-02"), "betrag": "0.004500" }]);
+    use makod::commands_api::probe::{Urteil, rehearse};
+    let command = "wim.wertebestellung.anbieten";
+    let before = state.store.pending_now(100).await.unwrap();
+    for patch in [
+        serde_json::json!({"bindungsfrist": "tomorrow"}),
+        serde_json::json!({"bindungsfrist_tage": 0}),
+        serde_json::json!({"bindungsfrist_tage": 1.5}),
+        serde_json::json!({"bindungsfrist_tage": null}),
+        serde_json::json!({"fruehester_start": null}),
+        serde_json::json!({"bindungsfrsit": "2027-01-01T00:00:00Z"}),
+        serde_json::json!({"melo_id": MALO_ID}),
+        serde_json::json!({"obis": ["1-1:1.29.0", 1]}),
+        serde_json::json!({"waehrung": "EUR", "currency": "USD"}),
+        serde_json::json!({"preise": [{"artikel_id":"9991000003056-02", "betrag":"0.02", "einhet":"KWH"}]}),
+        serde_json::json!({"preise": [{"artikel_id":"9991000003056-02", "betrag":"NaN"}]}),
+    ] {
+        let mut bad = body.clone();
+        bad.as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        let result = rehearse(state, command, "MSB".into(), &bad).await.unwrap();
+        assert_eq!(result.urteil, Urteil::Abgelehnt, "{patch}");
+        assert!(
+            matches!(
+                dispatch_command(state, mako_engine::envelope::Akteur::System, command, &bad).await,
+                Err(DispatchError::InvalidPayload(_))
+            ),
+            "{patch}"
+        );
+    }
+    let result = rehearse(state, command, "MSB".into(), &body).await.unwrap();
+    assert_eq!(result.urteil, Urteil::Besteht, "{result:?}");
+    assert_eq!(result.nachrichten[0].nachrichtentyp, "QUOTES");
+    assert_eq!(
+        state.store.pending_now(100).await.unwrap().len(),
+        before.len()
+    );
     dispatch_command(
         state,
         mako_engine::envelope::Akteur::System,
@@ -541,6 +596,7 @@ async fn answer_notified(
     body["antwort_code"] = code.into();
     for (field, wrong) in [
         ("process_id", uuid::Uuid::new_v4().to_string()),
+        ("request_documnt", "unrelated".to_owned()),
         ("request_document", "unrelated".to_owned()),
         ("esa_mp_id", MSB_MP_ID.into()),
     ] {
@@ -609,12 +665,14 @@ async fn esa_ordrsp_answer_correlates_by_order_reference_not_malo() {
     // (REQOTE AHB 1.2 Kap. 4.3, Kommunikation *ESA an MSB*), so the MSB routes it on
     // the Prüfidentifikator alone — the Preisanfrage family uses
     // 35001/35002/35004/35005 and the two never share a PID.
+    let (observed, mut checks) = tokio::sync::mpsc::unbounded_channel();
     let dispatcher_msb = EdifactIngestDispatcher::new(
         Arc::clone(&store),
         store.as_snapshot_store(),
         100,
         tenant_msb,
-    );
+    )
+    .with_marktd_client(Some(consent_endpoint(true, None, Some(observed)).await));
 
     let registry = party_registry();
 
@@ -754,12 +812,18 @@ async fn esa_ordrsp_answer_correlates_by_order_reference_not_malo() {
     })
     .await
     .expect("order and withdrawal complete");
+    assert_eq!(checks.try_recv().as_deref(), Ok(MALO_ID));
+    assert!(checks.try_recv().is_err());
     placed.expect("bestellung");
     let outcomes = relay_pending(&store, &registry, &dispatcher_esa, &dispatcher_msb).await;
     assert!(
         matches!(outcomes.as_slice(), [IngestOutcome::Dispatched { .. }]),
         "ORDERS must resume the MSB process; got {outcomes:?}"
     );
+
+    // The order has no LOC. Its consent check must use the location of the offer.
+    assert_eq!(checks.try_recv().as_deref(), Ok(MALO_ID));
+    assert!(checks.try_recv().is_err());
 
     // 4. MSB confirms the Bestellung with an ORDRSP 19011 — which carries NO
     //    LOC. It must still resume the ESA process, via the `RFF+ON` reference
@@ -1628,7 +1692,7 @@ async fn offer_duration_replays_from_the_send_instant<S: super::ScenarioStore>()
     let angebot = Box::new(Angebot {
         waehrung: Some("EUR".into()),
         preise: vec![Preisposition {
-            artikel_id: "9990001100002".into(),
+            artikel_id: "9991000003056-02".into(),
             preistyp: Preistyp::Betrieb,
             betrag: "0.004500".into(),
             einheit: "DAY".into(),
@@ -1636,7 +1700,7 @@ async fn offer_duration_replays_from_the_send_instant<S: super::ScenarioStore>()
         obis_kennzahlen: vec!["1-1:1.29.0".into()],
         einrichtung_bis: None,
     });
-    let bindungsfrist = datetime!(2026-03-16 17:00 UTC);
+    let bindungsfrist = datetime!(2026-03-16 10:00 UTC);
     let response = msb
         .run(
             Offer::SendAngebot {
@@ -1645,7 +1709,7 @@ async fn offer_duration_replays_from_the_send_instant<S: super::ScenarioStore>()
                 fruehester_start: None,
                 document_number: "OFFER-BGM".into(),
                 message_ref: MessageRef::new("UNH-15003"),
-                bindungsfrist,
+                bindungsfrist_tage: std::num::NonZeroU32::new(14).unwrap(),
                 gesendet_am: datetime!(2026-03-02 10:00 UTC),
             },
             RunOptions::system(),

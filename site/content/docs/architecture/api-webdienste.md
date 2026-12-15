@@ -52,7 +52,9 @@ A sender such as FMS submits Control Measures v1 to the authenticated `makod` We
 
 On retry, keep the sender, target and command. Use a fresh transaction UUID and creation time, and put the first attempt’s UUID in `initialTransactionId`. Conflicting reuse returns `409`. [BDEW API-Guideline 1.0b §3.4.1, pp. 11–12](https://www.bdew-mako.de/api/downloadFile/12338#page=11)
 
-The client distinguishes a timeout, connection refusal and certificate verification failure. A transport error leaves delivery unconfirmed. The callback router verifies the signed creation time. The receiver deduplicates by authenticated sender and original request ID before applying side effects.
+The client distinguishes a timeout, connection refusal and certificate verification failure. A transport error leaves delivery unconfirmed. Leave `TlsConfig::root_ca_pems` empty for platform trust or supply one or more PEM bundles as the exclusive trust anchors. Each bundle needs at least one certificate.
+
+`verified_router` checks the signature over `creationDateTime` without imposing an age limit. An identical signed callback can reach your handler twice. Use the query parameter `referenceId` to find the order. Record the authenticated sender and the callback’s `meta.reference_id()` atomically with the effect so a retry cannot apply it twice. [Transport rules 1.2 §3.3, p. 4](https://www.bdew-mako.de/api/downloadFile/11564#page=4)
 
 To reconcile FMS evidence, use the order’s `transactionId` as the `get_process` business key, then read `get_process_history`. Each admitted SR limit or release has a `control_admission` entry. Save one entry per line and run `fmsd reconcile-ingress controller.jsonl ingress.jsonl`. Its `received_at` is Mako’s local event-append time. FMS retains the grid result and first-issue timestamps. [FMS protocol guide](https://hupe1980.github.io/fms/docs/protocol-lab/)
 
@@ -194,16 +196,15 @@ identifiers appear in both channels.
 
 | Feature | What it enables |
 |---------|-----------------|
-| `client` | HTTP clients — `MaloIdentClient`, `DirectoryServiceClient` (reqwest + rustls) |
+| `client` | HTTP clients — `ControlMeasuresClient`, `MaloIdentClient`, `DirectoryServiceClient` (reqwest + rustls) |
 | `server` | Axum router factories for `ControlMeasuresHandler`, `MaloIdentHandler`, and `WimOrderHandler` receive handlers |
 | `websocket` | The Verzeichnisdienst subscription client (tokio-tungstenite) |
 
 Content-layer signing (Regelungen zum Übertragungsweg für API-Webdienste 1.2,
-Kap. 3.3: `X-BDEW-DIGEST` / `X-BDEW-SIGNATURE` / `X-BDEW-CERT` over the URI, the
+Kap. 3.3, p. 4: `X-BDEW-DIGEST` / `X-BDEW-SIGNATURE` / `X-BDEW-CERT` over the URI, the
 RFC 8785 canonical JSON, `creationDateTime`, `transactionId` and any
 `initialTransactionId`) and JWS verification are always compiled, not features.
-A request is signed exactly when a signing key and its certificate are
-configured on the client (`with_signing`).
+`ControlMeasuresClient` requires a signing key and certificate.
 
 ---
 

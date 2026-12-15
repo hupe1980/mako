@@ -48,6 +48,7 @@ Commands:
                               (`Router::merge` panics on those at startup)
   check-sql           Every service's SQL literals prepare against its own schema
                               (needs a Docker daemon)
+  check-market-references  Refuse positional selection directly from the process registry
   check-routes        Refuse axum 0.7 `/:param` route literals, which panic at startup
   check-stack-boundaries  Keep shared event profiles in services
   check-publish-order Refuse a crates.io publish order that precedes its own dependencies
@@ -228,6 +229,7 @@ mod check_frist_literals;
 mod check_known_wrong;
 mod check_ledger_drafts;
 mod check_malo_ids;
+mod check_market_references;
 mod check_mcp_surface;
 mod check_occupancy;
 mod check_openapi_routes;
@@ -294,6 +296,12 @@ fn main() {
         Some("check-behg-prices") => check_behg_prices(),
         Some("check-referenzreihen") => check_referenzreihen(),
         Some("check-specs") => check_specs(),
+        Some("check-market-references") => {
+            let (root, _) = workspace_info();
+            if !check_market_references::run(std::path::Path::new(&root)) {
+                std::process::exit(1);
+            }
+        }
         Some("check-routes") => check_routes(),
         Some("check-docker-build") => check_docker_build(),
         Some("check-runner-disk") => check_runner_disk(),

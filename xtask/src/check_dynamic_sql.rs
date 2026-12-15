@@ -26,7 +26,7 @@ const SITES: &[(&str, usize, &str)] = &[
     ("crates/mako-service/src/service.rs", 1, GRANT),
     ("crates/mako-service/src/subscriptions/routes.rs", 7, SPLICE),
     ("crates/mako-service/src/subscriptions/worker.rs", 2, SPLICE),
-    ("services/accountingd/src/pg.rs", 8, SPLICE),
+    ("services/accountingd/src/pg.rs", 9, SPLICE),
     ("services/einsd/src/pg_einspeiser.rs", 3, SPLICE),
     (
         "services/einsd/tests/it/settlement_integration.rs",
@@ -43,7 +43,6 @@ const SITES: &[(&str, usize, &str)] = &[
     ("services/marktd/src/pg/versorgung.rs", 3, SPLICE),
     ("services/netzbilanzd/src/pg.rs", 4, SPLICE),
     ("services/outputd/src/delivery/store.rs", 2, SPLICE),
-    ("services/processd/src/obs/mcp.rs", 1, SPLICE),
     ("services/processd/src/obs/pg.rs", 5, SPLICE),
     (
         "services/processd/tests/it/obs/worker_integration.rs",
@@ -51,7 +50,7 @@ const SITES: &[(&str, usize, &str)] = &[
         "EXPLAIN of the repository's prepared worklist statement in the isolated test connection",
     ),
     ("services/processd/src/obs/rest.rs", 2, SPLICE),
-    ("services/processd/src/obs/worker.rs", 2, SPLICE),
+    ("services/processd/src/obs/worker.rs", 1, SPLICE),
     ("services/processd/src/klaerfall.rs", 2, SPLICE),
     ("services/processd/src/pg/approval.rs", 4, SPLICE),
     ("services/processd/src/pg/neuanlage.rs", 3, SPLICE),

@@ -2370,7 +2370,7 @@ mod tests {
                 // and one `PRI+CAL` per Artikel-ID. The last two digits of the
                 // `an16` ID select the price kind ([83]–[85]: 01 Einrichtung,
                 // 02 Betrieb, 03 Transaktion).
-                "artikel_ids": ["9991000012300001", "9991000012300002"],
+                "artikel_ids": ["9991000003056-01", "9991000003056-02"],
                 "obis": ["1-1:1.29.0"],
                 "preise": [
                     { "betrag": "12.50", "art": "Z01", "einheit": "H87" },
@@ -2435,15 +2435,16 @@ mod tests {
         let backend = serde_json::json!({
             "pid": 15003_u32, "contact": "Service", "contact_comm": "service@example.de", "sender": "9900357000004", "receiver": esa,
             "location": "51238696781", "bindungsfrist_tage": 14, "fruehester_start": "20260901",
-            "korrelation_ref": "ESA-WA-1",
+            "korrelation_ref": "ESA-WA-1", "document_date": "202603222359",
             "messprodukt": "9991000003056",
             "currency": "EUR",
-            "artikel_ids": ["9990001100000001", "9990001100000002"],
+            "artikel_ids": ["9991000003056-01", "9991000003056-02"],
             "obis": ["1-1:1.29.0"],
             "preise": [{ "betrag": "10", "art": "Z01", "einheit": "H87" }, { "betrag": "0.004500", "art": "Z03", "einheit": "DAY" }],
         });
         let mut gateway = backend.clone();
         gateway["messprodukt"] = serde_json::json!("9991000000432");
+        gateway["artikel_ids"] = serde_json::json!(["9991000000432-01", "9991000000432-02"]);
         gateway["obis"] = serde_json::json!([]);
         let gateway = render(gateway);
         let wire = std::str::from_utf8(&gateway).unwrap();
@@ -2471,16 +2472,17 @@ mod tests {
         );
         let angebot = render(backend);
         let wire = std::str::from_utf8(&angebot).unwrap();
-        let articles = "PIA+Z02+9990001100000001:Z09'PIA+Z02+9990001100000002:Z09'";
+        let articles = "PIA+Z02+9991000003056-01:Z09'PIA+Z02+9991000003056-02:Z09'";
         let swapped = wire.replace(
             articles,
-            "PIA+Z02+9990001100000002:Z09'PIA+Z02+9990001100000001:Z09'",
+            "PIA+Z02+9991000003056-02:Z09'PIA+Z02+9991000003056-01:Z09'",
         );
         assert_ne!(swapped, wire, "two articles in the priced line");
         let msg = edi_energy::parse(swapped.as_bytes()).expect("parse angebot");
         for (original, invalid) in [
-            ("9990001100000001:Z09", "9990001100000002:Z09"),
-            ("PIA+Z02+9990001100000002", "PIA+5+9990001100000002"),
+            ("9991000003056-01:Z09", "9991000003147-01:Z09"),
+            ("9991000003056-01:Z09", "9991000003056-02:Z09"),
+            ("PIA+Z02+9991000003056-02", "PIA+5+9991000003056-02"),
             ("PRI+CAL:10", "PRI+AAA:10"),
             ("::Z03:1:DAY", "::Z03:1:H87"),
         ] {
@@ -2508,9 +2510,16 @@ mod tests {
         let cmd = registry
             .dispatch(&msg as &dyn std::any::Any, &fv)
             .expect("dispatch angebot");
-        let C::ReceiveAngebot { angebot, .. } = cmd else {
+        let C::ReceiveAngebot {
+            angebot,
+            bindungsfrist,
+            ..
+        } = cmd
+        else {
             panic!("a priced 15003 must map to ReceiveAngebot")
         };
+        // The duration crosses the Berlin clock change without losing the document time.
+        assert_eq!(bindungsfrist, time::macros::datetime!(2026-04-05 23:59 UTC));
         assert_eq!(angebot.waehrung.as_deref(), Some("EUR"));
         assert_eq!(angebot.obis_kennzahlen, ["1-1:1.29.0"]);
         let preis = angebot
@@ -2518,7 +2527,7 @@ mod tests {
             .expect("the Betriebspreis survives the round trip");
         assert_eq!(preis.betrag, "0.004500");
         assert_eq!(preis.einheit, "DAY");
-        assert_eq!(preis.artikel_id, "9990001100000002");
+        assert_eq!(preis.artikel_id, "9991000003056-02");
 
         let payload = serde_json::json!({
             "pid": 21033, "sender": "9900357000004", "receiver": esa,
@@ -3105,7 +3114,7 @@ mod envelope_tests {
             payload["bindungsfrist_tage"] = 14.into();
             payload["messprodukt"] = "9991000003056".into();
             payload["fruehester_start"] = "2026-10-12".into();
-            payload["artikel_ids"] = serde_json::json!(["9991000012300002"]);
+            payload["artikel_ids"] = serde_json::json!(["9991000003056-02"]);
             payload["obis"] = serde_json::json!(["1-1:1.29.0"]);
             payload["preise"] =
                 serde_json::json!([{"betrag": "0.35", "art": "Z03", "einheit": "DAY"}]);

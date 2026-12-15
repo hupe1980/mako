@@ -44,9 +44,7 @@ to `vertragd` to verify and to check ownership of `{malo_id}`.
 
 `GET /nachrechnen/{token}` (no prefix, no sign-in) is the public Rechnung-nachrechnen
 page: billingd's masked view of one invoice as HTML, 30 requests per minute per
-peer, addressed per `nachrechnen_anrede` (`sie` | `du`). It is a plain route
-outside the API document: public, its token the only credential, and HTML for a
-person rather than JSON for a client.
+peer, addressed per `nachrechnen_anrede` (`sie` | `du`). The page distinguishes discrepancies in the arithmetic, invoice seal and charge evidence.
 
 Notice periods and tariff rules live in `vertragd`; `portald` relays its `422`,
 which names the rule applied.

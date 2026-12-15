@@ -158,6 +158,7 @@ fn iso_now() -> String {
     operation_id = "get_malo",
     tag = "admin",
     params(("malo_id" = String, Path, description = "11-digit Marktlokations-ID")),
+    extensions(("x-mcp" = json!({"tool":"get_malo","level":"read","manual":true}))),
     responses(
         (status = 200, description = "MaLo record found"),
         (status = 400, description = "X-Tenant-Id sent more than once"),

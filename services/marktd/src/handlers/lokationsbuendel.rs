@@ -87,6 +87,7 @@ fn malo_id(raw: &str) -> ApiResult<MaloId> {
         ("id" = String, Path, description = "11-digit Marktlokations-ID"),
         ("stichtag" = String, Query, description = "The date the bündel is resolved for (YYYY-MM-DD)"),
     ),
+    extensions(("x-mcp" = json!({"tool":"get_lokationsbuendel","level":"read","manual":true}))),
     responses(
         (status = 200, description = "The Lokationsbündel on the Stichtag", body = crate::reads::Lokationsbuendel),
         (status = 403, description = "Missing read-utilmd-stammdaten"),

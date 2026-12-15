@@ -533,6 +533,7 @@ pub(crate) async fn persist_risk(
     params(
         ReviewQueueQuery,
     ),
+    extensions(("x-mcp" = json!({"tool":"list_review_queue","level":"read","manual":true}))),
     responses(
         (status = 200, description = "Records the risk gate banded REVIEW or HELD, highest score first", body = serde_json::Value),
         (status = 403, description = "Cedar `read-billing` refused", body = crate::openapi::Problem),
@@ -625,6 +626,7 @@ pub async fn post_billing_sweep(
     params(
         UnbilledQuery,
     ),
+    extensions(("x-mcp" = json!({"tool":"list_unbilled_periods","level":"read","manual":true}))),
     responses(
         (status = 200, description = "Refused periods ordered by due date, with the latest discovery evidence", body = crate::discovery::UnbilledPeriods),
         (status = 403, description = "Cedar `read-billing-watch` refused", body = crate::openapi::Problem),
@@ -666,6 +668,7 @@ pub struct UnbilledQuery {
     get,
     path = "/api/v1/billing/deadline-summary",
     tag = "deadlines",
+    extensions(("x-mcp" = json!({"tool":"summarize_billing_deadlines","level":"read","manual":true}))),
     responses(
         (status = 200, description = "Per Lieferant: owed, on time, late and overdue under § 40c Abs. 2 EnWG", body = crate::discovery::DeadlineSummary),
         (status = 403, description = "Cedar `read-billing-watch` refused", body = crate::openapi::Problem),

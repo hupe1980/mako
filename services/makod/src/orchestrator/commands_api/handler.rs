@@ -78,6 +78,9 @@ pub fn routes<S: Clone + Send + Sync + 'static>(
     utoipa_axum::router::OpenApiRouter::new()
         .routes(utoipa_axum::routes!(handle_command))
         .routes(utoipa_axum::routes!(
+            super::supplier_execution::get_execution
+        ))
+        .routes(utoipa_axum::routes!(
             super::lieferbeginn_receipts::get_receipts
         ))
         .routes(utoipa_axum::routes!(super::probe::handle_probe))
@@ -92,6 +95,7 @@ pub fn routes<S: Clone + Send + Sync + 'static>(
     path = "/api/v1/commands",
     tag = "commands",
     request_body(content = ErpCommand, description = "ERP command envelope", content_type = "application/json"),
+    extensions(("x-mcp" = json!({"tool":"submit_command","level":"act-with-approval"}))),
     responses(
         (status = 202, description = "Command accepted, or the recorded response for a repeated Idempotency-Key", body = CommandAccepted),
         (status = 400, description = "Malformed request body"),
@@ -366,6 +370,14 @@ pub(crate) async fn handle_command(
             return ApiError::unprocessable(msg)
                 .with_code("invalid_payload")
                 .into_response();
+        }
+        Err(DispatchError::ReadingOrderMismatch { pids }) => {
+            return ApiError::conflict_with(
+                "reading_order_mismatch",
+                "Select the orders_pid of one open request for this document.".to_owned(),
+                serde_json::json!({"orders_pids":pids}),
+            )
+            .into_response();
         }
         Err(DispatchError::MarketReferenceMismatch {
             ambiguous,

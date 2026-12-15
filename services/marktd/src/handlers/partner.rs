@@ -303,6 +303,7 @@ pub async fn put_partner(
     path = "/api/v1/partners/{mp_id}",
     tag = "partner",
     params(("mp_id" = String, Path, description = "13-digit MP-ID of the Marktpartner")),
+    extensions(("x-mcp" = json!({"tool":"get_partner","level":"read","manual":true}))),
     responses(
         (status = 200, description = "OK", body = serde_json::Value),
         (status = 401, description = "No valid credentials", body = ApiError),
@@ -363,6 +364,7 @@ pub async fn get_partner(
     path = "/api/v1/partners",
     tag = "partner",
     params(PartnerQuery),
+    extensions(("x-mcp" = json!({"tool":"list_partners","level":"read","manual":true}))),
     responses(
         (status = 200, description = "OK", body = serde_json::Value),
         (status = 401, description = "No valid credentials", body = ApiError),

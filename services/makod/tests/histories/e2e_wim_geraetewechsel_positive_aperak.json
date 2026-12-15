@@ -7,6 +7,7 @@
     "participant": 1,
     "command": {
       "ReceiveUtilmd": {
+        "document_number": "00055042",
         "pid": 55042,
         "sender": "4012345000023",
         "receiver": "9900357000004",
@@ -24,22 +25,22 @@
     },
     "events": [
       {
-        "event_id": "04d14524-252a-443d-80c5-c188fa3b7fb4",
-        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/2436caa9-1ec5-417d-82a4-7deea7acdb16",
+        "event_id": "8b6fc2c5-b13f-42aa-a3bb-2d4c9cf98d13",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/9def74eb-27d8-4d6e-9e9a-329faf58e457",
         "sequence_number": 1,
-        "timestamp": "2026-12-13T20:25:48.762547Z",
+        "timestamp": "2026-12-15T05:23:50.923432Z",
         "deadlines": [
           {
-            "id": "e3eff029-2817-4047-83e4-64aba1412e88",
+            "id": "df87f8fa-74c6-4395-9857-734c353d0f83",
             "label": "wim-device-change-antwort-frist",
             "due_at": "2026-04-22T23:59:59.999999999+02:00",
             "fired": false
           }
         ],
-        "correlation_id": "f5d6983d-53d1-4699-a4b8-417e8cbab916",
+        "correlation_id": "25cd8b0a-65fb-46b2-9546-a294a9b4b47b",
         "causation_id": null,
-        "conversation_id": "f10ba410-5380-40ae-ba9c-0e577d33a708",
-        "process_id": "2436caa9-1ec5-417d-82a4-7deea7acdb16",
+        "conversation_id": "95b54e7d-205c-41de-b521-e99a364f6377",
+        "process_id": "9def74eb-27d8-4d6e-9e9a-329faf58e457",
         "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
         "workflow_id": {
           "name": "wim-device-change",
@@ -50,6 +51,7 @@
         "payload": {
           "type": "Initiated",
           "data": {
+            "document_number": "00055042",
             "melo_id": "DE0001000001234567890000000000001",
             "incoming_msb": "4012345000023",
             "grid_operator": "9900357000004",
@@ -73,14 +75,14 @@
         }
       },
       {
-        "event_id": "71b072f9-a03f-4d38-ad6a-c586f7471ce5",
-        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/2436caa9-1ec5-417d-82a4-7deea7acdb16",
+        "event_id": "8488bd60-320a-4924-a47d-16b20b42d1ca",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/9def74eb-27d8-4d6e-9e9a-329faf58e457",
         "sequence_number": 2,
-        "timestamp": "2026-12-13T20:25:48.762547Z",
-        "correlation_id": "f5d6983d-53d1-4699-a4b8-417e8cbab916",
+        "timestamp": "2026-12-15T05:23:50.923432Z",
+        "correlation_id": "25cd8b0a-65fb-46b2-9546-a294a9b4b47b",
         "causation_id": null,
-        "conversation_id": "f10ba410-5380-40ae-ba9c-0e577d33a708",
-        "process_id": "2436caa9-1ec5-417d-82a4-7deea7acdb16",
+        "conversation_id": "95b54e7d-205c-41de-b521-e99a364f6377",
+        "process_id": "9def74eb-27d8-4d6e-9e9a-329faf58e457",
         "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
         "workflow_id": {
           "name": "wim-device-change",
@@ -109,6 +111,7 @@
     "state": {
       "status": "ValidationPassed",
       "data": {
+        "document_number": "00055042",
         "melo_id": "DE0001000001234567890000000000001",
         "incoming_msb": "4012345000023",
         "grid_operator": "9900357000004",
@@ -141,14 +144,14 @@
     },
     "events": [
       {
-        "event_id": "9d5f1f5c-4a59-4f66-80ca-312b8cf633fb",
-        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/2436caa9-1ec5-417d-82a4-7deea7acdb16",
+        "event_id": "76b85925-1229-491b-a637-61e82fcdfbab",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/9def74eb-27d8-4d6e-9e9a-329faf58e457",
         "sequence_number": 3,
-        "timestamp": "2026-12-13T20:25:48.762956Z",
-        "correlation_id": "ca561735-30ce-4c33-bfba-1f11338adc3b",
+        "timestamp": "2026-12-15T05:23:50.924352Z",
+        "correlation_id": "f7b39a6c-82d6-4fb9-9259-4a55588df50a",
         "causation_id": null,
-        "conversation_id": "f8b99ef7-2b0b-4c2c-ae3e-8b4b1d0971b7",
-        "process_id": "2436caa9-1ec5-417d-82a4-7deea7acdb16",
+        "conversation_id": "87129d1f-0420-41cb-9e00-d08288b55bcd",
+        "process_id": "9def74eb-27d8-4d6e-9e9a-329faf58e457",
         "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
         "workflow_id": {
           "name": "wim-device-change",
@@ -193,6 +196,7 @@
     "state": {
       "status": "AperakSent",
       "data": {
+        "document_number": "00055042",
         "melo_id": "DE0001000001234567890000000000001",
         "incoming_msb": "4012345000023",
         "grid_operator": "9900357000004",
@@ -228,22 +232,22 @@
     },
     "events": [
       {
-        "event_id": "713da58a-128a-44b2-a34e-d379b40b6e7e",
-        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/2436caa9-1ec5-417d-82a4-7deea7acdb16",
+        "event_id": "7bab345b-57b3-44c1-91b5-c608e2291263",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/9def74eb-27d8-4d6e-9e9a-329faf58e457",
         "sequence_number": 4,
-        "timestamp": "2026-12-13T20:25:48.763487Z",
+        "timestamp": "2026-12-15T05:23:50.925035Z",
         "deadlines": [
           {
-            "id": "26fd0560-05a5-4fc9-8971-c750770c9f8a",
+            "id": "80ba7985-ab09-4577-83d6-1fac9123f1df",
             "label": "wim-gesamtvorgang-ausbleiben",
             "due_at": "2026-04-17T23:59:59.999999999+02:00",
             "fired": false
           }
         ],
-        "correlation_id": "0c57c86b-77f1-484d-b16b-8221f36106c6",
+        "correlation_id": "9ced9911-b109-422b-87a7-9bbf84f802bd",
         "causation_id": null,
-        "conversation_id": "72064505-734c-4fc6-8b51-b223b911db92",
-        "process_id": "2436caa9-1ec5-417d-82a4-7deea7acdb16",
+        "conversation_id": "b4974af3-cf85-41ad-b618-06e67d05066e",
+        "process_id": "9def74eb-27d8-4d6e-9e9a-329faf58e457",
         "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
         "workflow_id": {
           "name": "wim-device-change",
@@ -307,6 +311,7 @@
     "state": {
       "status": "AntwortGesendet",
       "data": {
+        "document_number": "00055042",
         "melo_id": "DE0001000001234567890000000000001",
         "incoming_msb": "4012345000023",
         "grid_operator": "9900357000004",
@@ -338,14 +343,14 @@
     },
     "events": [
       {
-        "event_id": "f5be18f4-31a0-4397-b127-96b5f3db28a2",
-        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/2436caa9-1ec5-417d-82a4-7deea7acdb16",
+        "event_id": "55a63c24-2d78-4238-ae78-b9dca420fc67",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/9def74eb-27d8-4d6e-9e9a-329faf58e457",
         "sequence_number": 5,
-        "timestamp": "2026-12-13T20:25:48.764187Z",
-        "correlation_id": "6ceae660-f30e-4241-8349-23e38464a412",
+        "timestamp": "2026-12-15T05:23:50.926438Z",
+        "correlation_id": "48e149ab-3302-4390-a6d2-0cfb488c59a6",
         "causation_id": null,
-        "conversation_id": "9a02b039-6d8f-4e9b-af1f-0b0cc1575cdb",
-        "process_id": "2436caa9-1ec5-417d-82a4-7deea7acdb16",
+        "conversation_id": "1d98d9d9-51a4-42c4-8131-defc57b214ed",
+        "process_id": "9def74eb-27d8-4d6e-9e9a-329faf58e457",
         "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
         "workflow_id": {
           "name": "wim-device-change",
@@ -369,6 +374,7 @@
     "state": {
       "status": "Completed",
       "data": {
+        "document_number": "00055042",
         "melo_id": "DE0001000001234567890000000000001",
         "incoming_msb": "4012345000023",
         "grid_operator": "9900357000004",

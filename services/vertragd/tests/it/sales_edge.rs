@@ -6,10 +6,6 @@
 //! ```bash
 //! just test-vertragd-db
 //! ```
-#![expect(
-    clippy::disallowed_methods,
-    reason = "a test connects straight to its throwaway container; pool sizing and lifetimes are a deployment concern"
-)]
 
 use std::sync::Arc;
 
@@ -19,27 +15,13 @@ use time::macros::date;
 use uuid::Uuid;
 use vertragd::pg;
 
-use super::dispatch_integration::{PgContainer, make_kunde, owed, pg_container, vertrag_input};
+use super::dispatch_integration::{make_kunde, owed, test_pool, vertrag_input};
 
-const SCHEMA: &str = include_str!("../../migrations/0001_schema.sql");
 const TENANT: &str = "9900357000004";
 /// The Netzbetreiber `vertrag_input` names.
 const NB: &str = "9900000000001";
 const MALO: &str = "51238696012";
 const VORVERSORGER: &str = "9900357000011";
-
-async fn test_pool() -> Option<(PgPool, PgContainer)> {
-    let (url, container) = pg_container().await?;
-    let pool = PgPool::connect(&url).await.ok()?;
-    sqlx::raw_sql(SCHEMA)
-        .execute(&pool)
-        .await
-        .expect("apply schema");
-    mako_service::outbox::ensure_schema(&pool)
-        .await
-        .expect("outbox schema");
-    Some((pool, container))
-}
 
 fn app(pool: &PgPool, policy: &str) -> axum::Router {
     let cfg: vertragd::config::VertragdConfig = serde_json::from_value(serde_json::json!({
@@ -105,6 +87,7 @@ async fn events_of(pool: &PgPool, ce_type: &str) -> Vec<serde_json::Value> {
 
 fn ce(id: &str, ce_type: &str, subject: &str, data: serde_json::Value) -> serde_json::Value {
     serde_json::json!({
+        "dataclassification":"confidential", "datacategory":"standard", "dataregulation":"GDPR",
         "specversion": "1.0",
         "id": id,
         "source": "urn:mako:makod:tenant:test",
@@ -143,9 +126,7 @@ async fn lieferende(pool: &PgPool, vertrag_id: Uuid) -> Option<time::Date> {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_sect14a_module_set_travels_with_the_contract() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let kunde = make_kunde(&pool, TENANT).await;
     let mut input = serde_json::to_value(vertrag_body("C-14A")).unwrap();
     input["komponenten"][0]["sect14a"] = serde_json::json!({ "module": ["MODUL_3", "MODUL_1"] });
@@ -220,9 +201,7 @@ fn beendigung(id: &str, nb: &str, datum: Option<&str>) -> serde_json::Value {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_zuordnungsende_is_written_back_from_its_netzbetreiber_only() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let v = laufender_vertrag(&pool, "C-LOSS").await;
 
     let fremd = beendigung("ce-z-1", "9900000000002", Some("20270331"));
@@ -286,9 +265,7 @@ fn eog(id: &str) -> serde_json::Value {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_ersatzversorgung_opens_one_contract() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     assert_eq!(
         post(&pool, "halten", "/api/v1/events", &eog("ce-e-1"))
             .await
@@ -339,6 +316,7 @@ async fn an_ersatzversorgung_opens_one_contract() {
         0,
         "the NB assigned it"
     );
+    super::capture_sales_events(&pool).await;
 }
 
 // ── Kündigung beim Vorversorger ───────────────────────────────────────────────
@@ -391,9 +369,7 @@ fn antwort(id: &str, process: &str, accepted: bool, code: &str) -> serde_json::V
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_vertragsbindung_refusal_holds_the_anmeldung_until_released() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let (v, komp) = mit_kuendigung(&pool, "BIND").await;
     assert_eq!(owed(&pool, TENANT, "KUENDIGUNG_VORVERSORGER").await, 1);
     assert_eq!(owed(&pool, TENANT, "LIEFERBEGINN").await, 0);
@@ -427,9 +403,7 @@ async fn a_vertragsbindung_refusal_holds_the_anmeldung_until_released() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_class_and_the_policy_decide_the_reaction() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     mit_kuendigung(&pool, "KEIN").await;
     let kein = antwort("ce-k-2", "K-KEIN", false, "A04");
     assert_eq!(
@@ -466,9 +440,7 @@ async fn the_class_and_the_policy_decide_the_reaction() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_new_suppliers_kuendigung_is_announced_and_changes_nothing() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let v = laufender_vertrag(&pool, "C-WIN").await;
     let kuendigung = ce(
         "ce-n-1",

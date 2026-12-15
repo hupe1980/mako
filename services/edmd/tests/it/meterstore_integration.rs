@@ -84,6 +84,69 @@ fn test_erasure_keys() -> Vec<Vec<u8>> {
     vec![b"edmd-test-erasure-key-32-bytes-min".to_vec()]
 }
 
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL + filesystem Iceberg warehouse)"]
+async fn registry_rotation_preserves_only_the_owning_tenants_suppression() {
+    use metering::prelude::Timestamp;
+    let (_pool, url, warehouse, _container, _dir) = boot().await;
+    let open = async |tenant: &str, keys: Vec<Vec<u8>>| {
+        let (reads, typ2, zsg, _cold) = build_stores(
+            tenant,
+            &url,
+            &warehouse,
+            TieringConfig::default(),
+            &WarehouseAuth::default(),
+            &keys,
+        )
+        .await
+        .unwrap();
+        for table in [&reads, &typ2, &zsg] {
+            assert_eq!(table.subject_registry().unwrap().namespace(), tenant);
+        }
+        reads.subject_registry().unwrap().clone()
+    };
+    let first = open("north", test_erasure_keys()).await;
+    let other = open("south", test_erasure_keys()).await;
+    // Use identical natural IDs so qualification alone cannot mask a namespace leak.
+    let id = "51238696012";
+    let subject = first.register_in_epoch(id, 2025).await.unwrap();
+    let peer = other.register_in_epoch(id, 2025).await.unwrap();
+    assert_ne!(subject, peer);
+    assert!(other.resolve(&subject).await.unwrap().is_none());
+    first
+        .erase_all(id, "request", "operator", Timestamp::now())
+        .await
+        .unwrap();
+    drop(first);
+    let mut keys = test_erasure_keys();
+    keys.insert(0, vec![42; 32]);
+    let rotated = open("north", keys).await;
+    assert!(matches!(
+        rotated.register_in_epoch(id, 2025).await,
+        Err(meterstore::Error::SubjectSuppressed)
+    ));
+    assert_eq!(other.register_in_epoch(id, 2025).await.unwrap(), peer);
+    assert!(
+        !other
+            .lift_suppression(id, "review", "operator", Timestamp::now())
+            .await
+            .unwrap()
+    );
+    assert!(
+        rotated
+            .lift_suppression(id, "review", "operator", Timestamp::now())
+            .await
+            .unwrap()
+    );
+    let query = meterstore::ErasureQuery::new().limit(1);
+    assert!(other.erasures(&query).await.unwrap().is_empty());
+    let audit = rotated.erasures(&query).await.unwrap();
+    assert_eq!(audit.len(), 1);
+    assert_eq!(audit[0].namespace, "north");
+    assert!(audit[0].lifted.is_some());
+    assert_ne!(rotated.register_in_epoch(id, 2025).await.unwrap(), subject);
+}
+
 pub(crate) async fn setup() -> (
     MeterStoreTimeSeriesRepository,
     sqlx::PgPool,
@@ -94,6 +157,7 @@ pub(crate) async fn setup() -> (
     // Builds both tables (reads + Typ-2) over one shared catalog/session; this
     // helper exercises the authoritative reads store.
     let (reads_store, _typ2_store, zsg_store, _cold) = build_stores(
+        "9910000000010",
         &url,
         &warehouse_uri,
         TieringConfig::default(),
@@ -244,6 +308,7 @@ async fn reads_and_typ2_share_a_catalog_but_stay_isolated() {
     // in a billing read, and vice versa.
     let (pool, url, warehouse_uri, _pg, _wh) = boot().await;
     let (reads_store, typ2_store, zsg_store, _cold) = build_stores(
+        "9910000000010",
         &url,
         &warehouse_uri,
         TieringConfig::default(),
@@ -1977,6 +2042,7 @@ async fn an_empty_surveillance_scan_resolves_nothing() {
 
     let (pool, url, warehouse_uri, _pg, _wh) = boot().await;
     let (reads_store, typ2_store, zsg_store, _cold) = build_stores(
+        "9910000000010",
         &url,
         &warehouse_uri,
         TieringConfig::default(),
@@ -2040,6 +2106,7 @@ async fn a_silent_typ2_subscription_is_resolved_only_on_a_later_interval() {
 
     let (pool, url, warehouse_uri, _pg, _wh) = boot().await;
     let (_reads_store, typ2_store, _zsg_store, _cold) = build_stores(
+        "9910000000010",
         &url,
         &warehouse_uri,
         TieringConfig::default(),
@@ -2748,6 +2815,7 @@ async fn a_substitute_is_filed_under_the_register_it_fills() {
 async fn erasure_unlinks_the_esa_typ2_store_as_well() {
     let (pool, url, warehouse_uri, _pg, _wh) = boot().await;
     let (reads_store, typ2_store, _zsg_store, _cold) = build_stores(
+        "9910000000010",
         &url,
         &warehouse_uri,
         TieringConfig::default(),
@@ -2784,12 +2852,14 @@ async fn erasure_unlinks_the_esa_typ2_store_as_well() {
 
     // The Typ-2 write enrolled the same `(tenant, MaLo)` subject the
     // authoritative store uses, so the mapping exists and covers both.
-    let subject: Option<String> =
-        sqlx::query_scalar("SELECT subject_ref FROM meterstore_subject_map WHERE natural_id = $1")
-            .bind(edmd::store::subject_natural_id(tenant, malo))
-            .fetch_optional(&pool)
-            .await
-            .expect("query the subject map");
+    let subject: Option<String> = sqlx::query_scalar(
+        "SELECT subject_ref FROM meterstore_subject_map WHERE natural_id = $1 AND namespace = $2",
+    )
+    .bind(edmd::store::subject_natural_id(tenant, malo))
+    .bind(tenant)
+    .fetch_optional(&pool)
+    .await
+    .expect("query the subject map");
     let subject = subject.expect("a Typ-2 write enrols an erasure subject");
 
     // Erasure destroys it, and the readings become unattributable.
@@ -2805,12 +2875,14 @@ async fn erasure_unlinks_the_esa_typ2_store_as_well() {
         .await
         .expect("erase the subject");
 
-    let remaining: Option<String> =
-        sqlx::query_scalar("SELECT subject_ref FROM meterstore_subject_map WHERE natural_id = $1")
-            .bind(edmd::store::subject_natural_id(tenant, malo))
-            .fetch_optional(&pool)
-            .await
-            .expect("re-query the subject map");
+    let remaining: Option<String> = sqlx::query_scalar(
+        "SELECT subject_ref FROM meterstore_subject_map WHERE natural_id = $1 AND namespace = $2",
+    )
+    .bind(edmd::store::subject_natural_id(tenant, malo))
+    .bind(tenant)
+    .fetch_optional(&pool)
+    .await
+    .expect("re-query the subject map");
     assert!(
         remaining.is_none(),
         "one erasure must unlink the Typ-2 readings along with the billed ones"
@@ -3374,6 +3446,7 @@ async fn a_gas_zaehlerstand_round_trips_unconverted() {
 async fn both_kapitel_46_delivery_paths_reach_the_typ2_store() {
     let (_pool, url, warehouse_uri, _pg, _wh) = boot().await;
     let (_reads_store, typ2_store, _zsg_store, _cold) = build_stores(
+        "9910000000010",
         &url,
         &warehouse_uri,
         TieringConfig::default(),
@@ -3975,6 +4048,7 @@ async fn settlement_register_batch_keeps_each_tenant_and_balancing_month_and_rej
 async fn settlement_typ2_keeps_the_subscription_and_transport_for_each_interval() {
     let (_, url, warehouse_uri, _pg, _wh) = boot().await;
     let (_, store, _, _) = build_stores(
+        "9910000000010",
         &url,
         &warehouse_uri,
         TieringConfig::default(),

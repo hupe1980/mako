@@ -99,8 +99,14 @@ unconditionally, for a deployment without a secret.
 **Step 4 — Verify the signature**
 
 Pass the raw HTTP body and headers to the [Standard Webhooks] SDK. It verifies
-the signature and enforces a five-minute clock tolerance. Use the verified
-`webhook-id` to deduplicate across retries. The [receiver examples](#receiving-cloudevents-erp-implementation-guide)
+the signature and enforces a five-minute clock tolerance. Check that `webhook-id`
+matches the signed event ID. Deduplicate on `(source, id)`.
+For Mako services, `mako_service::webhook::verify_cloud_event` checks the
+delivery ID, the optional `tenantid` and the tenant in a marktd source URN.
+A mismatched delivery ID returns `400 webhook_id_mismatch`. A conflicting
+tenant returns `403 event_tenant_mismatch` before dispatch.
+Send each webhook header once. During key rotation, separate signatures with
+spaces in one `webhook-signature` field. The [receiver examples](#receiving-cloudevents-erp-implementation-guide)
 use the same `whsec_` credential at both ends. [Official SDKs](https://github.com/standard-webhooks/standard-webhooks/tree/main/libraries)
 
 For an unprefixed mako credential, its UTF-8 bytes are the signing key. To give
@@ -159,7 +165,7 @@ document and each behind the Cedar action `manage-subscription` (the feed:
 | `POST …/{id}/replay` · `POST /api/v1/webhooks/deliveries/{id}/replay` | queue a time window (also events that never had a delivery to the endpoint) or one delivery again |
 | `GET /api/v1/events` | the service's outbox as a feed, in commit order, `type` pattern, keyset-paged |
 
-A delivery carries `webhook-id` (the CloudEvent `id`, the deduplication key),
+A delivery carries `webhook-id` (the CloudEvent `id`),
 a per-attempt `webhook-timestamp` and one `v1,` signature per active secret,
 computed with the key the `whsec_` secret encodes, as every Standard Webhooks
 library does. Deliveries of one ordering key — the event's `subject`, unless
@@ -285,7 +291,7 @@ that list** — an unmapped type is delivered to nobody.
 | WiM 21029, 21030/21031 | Ersteinbau iMS, sending gMSB | `de.mako.engine.process.initiated` → `de.mako.engine.process.answered` on A02/A03/A04 → `de.mako.engine.process.completed` when all LF/NB notices are queued. A01 completes on receipt. |
 | WiM 21029 | Ersteinbau iMS, receiving wMSB | `de.mako.engine.process.initiated` on receipt → `de.mako.engine.process.completed` when the wMSB queues its answer. |
 | WiM 21029 | Ersteinbau iMS, receiving LF or NB | `de.mako.engine.process.completed` on receipt with `data.answer_context = "informational"`. |
-| WiM 55168 (Konfiguration confirmed) | Steuerungsauftrag positive Endantwort | `de.mako.engine.process.completed` + **`de.mako.vpp.dispatch.confirmed`** → auto-billing in `billingd` |
+| Steuerungsauftrag | MSB confirms execution of a load reduction | `de.mako.vpp.dispatch.confirmed` → `billingd` |
 | GeLi Gas 44001–44006 | Lieferbeginn Gas (LFN-initiated) | `de.mako.engine.process.initiated` → `de.mako.engine.aperak.accepted` → `de.mako.engine.process.completed` |
 | GeLi Gas 44016–44018 | Kündigung Lieferbeginn Gas (LFN ↔ LFA) | same |
 | GeLi Gas 17103 | Gas Datenabruf (Brennwert/Zustandszahl) | `de.mako.engine.process.initiated` → `de.mako.engine.process.completed` |
@@ -325,7 +331,7 @@ receipt's dispatch stamp and delivered to the endpoint `default`
 | Attribute | Value | Notes |
 |---|---|---|
 | `specversion` | `"1.0"` | Always |
-| `id` | `<idempotency_key>` | Stable dedup key — persist in ERP |
+| `id` | `<idempotency_key>` | Persist together with `source` |
 | `source` | `"urn:mako:makod:tenant:<tenant_id>"` | Tenant isolation key |
 | `type` | `"de.mako.<domain>.<action>"` | See event type table below |
 | `time` | RFC 3339 with timezone offset | Wall-clock time of domain event |
@@ -351,6 +357,12 @@ receipt's dispatch stamp and delivered to the endpoint `default`
 | `makofailreason` | string | Only present on `de.mako.engine.process.failed` |
 | `makoakteur` | string | The process's most human actor up to the causing event: `system`, `freigabe`, `freigabe-geaendert` or `person` — the class only, never the principal |
 
+For `de.mako.*` webhooks, use a catalogue type and its classification
+or a stricter one (`public`, `internal`, `confidential`, `restricted`).
+Personal events require `GDPR` in the comma-separated `dataregulation` list
+and at least the catalogue’s `datacategory`. Missing or weaker labels return
+`422 event_handling_invalid` before processing. Marktd preserves stricter labels.
+
 **`data` field:**
 
 The [event catalogue](@/docs/reference/events.md) links the native schema for each notice. Invoice notices embed the BO4E `Rechnung`.
@@ -370,7 +382,7 @@ The [event catalogue](@/docs/reference/events.md) links the native schema for ea
 | `de.mako.engine.malo.identified` | MaLo-ID lookup resolved | `tx_id`, `malo_id`, `nb_mp_id`, `sender_market_partner_id`, `tenant_id` |
 | `de.mako.engine.abmeldeanfrage.beantwortet` | The LFA answered the NB's Anfrage zur Beendigung der Zuordnung (55010/55011/55012), or its 09:00 window lapsed — a Zustimmung per GPKE Teil 2 Kap. 2.1.2 Nr. 4. `processd` resumes the Anmeldung decision on it | `{pid, malo_id, grid_operator, lfa_mp_id, anmeldung_process_id, zustimmung, fristablauf}` plus `antwortcode`, `grund` and `zuordnungsende` when the LFA named them |
 | `de.mako.engine.dead-letter.recorded` | A message went to the dead-letter queue — an inbound one the door could not route or process, or an outbound one whose delivery budget ran out. Written in the same transaction as the record, so each record yields one; a notice that itself exhausts its budget is recorded without another | `{dead_letter_id, reason, detail, rejected_at}` plus `pid`, `message_ref`, `message_type`, `sender`, `receiver` where the message named them |
-| `de.mako.vpp.dispatch.confirmed` | MSB positively confirmed a WiM Steuerungsauftrag (PID 55168) of type `Konfiguration` — triggers VPP auto-billing in `billingd` | `{tx_id, location_id, location_type, max_power_kw, execution_time_from, execution_time_until, command_type, sender_mp_id, produkt_code}` |
+| `de.mako.vpp.dispatch.confirmed` | MSB confirms a load reduction for VPP settlement | `{tx_id, location_id, location_type, max_power_kw, execution_time_from, execution_time_until, command_type, sender_mp_id, produkt_code}` |
 | `de.mako.gabi.alocat.missing` | The § 47 Ziffer 1 KoV XV final-allocation window (M+14 Werktage) closed with no final ALOCAT on file; open a Clearingfall with the FNB/MGV | `{gas_day, deadline_label, sender_eic, receiver_eic, pruefidentifikator}` |
 | `de.mako.gabi.nomination.curtailed` | The FNB/MGV confirmed less than was nominated; the portfolio is short until the BKV re-nominates or buys the gap | `{gas_day, nominated_kwh, confirmed_kwh, curtailed_kwh, sender_eic, receiver_eic, pruefidentifikator, nomination_ref}` |
 | `de.mako.gabi.nomination.rejected` | The FNB/MGV refused the nomination; nothing flows on it | `{gas_day, reason, nominated_kwh, sender_eic, receiver_eic, pruefidentifikator, nomination_ref}` |
@@ -402,8 +414,8 @@ HTTP response codes:
 ### No-secret mode
 
 Without `--erp-webhook-secret` all three Standard Webhooks headers are omitted
-(`mako_service::webhook::headers` produces them as a set); dedup on
-`X-Idempotency-Key`. Use this only in local development.
+(`mako_service::webhook::headers` produces them as a set). Deduplicate on
+`(source, id)`. Use this only in local development.
 
 ### `LogErpAdapter` (development / logging only)
 
@@ -611,10 +623,10 @@ Content-Type: text/plain; charset=utf-8
 ## Receiving CloudEvents — ERP implementation guide
 
 Verify the body before parsing it. Check that the authenticated message ID
-equals the CloudEvent ID, then claim the ID and apply the event in one database
+equals the CloudEvent ID, then claim [the source and ID](https://github.com/cloudevents/spec/blob/v1.0.2/cloudevents/spec.md) and apply the event in one database
 transaction. A duplicate returns success. A failed handler rolls back the claim
 so makod can retry. For an external side effect, insert an outbox row in that
-transaction and deliver it with the event ID as its idempotency key.
+transaction and derive its idempotency key from both fields.
 
 The examples use the [deduplication table](#idempotency-implementation-notes)
 below. Supply your ERP's database pool and an `apply_event` or `applyEvent`
@@ -645,13 +657,14 @@ async def receive(request: Request):
 
     msg_id = request.headers["webhook-id"]
     if (not isinstance(event, dict) or event.get("id") != msg_id
+            or not isinstance(event.get("source"), str) or not event["source"].strip()
             or not isinstance(event.get("type"), str)):
         raise HTTPException(status_code=400, detail="Invalid CloudEvent")
 
     async with pool.acquire() as conn, conn.transaction():
         claimed = await conn.fetchval(
-            "INSERT INTO mako_webhook_dedup (id, type) VALUES ($1, $2) "
-            "ON CONFLICT (id) DO NOTHING RETURNING id", msg_id, event["type"]
+            "INSERT INTO mako_webhook_dedup (source, id, type) VALUES ($1, $2, $3) "
+            "ON CONFLICT (source, id) DO NOTHING RETURNING id", event["source"], msg_id, event["type"]
         )
         if claimed is not None:
             await apply_event(conn, event)
@@ -685,6 +698,7 @@ app.post("/mako/events", express.raw({ type: "application/cloudevents+json" }),
       return res.sendStatus(401);
     }
     if (!event || typeof event !== "object" || !("id" in event) || event.id !== id
+        || !("source" in event) || typeof event.source !== "string" || !event.source.trim()
         || !("type" in event) || typeof event.type !== "string") {
       return res.sendStatus(400);
     }
@@ -693,8 +707,8 @@ app.post("/mako/events", express.raw({ type: "application/cloudevents+json" }),
     try {
       await conn.query("BEGIN");
       const claim = await conn.query(
-        "INSERT INTO mako_webhook_dedup (id, type) VALUES ($1, $2) " +
-        "ON CONFLICT (id) DO NOTHING RETURNING id", [id, event.type]);
+        "INSERT INTO mako_webhook_dedup (source, id, type) VALUES ($1, $2, $3) " +
+        "ON CONFLICT (source, id) DO NOTHING RETURNING id", [event.source, id, event.type]);
       if (claim.rowCount === 1) await applyEvent(conn, event);
       await conn.query("COMMIT");
     } catch (err) {
@@ -717,9 +731,11 @@ which an event can be replayed, including operator-triggered replays.
 
 ```sql
 CREATE TABLE mako_webhook_dedup (
-  id          TEXT PRIMARY KEY,
+  source      TEXT NOT NULL,
+  id          TEXT NOT NULL,
   type        TEXT NOT NULL,
-  received_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  received_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (source, id)
 );
 ```
 
@@ -740,7 +756,7 @@ impl ErpAdapter for MySapAdapter {
         let malo: MyMalo = serde_json::from_value(event.payload)
             .map_err(ErpAdapterError::payload)?;
 
-        // event.idempotency_key = CloudEvents `id` — use for dedup.
+        // Scope the idempotency key to the emitting source.
         self.client
             .post_event(&event.idempotency_key, malo.id, event.event_type.label())
             .await
@@ -814,7 +830,7 @@ CloudEvents types. The BO4E schema tag is `v202607.1.0`; a payload's
 | `OutboxErpWorker` (exponential back-off) | `makod/src/core/erp_adapter.rs` | At-least-once delivery with retry + dead-letter |
 | `POST /api/v1/commands` | `makod/src/orchestrator/commands_api/` | ERP-initiated process commands |
 | `PUT /admin/malo/{malo_id}` · `PUT /admin/partners/{mp_id}` | `makod` | Master-data cache sync |
-| BO4E typed model (`rubo4e`) | workspace dependency | `rubo4e = "0.15"`, BO4E schema v202607.1.0; typed BOs at every API boundary, strict-decoded on ingest (`Bo4eStrict::ensure_known_enums`) and checked against BO4E's own rules (`.validate()`) |
+| BO4E typed model (`rubo4e`) | workspace dependency | `rubo4e = "0.16"`, BO4E schema v202607.1.0; typed BOs at every API boundary, strict-decoded on ingest (`Bo4eStrict::ensure_known_enums`) and checked against BO4E's own rules (`.validate()`) |
 
 ---
 

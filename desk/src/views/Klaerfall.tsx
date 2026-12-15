@@ -20,6 +20,7 @@ import { SourceChip } from "../design/SourceChip";
 import { formatInstant } from "../format/date";
 import { eintrag, useT } from "../i18n";
 import { DeliveryProof } from "./DeliveryProof";
+import { MarketReferenceFields } from "./MarketReferenceFields";
 
 /** A lost reply or an intermediary failure cannot attest to the write's outcome. */
 function ausgangUnklar(error: unknown): boolean {
@@ -416,7 +417,8 @@ export function KlaerfallView() {
                   <li>
                     {k.rolle} · {f.owner_role ? rollenName(f.owner_role) : k.rolleOhne}
                   </li>
-                  {f.pid && <li>PID {f.pid}</li>}
+                  {f.pid && !f.market_reference?.pruefidentifikator && <li>PID {f.pid}</li>}
+                  {f.answer_context && <li>{t.prozessAnsicht.antwortkontext[f.answer_context]}</li>}
                   <li>{f.origins.map(klaerfallHerkunft).join(", ")}</li>
                   {f.occurrences > 1 && <li>{t.quellen.mal(`${f.occurrences}`)}</li>}
                   {f.process_id && (
@@ -432,6 +434,11 @@ export function KlaerfallView() {
                   )}
                   {f.assignee && <li>{k.bei(f.assignee)}</li>}
                 </ul>
+                {f.market_reference && (
+                  <dl className="m-0 mt-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1">
+                    <MarketReferenceFields reference={f.market_reference} />
+                  </dl>
+                )}
               </div>
               {f.due_at ? (
                 // biome-ignore lint/a11y/useSemanticElements: a labelled figure and its caption

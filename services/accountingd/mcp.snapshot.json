@@ -1,6 +1,11 @@
 [
   {
     "name": "compute_bilanzielle_abgrenzung",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -22,6 +27,11 @@
   },
   {
     "name": "get_balance",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -101,6 +111,11 @@
   },
   {
     "name": "get_parked_booking",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -206,6 +221,11 @@
   },
   {
     "name": "get_policy",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -218,6 +238,11 @@
   },
   {
     "name": "get_vorauszahlung",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -246,7 +271,13 @@
   },
   {
     "name": "import_payments",
+    "_meta": {
+      "x-mcp": {
+        "level": "act-with-approval"
+      }
+    },
     "annotations": {
+      "readOnlyHint": false,
       "idempotentHint": false,
       "openWorldHint": false
     },
@@ -268,6 +299,11 @@
   },
   {
     "name": "list_credit_payouts",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -434,6 +470,11 @@
   },
   {
     "name": "list_dunning",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -551,6 +592,11 @@
   },
   {
     "name": "list_eeg_payouts",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -757,6 +803,11 @@
   },
   {
     "name": "list_ledger",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -884,6 +935,11 @@
   },
   {
     "name": "list_overdue",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -997,6 +1053,11 @@
   },
   {
     "name": "list_parked_bookings",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -1132,6 +1193,11 @@
   },
   {
     "name": "list_sepa_collections",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -1168,6 +1234,11 @@
   },
   {
     "name": "list_unmatched_payments",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -1303,6 +1374,11 @@
   },
   {
     "name": "post_manual_booking",
+    "_meta": {
+      "x-mcp": {
+        "level": "act-with-approval"
+      }
+    },
     "annotations": {
       "readOnlyHint": false,
       "openWorldHint": false
@@ -1355,6 +1431,11 @@
   },
   {
     "name": "run_abschlag_cycle",
+    "_meta": {
+      "x-mcp": {
+        "level": "act-with-approval"
+      }
+    },
     "annotations": {
       "readOnlyHint": false,
       "idempotentHint": false,
@@ -1387,6 +1468,11 @@
   },
   {
     "name": "run_sepa_collection",
+    "_meta": {
+      "x-mcp": {
+        "level": "act-with-approval"
+      }
+    },
     "annotations": {
       "readOnlyHint": false,
       "idempotentHint": true,
@@ -1400,6 +1486,11 @@
   },
   {
     "name": "suggest_payment_match",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -1573,6 +1664,11 @@
   },
   {
     "name": "trigger_jahresabschluss",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "idempotentHint": true,
@@ -1603,7 +1699,13 @@
   },
   {
     "name": "update_abschlag",
+    "_meta": {
+      "x-mcp": {
+        "level": "act-with-approval"
+      }
+    },
     "annotations": {
+      "readOnlyHint": false,
       "idempotentHint": true,
       "openWorldHint": false
     },

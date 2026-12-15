@@ -8,6 +8,20 @@ API-Webdienste Strom.
 Eight modules register **84 workflows** over 494 Prüfidentifikatoren; which
 ones run is decided by `[deployment] rollen`.
 
+Use the original `market_reference` to disambiguate open transactions at one
+location. Omit the field for a unique match. An explicit `null` is invalid.
+REQOTE, QUOTES, ORDERS and ORDRSP use the document number without a
+separate `transaction`. For a WiM offer or refusal, copy the intended REQOTE
+from `open_references` into `market_reference`. For a Datenabruf, set `orders_pid`
+when the sender and document number match multiple open requests at your MSB.
+
+For WiM Gerätewechsel, send the same `market_reference` with the APERAK and the business answer. Each has its own set of open requests.
+
+Rehearse `wim.wertebestellung.anbieten` with `bindungsfrist_tage` in whole days (default 14). For an ESA Bestellung, the MSB checks consent at the location of the addressed offer. A missing or ambiguous offer stops the order.
+
+For a Strom Störungsmeldung, send the meter registry’s `messtechnik` with
+`wim.stoerung.bestaetigen`. It determines the Ergebnisfrist.
+
 A queued CONTRL identifies each reportable syntax fault by its original UNH identity and position.
 
 For outbound UTILMD, a stated transaction-reason supplement must belong to the process edition’s PID column.
@@ -30,6 +44,8 @@ equipment commissioning, billing offers and formula dispatch. [Operator guide](.
 | **Depends on** | marktd for MaLo lookup, active consent at ESA request and order, iMS recipients and Modell-2 network-use evidence |
 
 Inbound AHB checks use the roles and sectors of the NAD parties from `[[party]]` and the tenant’s partner directory. Unknown facts appear in the validation report.
+
+The MSB answers a Steuerungsauftrag through `makod` using the original `tx_id` and, for confirmation, the execution record’s `reference_id`.
 
 ## Run independent supplier-switch participants
 
@@ -69,6 +85,11 @@ The conservative policy grants `ManageDevClock` to `erp-operator`.
 
 
 ## Run
+
+When HTTP is enabled, `MAKO_OPERATIONS_ADDR` selects a separate listener
+for `/livez`, `/readyz` and `/metrics` (Cedar `ReadMetrics` for the scrape).
+The default logs a dynamically assigned loopback address. Set a fixed private
+address for your scraper.
 
 ```bash
 just dev    # the whole estate, makod on deploy/demo/makod.toml, seeded
@@ -122,6 +143,7 @@ To approve an intentional change, run `just record-history e2e_lieferbeginn_stro
 | `GET /api/v1/invoic/{process_id}/rechnung` | BO4E invoice data, with each unambiguous line price adjusted for its Korrekturfaktor |
 | `/admin/partners`, `/admin/malo`, `/admin/migrations` | Partner registry, MaLo cache, live format-version migration |
 | `GET /admin/einrichtung`, `GET /api/v1/policy` | Configuration findings and policy report |
+| `GET /api/v1/processes/{process_id}/supplier-execution` | LF order identity and reported physical outcome |
 | `GET /api/v1/openapi.json` | OpenAPI 3.1 |
 
 Retry a linked supplier notice with its original Anmeldung process ID and application reference. The originating process exposes each delivery receipt. [Command registry](../../site/content/docs/services/makod.md#command-registry)

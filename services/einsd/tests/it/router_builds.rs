@@ -67,7 +67,9 @@ async fn an_unset_policy_is_reported_as_its_default_with_its_source() {
                 .unwrap(),
         )
     };
-    let metrics = get("/metrics").await.unwrap();
+    assert_ne!(get("/metrics").await.unwrap().status(), 200);
+    let metrics =
+        axum::response::IntoResponse::into_response(mako_service::metrics::metrics_handler().await);
     let text = String::from_utf8(
         axum::body::to_bytes(metrics.into_body(), 1 << 20)
             .await

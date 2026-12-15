@@ -270,6 +270,7 @@ pub async fn put_account_verbraucher(
     path = "/api/v1/accounts/{malo_id}/balance",
     tag = "accounts",
     params(("malo_id" = String, Path, description = "11-digit Marktlokations-ID"), KontoQuery),
+    extensions(("x-mcp" = json!({"tool":"get_balance","level":"read","manual":true}))),
     responses(
         (status = 200, description = "The balance", body = crate::reads::Kontostand),
         (status = 403, description = "Cedar `read-account` refused"),
@@ -305,6 +306,7 @@ pub async fn get_balance(
     path = "/api/v1/accounts/{malo_id}/ledger",
     tag = "accounts",
     params(("malo_id" = String, Path, description = "11-digit Marktlokations-ID"), LedgerQuery),
+    extensions(("x-mcp" = json!({"tool":"list_ledger","level":"read","manual":true}))),
     responses(
         (status = 200, description = "The statement window", body = crate::reads::Kontoauszug),
         (status = 403, description = "Cedar `read-account` refused"),
@@ -581,6 +583,7 @@ fn bo4e_refusal(r: &mako_markt::bo4e::Bo4eRejection) -> ApiError {
         ("malo_id" = String, Path, description = "11-digit Marktlokations-ID"),
     ),
     request_body = PutAbschlagRequest,
+    extensions(("x-mcp" = json!({"tool":"update_abschlag","level":"act-with-approval"}))),
     responses(
         (status = 204, description = "Done"),
         (status = 403, description = "Cedar `write-account` refused", body = ApiError),
@@ -690,27 +693,9 @@ pub async fn ingest_webhook(
     // ── Inbound Standard Webhooks verification ────────────────────────
     use secrecy::ExposeSecret;
     let secret = cfg.erp_hmac_secret.as_ref().map(|s| s.expose_secret());
-    if secret.is_some() {
-        // The shared verifier: constant-time signature compare *and* the
-        // timestamp check, so a captured ERP POST cannot be replayed.
-        if let Err(err) = mako_service::webhook::verify_configured_request(secret, &headers, &body)
-        {
-            tracing::warn!(%err, "accountingd: inbound webhook refused");
-            return StatusCode::from(err).into_response();
-        }
-    } else {
-        tracing::warn!(
-            "accountingd: erp_hmac_secret not set — accepting webhook without HMAC verification (dev mode)"
-        );
-    }
-
-    // ── Parse CloudEvent from raw body ───────────────────────────────────────
-    let ce: serde_json::Value = match serde_json::from_slice(&body) {
-        Ok(v) => v,
-        Err(e) => {
-            tracing::warn!(error = %e, "accountingd: malformed CloudEvent body");
-            return ApiError::bad_request("body is not a JSON CloudEvent").into_response();
-        }
+    let ce = match mako_service::webhook::verify_cloud_event(&cfg.tenant, secret, &headers, &body) {
+        Ok(event) => event,
+        Err(err) => return err.into_response(),
     };
 
     let ce_type = ce.get("type").and_then(|v| v.as_str()).unwrap_or("");
@@ -1343,6 +1328,7 @@ async fn zahle_eeg_kette(
     path = "/api/v1/payments/import",
     tag = "payments",
     request_body(content = Vec<serde_json::Value>, description = "The bank export rows"),
+    extensions(("x-mcp" = json!({"tool":"import_payments","level":"act-with-approval"}))),
     responses(
         (status = 200, description = "Done", body = serde_json::Value),
         (status = 403, description = "Cedar `import-payments` refused", body = ApiError),
@@ -2588,6 +2574,7 @@ pub async fn get_bp_balance(
     path = "/api/v1/offene-posten",
     tag = "books",
     params(OffenePostenQuery),
+    extensions(("x-mcp" = json!({"tool":"list_overdue","level":"read","manual":true}))),
     responses(
         (status = 200, description = "The accounts", body = crate::reads::UeberfaelligeKonten),
         (status = 403, description = "Cedar `read-books` refused"),
@@ -2631,6 +2618,7 @@ pub struct OffenePostenQuery {
     path = "/api/v1/dunning",
     tag = "books",
     params(DunningQuery),
+    extensions(("x-mcp" = json!({"tool":"list_dunning","level":"read","manual":true}))),
     responses(
         (status = 200, description = "The open cases", body = crate::reads::Mahnfaelle),
         (status = 403, description = "Cedar `read-books` refused"),
@@ -2646,7 +2634,7 @@ pub async fn get_dunning(
     if let Err(e) = cedar.check(&claims.principal(), "read-books", &cfg.tenant) {
         return Err(ApiError::forbidden(e.to_string()));
     }
-    crate::reads::dunning(&pool, &cfg.tenant, q.limit)
+    crate::reads::dunning(&pool, &cfg.tenant, q.limit, &cfg.suspension_reviewers)
         .await
         .map(Json)
 }
@@ -2664,6 +2652,7 @@ pub async fn get_dunning(
     path = "/api/v1/payments/match",
     tag = "payments",
     request_body = crate::reads::PaymentMatchParams,
+    extensions(("x-mcp" = json!({"tool":"suggest_payment_match","level":"read","manual":true}))),
     responses(
         (status = 200, description = "The candidates", body = crate::reads::Zahlungszuordnung),
         (status = 403, description = "Cedar `read-account` refused"),
@@ -2703,6 +2692,7 @@ pub struct UnmatchedQuery {
     path = "/api/v1/payments/unmatched",
     tag = "payments",
     params(UnmatchedQuery),
+    extensions(("x-mcp" = json!({"tool":"list_unmatched_payments","level":"read","manual":true}))),
     responses(
         (status = 200, description = "The lines waiting for an account", body = crate::unmatched::UnzugeordneteZahlungen),
         (status = 403, description = "Cedar `read-books` refused", body = ApiError),
@@ -2774,6 +2764,7 @@ pub async fn assign_payment(
     path = "/api/v1/credit-payouts",
     tag = "books",
     params(crate::guthaben::CreditPayoutQuery),
+    extensions(("x-mcp" = json!({"tool":"list_credit_payouts","level":"read","manual":true}))),
     responses(
         (status = 200, description = "The payout items", body = crate::guthaben::Guthabenauszahlungen),
         (status = 403, description = "Cedar `read-books` refused", body = ApiError),
@@ -2972,6 +2963,105 @@ pub async fn resolve_dunning(
         Err(e) => ApiError::internal(e).into_response(),
     }
 }
+/// The facts the reviewer sees on the announced interruption.
+#[derive(Deserialize, utoipa::ToSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct SuspensionApproval {
+    pub malo_id: String,
+    pub lf_mp_id: String,
+    pub amount_due_ct: i64,
+    #[schema(format = Date)]
+    pub geplantes_sperrdatum: String,
+}
+
+/// Approve one delivered announcement. The worker rechecks the decision before dispatch.
+#[utoipa::path(put, path="/api/v1/dunning/{id}/notices/{notice_id}/approval",tag="dunning",
+params(("id"=Uuid,Path),("notice_id"=Uuid,Path)), request_body=SuspensionApproval,
+responses((status=204,description="Review recorded"),(status=403,description="Named supplier reviewer required",body=ApiError),
+(status=409,description="Announcement or debt no longer matches",body=ApiError)))]
+#[must_use = "return the approval result"]
+pub async fn approve_suspension(
+    claims: Claims,
+    Extension(cedar): Extension<Arc<CedarEnforcer>>,
+    Extension(pool): Extension<PgPool>,
+    Extension(cfg): Extension<Arc<AccountingdConfig>>,
+    Extension(verifier): Extension<mako_service::oidc::OidcVerifier>,
+    headers: HeaderMap,
+    Path((case, notice)): Path<(Uuid, Uuid)>,
+    Json(body): Json<SuspensionApproval>,
+) -> mako_service::ApiResult<StatusCode> {
+    cedar
+        .check(&claims.principal(), "manage-dunning", &cfg.tenant)
+        .map_err(|e| ApiError::forbidden(e.to_string()))?;
+    // Claims also accepts opaque service keys. Only the verified JWT path identifies a reviewer.
+    let jwt = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split_once(' '))
+        .is_some_and(|(_, token)| mako_service::oidc::OidcVerifier::looks_like_jwt(token));
+    if verifier.is_disabled() || verifier.is_demo() || !jwt {
+        return Err(ApiError::Forbidden);
+    }
+    record_approval(&pool, &cfg, claims.sub(), case, notice, &body).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[must_use = "check the current decision"]
+pub async fn record_approval(
+    pool: &PgPool,
+    cfg: &AccountingdConfig,
+    reviewer: &str,
+    case: Uuid,
+    notice: Uuid,
+    body: &SuspensionApproval,
+) -> mako_service::ApiResult<()> {
+    if reviewer.trim().is_empty() || !cfg.suspension_reviewers.iter().any(|s| s == reviewer) {
+        return Err(ApiError::Forbidden);
+    }
+    let stale = || {
+        ApiError::conflict("Review the current delivered announcement and supply debt")
+            .with_code("suspension_review_stale")
+    };
+    let mut tx = pool.begin().await?;
+    let current = crate::pg::lock_suspension(
+        &mut tx,
+        &cfg.tenant,
+        cfg.sperrung_threshold_ct.unwrap_or(10_000),
+        case,
+        &cfg.suspension_reviewers,
+    )
+    .await
+    .map_err(ApiError::internal)?
+    .ok_or_else(stale)?;
+    if current.notice_id != notice
+        || current.malo_id != body.malo_id
+        || current.mp_id != body.lf_mp_id
+        || current.mp_id != cfg.lf_mp_id
+        || current.verzug_ct != body.amount_due_ct
+        || current.geplantes_sperrdatum.to_string() != body.geplantes_sperrdatum
+        || current.suspension_request.is_some()
+    {
+        return Err(stale());
+    }
+    sqlx::query(
+        "INSERT INTO suspension_approvals
+         (tenant,case_id,notice_id,reviewer,malo_id,lf_mp_id,planned,amount_due_ct)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING",
+    )
+    .bind(&cfg.tenant)
+    .bind(case)
+    .bind(notice)
+    .bind(reviewer)
+    .bind(current.malo_id)
+    .bind(current.mp_id)
+    .bind(current.geplantes_sperrdatum)
+    .bind(current.verzug_ct)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 /// Delivery confirmed by the service that delivered the named customer notice.
 #[derive(Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -4124,6 +4214,7 @@ pub async fn put_vorauszahlung(
         ("malo_id" = String, Path, description = "11-digit Marktlokations-ID"),
         VorauszahlungQuery,
     ),
+    extensions(("x-mcp" = json!({"tool":"get_vorauszahlung","level":"read","manual":true}))),
     responses(
         (status = 200, description = "Done", body = serde_json::Value),
         (status = 403, description = "Cedar `read-account` refused", body = ApiError),
@@ -4261,6 +4352,7 @@ pub struct BuchenRequest {
         ("malo_id" = String, Path, description = "11-digit Marktlokations-ID"),
     ),
     request_body = BuchenRequest,
+    extensions(("x-mcp" = json!({"tool":"post_manual_booking","level":"act-with-approval"}))),
     responses(
         (status = 201, description = "Created", body = serde_json::Value),
         (status = 403, description = "Cedar `post-entry` refused", body = ApiError),
@@ -4990,6 +5082,7 @@ pub struct ZahlungsQuery {
 pub async fn put_zahlungsinformation(
     claims: Claims,
     Extension(cedar): Extension<Arc<CedarEnforcer>>,
+    Extension(iban_key): Extension<Option<[u8; 32]>>,
     Extension(pool): Extension<PgPool>,
     Extension(cfg): Extension<Arc<AccountingdConfig>>,
     Path(malo_id): Path<String>,
@@ -5021,29 +5114,34 @@ pub async fn put_zahlungsinformation(
         Err(e) => return ApiError::internal(e).into_response(),
     };
 
-    // Ensure account row exists.
-    let account_id = match upsert_account(&pool, &malo_id, &mp_id, &cfg.tenant).await {
-        Ok(id) => id,
-        Err(e) => return ApiError::internal(e).into_response(),
-    };
-
-    // Store typed Zahlungsinformation JSON + sync iban column for payment matching.
     let iban_to_sync = typed.iban.clone();
     let bic_to_sync = typed.bic.clone();
+    let hash = iban_to_sync
+        .as_deref()
+        .map(|iban| crate::ledger::iban_hash(iban_key.as_ref(), iban));
     let res = sqlx::query(
-        r"UPDATE accounts
-          SET zahlungsinformation = $1,
-              iban = COALESCE($2, iban),
-              updated_at = now()
-          WHERE account_id = $3",
+        "INSERT INTO accounts (malo_id, mp_id, tenant, zahlungsinformation, iban, iban_hash)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (malo_id, mp_id, tenant) DO UPDATE SET
+             zahlungsinformation = EXCLUDED.zahlungsinformation,
+             iban = COALESCE(EXCLUDED.iban, accounts.iban),
+             iban_hash = COALESCE(EXCLUDED.iban_hash, accounts.iban_hash),
+             updated_at = now()
+         WHERE accounts.anonymized_at IS NULL",
     )
+    .bind(&malo_id)
+    .bind(mp_id)
+    .bind(&cfg.tenant)
     .bind(&canonical)
     .bind(&iban_to_sync)
-    .bind(account_id)
+    .bind(hash)
     .execute(&pool)
     .await;
 
     match res {
+        Ok(done) if done.rows_affected() == 0 => ApiError::conflict("account already anonymized")
+            .with_code("account_anonymized")
+            .into_response(),
         Ok(_) => (
             StatusCode::OK,
             Json(serde_json::json!({
@@ -5235,43 +5333,14 @@ pub async fn get_open_items(
 #[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AnonymizeRequest {
-    /// Operator identity for the GDPR Art. 5(2) audit log.
-    pub requested_by: String,
     /// Legal basis for erasure (e.g. `"GDPR Art. 17 - customer request #42"`).
     pub legal_basis: String,
 }
 
 /// `POST /api/v1/accounts/{malo_id}/anonymize`
 ///
-/// Pseudonymize all PII for an account while preserving financial records.
-///
-/// ## What is anonymized
-///
-/// - `accounts.iban` → `"ANONYMIZED"`
-/// - `accounts.mandatsref` → `NULL`
-/// - `accounts.zahlungsinformation` → `NULL`
-/// - `accounts.vorauszahlung` → `NULL`
-/// - `sepa_mandates.iban` → `"ANONYMIZED"`
-/// - `sepa_mandates.kontoinhaber` → `"ANONYMIZED"`
-/// - `sepa_mandates.bic` → `NULL`
-///
-/// ## What is preserved
-///
-/// All `ledger_entries` (amounts, dates, types, references) are kept intact.
-/// `malo_id` is retained (location pseudonym, not personal data per BDEW).
-/// Financial records are exempt from GDPR Art. 17 erasure under Art. 17(3)(b)
-/// and the § 257 Abs. 4 HGB / § 147 Abs. 3 AO retention periods.
-///
-/// ## Audit trail
-///
-/// An immutable record is written to `anonymization_log` for GDPR Art. 5(2)
-/// accountability.
-///
-/// ## Error responses
-///
-/// - `404` — account not found
-/// - `409` — already anonymized
-/// - `422` — missing `requested_by` or `legal_basis`
+/// Remove live payment details, customer links and addresses. The audit records
+/// the authenticated operator. The ledger and payout evidence remain available.
 #[utoipa::path(
     post,
     path = "/api/v1/accounts/{malo_id}/anonymize",
@@ -5300,11 +5369,9 @@ pub async fn post_anonymize(
     if let Err(e) = cedar.check(&claims.principal(), "erase-pii", &cfg.tenant) {
         return ApiError::forbidden(e.to_string()).into_response();
     }
-    if req.requested_by.is_empty() || req.legal_basis.is_empty() {
-        return ApiError::unprocessable(
-            "requested_by and legal_basis are required for GDPR audit trail",
-        )
-        .into_response();
+    if req.legal_basis.trim().is_empty() {
+        return ApiError::unprocessable("legal_basis is required for the audit trail")
+            .into_response();
     }
 
     let mp_id = q.mp_id.as_deref().unwrap_or(&cfg.lf_mp_id);
@@ -5318,14 +5385,16 @@ pub async fn post_anonymize(
         &pool,
         account.account_id,
         &cfg.tenant,
-        &req.requested_by,
-        &req.legal_basis,
+        claims.sub(),
+        req.legal_basis.trim(),
     )
     .await
     {
         Ok(result) => (StatusCode::OK, Json(result)).into_response(),
         Err(e) if e.to_string().contains("already anonymized") => {
-            ApiError::conflict("account already anonymized").into_response()
+            ApiError::conflict("account already anonymized")
+                .with_code("account_anonymized")
+                .into_response()
         }
         Err(e) => ApiError::internal(e).into_response(),
     }
@@ -5937,6 +6006,7 @@ pub async fn post_discard(
     path = "/api/v1/eeg/payouts",
     tag = "eeg",
     params(crate::reads::EegPayoutQuery),
+    extensions(("x-mcp" = json!({"tool":"list_eeg_payouts","level":"read","manual":true}))),
     responses(
         (status = 200, description = "The payout orders", body = crate::reads::EegAuszahlungen),
         (status = 403, description = "Cedar `read-eeg-payouts` refused", body = ApiError),

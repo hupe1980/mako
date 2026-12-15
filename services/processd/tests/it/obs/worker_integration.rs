@@ -667,6 +667,11 @@ async fn open_processes_page_by_frist_without_gaps_or_repeats() {
         .execute(repo.pool())
         .await
         .expect("malo");
+    assert!(
+        repo.open_processes("t1", &[u32::MAX], &[], None, 2)
+            .await
+            .is_err()
+    );
     let by_malo = repo
         .open_processes("t1", &[], &["51238696012".to_owned()], None, 50)
         .await
@@ -802,6 +807,11 @@ async fn count_open_processes_counts_the_filter_and_the_window() {
     .await;
 
     let repo = PgProcessProjectionRepository::new(pool);
+    assert!(
+        repo.count_open_processes("t1", &[u32::MAX], &[], now, now + Duration::hours(12))
+            .await
+            .is_err()
+    );
     let n = repo
         .count_open_processes("t1", &[55001, 44001], &[], now, now + Duration::hours(12))
         .await

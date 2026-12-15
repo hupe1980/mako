@@ -209,6 +209,10 @@ pub struct AccountingdConfig {
     /// its own justification by fee-ing a customer over the floor.
     pub sperrung_threshold_ct: Option<i64>,
 
+    /// Personal OIDC subjects allowed to approve an announced interruption as LF.
+    #[serde(default)]
+    pub suspension_reviewers: Vec<String>,
+
     /// Sperrandrohung → Sperrankündigung Frist (§41f Abs. 1 EnWG: **4 Wochen**).
     /// Calendar days between the Androhung and the earliest Ankündigung. Default: 28.
     pub sperrandrohung_frist_days: Option<i64>,

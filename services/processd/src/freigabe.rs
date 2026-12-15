@@ -338,11 +338,8 @@ pub fn erwarteter_code(entry: &ApprovalQueueEntry, approve: bool) -> Option<(&st
 impl Freigabe {
     /// Whether `entry` holds a decided answer.
     ///
-    /// The frozen approval body is not enough on its own: the MSB-Wechsel, the
-    /// Steuerungsauftrag and the REQOTE Preisanfrage freeze only what the
-    /// answer is *addressed* by (`melo_id`, `tx_id`) so it can be dispatched
-    /// at all. A held answer is one whose frozen body carries the decision —
-    /// its Antwortcode or a reason where the command carries one.
+    /// A frozen address alone cannot establish a decision. A held answer
+    /// must include its Antwortcode or reason when the command takes one.
     #[must_use]
     pub fn art_von(entry: &ApprovalQueueEntry) -> FreigabeArt {
         match &entry.answer_payload {

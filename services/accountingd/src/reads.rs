@@ -396,9 +396,10 @@ pub async fn dunning(
     pool: &PgPool,
     tenant: &str,
     limit: Option<i64>,
+    reviewers: &[String],
 ) -> Result<Mahnfaelle, ApiError> {
     let limit = limit.unwrap_or(100).clamp(1, 1000);
-    let faelle: Vec<Mahnfall> = crate::pg::list_open_dunning(pool, tenant, limit)
+    let faelle: Vec<Mahnfall> = crate::pg::list_open_dunning(pool, tenant, limit, reviewers)
         .await
         .map_err(ApiError::internal)?
         .into_iter()

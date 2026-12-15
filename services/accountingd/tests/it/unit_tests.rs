@@ -925,6 +925,9 @@ fn gdpr_anonymization_fields_list_is_complete() {
 
     for required in [
         "accounts.iban",
+        "accounts.iban_hash",
+        "accounts.iban_encrypted",
+        "accounts.kunden_nr",
         "accounts.mandatsref",
         "accounts.zahlungsinformation",
         "accounts.vorauszahlung",
@@ -962,16 +965,13 @@ fn gdpr_anonymization_fields_list_is_complete() {
     }
 }
 
-/// Confirm the anonymization request body requires both required fields.
 #[test]
-fn gdpr_anonymize_request_requires_legal_basis() {
-    // Empty requested_by → should be rejected by handler validation
-    let empty_req = serde_json::json!({ "requested_by": "", "legal_basis": "GDPR Art. 17" });
-    let requested_by = empty_req["requested_by"].as_str().unwrap_or("");
-    assert!(
-        requested_by.is_empty(),
-        "Empty requested_by must be caught by handler"
-    );
+fn erasure_requires_a_basis_and_refuses_a_supplied_audit_identity() {
+    use accountingd::handlers::AnonymizeRequest;
+    let parse = serde_json::from_str::<AnonymizeRequest>;
+    assert!(parse(r#"{"legal_basis":"case 42"}"#).is_ok());
+    assert!(parse("{}").is_err());
+    assert!(parse(r#"{"legal_basis":"case 42","requested_by":"foreign"}"#).is_err());
 }
 
 // ── P1-5: Auto-dunning rule engine (unit-level) ───────────────────────────────

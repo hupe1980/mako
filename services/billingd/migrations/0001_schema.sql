@@ -497,6 +497,17 @@ CREATE TABLE vpp_dispatch_ledger (
     PRIMARY KEY (tx_id, tenant)
 );
 
+-- A transport retry and a manual settlement share a dispatch, not a delivery ID.
+CREATE TABLE vpp_deliveries (
+    tenant TEXT NOT NULL,
+    event_source TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    tx_id TEXT NOT NULL,
+    data_digest TEXT NOT NULL,
+    PRIMARY KEY (tenant, event_source, event_id),
+    FOREIGN KEY (tx_id, tenant) REFERENCES vpp_dispatch_ledger (tx_id, tenant)
+);
+
 COMMENT ON TABLE vpp_dispatch_ledger IS
     'Idempotency guard for de.mako.vpp.dispatch.confirmed webhook delivery. '
     'Prevents double-billing on outbox retry, and is the reason per-dispatch '

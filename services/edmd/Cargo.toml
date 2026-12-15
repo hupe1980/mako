@@ -34,7 +34,7 @@ mako-wim   = { workspace = true }
 metering  = { workspace = true, features = ["serde"] }
 # edmd opens the SQL catalog and serves it through a read-only REST facade.
 # Cloud warehouses use meterstore’s object-store backends.
-meterstore = { version = "0.22", default-features = false, features = ["catalog-facade", "object-store-all", "sql-catalog"] }
+meterstore = { version = "0.23", default-features = false, features = ["catalog-facade", "object-store-all", "sql-catalog"] }
 rubo4e     = { workspace = true }
 
 anyhow             = { workspace = true }

@@ -117,7 +117,7 @@ own token, verified by `vertragd` as [Authorization](#authorization) describes.
 `GET /nachrechnen/{token}` is not in the document: it is a public HTML page whose
 token is its credential, not part of the JSON API.
 
-`/health/live`, `/health/ready` and `/metrics` come from the service runner.
+`/health/live`, `/health/ready` and a separate operations listener for `/metrics` come from the service runner.
 
 ### Failures
 
@@ -147,7 +147,7 @@ billingd's `POST /api/v1/billing/nachrechnen` (the token in the body; billingd a
 the service key it names `portald`, which `billingd_api_key` carries) as one HTML page that needs
 no script: the verdict („Stimmt überein ✓" or „Weicht ab"), the
 Rechnungsnummer, the period, the masked MaLo-ID, the total, then each line with
-its arithmetic and inputs and each total. It shows no name and no address.
+its arithmetic and inputs and each total. The page identifies which check fails — arithmetic, invoice seal or charge evidence. It shows no name and no address.
 Mobile first, light and dark from the reader's system setting, German,
 addressed as `nachrechnen_anrede` says (`sie`, the default, or `du` — set it to
 outputd's `[policy] anrede`). An unknown, malformed or revoked token answers

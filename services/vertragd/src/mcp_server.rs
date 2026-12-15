@@ -195,6 +195,7 @@ impl VertragdMcpHandler {
 
     #[tool(
         description = "The operator policy and posture this vertragd deployment runs under: each [policy.dsr] reading (which categories are portable under Art. 20 DSGVO, which processes are stated as automated decisions under Art. 15 Abs. 1 lit. h) with its value, whether it was set or defaulted, and its source. Read-only; a setting changes only by editing the config and restarting.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_policy(&self) -> Result<CallToolResult, McpError> {
@@ -205,6 +206,7 @@ impl VertragdMcpHandler {
 
     #[tool(
         description = "Get a Versorgungsvertrag and all its Vertragskomponenten (STROM/GAS/HEMS/...) by contract UUID.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_vertrag_status(
@@ -233,6 +235,7 @@ impl VertragdMcpHandler {
 
     #[tool(
         description = "List all open Versorgungsverträge (AKTIV, IN_BEARBEITUNG, TEILERFUELLUNG, GEKÜNDIGT).",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_offene_vertraege(
@@ -258,22 +261,20 @@ impl VertragdMcpHandler {
 
     #[tool(
         description = "Resolve an OIDC sub to a customer profile and their active MaLo IDs. Used for portald authorization.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_kunde_by_sub(
         &self,
         Parameters(p): Parameters<KundeSubParams>,
     ) -> Result<CallToolResult, McpError> {
-        use crate::pg::{fetch_kunde_by_sub, list_aktive_malo_ids};
+        use crate::pg::fetch_kunde_by_sub;
         match fetch_kunde_by_sub(&self.state.pool, &p.oidc_sub, &self.state.tenant).await {
-            Ok(Some(k)) => {
-                let malo_ids = list_aktive_malo_ids(&self.state.pool, k.id, &self.state.tenant)
-                    .await
-                    .unwrap_or_default();
-                ContentBlock::json(serde_json::json!({ "kunde": k, "active_malo_ids": malo_ids }))
-                    .map(|b| CallToolResult::success(vec![b]))
-                    .map_err(|e| McpError::internal_error(e.message, None))
-            }
+            Ok(Some(view)) => ContentBlock::json(
+                serde_json::json!({ "kunde": view.kunde, "active_malo_ids": view.active_malo_ids }),
+            )
+            .map(|b| CallToolResult::success(vec![b]))
+            .map_err(|e| McpError::internal_error(e.message, None)),
             Ok(None) => Err(McpError::resource_not_found(
                 format!("No customer with sub={}", p.oidc_sub),
                 None,
@@ -288,6 +289,7 @@ impl VertragdMcpHandler {
     /// §41 EnWG — customer notification before price-lock expiry.
     #[tool(
         description = "List contracts expiring within N days (vertragsende or preisgarantie_bis). Default: 30 days. Use for proactive renewal outreach.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_expiring_contracts(
@@ -319,6 +321,7 @@ impl VertragdMcpHandler {
                        Sondervertrag, 2 weeks otherwise (§ 41 Abs. 5 Satz 2 EnWG). Each row \
                        states which applied, whether the lead is actually met, and why the last \
                        attempt to issue the notice failed.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_pending_tarifwechsel(
@@ -372,6 +375,7 @@ impl VertragdMcpHandler {
                        Without them, the product in force today. This mapping is a contract \
                        fact (§ 41 Abs. 5 EnWG); ask `productd/resolve_product` for what the code \
                        costs.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_malo_produkt(
@@ -417,6 +421,7 @@ impl VertragdMcpHandler {
     /// counted here.
     #[tool(
         description = "List Lieferstellen in ANGEMELDET (registered at the NB, not answered yet) with customer, MaLo, Sparte, contract and makod process id, and `gesamt`, how many there are; `ohne_prozess` keeps those no makod process carries yet. Carries no age: whether one is late is the process's Frist — processd list_open_processes.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<Anmeldungen>()
     )]
@@ -445,6 +450,7 @@ impl VertragdMcpHandler {
     /// worklist names its rows with one call per page, never one per row.
     #[tool(
         description = "For each of up to 200 MaLo-IDs, the customer of its latest Vertragskomponente: name, Kundennummer, Sparte and status. A MaLo without one is absent.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<KundenZuMalos>()
     )]
@@ -469,6 +475,7 @@ impl VertragdMcpHandler {
     /// Get full B2B portfolio for a customer (all active MaLo/Sparte combos).
     #[tool(
         description = "Get all active Vertragskomponenten for a B2B customer (portfolio view). Returns one row per MaLo/Sparte. Useful for Sammelrechnung enumeration.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_customer_portfolio(
@@ -502,6 +509,7 @@ impl VertragdMcpHandler {
     /// tenant's own table — a client keeps no index of customers.
     #[tool(
         description = "Find customers (Kunden) by the start of any word of their name or of their Kundennummer, or by a MaLo-ID of one of their Lieferstellen. At most 20 hits; `mehr` says more match.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<KundenSuche>()
     )]
@@ -537,6 +545,7 @@ impl VertragdMcpHandler {
     /// Use `?kundentyp=B2C|B2B_SLP|B2B_RLM|B2B_HV` to filter.
     #[tool(
         description = "List all customers (Kunden) for this LF tenant. Filter by kundentyp. Lightweight — no JSONB blobs. Use for CRM/ERP sync and churn analysis.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_alle_kunden(
@@ -565,6 +574,7 @@ impl VertragdMcpHandler {
                        EnWG (6 Wochen) on a move, § 41 Abs. 5 Satz 4 EnWG (fristlos) after a price \
                        change, otherwise the contractual period capped for consumers by § 309 Nr. 9 \
                        lit. c BGB. Each answer names the rule it applied.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn compute_kuendigungsfrist(
@@ -627,6 +637,7 @@ impl VertragdMcpHandler {
     /// supply. Payment data and portal identities are not part of it.
     #[tool(
         description = "Get a customer (Kunde) by UUID: Kundennummer, kundentyp, Haushaltskunde, name, and every Lieferstelle (MaLo, Sparte, Vertrags-Nr., Standort, Lieferbeginn/-ende, status). No payment data. Use after search_kunden or with a customer_id from a contract.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<crate::pg::kunden::KundeView>()
     )]
@@ -652,6 +663,7 @@ impl VertragdMcpHandler {
     /// Get a Rahmenvertrag with all its child Versorgungsverträge.
     #[tool(
         description = "Get a B2B Rahmenvertrag (framework contract) by UUID including all active Versorgungsverträge under it. Essential for B2B portfolio management and Sammelrechnung preparation.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_rahmenvertrag(
@@ -690,6 +702,7 @@ impl VertragdMcpHandler {
     /// List contracts in GEKÜNDIGT status (Kündigung dispatched, lieferende in future).
     #[tool(
         description = "List Versorgungsverträge with an active Kündigung (status=GEKÜNDIGT, lieferende in future). Use to monitor contracts approaching their end and prepare Schlussabrechnung.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_pending_kuendigungen(
@@ -716,6 +729,7 @@ impl VertragdMcpHandler {
     /// falls within the protected window (§41 EnWG price-lock).
     #[tool(
         description = "Check if a Tarifwechsel is blocked by an active Preisgarantie for a contract. Provide the target wirksamkeit date to get a clear BLOCKED/ALLOWED result with the guarantee expiry date.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn check_preisgarantie(
@@ -760,6 +774,7 @@ impl VertragdMcpHandler {
     /// Get SEPA/IBAN payment information for a customer.
     #[tool(
         description = "Get the Zahlungsinformation (IBAN/BIC/SEPA details) for a customer. Used for accountingd SEPA reconciliation and payment mandate verification.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_zahlungsinformation(
@@ -791,6 +806,7 @@ impl VertragdMcpHandler {
     /// List contracts eligible for auto-renewal within N days.
     #[tool(
         description = "List contracts with auto_renewal=true whose vertragsende falls within N days. These need a 30-day advance customer notification (§ 309 Nr. 9 lit. b BGB) before automatic renewal.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_auto_renewal_due(
@@ -819,6 +835,7 @@ impl VertragdMcpHandler {
     /// are confirmed/pending/rejected, and whether any are stuck.
     #[tool(
         description = "Check the MaKo Lieferbeginn trigger status for a Versorgungsvertrag. Returns component-level AKTIV/ANGEMELDET/ABGELEHNT breakdown, mako_process_id, and stuck detection. Use to diagnose why a contract is stuck in IN_BEARBEITUNG.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn check_mako_trigger_status(

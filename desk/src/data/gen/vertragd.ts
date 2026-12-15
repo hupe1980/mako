@@ -120,6 +120,10 @@ export interface VertragdTools {
          */
         event_id: string;
         /**
+         * The CloudEvent source that scopes the event ID.
+         */
+        event_source: string;
+        /**
          * The CloudEvent `type`.
          */
         event_type: string;
@@ -424,4 +428,4 @@ export interface KundeTreffer {
 export const vertragdUntyped = ["check_mako_trigger_status","check_preisgarantie","compute_kuendigungsfrist","get_customer_portfolio","get_kunde_by_sub","get_malo_produkt","get_policy","get_rahmenvertrag","get_vertrag_status","get_zahlungsinformation","list_alle_kunden","list_auto_renewal_due","list_expiring_contracts","list_offene_vertraege","list_pending_kuendigungen","list_pending_tarifwechsel"] as const;
 
 /** Each typed tool's fingerprint (src/data/oberflaeche.ts): what the drift banner compares. */
-export const vertragdOberflaeche: Record<string, string> = {"get_kunde":"ec7cbe8e","kunden_zu_malos":"731fda2f","list_anmeldungen":"73f76a5b","list_webhook_deliveries":"e800e762","list_webhook_endpoints":"834d761c","search_kunden":"b903c0a9"};
+export const vertragdOberflaeche: Record<string, string> = {"get_kunde":"ec7cbe8e","kunden_zu_malos":"731fda2f","list_anmeldungen":"73f76a5b","list_webhook_deliveries":"83cc44d8","list_webhook_endpoints":"834d761c","search_kunden":"b903c0a9"};

@@ -773,8 +773,8 @@ pub enum WertebestellungCommand {
         document_number: String,
         /// UNH DE 0062 of this delivery.
         message_ref: MessageRef,
-        /// End of the MSB's Bindungsfrist.
-        bindungsfrist: OffsetDateTime,
+        /// DTM+273 in whole days from the send instant.
+        bindungsfrist_tage: std::num::NonZeroU32,
         /// `DTM+469` — earliest start we can deliver from. Defaults to the
         /// ESA's Wunschtermin when the MSB can meet it.
         fruehester_start: Option<OffsetDateTime>,
@@ -782,11 +782,7 @@ pub enum WertebestellungCommand {
         angebot: Box<crate::esa::Angebot>,
         /// The MSB contact the ESA can reach about this offer.
         ansprechpartner: crate::esa_wertebestellung::Ansprechpartner,
-        /// Übertragungszeitpunkt of this outbound QUOTES — the instant the
-        /// `DTM+273` Bindungsfrist **duration** is measured from. An input
-        /// rather than a clock read: the day count goes on the wire, so a
-        /// retried `handle` (after a `VersionConflict`) or a stream replay must
-        /// produce the byte-identical message the first attempt sent.
+        /// The send instant anchors the same deadline on every retry.
         gesendet_am: OffsetDateTime,
     },
     /// UC 4.1 Nr. 2 — refuse the Anfrage; the process ends.
@@ -1576,7 +1572,7 @@ impl Workflow for WimWertebestellungWorkflow {
             C::SendAngebot {
                 document_number,
                 message_ref,
-                bindungsfrist,
+                bindungsfrist_tage,
                 fruehester_start,
                 ansprechpartner,
                 angebot,
@@ -1591,21 +1587,25 @@ impl Workflow for WimWertebestellungWorkflow {
                         state.label(),
                     ));
                 };
-                // The Angebot carries its Bindungsfrist on the wire (`DTM+273`)
-                // so the ESA reads the real offer-validity end rather than a
-                // synthesised default — and so an Angebot is distinguishable
-                // from an Anfrage-Ablehnung (which carries none).
-                //
-                // `DTM+273` is a **duration**, not a date (QUOTES AHB 1.1a
-                // Kap. 4.3: DE 2380 „Zeitraum“, DE 2379 ∈ {802 Monat, 803 Woche,
-                // 804 Tag}). The workflow holds the absolute end it will
-                // enforce and hands the renderer the day count to the wire.
-                //
-                // The duration is measured from this message's ÜT, which
-                // arrives on the command. Reading the clock here would put a
-                // different `DTM+273` on the wire on a retried attempt, and a
-                // replay of the stream would render bytes that were never sent.
-                let bindungsfrist_tage = (bindungsfrist - gesendet_am).whole_days().max(1);
+                // QUOTES AHB 1.1a Kap. 4.3 gives DTM+273 as a duration.
+                // DTM+137 carries minute precision. Both parties must start the duration at that minute.
+                let anchor = gesendet_am
+                    .to_offset(time::UtcOffset::UTC)
+                    .replace_second(0)
+                    .expect("zero seconds")
+                    .replace_nanosecond(0)
+                    .expect("zero nanoseconds");
+                let document_date = format!(
+                    "{}{:02}{:02}",
+                    ccyymmdd(anchor),
+                    anchor.hour(),
+                    anchor.minute()
+                );
+                let bindungsfrist = anchor
+                    .checked_add(time::Duration::days(i64::from(bindungsfrist_tage.get())))
+                    .ok_or_else(|| {
+                        WorkflowError::rejected("Bindungsfrist exceeds the supported date range")
+                    })?;
                 let start = fruehester_start
                     .unwrap_or_else(|| data.gegenstand.wunschtermin.midnight().assume_utc());
                 if !angebot.prices_product(&data.gegenstand.messprodukt) {
@@ -1613,15 +1613,6 @@ impl Workflow for WimWertebestellungWorkflow {
                         "Check the currency, article prices and units. Include OBIS registers for a backend product and omit them for a gateway product.",
                     ));
                 }
-                let artikel_ids: Vec<&str> = {
-                    let mut ids: Vec<&str> = Vec::new();
-                    for p in &angebot.preise {
-                        if !ids.contains(&p.artikel_id.as_str()) {
-                            ids.push(p.artikel_id.as_str());
-                        }
-                    }
-                    ids
-                };
                 let preise = angebot
                     .preise
                     .iter()
@@ -1642,16 +1633,20 @@ impl Workflow for WimWertebestellungWorkflow {
                         location: Some(data.lokations_id.clone()),
                         message_ref: Some(message_ref.as_str().to_owned()),
                         document_id: Some(document_number.clone()),
+                        document_date: Some(document_date),
                         // `RFF+AAV` — the REQOTE this answers (`ZG-T16`).
                         korrelation_ref: data.anfrage_ref.clone(),
-                        bindungsfrist_tage: u32::try_from(bindungsfrist_tage).ok(),
+                        bindungsfrist_tage: Some(bindungsfrist_tage.get()),
                         fruehester_start: Some(ccyymmdd(start)),
                         messprodukt: Some(data.gegenstand.messprodukt.clone()),
                         currency: Some(angebot.waehrung.as_deref().unwrap_or("EUR").to_owned()),
-                        artikel_ids: artikel_ids.into_iter().map(str::to_owned).collect(),
+                        artikel_ids: angebot
+                            .preise
+                            .iter()
+                            .map(|p| p.artikel_id.clone())
+                            .collect(),
                         obis: angebot.obis_kennzahlen.clone(),
                         preise,
-                        ..Default::default()
                     },
                 );
                 Ok(WorkflowOutput {

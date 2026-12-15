@@ -24,7 +24,7 @@ pub(crate) async fn receive(
         &headers,
         &body,
     )
-    .map_err(|_| ApiError::Unauthorized)?
+    .map_err(ApiError::from)?
     .ok_or(ApiError::Unauthorized)?;
     let event = open_as(gwa_events::STATE_CHANGED, &body)
         .map_err(|e| ApiError::bad_request(e.to_string()))?;

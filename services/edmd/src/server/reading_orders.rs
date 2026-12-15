@@ -241,6 +241,7 @@ pub(crate) async fn create_reading_order(
     path = "/api/v1/reading-orders",
     tag = "reading-orders",
     params(ListReadingOrdersQuery),
+    extensions(("x-mcp" = json!({"tool":"list_reading_orders","level":"read","manual":true}))),
     responses(
         (status = 200, description = "OK", body = serde_json::Value),
         (status = 401, description = "No or unverifiable token", body = mako_service::ApiError),

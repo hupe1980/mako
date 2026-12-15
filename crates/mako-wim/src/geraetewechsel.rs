@@ -769,6 +769,10 @@ fn handle_answer(
         let sector = wim_sparte(request_pid).expect("known assignment PID");
         if commissioning::self_assignment(sector, master, &data.melo_id, &data.grid_operator)? {
             let source = commissioning::Commitment {
+                document: data
+                    .document_number
+                    .clone()
+                    .ok_or_else(|| WorkflowError::rejected("missing original BGM document"))?,
                 sector,
                 nb: data.incoming_msb.clone(),
                 gmsb: data.grid_operator.clone(),
@@ -914,6 +918,9 @@ pub enum DeviceChangeEvent {
     Commissioning(CommissioningEvent),
     /// Process initiated by a valid UTILMD Anmeldung Messstellenbetrieb.
     Initiated {
+        /// BGM document identifier, absent for API orders.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        document_number: Option<String>,
         /// Messlokation EIC code.
         melo_id: MeLo,
         /// GLN of the incoming Messstellenbetreiber.
@@ -1243,6 +1250,9 @@ impl EventPayload for DeviceChangeEvent {
 /// past `New` — no `unwrap()` required downstream.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct DeviceChangeData {
+    /// BGM document identifier on an inbound UTILMD.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_number: Option<String>,
     /// EIC/MeLo code for the metering location.
     pub melo_id: MeLo,
     /// Market partner code (GLN) of the incoming MSB.
@@ -1541,6 +1551,8 @@ pub enum DeviceChangeCommand {
     /// Inbound UTILMD accepted from the AS4 layer. Domain fields extracted and
     /// validation performed by the caller before constructing this command.
     ReceiveUtilmd {
+        /// BGM document identifier of the received UTILMD.
+        document_number: String,
         /// BDEW Prüfidentifikator.
         pid: Pruefidentifikator,
         /// GLN of the message sender (nMSB).
@@ -1859,6 +1871,7 @@ impl Workflow for WimDeviceChangeWorkflow {
                 message_ref,
                 pruefidentifikator,
             } => DeviceChangeState::AuftragGesendet(DeviceChangeData {
+                document_number: None,
                 // An outbound order states its own Grund; the workflow carries
                 // the default until the caller supplies one.
                 transaktionsgrund: None,
@@ -1908,6 +1921,7 @@ impl Workflow for WimDeviceChangeWorkflow {
             },
             DeviceChangeEvent::Initiated {
                 melo_id,
+                document_number,
                 incoming_msb,
                 grid_operator,
                 device_id,
@@ -1920,6 +1934,7 @@ impl Workflow for WimDeviceChangeWorkflow {
                 transaktionsgrund,
                 received_at,
             } => DeviceChangeState::Initiated(DeviceChangeData {
+                document_number: document_number.clone(),
                 transaktionsgrund: transaktionsgrund.clone(),
                 melo_id: melo_id.clone(),
                 incoming_msb: incoming_msb.clone(),
@@ -2225,6 +2240,7 @@ impl Workflow for WimDeviceChangeWorkflow {
                 Ok(vec![
                     DeviceChangeEvent::Initiated {
                         melo_id,
+                        document_number: None,
                         incoming_msb: sender_mp_id,
                         grid_operator: MarktpartnerCode::new(""),
                         device_id,
@@ -2251,6 +2267,7 @@ impl Workflow for WimDeviceChangeWorkflow {
             }
 
             DeviceChangeCommand::ReceiveUtilmd {
+                document_number,
                 pid,
                 transaktionsgrund,
                 sender,
@@ -2265,12 +2282,22 @@ impl Workflow for WimDeviceChangeWorkflow {
                 validation_errors,
                 received_at,
             } => {
+                let valid = |s: &str| !s.trim().is_empty() && s.chars().count() <= 35;
+                if validation_passed
+                    && (!valid(&document_number) || !vorgangsnummer.as_deref().is_some_and(valid))
+                {
+                    return Err(WorkflowError::rejected(
+                        "a valid UTILMD needs its BGM document number and IDE transaction",
+                    ));
+                }
                 if !matches!(state, DeviceChangeState::New) {
                     if matches!(pid.as_u32(), 55168 | 44168) && validation_passed {
                         let same = match state {
                             DeviceChangeState::GmsbCommissioning(duty) => {
                                 duty.commitment().is_some_and(|c| {
-                                    c.nb == sender
+                                    c.document == document_number
+                                        && wim_sparte(pid.as_u32()) == Some(c.sector)
+                                        && c.nb == sender
                                         && c.gmsb == receiver
                                         && c.melo == melo_id
                                         && Some(c.transaction.as_str()) == vorgangsnummer.as_deref()
@@ -2285,6 +2312,8 @@ impl Workflow for WimDeviceChangeWorkflow {
                             | DeviceChangeState::AperakSent(d)
                             | DeviceChangeState::AntwortGesendet(d) => {
                                 d.pruefidentifikator == pid
+                                    && d.document_number.as_deref()
+                                        == Some(document_number.as_str())
                                     && d.incoming_msb == sender
                                     && d.grid_operator == receiver
                                     && d.melo_id == melo_id
@@ -2320,6 +2349,7 @@ impl Workflow for WimDeviceChangeWorkflow {
                         "",
                         serde_json::json!({
                             "pid": pid.as_u32(), "melo_id": melo_id, "vorgangsnummer": vorgangsnummer,
+                            "document_number": document_number,
                             "process_date": process_date, "own_mp_id": receiver, "own_role": "MSB",
                             "partner_mp_id": sender, "answer_context": "owed", "sparte": if pid.as_u32() == 44168 { "GAS" } else {"STROM"},
                         }),
@@ -2327,6 +2357,7 @@ impl Workflow for WimDeviceChangeWorkflow {
                     .caused_by(0)
                 });
                 let mut events = vec![DeviceChangeEvent::Initiated {
+                    document_number: Some(document_number),
                     melo_id,
                     incoming_msb: sender,
                     grid_operator: receiver,
@@ -3288,6 +3319,7 @@ mod tests {
 
     fn make_receive_cmd(pid: u32, validation_passed: bool) -> DeviceChangeCommand {
         DeviceChangeCommand::ReceiveUtilmd {
+            document_number: "BGM-TEST-1".to_owned(),
             transaktionsgrund: Some("E03".to_owned()),
             pid: Pruefidentifikator::new(pid).expect("test pid must be in range"),
             sender: MarktpartnerCode::new("4012345000023"),
@@ -3305,6 +3337,24 @@ mod tests {
                 vec!["AHB rule violation".to_owned()]
             },
             received_at: time::OffsetDateTime::now_utc(),
+        }
+    }
+
+    #[test]
+    fn validated_utilmd_requires_both_market_identifiers() {
+        for (document, transaction) in [("", Some("IDE")), ("BGM", None), ("BGM", Some(" "))] {
+            let mut cmd = make_receive_cmd(55168, true);
+            let DeviceChangeCommand::ReceiveUtilmd {
+                document_number,
+                vorgangsnummer,
+                ..
+            } = &mut cmd
+            else {
+                unreachable!()
+            };
+            *document_number = document.into();
+            *vorgangsnummer = transaction.map(str::to_owned);
+            assert!(WimDeviceChangeWorkflow::handle(&DeviceChangeState::New, cmd).is_err());
         }
     }
 

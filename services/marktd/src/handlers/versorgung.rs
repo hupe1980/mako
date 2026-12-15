@@ -98,6 +98,7 @@ fn default_history_size() -> u32 {
     tag = "versorgung",
     operation_id = "get_versorgung_at",
     params(("malo_id" = String, Path, description = "11-digit Marktlokations-ID"), VersorgungQuery),
+    extensions(("x-mcp" = json!({"tool":"get_versorgung_at","level":"read","manual":true}))),
     responses(
         (status = 200, description = "The supply state; `ETag` carries its version", body = VersorgungsStatusResponse),
         (status = 403, description = "Missing read-versorgungsstatus"),
@@ -158,6 +159,7 @@ pub async fn get_versorgungsstatus(
     tag = "versorgung",
     operation_id = "get_versorgungsstatus_history",
     params(("malo_id" = String, Path, description = "11-digit Marktlokations-ID"), HistoryQuery),
+    extensions(("x-mcp" = json!({"tool":"get_versorgungsstatus_history","level":"read","manual":true}))),
     responses(
         (status = 200, description = "One page of the history", body = VersorgungsStatusHistorie),
         (status = 403, description = "Missing read-versorgungsstatus"),

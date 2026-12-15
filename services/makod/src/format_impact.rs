@@ -666,6 +666,7 @@ pub struct ImpactQuery {
         ("fv" = String, Path, description = "The candidate's directory name, fv<yyyymmdd>[_gas]"),
         ImpactQuery,
     ),
+    extensions(("x-mcp" = json!({"tool":"get_format_impact","level":"read","manual":true}))),
     responses(
         (status = 200, description = "The impact report; text/csv on ?format=csv or Accept: text/csv", body = Impact),
         (status = 400, description = "invalid_format_version or invalid_format"),

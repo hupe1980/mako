@@ -152,6 +152,7 @@ fn default_bo4e_version() -> String {
     path = "/api/v1/steuerbare-ressourcen/{sr_id}",
     tag = "device",
     params(("sr_id" = String, Path, description = "SteuerbareRessource-ID")),
+    extensions(("x-mcp" = json!({"tool":"get_steuerbare_ressource","level":"read","manual":true}))),
     responses(
         (status = 200, description = "OK", body = serde_json::Value),
         (status = 401, description = "No valid credentials", body = ApiError),
@@ -252,23 +253,8 @@ pub async fn put_steuerbare_ressource(
 
 /// `GET /api/v1/steuerbare-ressourcen/{sr_id}/konfigurationsprodukte`
 ///
-/// Returns the contracted iMS control products (`Vec<Konfigurationsprodukt>`)
-/// for the given `SteuerbareRessource`.
-///
-/// Used by `makod` before dispatching `wim.steuerungsauftrag.bestaetigen`:
-/// the MSB MUST only confirm a Steuerungsauftrag for products that are actually
-/// under contract.  An uncontracted `produktcode` → reject with ablehnen.
-///
-/// Returns `200 []` when the SteuerbareRessource exists but has no products
-/// configured (MSB should reject — no products = no contract).
-/// Returns `404` when the SteuerbareRessource is unknown.
-///
-/// ## Typed response
-///
-/// Each element is deserialized from JSONB and re-serialized as a canonical
-/// `rubo4e::current::Konfigurationsprodukt`.  Stored JSONB that no longer
-/// matches the schema (e.g. from a legacy manual write) is silently filtered
-/// out and reported in the `schema_drift` counter.
+/// Return the resource’s contracted products. A nonzero `schema_drift` means
+/// the list is incomplete and cannot establish eligibility.
 #[utoipa::path(
     get,
     path = "/api/v1/steuerbare-ressourcen/{sr_id}/konfigurationsprodukte",
@@ -299,11 +285,11 @@ pub async fn get_konfigurationsprodukte(
 
     match repo.find_sr(&sr_id, &tenant).await {
         Ok(Some(rec)) => {
-            let raw = rec
-                .konfigurationsprodukte
-                .and_then(|v| v.as_array().cloned())
-                .unwrap_or_default();
-            let mut schema_drift = 0u32;
+            let (raw, mut schema_drift) = match rec.konfigurationsprodukte {
+                Some(serde_json::Value::Array(items)) => (items, 0u32),
+                None => (Vec::new(), 0),
+                Some(_) => (Vec::new(), 1),
+            };
             let products: Vec<Konfigurationsprodukt> = raw
                 .into_iter()
                 .filter_map(|item| {
@@ -1233,6 +1219,7 @@ pub async fn put_technische_ressource(
     path = "/api/v1/technische-ressourcen/{tr_id}",
     tag = "TechnischeRessource",
     params(("tr_id" = String, Path, description = "TrId")),
+    extensions(("x-mcp" = json!({"tool":"get_technische_ressource","level":"read","manual":true}))),
     responses(
         (status = 200, description = "Found"),
         (status = 403, description = "Forbidden"),

@@ -422,10 +422,13 @@ async fn accept_control(
             .lookup_correlated(tenant, tx_id)
             .await
             .map_err(unavailable)?;
-        if let Some(process) = processes
+        let mut matches = processes
             .iter()
-            .find(|p| p.workflow_id.name.as_ref() == STEUERUNGSAUFTRAG_WORKFLOW_NAME)
-        {
+            .filter(|p| p.workflow_id.name.as_ref() == STEUERUNGSAUFTRAG_WORKFLOW_NAME);
+        if let Some(process) = matches.next() {
+            if matches.next().is_some() {
+                return Err(conflict());
+            }
             let existing = store.load(process.stream_id()).await.map_err(unavailable)?;
             let expected =
                 WimSteuerungsauftragWorkflow::handle(&SteuerungsauftragState::New, command)

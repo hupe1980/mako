@@ -619,6 +619,7 @@ pub async fn record_sect14a(
     path = "/api/v1/malo/{malo_id}/produkte",
     tag = "vertraege",
     params(("malo_id" = String, Path, description = "11-digit Marktlokations-ID"), ProdukteQuery),
+    extensions(("x-mcp" = json!({"tool":"get_malo_produkt","level":"read","manual":true}))),
     responses(
         (status = 200, body = serde_json::Value),
         (status = 400, description = "Invalid supply selection", body = ApiError),

@@ -27,6 +27,8 @@ pub struct Commitment {
     pub gmsb: MarktpartnerCode,
     /// Messlokation affected by the obligation.
     pub melo: MeLo,
+    /// BGM document containing the instruction.
+    pub document: String,
     /// IDE+24 of the NB's instruction.
     pub transaction: String,
     /// NB's SG4 DTM+76.
@@ -411,6 +413,7 @@ mod tests {
     fn only_a_linked_equipment_start_discharges_the_fourth_werktag_window() {
         // fristen-and-deadlines/SR-035
         let source = Commitment {
+            document: "BGM-TEST-1".into(),
             sector: mako_engine::types::Sparte::Strom,
             nb: MarktpartnerCode::new("9900077000006"),
             gmsb: MarktpartnerCode::new("9900357000004"),

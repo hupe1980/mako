@@ -474,7 +474,7 @@
         },
         "transaction": {
           "type": "string",
-          "description": "Original CNI or IDE, absent for a single-transaction ORDERS or ORDRSP.",
+          "description": "Original CNI or IDE, omitted for REQOTE, QUOTES, ORDERS and ORDRSP.",
           "minLength": 1,
           "maxLength": 35
         },
@@ -509,7 +509,7 @@
         ],
         "properties": {
           "pruefidentifikator": {
-            "pattern": "^(17|19)[0-9]{3}$"
+            "pattern": "^(15|17|19|35)[0-9]{3}$"
           }
         }
       },
@@ -641,10 +641,10 @@
           "type": "string"
         },
         "vorgangsnummer": {
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
+        },
+        "market_reference": {
+          "$ref": "#/$defs/MarketReference"
         },
         "process_date": {
           "type": [
@@ -672,6 +672,7 @@
         "pid",
         "melo_id",
         "vorgangsnummer",
+        "market_reference",
         "process_date",
         "own_mp_id",
         "own_role",

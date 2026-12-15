@@ -721,7 +721,7 @@ impl Subscriptions {
                 "SELECT event_id, ce_type, txid, seq, ordering_key, envelope
                    FROM event_outbox
                   WHERE kind = 'cloudevent' AND upstream IS NULL
-                    AND created_at >= $1 AND created_at < $2
+                    AND event_tenant = $4 AND created_at >= $1 AND created_at < $2
                     AND txid < {}
                   ORDER BY txid, seq
                   LIMIT $3",
@@ -730,6 +730,7 @@ impl Subscriptions {
             .bind(from)
             .bind(to)
             .bind(MAX_WINDOW_EVENTS + 1)
+            .bind(&self.inner.tenant)
             .fetch_all(&mut *tx)
             .await?;
         if i64::try_from(events.len()).unwrap_or(i64::MAX) > MAX_WINDOW_EVENTS {
@@ -750,9 +751,9 @@ impl Subscriptions {
             }
             let n = sqlx::query(
                 "INSERT INTO webhook_deliveries
-                     (tenant, endpoint_id, event_id, ce_type, event_txid, event_seq, ordering_key)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7)
-                 ON CONFLICT (endpoint_id, event_id) DO UPDATE
+                     (tenant, endpoint_id, event_id, ce_type, event_txid, event_seq, ordering_key, event_source)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                 ON CONFLICT (endpoint_id, event_seq) DO UPDATE
                     SET attempts = 0, next_attempt_at = now(), delivered_at = NULL,
                         dead_lettered_at = NULL, last_error = NULL",
             )
@@ -763,6 +764,7 @@ impl Subscriptions {
             .bind(txid)
             .bind(seq)
             .bind(ordering_key)
+            .bind(envelope.source())
             .execute(&mut *tx)
             .await?
             .rows_affected();
@@ -828,7 +830,7 @@ pub async fn replay_delivery(
         || ApiError::not_found(format!("no delivery {id}")).with_code("delivery_not_found");
     let delivery = Uuid::parse_str(&id).map_err(|_| missing())?;
     let found: Option<(bool,)> = sqlx::query_as(
-        "SELECT EXISTS (SELECT 1 FROM event_outbox o WHERE o.event_id = d.event_id)
+        "SELECT EXISTS (SELECT 1 FROM event_outbox o WHERE o.seq = d.event_seq AND o.event_tenant = d.tenant)
            FROM webhook_deliveries d
            JOIN webhook_endpoints w ON w.id = d.endpoint_id
           WHERE d.tenant = $1 AND d.id = $2 AND ($3::text IS NULL OR w.partner = $3)",
@@ -894,12 +896,17 @@ pub async fn list_events(
     caller.allow(READ_EVENTS, &subs.inner.tenant)?;
     let page = page_query(q.limit, q.cursor);
     let limit = page.limit()?;
-    let filter = ("events", q.event_type.as_deref(), caller.partner.as_deref());
+    let filter = (
+        "events",
+        &subs.inner.tenant,
+        q.event_type.as_deref(),
+        caller.partner.as_deref(),
+    );
     let after: Option<(i64, i64)> = page.after(&filter)?;
     let rows: Vec<(i64, i64, serde_json::Value)> = sqlx::query_as(crate::sql::dynamic(format!(
         "SELECT txid, seq, envelope FROM event_outbox
           WHERE kind = 'cloudevent' AND upstream IS NULL
-            AND txid < {}
+            AND event_tenant = $7 AND txid < {}
             AND created_at >= now() - ($1 * INTERVAL '1 day')
             AND ($2::text IS NULL OR ce_type LIKE $2 ESCAPE '\\')
             AND ($3::text IS NULL OR envelope ->> '{}' = $3)
@@ -915,6 +922,7 @@ pub async fn list_events(
     .bind(after.map(|a| a.0))
     .bind(after.map(|a| a.1))
     .bind(i64::from(limit) + 1)
+    .bind(&subs.inner.tenant)
     .fetch_all(&subs.inner.pool)
     .await?;
     Ok(Json(

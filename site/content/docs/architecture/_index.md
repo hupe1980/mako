@@ -421,9 +421,15 @@ panics. Domain routes, workers, the OIDC verifier and MCP auth live in
 
 #### What `/metrics` carries on every service
 
+Set `MAKO_OPERATIONS_ADDR` per process (for example `127.0.0.1:9101`) for a
+stable scrape target. The default binds a free loopback port and logs the
+address. Keep `/livez`, `/readyz` and `/metrics` on a private network.
+The API serves `/health/live` and `/health/ready`. SDK traces identify services with
+`service.namespace=mako` and `service.name`.
+
 | Metric | Type | What it says |
 |---|---|---|
-| `mako_http_requests_total{method,path,status}` | counter | Request volume and status mix. A UUID, a pure-digit segment or anything over 24 characters becomes `{id}`, so a MaLo-ID cannot multiply series |
+| `mako_http_requests_total{method,path,status}` | counter | Request volume and status mix. The SDK records the route template or `{unmatched}` and groups unknown methods under `_OTHER` |
 | `mako_http_request_duration_seconds{method,path}` | histogram | Latency, bucketed 1 ms → 5 s |
 | `mako_bo4e_fractional_json_number_total` | counter | Fractional JSON **numbers** the BO4E gate admitted (`mako_markt::bo4e::decode`) |
 

@@ -995,7 +995,7 @@ pub fn build_utilmd(
                     bk.as_str(),
                 )
             } else {
-                let bk = edi_energy::utilmd_codes::StromBilanzkreis::new(bk).map_err(|error| {
+                let bk = edi_energy::utilmd_codes::BilanzkreisId::new(bk).map_err(|error| {
                     PyValueError::new_err(format!("invalid bilanzkreis: {error}"))
                 })?;
                 t.produktpaket(edi_energy::utilmd_codes::Produktpaket::bilanzkreis(&bk))

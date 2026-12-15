@@ -1,6 +1,11 @@
 [
   {
     "name": "get_check_result",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -22,6 +27,11 @@
   },
   {
     "name": "get_policy",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -34,6 +44,11 @@
   },
   {
     "name": "get_receipt",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -55,6 +70,11 @@
   },
   {
     "name": "get_zahlungsstatus",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -76,6 +96,11 @@
   },
   {
     "name": "list_disputes",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -212,6 +237,11 @@
   },
   {
     "name": "list_exceptions",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -224,6 +254,11 @@
   },
   {
     "name": "list_held_receipts",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -321,6 +356,11 @@
   },
   {
     "name": "list_overdue_remadv",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -333,6 +373,11 @@
   },
   {
     "name": "list_webhook_deliveries",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true
     },
@@ -384,6 +429,7 @@
             "required": [
               "id",
               "endpoint_id",
+              "event_source",
               "event_id",
               "event_type",
               "status",
@@ -409,6 +455,10 @@
               "event_id": {
                 "type": "string",
                 "description": "The CloudEvent `id`, sent as `webhook-id`."
+              },
+              "event_source": {
+                "type": "string",
+                "description": "The CloudEvent source that scopes the event ID."
               },
               "event_type": {
                 "type": "string",
@@ -518,6 +568,11 @@
   },
   {
     "name": "list_webhook_endpoints",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true
     },
@@ -696,6 +751,11 @@
   },
   {
     "name": "summarize_billing_month",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false

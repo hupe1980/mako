@@ -116,6 +116,7 @@ async fn harness() -> Harness {
         .expect("registry"),
     );
     let sync = Arc::new(MaloSync::new(
+        Arc::from(TENANT),
         reqwest::Client::new(),
         url,
         SecretString::from("marktd-key"),
@@ -144,10 +145,15 @@ impl Harness {
 
     /// One fan-out delivery of `de.mako.markt.malo.updated`, signed with `secret`.
     async fn deliver(&self, secret: &str) -> StatusCode {
+        self.deliver_from(secret, TENANT, "evt-1").await
+    }
+
+    async fn deliver_from(&self, secret: &str, tenant: &str, signed_id: &str) -> StatusCode {
         let body = serde_json::to_vec(&json!({
             "specversion": "1.0",
             "id": "evt-1",
-            "source": "marktd",
+            "source": mako_service::source("marktd",tenant),
+            "dataclassification": "confidential", "dataregulation": "GDPR", "datacategory": "standard",
             "type": mako_events::markt::MALO_UPDATED,
             "subject": MALO,
             "marktmaloid": MALO,
@@ -158,7 +164,7 @@ impl Harness {
             Request::post(WEBHOOK_PATH).header("content-type", "application/cloudevents+json");
         for (name, value) in mako_service::webhook::headers(
             secret.as_bytes(),
-            "evt-1",
+            signed_id,
             time::OffsetDateTime::now_utc().unix_timestamp(),
             &body,
         )
@@ -240,6 +246,14 @@ async fn a_failed_delivery_is_answered_503_and_its_redelivery_applies_the_record
 async fn a_delivery_with_a_wrong_signature_is_refused() {
     let h = harness().await;
     h.set_record(Some(record(MSB_NEW, 2)));
+    assert_eq!(
+        h.deliver_from(SECRET, TENANT, "other-id").await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        h.deliver_from(SECRET, "other", "evt-1").await,
+        StatusCode::FORBIDDEN
+    );
     assert_eq!(h.deliver("not-the-secret").await, StatusCode::UNAUTHORIZED);
     assert_eq!(h.cached_msb().await, None);
 }

@@ -35,10 +35,33 @@ async fn a_database_failure_answers_with_an_error_id_and_no_driver_text() {
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await });
 
-    let resp = reqwest::Client::new()
-        .post(format!("http://{addr}/api/v1/webhooks/vpp-dispatch"))
-        .header("content-type", "application/json")
-        .body(r#"{"id":"evt-1","data":{"tx_id":"tx-1"}}"#)
+    let url = format!("http://{addr}/api/v1/webhooks/vpp-dispatch");
+    let client = reqwest::Client::new();
+    let mut event = mako_service::CloudEvent::new(
+        mako_service::source("makod", "test"),
+        mako_events::vpp::DISPATCH_CONFIRMED,
+        "dispatch",
+        serde_json::json!({"tx_id":"tx-1"}),
+    );
+    for key in [
+        "type",
+        "dataclassification",
+        "dataregulation",
+        "datacategory",
+    ] {
+        let mut bad = serde_json::to_value(&event).unwrap();
+        bad.as_object_mut().unwrap().remove(key);
+        let response = client.post(&url).json(&bad).send().await.unwrap();
+        assert_eq!(response.status(), 422, "{key}");
+        assert_eq!(
+            response.json::<serde_json::Value>().await.unwrap()["code"],
+            "event_handling_invalid"
+        );
+    }
+    event.dataclassification = Some("restricted".into());
+    let resp = client
+        .post(url)
+        .json(&event)
         .send()
         .await
         .expect("the request is answered");

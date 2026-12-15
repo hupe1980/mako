@@ -230,6 +230,23 @@ async fn metrics_stub() -> impl axum::response::IntoResponse {
     )
 }
 
+// Extension methods are caller-controlled and cannot become unbounded telemetry labels.
+pub(crate) fn method_label(method: &axum::http::Method) -> &'static str {
+    use axum::http::Method;
+    match *method {
+        Method::GET => "GET",
+        Method::HEAD => "HEAD",
+        Method::POST => "POST",
+        Method::PUT => "PUT",
+        Method::DELETE => "DELETE",
+        Method::CONNECT => "CONNECT",
+        Method::OPTIONS => "OPTIONS",
+        Method::TRACE => "TRACE",
+        Method::PATCH => "PATCH",
+        _ => "_OTHER",
+    }
+}
+
 /// The DEBUG `request` span of one request: its method, the route template
 /// it matched (`{unmatched}` when none did) and the HTTP version — the fields
 /// of `tower-http`'s default span with the URI replaced by the template.
@@ -240,7 +257,7 @@ fn route_span<B>(req: &axum::http::Request<B>) -> tracing::Span {
         .map_or("{unmatched}", axum::extract::MatchedPath::as_str);
     tracing::debug_span!(
         "request",
-        method = %req.method(),
+        method = method_label(req.method()),
         route = %route,
         version = ?req.version(),
     )
@@ -255,6 +272,13 @@ mod tests {
     use tower::ServiceExt as _;
 
     use super::*;
+
+    #[test]
+    fn extension_methods_share_one_telemetry_label() {
+        let custom = axum::http::Method::from_bytes(b"PRIVATE-TOKEN").unwrap();
+        assert_eq!(super::method_label(&custom), "_OTHER");
+        assert_eq!(super::method_label(&axum::http::Method::GET), "GET");
+    }
 
     #[tokio::test]
     async fn health_live_returns_200() {

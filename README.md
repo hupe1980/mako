@@ -8,7 +8,7 @@
 
 > **Experimental.** These are pre-1.0 releases. APIs can change. Test with your counterparties before production use.
 
-**mako runs market communication and settlement for the German electricity and gas markets.**
+**mako is open-source software for German electricity and gas market communication (MaKo) and settlement.**
 Validate EDIFACT against BDEW profiles, trace supplier switches in mako Desk and reconcile Redispatch Ausfallarbeit by quarter hour. Build a daemon with the [mako-service SDK](https://hupe1980.github.io/mako/docs/guide/custom-service/).
 
 <p align="center">
@@ -26,7 +26,7 @@ Validate EDIFACT against BDEW profiles, trace supplier switches in mako Desk and
 | **Market data** | `mako-markt` · `marktd` hub: master data, registries, Referenzreihen, durable CloudEvents fan-out |
 | **Settlement & billing** | Grid charges and Redispatch (`netzbilanzd`), [EEG and KWKG feed-in settlement](https://hupe1980.github.io/mako/docs/services/einsd/) (`einsd`), and retail billing (`billingd`) |
 | **Customer** | `vertragd` contracts and online Vertragsschluss · `productd` catalogue · `accountingd` ledger · `outputd` documents · `portald` portal |
-| **Agents** | 11 of the 14 services expose an MCP server — **214 tools**; `agentd` is the governed consumer: 30 specialists on [agentplane](https://github.com/hupe1980/agentplane), advisory and human-gated |
+| **Agents** | 11 of the 14 services expose an MCP server — **217 tools**; `agentd` is the governed consumer: 30 specialists on [agentplane](https://github.com/hupe1980/agentplane), with read-only grants checked against live MCP hints and authority levels at startup |
 | **Validator** | [Validate EDIFACT locally](https://hupe1980.github.io/mako/validator/) from text or a gzip file. Look up [Antwortcodes](https://hupe1980.github.io/mako/validator/codes/), calculate [Fristen](https://hupe1980.github.io/mako/validator/fristen/), verify [identifiers](https://hupe1980.github.io/mako/validator/ids/) or use the [energy calculators](https://hupe1980.github.io/mako/tools/). |
 | **Desk** | [`desk/`](desk/) — one inbox per Rolle, resumable Anmeldungen worklists, shareable Klärfälle and Freigaben linked to their exact processes ([guide](https://hupe1980.github.io/mako/docs/guide/desk/)) |
 | **Testing** | [`makotest`](makotest/) — Python toolkit on the same Rust core, with answering counterparties, a `pytest` plugin and offline capture reconciliation and a Strom NB rehearsal through makod’s local capture store · [`mako-conformance`](tools/mako-conformance/) — checks a replacement for vertragd and exports a scoped acceptance verdict with missing evidence ([guide](https://hupe1980.github.io/mako/docs/guide/replace-a-service/)) |
@@ -155,6 +155,11 @@ Each crate's README carries its scope, PIDs and regulatory sources.
 | [`mako-events`](crates/mako-events/) | The CloudEvents type catalogue, one `pub const` per type |
 
 ## Services
+
+Set `MAKO_OPERATIONS_ADDR` per process (for example `127.0.0.1:9101`) for a
+stable scrape target. The default binds a free loopback port and logs the
+address. Keep `/livez`, `/readyz` and `/metrics` on a private network.
+The API serves `/health/live` and `/health/ready`.
 
 Find routes, configuration and deployment details in the service guides.
 The API and event catalogs list the HTTP operations and the schemas used by webhook subscribers.
@@ -292,7 +297,7 @@ Licensed under either of [MIT](./LICENSE-MIT) or
 
 - [edifact](https://crates.io/crates/edifact) — the EDIFACT parser underneath `edi-energy`
 - [asx](https://crates.io/crates/asx) — AS4/ebMS3 transport with mutual TLS, used by `makod`
-- [rubo4e](https://crates.io/crates/rubo4e) — BO4E business-object types
+- [rubo4e](https://crates.io/crates/rubo4e) — BO4E business objects and validated market identifiers
 - [metering](https://crates.io/crates/metering) and [meterstore](https://crates.io/crates/meterstore) — the domain and storage contracts behind `edmd`. Settlement reads retain their register and origin, and a sharing credit requires every quarter of the billed period
 - [doubleentry](https://crates.io/crates/doubleentry) — the ledger beneath `accountingd`
 - [billing](https://crates.io/crates/billing) — the EN 16931 tariff and invoicing engine under the settlement crates

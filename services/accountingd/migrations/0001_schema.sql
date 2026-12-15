@@ -172,7 +172,14 @@ CREATE TABLE accounts (
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
 
     -- Tenant isolation: one account per (MaLo, own MP-ID, tenant)
-    UNIQUE (malo_id, mp_id, tenant)
+    UNIQUE (malo_id, mp_id, tenant),
+    UNIQUE (tenant, account_id),
+    CHECK (anonymized_at IS NULL OR (
+        iban IS NULL AND iban_hash IS NULL AND NOT iban_encrypted AND kunden_nr IS NULL
+        AND mandatsref IS NULL AND zahlungsinformation IS NULL AND vorauszahlung IS NULL
+        AND addr_town IS NULL AND addr_country IS NULL AND addr_street IS NULL
+        AND addr_building_number IS NULL AND addr_post_code IS NULL AND addr_country_subdivision IS NULL
+    ))
 );
 
 COMMENT ON TABLE accounts IS
@@ -183,8 +190,7 @@ COMMENT ON TABLE accounts IS
     'the doubleentry ledger. Regulatory: §40 EnWG, §238 HGB (10y retention), GDPR Art. 17.';
 
 COMMENT ON COLUMN accounts.anonymized_at IS
-    'GDPR Art. 17: set when PII (IBAN, mandatsref, zahlungsinformation) was '
-    'replaced with anonymized placeholders. Financial records retained per §238 HGB.';
+    'Time of removal of customer links, payment details and addresses. Ledger entries remain.';
 
 CREATE INDEX acct_tenant       ON accounts (tenant, mp_id);
 CREATE INDEX acct_malo_tenant  ON accounts (malo_id, tenant);
@@ -260,7 +266,8 @@ CREATE INDEX af_offen ON abschlag_forderungen (tenant, malo_id) WHERE verrechnet
 
 CREATE TABLE sepa_mandates (
     mandate_id      UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
-    account_id      UUID        NOT NULL REFERENCES accounts (account_id) ON DELETE CASCADE,
+    account_id      UUID        NOT NULL,
+    FOREIGN KEY (tenant, account_id) REFERENCES accounts (tenant, account_id) ON DELETE CASCADE,
     tenant          TEXT        NOT NULL,
     iban            TEXT        NOT NULL,
     bic             TEXT,
@@ -413,6 +420,20 @@ CREATE TABLE dunning_notices (
     CHECK (delivered_at >= queued_at),
     CHECK (receipt IS NULL OR length(btrim(receipt)) BETWEEN 1 AND 256),
     CHECK (kind <> 'announcement' OR channel = 'post')
+);
+
+CREATE TABLE suspension_approvals (
+    tenant TEXT NOT NULL,
+    case_id UUID NOT NULL,
+    notice_id UUID NOT NULL REFERENCES dunning_notices(notice_id) ON DELETE CASCADE,
+    reviewer TEXT NOT NULL CHECK (btrim(reviewer) <> ''),
+    malo_id TEXT NOT NULL,
+    lf_mp_id TEXT NOT NULL,
+    planned DATE NOT NULL,
+    amount_due_ct BIGINT NOT NULL CHECK (amount_due_ct > 0),
+    approved_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    FOREIGN KEY (tenant, case_id) REFERENCES dunning_cases(tenant, id) ON DELETE CASCADE,
+    PRIMARY KEY (tenant, case_id, notice_id, reviewer, malo_id, lf_mp_id, planned, amount_due_ct)
 );
 
 CREATE INDEX dc_entsperr ON dunning_cases (tenant)
@@ -580,7 +601,7 @@ COMMENT ON TABLE anonymization_log IS
     'GDPR Art. 17 erasure audit trail (INSERT-only). '
     'Proves compliance per GDPR Art. 5(2) accountability principle.';
 
-CREATE INDEX anon_log_account ON anonymization_log (account_id);
+CREATE UNIQUE INDEX anon_log_account ON anonymization_log (tenant, account_id);
 CREATE INDEX anon_log_tenant  ON anonymization_log (tenant, anonymized_at DESC);
 
 -- ── Auto-dunning run log ──────────────────────────────────────────────────────
@@ -626,7 +647,8 @@ CREATE TABLE eeg_belege (
     korrektur_von       UUID,
     tr_id               TEXT        NOT NULL,
     malo_id             TEXT        NOT NULL,
-    account_id          UUID        NOT NULL REFERENCES accounts(account_id) ON DELETE CASCADE,
+    account_id          UUID        NOT NULL,
+    FOREIGN KEY (tenant, account_id) REFERENCES accounts (tenant, account_id) ON DELETE CASCADE,
     billing_year        SMALLINT    NOT NULL,
     billing_month       SMALLINT    NOT NULL CHECK (billing_month BETWEEN 1 AND 12),
     -- The receipt's settlement in EUR-cent, rounded kaufmännisch (DIN 1333).

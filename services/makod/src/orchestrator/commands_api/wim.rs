@@ -41,24 +41,7 @@ pub(super) fn cmd_wim_geraetewechsel_aperak<'a>(
 ) -> std::pin::Pin<
     Box<dyn std::future::Future<Output = Result<DispatchOutcome, DispatchError>> + Send + 'a>,
 > {
-    // A missing polarity is not an Anerkennung. The APERAK says whether the
-    // message could be processed (`BGM+312` Anerkennung, `BGM+313` Fehler), and
-    // defaulting the flag would put an Anerkennung on the wire for a caller that
-    // never stated one — a binding statement to the counterparty, made by
-    // omission. The field is required, the way `netzbilanzd` requires the
-    // Prüfmitteilung's.
-    let Some(positive) = p
-        .get("positiv")
-        .or_else(|| p.get("positive"))
-        .and_then(serde_json::Value::as_bool)
-    else {
-        return Box::pin(std::future::ready(Err(DispatchError::InvalidPayload(
-            "an APERAK must state its polarity — \"positiv\": true is the \
-             Anerkennung (BGM+312), false the Fehlermeldung (BGM+313)"
-                .to_owned(),
-        ))));
-    };
-    Box::pin(dispatch_wim_aperak(s, p, positive))
+    Box::pin(dispatch_wim_aperak(s, p))
 }
 
 pub(super) fn cmd_wim_gesamtvorgang_melden<'a>(
@@ -339,6 +322,131 @@ pub(super) async fn dispatch_wim_geraetewechsel_beauftragen(
 /// Dispatch the **business** Bestätigung or Ablehnung on a WiM MSB-Wechsel
 /// process, looked up by `melo_id`.
 ///
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeviceDecision {
+    melo_id: MeloId,
+    process_id: Option<ProcessId>,
+    #[serde(default, deserialize_with = "super::present_reference")]
+    market_reference: Option<mako_service::market_reference::MarketReference>,
+    #[serde(alias = "antwort_code")]
+    antwortcode: Option<String>,
+    #[serde(alias = "reason")]
+    bemerkung: Option<String>,
+    abweichender_termin: Option<String>,
+    closure_includes_malo: Option<bool>,
+    stammdaten: Option<serde_json::Value>,
+    #[serde(rename = "auto_stp")]
+    _auto_stp: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeviceAcknowledgement {
+    melo_id: MeloId,
+    process_id: Option<ProcessId>,
+    #[serde(default, deserialize_with = "super::present_reference")]
+    market_reference: Option<mako_service::market_reference::MarketReference>,
+    #[serde(rename = "positiv", alias = "positive")]
+    positive: bool,
+    reason: Option<String>,
+}
+
+fn device_body<T: serde::de::DeserializeOwned>(
+    payload: &serde_json::Value,
+) -> Result<T, DispatchError> {
+    if payload
+        .as_object()
+        .is_some_and(|obj| obj.values().any(serde_json::Value::is_null))
+    {
+        return Err(DispatchError::InvalidPayload(
+            "omit absent WiM answer fields instead of sending null".into(),
+        ));
+    }
+    serde_json::from_value(payload.clone())
+        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))
+}
+
+/// A delivery acknowledgement and a business answer have separate open states.
+async fn device_target(
+    state: &CommandsApiState,
+    melo: &str,
+    process_id: Option<ProcessId>,
+    requested: Option<&mako_service::market_reference::MarketReference>,
+    technical: bool,
+) -> Result<mako_engine::ids::ProcessIdentity, DispatchError> {
+    use mako_engine::process::Process;
+    use mako_wim::DeviceChangeState as S;
+    let selected_party = ROLLE
+        .try_with(|role| state.parties.mp_id_for_role(role))
+        .ok();
+    let mut candidates = Vec::new();
+    let mut api = Vec::new();
+    for identity in state
+        .store
+        .as_process_registry()
+        .lookup_correlated(state.tenant_id, melo)
+        .await?
+    {
+        if identity.workflow_id.name.as_ref() != mako_wim::WORKFLOW_NAME
+            || process_id.is_some_and(|id| id != identity.process_id)
+        {
+            continue;
+        }
+        let process = Process::<WimDeviceChangeWorkflow, _>::from_identity(
+            state.store.clone(),
+            identity.clone(),
+        );
+        let current = process.state().await?;
+        let data = match current.offen() {
+            S::ValidationPassed(d) => d,
+            S::AperakSent(d) if !technical => d,
+            _ => continue,
+        };
+        if data.melo_id.as_str() != melo {
+            continue;
+        }
+        if data.device_category.is_some() {
+            if requested.is_none() && !technical {
+                api.push(identity);
+            }
+            continue;
+        }
+        let receiver = data.grid_operator.as_str();
+        if !state.parties.is_own_mp_id(receiver)
+            || selected_party.is_some_and(|id| id != Some(receiver))
+        {
+            continue;
+        }
+        let reference = crate::orchestrator::market_reference::device_change(
+            data.pruefidentifikator.as_u32(),
+            data.incoming_msb.as_str(),
+            receiver,
+            data.document_number.as_deref().unwrap_or_default(),
+            data.vorgangsnummer.as_deref().unwrap_or_default(),
+        )
+        .ok_or_else(|| {
+            DispatchError::InvalidPayload(
+                "an open WiM transaction lacks its original address".into(),
+            )
+        })?;
+        if state.parties.ahb_rolle(receiver) == Some(reference.receiver.role.as_str()) {
+            candidates.push((identity, reference));
+        }
+    }
+    if !api.is_empty() {
+        let count = api.len() + candidates.len();
+        if count == 1 {
+            return Ok(api.remove(0));
+        }
+        return Err(DispatchError::AmbiguousProcess {
+            business_key: melo.to_owned(),
+            count,
+        });
+    }
+    super::select_market_reference(candidates, requested)
+}
+
 /// Called for `wim.geraetewechsel.bestaetigen` and `wim.geraetewechsel.ablehnen`.
 ///
 /// | Payload field | Required | Meaning |
@@ -360,30 +468,22 @@ pub(super) async fn dispatch_wim_antwort(
     payload: &serde_json::Value,
     bestaetigt: bool,
 ) -> Result<DispatchOutcome, DispatchError> {
-    let melo_id = extract_melo_id(payload)?;
-
-    // `antwortcode` is the field name every other answering command in this
-    // API uses; `reason` stays accepted as the Bemerkung because processd and
-    // the ERP already send it.
-    let antwortcode = payload
-        .get("antwortcode")
-        .or_else(|| payload.get("antwort_code"))
-        .and_then(|v| v.as_str())
-        .map(str::to_owned);
-    let bemerkung = payload
-        .get("bemerkung")
-        .or_else(|| payload.get("reason"))
-        .and_then(|v| v.as_str())
-        .map(str::to_owned);
-    let closure_includes_malo = payload
-        .get("closure_includes_malo")
-        .map(|v| {
-            v.as_bool().ok_or_else(|| {
-                DispatchError::InvalidPayload("closure_includes_malo must be a boolean".to_owned())
-            })
-        })
-        .transpose()?;
-    let abweichender_termin = process_date_field(payload, "abweichender_termin")?;
+    let DeviceDecision {
+        melo_id,
+        process_id,
+        market_reference,
+        antwortcode,
+        bemerkung,
+        abweichender_termin,
+        closure_includes_malo,
+        stammdaten,
+        ..
+    } = device_body(payload)?;
+    let abweichender_termin = abweichender_termin
+        .as_deref()
+        .map(parse_process_date)
+        .transpose()?
+        .map(|d| format!("{:04}{:02}{:02}", d.year(), d.month() as u8, d.day()));
 
     if !bestaetigt && antwortcode.is_none() {
         return Err(DispatchError::InvalidPayload(
@@ -394,11 +494,17 @@ pub(super) async fn dispatch_wim_antwort(
     // The default Zustimmung depends on which process is being answered, and
     // only the process knows its PID — so resolve it inside the closure
     // against the loaded state rather than guessing here.
-    let identity =
-        decision_identity(state, melo_id.as_str(), mako_wim::WORKFLOW_NAME, payload).await?;
+    let identity = device_target(
+        state,
+        &melo_id,
+        process_id,
+        market_reference.as_ref(),
+        false,
+    )
+    .await?;
     let outcome = dispatch_to_identity_in_version::<WimDeviceChangeWorkflow, _>(
         state,
-        identity,
+        identity.clone(),
         move |st, version| {
             let code = match antwortcode.clone() {
                 Some(c) => c,
@@ -412,6 +518,11 @@ pub(super) async fn dispatch_wim_antwort(
                     | mako_wim::DeviceChangeState::AperakSent(d)
                     if matches!(d.pruefidentifikator.as_u32(), 55168 | 44168)
             );
+            if stammdaten.is_some() && !(bestaetigt && assignment) {
+                return Err(DispatchError::InvalidPayload(
+                    "stammdaten requires a gMSB confirmation".into(),
+                ));
+            }
             if assignment && closure_includes_malo.is_some() {
                 return Err(DispatchError::InvalidPayload(
                     "closure_includes_malo belongs to a 55052 closure".into(),
@@ -423,7 +534,7 @@ pub(super) async fn dispatch_wim_antwort(
                         "the gMSB confirms the NB’s assignment date".into(),
                     ));
                 }
-                let master = payload.get("stammdaten").ok_or_else(|| {
+                let master = stammdaten.as_ref().ok_or_else(|| {
                     DispatchError::InvalidPayload(
                         "the gMSB confirmation requires stammdaten for the assigned Messlokation"
                             .into(),
@@ -460,7 +571,7 @@ pub(super) async fn dispatch_wim_antwort(
     )
     .await?;
     if bestaetigt {
-        record_informationsempfaenger(state, melo_id.as_str()).await;
+        record_informationsempfaenger(state, &melo_id, identity).await;
     }
     Ok(outcome)
 }
@@ -471,11 +582,17 @@ pub(super) async fn dispatch_wim_antwort(
 ///
 /// Best effort by design: the Bestätigung is already sent, and a party not
 /// recorded here is escalated by name when the 21013 falls due, not dropped.
-async fn record_informationsempfaenger(state: &CommandsApiState, melo_id: &str) {
+async fn record_informationsempfaenger(
+    state: &CommandsApiState,
+    melo_id: &str,
+    identity: mako_engine::ids::ProcessIdentity,
+) {
     use mako_wim::DeviceChangeState as S;
-    let Ok(S::AntwortGesendet(data)) =
-        current_state::<WimDeviceChangeWorkflow>(state, melo_id, mako_wim::WORKFLOW_NAME).await
-    else {
+    let process = mako_engine::process::Process::<WimDeviceChangeWorkflow, _>::from_identity(
+        state.store.clone(),
+        identity.clone(),
+    );
+    let Ok(S::AntwortGesendet(data)) = process.state().await else {
         return;
     };
     if !matches!(data.pruefidentifikator.as_u32(), 55_042 | 44_042) {
@@ -490,12 +607,9 @@ async fn record_informationsempfaenger(state: &CommandsApiState, melo_id: &str) 
     };
     let empfaenger =
         informationsempfaenger(state.marktd_client.as_deref(), melo_id, stichtag).await;
-    if let Err(e) = dispatch_to_process::<WimDeviceChangeWorkflow, _>(
-        state,
-        melo_id,
-        mako_wim::WORKFLOW_NAME,
-        || DeviceChangeCommand::RecordInformationsempfaenger { empfaenger },
-    )
+    if let Err(e) = dispatch_to_identity::<WimDeviceChangeWorkflow, _>(state, identity, &[], || {
+        DeviceChangeCommand::RecordInformationsempfaenger { empfaenger }
+    })
     .await
     {
         tracing::error!(
@@ -707,25 +821,22 @@ pub(super) async fn dispatch_wim_zuordnung(
 pub(super) async fn dispatch_wim_aperak(
     state: &CommandsApiState,
     payload: &serde_json::Value,
-    positive: bool,
 ) -> Result<DispatchOutcome, DispatchError> {
-    let melo_id = extract_melo_id(payload)?;
-
-    let reason = payload
-        .get("reason")
-        .and_then(|v| v.as_str())
-        .map(str::to_owned);
-
-    // WiM uses melo_id as the business key (not malo_id).
-    dispatch_to_process::<WimDeviceChangeWorkflow, _>(
-        state,
-        melo_id.as_str(),
-        mako_wim::WORKFLOW_NAME,
-        move || DeviceChangeCommand::DispatchAperak {
+    let DeviceAcknowledgement {
+        melo_id,
+        process_id,
+        market_reference,
+        reason,
+        positive,
+    } = device_body(payload)?;
+    let identity =
+        device_target(state, &melo_id, process_id, market_reference.as_ref(), true).await?;
+    dispatch_to_identity::<WimDeviceChangeWorkflow, _>(state, identity, &[], move || {
+        DeviceChangeCommand::DispatchAperak {
             positive,
             reason: reason.clone(),
-        },
-    )
+        }
+    })
     .await
 }
 
@@ -733,6 +844,7 @@ pub(super) async fn dispatch_wim_aperak(
 #[serde(deny_unknown_fields)]
 struct ContinuationAnswer {
     melo_id: MeloId,
+    #[serde(default, deserialize_with = "super::present_reference")]
     market_reference: Option<mako_service::market_reference::MarketReference>,
     #[serde(alias = "antwort_code")]
     antwortcode: Option<String>,
@@ -993,13 +1105,7 @@ async fn dispatch_inspection(
     let _guard = crate::ingest_dispatcher::business_key_locks()
         .acquire(&issued_key)
         .await;
-    if let Some(id) = state
-        .store
-        .as_process_registry()
-        .lookup_correlated(state.tenant_id, &issued_key)
-        .await?
-        .first()
-    {
+    if let Some(id) = super::correlated_owner(state, &issued_key, None, None).await? {
         return Err(DispatchError::DuplicateProcess {
             process_id: id.process_id,
             malo_id: tx.location.into(),
@@ -1060,7 +1166,11 @@ async fn dispatch_inspection(
     let command = if pid == 23008 {
         StoerungsmeldungCommand::DispatchErgebnisbericht { report }
     } else {
-        let messtechnik = messtechnik_from(&serde_json::json!({"messtechnik":body.messtechnik}))?;
+        let messtechnik = body
+            .messtechnik
+            .as_deref()
+            .map(messtechnik_from)
+            .transpose()?;
         StoerungsmeldungCommand::DispatchAntwort {
             report,
             sent_at: time::OffsetDateTime::now_utc(),
@@ -1070,16 +1180,12 @@ async fn dispatch_inspection(
     dispatch_to_identity::<WimInsrptWorkflow, _>(state, identity, &[&issued_key], || command).await
 }
 
-/// Read the Messtechnik at the Messlokation from the payload.
-///
-/// Accepted values are the three WiM Teil 2 branches; anything else is refused
-/// rather than defaulted, because guessing picks a Frist.
-fn messtechnik_from(payload: &serde_json::Value) -> Result<Messtechnik, DispatchError> {
-    match payload.get("messtechnik").and_then(|v| v.as_str()) {
-        None | Some("rlm-oder-ims-ms-hs") => Ok(Messtechnik::RlmOderImsMsHs),
-        Some("kme-ohne-rlm") => Ok(Messtechnik::KmeOhneRlm),
-        Some("rlm-oder-ims-ns") => Ok(Messtechnik::RlmOderImsNs),
-        Some(other) => Err(DispatchError::InvalidPayload(format!(
+fn messtechnik_from(value: &str) -> Result<Messtechnik, DispatchError> {
+    match value {
+        "rlm-oder-ims-ms-hs" => Ok(Messtechnik::RlmOderImsMsHs),
+        "kme-ohne-rlm" => Ok(Messtechnik::KmeOhneRlm),
+        "rlm-oder-ims-ns" => Ok(Messtechnik::RlmOderImsNs),
+        other => Err(DispatchError::InvalidPayload(format!(
             "\"messtechnik\" must be one of kme-ohne-rlm, rlm-oder-ims-ns, \
              rlm-oder-ims-ms-hs; got {other:?}"
         ))),
@@ -1089,11 +1195,77 @@ fn messtechnik_from(payload: &serde_json::Value) -> Result<Messtechnik, Dispatch
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CommercialReplyBody {
+    #[serde(default, deserialize_with = "super::present_reference")]
+    market_reference: Option<mako_service::market_reference::MarketReference>,
     process_id: Option<ProcessId>,
     location_id: Option<String>,
     melo_id: Option<MeloId>,
     malo_id: Option<MaloId>,
     nachricht: String,
+}
+
+async fn open_price_request(
+    state: &CommandsApiState,
+    issuer: &str,
+    location: &str,
+    process_id: Option<ProcessId>,
+    requested: Option<&mako_service::market_reference::MarketReference>,
+) -> Result<mako_engine::ids::ProcessIdentity, DispatchError> {
+    use mako_service::market_reference::Direction;
+    use mako_wim::preisanfrage::PreisanfrageState;
+
+    let candidates = state
+        .store
+        .as_process_registry()
+        .lookup_correlated(state.tenant_id, location)
+        .await?;
+    let mut eligible = Vec::new();
+    for candidate in candidates.into_iter().filter(|c| {
+        c.workflow_id.name.as_ref() == mako_wim::PREISANFRAGE_WORKFLOW_NAME
+            && process_id.is_none_or(|id| c.process_id == id)
+    }) {
+        let process = mako_engine::process::Process::<WimPreisanfrageWorkflow, _>::from_identity(
+            state.store.clone(),
+            candidate.clone(),
+        );
+        let current = process.state().await?;
+        let PreisanfrageState::ValidationPassed(data) = current.offen() else {
+            continue;
+        };
+        if issuer != data.receiver.as_str() || data.original.location != location {
+            continue;
+        }
+        let pid = data.pruefidentifikator.as_u32();
+        let role = match pid {
+            35001 => "MSB",
+            35002 => "LF",
+            _ => {
+                let Some(role) = data.requester_role else {
+                    // A missing role cannot authorize a reply or block a different original.
+                    if requested.is_some_and(|r| {
+                        r.document != data.original.document.as_str()
+                            || r.sender.id != data.sender.as_str()
+                            || r.pruefidentifikator.as_deref() != Some(pid.to_string().as_str())
+                    }) {
+                        continue;
+                    }
+                    return Err(DispatchError::InvalidPayload(
+                        "the original request must establish its requester role".into(),
+                    ));
+                };
+                role.as_code()
+            }
+        };
+        let reference = crate::orchestrator::market_reference::order(
+            Direction::Inbound,
+            (data.sender.as_str(), role),
+            (data.receiver.as_str(), "MSB"),
+            data.original.document.as_str(),
+            pid,
+        );
+        eligible.push((candidate, reference));
+    }
+    super::select_market_reference(eligible, requested)
 }
 
 /// Issue an approved market response for one addressed request.
@@ -1123,42 +1295,14 @@ pub(super) async fn dispatch_price_reply(
         .ok_or_else(|| {
             DispatchError::InvalidPayload("the answering role must identify its own MSB".into())
         })?;
-    let candidates = state
-        .store
-        .as_process_registry()
-        .lookup_correlated(state.tenant_id, &location)
-        .await?;
-    let mut eligible = Vec::new();
-    for candidate in candidates.into_iter().filter(|c| {
-        c.workflow_id.name.as_ref() == mako_wim::PREISANFRAGE_WORKFLOW_NAME
-            && body.process_id.is_none_or(|id| c.process_id == id)
-    }) {
-        let process = mako_engine::process::Process::<WimPreisanfrageWorkflow, _>::from_identity(
-            state.store.clone(),
-            candidate.clone(),
-        );
-        if matches!(
-            process.state().await?.offen(),
-            PreisanfrageState::ValidationPassed(data) if issuer == data.receiver.as_str()
-        ) {
-            eligible.push(candidate);
-        }
-    }
-    let identity = match eligible.len() {
-        0 => {
-            return Err(DispatchError::ProcessNotFound {
-                business_key: location,
-                workflow_name: mako_wim::PREISANFRAGE_WORKFLOW_NAME,
-            });
-        }
-        1 => eligible.remove(0),
-        count => {
-            return Err(DispatchError::AmbiguousProcess {
-                business_key: location,
-                count,
-            });
-        }
-    };
+    let identity = open_price_request(
+        state,
+        issuer,
+        &location,
+        body.process_id,
+        body.market_reference.as_ref(),
+    )
+    .await?;
     let process = mako_engine::process::Process::<WimPreisanfrageWorkflow, _>::from_identity(
         state.store.clone(),
         identity.clone(),
@@ -1303,14 +1447,8 @@ pub(super) async fn check_commissioning_start(
     request: &mako_wim::commissioning::EquipmentRequest,
 ) -> Result<(), DispatchError> {
     use mako_wim::commissioning::{WORKFLOW_NAME, WimCommissioningWorkflow};
-    let candidates = state
-        .store
-        .as_process_registry()
-        .lookup_correlated(state.tenant_id, request.melo.as_str())
-        .await?;
-    let identity = candidates
-        .into_iter()
-        .find(|id| id.process_id == parent)
+    let identity = super::correlated_owner(state, request.melo.as_str(), None, Some(parent))
+        .await?
         .ok_or_else(|| {
             DispatchError::InvalidPayload("the gMSB process does not own this Messlokation".into())
         })?;
@@ -1519,13 +1657,7 @@ async fn dispatch_wim_preisanfrage_anfragen(
     let _guard = crate::ingest_dispatcher::business_key_locks()
         .acquire(&key)
         .await;
-    if let Some(existing) = state
-        .store
-        .as_process_registry()
-        .lookup_correlated(state.tenant_id, &key)
-        .await?
-        .first()
-    {
+    if let Some(existing) = super::correlated_owner(state, &key, None, None).await? {
         return Err(DispatchError::DuplicateProcess {
             process_id: existing.process_id,
             malo_id: location,
@@ -1574,142 +1706,59 @@ pub(super) async fn dispatch_steuerungsauftrag_endantwort(
     payload: &serde_json::Value,
     positive: bool,
 ) -> Result<DispatchOutcome, DispatchError> {
-    let tx_id = payload
-        .get("tx_id")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| {
-            DispatchError::InvalidPayload(
-                "payload must contain \"tx_id\" (transaction ID from the original \
-             konfiguration/initialZustand request)"
-                    .into(),
-            )
-        })?
-        .to_owned();
-
-    let reason = payload
-        .get("reason")
-        .and_then(|v| v.as_str())
-        .map(str::to_owned);
-
-    if positive {
-        let reference_id = payload
-            .get("reference_id")
-            .and_then(|v| v.as_str())
-            .filter(|reference| !reference.trim().is_empty())
+    use mako_wim::steuerungsauftrag::{LocationId, SteuerungsauftragState, WORKFLOW_NAME};
+    let tx_id = payload["tx_id"]
+        .as_str()
+        .filter(|v| !v.trim().is_empty())
+        .ok_or_else(|| DispatchError::InvalidPayload("Original transaction ID required".into()))?;
+    let identity = decision_identity(state, tx_id, WORKFLOW_NAME, payload).await?;
+    let command = if positive {
+        let reference_id = payload["reference_id"]
+            .as_str()
+            .filter(|v| !v.trim().is_empty())
             .ok_or_else(|| {
                 DispatchError::InvalidPayload(
-                    "reference_id must identify the MSB execution record".to_owned(),
+                    "reference_id must identify the MSB execution record".into(),
                 )
-            })?
-            .to_owned();
-
-        // ── Konfigurationsprodukt eligibility guard ───────────────────────────
-        // Before dispatching the positive ORDRSP, verify that the SR has the
-        // requested `produkt_code` in its contracted `konfigurationsprodukte`
-        // list in `marktd`.  If the product is not contracted, auto-dispatch
-        // `ablehnen` with ERC A99 instead of the requested `bestaetigen`.
-        //
-        // Only runs when:
-        //   1. `state.marktd_client` is configured (optional — disabled in dev mode)
-        //   2. The process state is `Received` with a `produkt_code` set
-        //   3. The `location_id` is a SteuerbareRessource (SR ID starts with "C")
-        if let Some(ref marktd) = state.marktd_client {
-            use mako_wim::steuerungsauftrag::{LocationId, SteuerungsauftragState};
-            // Look up the process identity for this tx_id.
-            let registry = state.store.as_process_registry();
-            if let Ok(identities) = registry.lookup_correlated(state.tenant_id, &tx_id).await {
-                let maybe_identity = identities.into_iter().find(|id| {
-                    id.workflow_id.name.as_ref() == mako_wim::steuerungsauftrag::WORKFLOW_NAME
-                });
-
-                if let Some(identity) = maybe_identity {
-                    let proc =
-                        mako_engine::process::Process::<
-                            WimSteuerungsauftragWorkflow,
-                            Arc<mako_engine::store_slatedb::SlateDbStore>,
-                        >::from_identity(Arc::clone(&state.store), identity);
-
-                    if let Ok(SteuerungsauftragState::Received(ref data)) =
-                        proc.state_with_snapshot(&state.snapshot_store).await
-                        && let (LocationId::Sr(sr_id), Some(produkt_code)) =
-                            (&data.location_id, &data.produkt_code)
-                    {
-                        match marktd.get_konfigurationsprodukte(sr_id.as_ref()).await {
-                            Ok(Some(products)) => {
-                                let contracted = products.iter().any(|p| {
-                                    // BO4E `Konfigurationsprodukt.produktcode`; the
-                                    // camelCase/snake_case variants are legacy fallbacks.
-                                    p.get("produktcode")
-                                        .or_else(|| p.get("produktCode"))
-                                        .or_else(|| p.get("produkt_code"))
-                                        .and_then(|v| v.as_str())
-                                        .map(|code| code == produkt_code.as_str())
-                                        .unwrap_or(false)
-                                });
-                                if !contracted {
-                                    let reject_reason = format!(
-                                        "ERC A99: Konfigurationsprodukt '{}' is not in the \
-                                         contracted konfigurationsprodukte list for SR {}",
-                                        produkt_code, sr_id
-                                    );
-                                    tracing::warn!(
-                                        tx_id = %tx_id,
-                                        sr_id = %sr_id,
-                                        produkt_code = %produkt_code,
-                                        "M1: Konfigurationsprodukt not contracted — auto-dispatching ablehnen (ERC A99)"
-                                    );
-                                    return dispatch_to_process::<WimSteuerungsauftragWorkflow, _>(
-                                        state,
-                                        &tx_id,
-                                        mako_wim::steuerungsauftrag::WORKFLOW_NAME,
-                                        move || mako_wim::steuerungsauftrag::SteuerungsauftragCommand::SendEndantwortNegativ {
-                                            reason: Some(reject_reason),
-                                        },
-                                    )
-                                    .await;
-                                }
-                            }
-                            Ok(None) => {
-                                tracing::warn!(
-                                    tx_id = %tx_id,
-                                    sr_id = %sr_id,
-                                    "M1: SR not found in marktd — skipping Konfigurationsprodukt guard"
-                                );
-                            }
-                            Err(e) => {
-                                tracing::warn!(
-                                    tx_id = %tx_id,
-                                    sr_id = %sr_id,
-                                    error = %e,
-                                    "M1: marktd request failed — skipping Konfigurationsprodukt guard (fail-open)"
-                                );
-                            }
-                        }
-                    }
-                }
+            })?;
+        let process =
+            mako_engine::process::Process::<WimSteuerungsauftragWorkflow, _>::from_identity(
+                state.store.clone(),
+                identity.clone(),
+            );
+        if let SteuerungsauftragState::Received(data) =
+            process.state_with_snapshot(&state.snapshot_store).await?
+            && let (LocationId::Sr(sr), Some(code)) = (&data.location_id, &data.produkt_code)
+        {
+            let client = state.marktd_client.as_ref().ok_or_else(|| {
+                DispatchError::MarktdUnavailable("Contracted products require marktd".into())
+            })?;
+            let products = client
+                .get_konfigurationsprodukte(sr.as_ref())
+                .await
+                .map_err(|e| DispatchError::MarktdUnavailable(e.to_string()))?
+                .ok_or_else(|| {
+                    DispatchError::MarktdUnavailable("Unknown SteuerbareRessource".into())
+                })?;
+            if !products
+                .iter()
+                .any(|p| p["produktcode"].as_str() == Some(code.as_str()))
+            {
+                return Err(DispatchError::InvalidPayload(
+                    "Product is not contracted for this SteuerbareRessource".into(),
+                ));
             }
         }
-
-        dispatch_to_process::<WimSteuerungsauftragWorkflow, _>(
-            state,
-            &tx_id,
-            mako_wim::steuerungsauftrag::WORKFLOW_NAME,
-            move || SteuerungsauftragCommand::SendEndantwortPositiv {
-                reference_id: reference_id.clone(),
-            },
-        )
-        .await
+        SteuerungsauftragCommand::SendEndantwortPositiv {
+            reference_id: reference_id.to_owned(),
+        }
     } else {
-        dispatch_to_process::<WimSteuerungsauftragWorkflow, _>(
-            state,
-            &tx_id,
-            mako_wim::steuerungsauftrag::WORKFLOW_NAME,
-            move || SteuerungsauftragCommand::SendEndantwortNegativ {
-                reason: reason.clone(),
-            },
-        )
+        SteuerungsauftragCommand::SendEndantwortNegativ {
+            reason: payload["reason"].as_str().map(str::to_owned),
+        }
+    };
+    dispatch_to_identity::<WimSteuerungsauftragWorkflow, _>(state, identity, &[], move || command)
         .await
-    }
 }
 
 // ── WiM Rechnungsabwicklung MSB über LF ──────────────────────────────────────

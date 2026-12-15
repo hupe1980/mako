@@ -30,13 +30,13 @@ pub use aggregator::{
 };
 pub use gdpr::{GdprExportRow, anonymize_kunde, gdpr_export};
 pub use kunden::{
-    CreateKundeInput, KundeListRow, RechnungsempfaengerRow, UpdateKundeInput,
-    UpsertIdentitaetInput, count_active_identitaeten, deactivate_identitaet_by_sub,
-    fetch_identitaet_by_sub, fetch_kunde, fetch_kunde_by_sub, fetch_person,
-    fetch_rechnungsempfaenger_by_ggv, fetch_rechnungsempfaenger_by_malo,
-    fetch_rechnungsempfaenger_by_rahmenvertrag, fetch_zahlungsinformation, list_identitaeten,
-    list_kunden, rechnungsempfaenger_of, update_kunde, update_letzter_login, upsert_ggv_betreiber,
-    upsert_identitaet, upsert_kunde, upsert_person, upsert_zahlungsinformation,
+    CreateKundeInput, KundeListRow, PortalWrite, RechnungsempfaengerRow, UpdateKundeInput,
+    UpsertIdentitaetInput, deactivate_identitaet_by_sub, fetch_identitaet_by_sub, fetch_kunde,
+    fetch_kunde_by_sub, fetch_person, fetch_rechnungsempfaenger_by_ggv,
+    fetch_rechnungsempfaenger_by_malo, fetch_rechnungsempfaenger_by_rahmenvertrag,
+    fetch_zahlungsinformation, list_identitaeten, list_kunden, rechnungsempfaenger_of,
+    update_kunde, update_letzter_login, upsert_ggv_betreiber, upsert_identitaet, upsert_kunde,
+    upsert_person, upsert_zahlungsinformation,
 };
 pub use lifecycle::{
     Anmeldung, AnmeldungenSeite, AutoRenewalRow, ExpiringVertragRow, LOCK_ABLAUF,
@@ -212,7 +212,7 @@ pub struct VertragskomponenteRow {
     pub melo_id: Option<String>,
     pub lf_mp_id: String,
     pub nb_mp_id: Option<String>,
-    /// The Bilanzkreis (X-type EIC) the contract names; `None` leaves it to
+    /// The Bilanzkreis the contract names; `None` leaves it to
     /// processd's single `standard` `[[lf.bilanzkreise]]` entry.
     pub bilanzkreis: Option<String>,
     pub lieferbeginn: Date,

@@ -2,7 +2,6 @@
 use super::{MALO, make_kunde, pg, pg_container, vertrag_input};
 use axum::{Router, body::Body, http::Request};
 use serde_json::Value;
-use sqlx::PgPool;
 use time::macros::date;
 use tower::ServiceExt as _;
 
@@ -23,8 +22,7 @@ async fn get(app: &Router, path: &str, issuer: &str, from: &str, to: &str) -> (u
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_billing_period_pins_price_module_and_recipient_to_one_supply() {
-    let (url, _container) = pg_container().await.expect("PostgreSQL");
-    let pool = PgPool::connect(&url).await.unwrap();
+    let (pool, url, _container) = pg_container().await;
     let mut cfg: vertragd::config::VertragdConfig =
         toml::from_str(include_str!("../../../../../deploy/demo/vertragd.toml")).unwrap();
     cfg.database.url.clone_from(&url);
@@ -147,9 +145,7 @@ async fn a_billing_period_pins_price_module_and_recipient_to_one_supply() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_price_change_notice_names_its_own_contract_holder() {
-    let Some((pool, _pg)) = super::test_pool("issuer_notice").await else {
-        return;
-    };
+    let (pool, _pg) = super::test_pool().await;
     let tenant = "stadtwerke-musterstadt";
     let customer = make_kunde(&pool, tenant).await;
     let original = pg::insert_versorgungsvertrag(

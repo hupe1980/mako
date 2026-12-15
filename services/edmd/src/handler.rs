@@ -147,41 +147,17 @@ pub async fn handle_webhook(
     headers: HeaderMap,
     body: Bytes,
 ) -> impl IntoResponse {
-    // 1. Verify the HMAC signature — fail closed. This webhook stores meter
-    //    readings and auto-creates reading orders, so accepting it without a
-    //    configured secret would let anything that can reach the port inject data.
-    //    An unconfigured secret is rejected, mirroring edmd's fail-closed OIDC
-    //    posture, rather than waved through.
-    match (*state.inbound_secret).as_ref() {
-        Some(secret) => {
-            // The shared verifier, which also refuses a stale
-            // `webhook-timestamp`: a replayed reading would be stored twice.
-            if let Err(err) = mako_service::webhook::verify_configured_request(
-                Some(secret.expose_secret()),
-                &headers,
-                &body,
-            ) {
-                warn!(%err, "edmd: inbound webhook refused");
-                let message = err.to_string();
-                return (StatusCode::from(err), message).into_response();
-            }
-        }
-        None => {
-            warn!(
-                "edmd: /webhook rejected — no [webhook].inbound_secret configured; refusing \
-                 unauthenticated reading ingestion"
-            );
-            return ApiError::Unauthorized.into_response();
-        }
-    }
-
-    // 2. Parse JSON body.
-    let event: serde_json::Value = match serde_json::from_slice(&body) {
-        Ok(e) => e,
-        Err(err) => {
-            warn!(%err, "edmd: failed to parse MarktEvent");
-            return ApiError::bad_request("invalid JSON").into_response();
-        }
+    let Some(secret) = state.inbound_secret.as_ref().as_ref() else {
+        return ApiError::Unauthorized.into_response();
+    };
+    let event = match mako_service::webhook::verify_cloud_event(
+        &state.tenant,
+        Some(secret.expose_secret()),
+        &headers,
+        &body,
+    ) {
+        Ok(event) => event,
+        Err(err) => return err.into_response(),
     };
 
     let ce_type = event["type"].as_str().unwrap_or("").to_owned();

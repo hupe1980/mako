@@ -1,6 +1,11 @@
 [
   {
     "name": "einrichtung_checkliste",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -570,6 +575,11 @@
   },
   {
     "name": "einrichtung_vorschlag",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -1435,6 +1445,11 @@
   },
   {
     "name": "get_format_impact",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -1456,6 +1471,11 @@
   },
   {
     "name": "get_format_version_coverage",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -1468,6 +1488,11 @@
   },
   {
     "name": "get_health",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -1480,6 +1505,11 @@
   },
   {
     "name": "get_malo",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -1501,6 +1531,11 @@
   },
   {
     "name": "get_outbox_status",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -1513,6 +1548,11 @@
   },
   {
     "name": "get_partner",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -1534,6 +1574,11 @@
   },
   {
     "name": "get_policy",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -1546,6 +1591,11 @@
   },
   {
     "name": "get_process",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -1660,6 +1710,11 @@
   },
   {
     "name": "get_process_history",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -1903,7 +1958,7 @@
               "maxLength": 35
             },
             "transaction": {
-              "description": "Original CNI or IDE, absent for a single-transaction ORDERS or ORDRSP.",
+              "description": "Original CNI or IDE, omitted for REQOTE, QUOTES, ORDERS and ORDRSP.",
               "type": "string",
               "minLength": 1,
               "maxLength": 35
@@ -1936,7 +1991,7 @@
           "if": {
             "properties": {
               "pruefidentifikator": {
-                "pattern": "^(17|19)[0-9]{3}$"
+                "pattern": "^(15|17|19|35)[0-9]{3}$"
               }
             },
             "required": [
@@ -2244,6 +2299,11 @@
   },
   {
     "name": "list_active_processes",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -2256,6 +2316,11 @@
   },
   {
     "name": "list_commands",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -2268,6 +2333,11 @@
   },
   {
     "name": "list_dead_letters",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -2338,6 +2408,11 @@
   },
   {
     "name": "list_overdue_deadlines",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -2350,6 +2425,11 @@
   },
   {
     "name": "list_partners",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -2380,6 +2460,11 @@
   },
   {
     "name": "rehearse_command",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -2670,7 +2755,13 @@
   },
   {
     "name": "submit_command",
+    "_meta": {
+      "x-mcp": {
+        "level": "act-with-approval"
+      }
+    },
     "annotations": {
+      "readOnlyHint": false,
       "destructiveHint": false,
       "idempotentHint": false,
       "openWorldHint": true

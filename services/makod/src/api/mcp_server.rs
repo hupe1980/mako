@@ -832,6 +832,12 @@ fn caller(
 
 #[tool_router]
 impl MakodMcpHandler {
+    #[must_use = "invalid tool authority must prevent startup"]
+    pub(crate) fn validate_tools() -> anyhow::Result<()> {
+        mako_service::mcp::read_tools::validate_authority(Self::tool_router().list_all())?;
+        Ok(())
+    }
+
     fn new(state: Arc<MakodMcpState>) -> Self {
         Self {
             state,
@@ -985,6 +991,7 @@ impl MakodMcpHandler {
     /// inbound EDIFACT messages, not by ERP/LLM initiations.
     #[tool(
         description = "List all MaKo commands available for this instance (filtered to configured Marktrollen). Call this before submit_command to discover what you can submit.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     #[instrument(skip(self))]
@@ -1042,7 +1049,9 @@ impl MakodMcpHandler {
     /// `engine_error`.
     #[tool(
         description = "Submit a MaKo process command (GPKE, GeLi Gas, WiM, MABIS). Use list_commands first to see what's available and what payload fields are required.",
+        meta = mako_service::mcp::approval_meta(),
         annotations(
+            read_only_hint = false,
             destructive_hint = false,
             idempotent_hint = false,
             open_world_hint = true
@@ -1234,6 +1243,7 @@ impl MakodMcpHandler {
     /// in the cache — seed it first via `PUT /admin/malo/{malo_id}`.
     #[tool(
         description = "Read a cached Marktlokation (MaLo) record by its 11-digit ID",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     #[instrument(skip(self), fields(malo_id = %p.malo_id))]
@@ -1270,6 +1280,7 @@ impl MakodMcpHandler {
     /// Use `limit` and `cursor` to page through large directories.
     #[tool(
         description = "List registered trading partners for this tenant (paginated, max 500)",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     #[instrument(skip(self), fields(limit = ?p.limit, cursor = ?p.cursor))]
@@ -1327,6 +1338,7 @@ impl MakodMcpHandler {
     /// the partner is not registered.
     #[tool(
         description = "Get a trading partner record by Marktpartner-ID",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     #[instrument(skip(self), fields(mp_id = %p.mp_id))]
@@ -1368,6 +1380,7 @@ impl MakodMcpHandler {
     /// the current operational state before submitting commands.
     #[tool(
         description = "Get makod health status, version, and MaLo cache statistics",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     #[instrument(skip(self))]
@@ -1391,6 +1404,7 @@ impl MakodMcpHandler {
     /// The operator policy and posture this deployment runs under.
     #[tool(
         description = "The operator policy and posture this makod deployment runs under: each [policy] setting (e.g. as4.unbekannte_absender) with its value, whether it was set or defaulted and the primary source of the value, the declared deployment.rollen, and every allow_* posture. Read-only; a setting changes only by editing makod.toml and restarting.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     #[instrument(skip(self, parts))]
@@ -1410,6 +1424,7 @@ impl MakodMcpHandler {
     /// refuse — the read `GET /api/v1/format-candidates/{fv}/impact` serves.
     #[tool(
         description = "Which of the operator's own exchanged messages a candidate Formatversion (a Konsultationsfassung imported with `cargo xtask import-profiles --candidate`) would refuse that the binding release accepts: per message the PID, direction, counterparty and the candidate rule's text and location, read from the interchange archive under [format_impact] over its window. Only refusals the candidate adds are listed. Read-only; refused with format_impact_not_configured when [format_impact] is absent.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     #[instrument(skip(self, parts), fields(fv = %p.fv))]
@@ -1452,6 +1467,7 @@ impl MakodMcpHandler {
     /// /admin/einrichtung/deployment` serves, from the same function.
     #[tool(
         description = "The deployment's readiness checklist: every daemon named under [[einrichtung.dienst]] asked for its configuration findings, folded with makod's own into one item per area (identities, certificates, Bilanzierung, access, reachability, format coverage, configuration), each green, amber, red or unknown with the findings that colour it — path, reference and source. An unreachable daemon is unknown, not failing; an answer that is not a report is kept verbatim in `berichte`. Read-only.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<mako_service::setup::Checkliste>()
     )]
@@ -1477,6 +1493,7 @@ impl MakodMcpHandler {
     /// `POST /admin/einrichtung/vorschlag` serves, from the same function.
     #[tool(
         description = "Propose the configuration a deployment's setup answers describe: one file per daemon (makod.toml, processd.toml), each line marked against what the daemons report as loaded (gleich, neu, weg) and naming the rule or document it satisfies, every unanswered fact a `# FEHLT:` gap, every refused answer (a Gas Rolle under a 99… BDEW-Codenummer, key material instead of a path) in `abgelehnt` with its rule, and `vorbelegt` — the answers the loaded configuration already gives. Holds no secret: certificates and keys are named by path. Read-only; nothing is written to any server.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<mako_service::setup::Vorschlag>()
     )]
@@ -1512,6 +1529,7 @@ impl MakodMcpHandler {
     /// names no process the caller may read.
     #[tool(
         description = "Look up the MaKo processes a business key names (malo_id, melo_id, vorgang_id or a process id): each process's stream, workflow and pending deadlines.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<ProcessesView>()
     )]
@@ -1610,6 +1628,7 @@ impl MakodMcpHandler {
     /// marked by direction and PID — the thread the Desk's Verlauf draws.
     #[tool(
         description = "A process's recorded events, oldest first (process_id from get_process). An event that is a market message carries richtung (eingang/ausgang), pid and message_ref, as its workflow states it.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<ProcessHistory>()
     )]
@@ -1740,6 +1759,7 @@ impl MakodMcpHandler {
 Deadlines are never cancelled, so an answered process is listed too until its timer fires: a non-empty \
 list means the worker is behind or failing, not that a Frist was missed. Whether a process missed its \
 Frist is its own outcome — processd `list_overdue_processes`.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     #[instrument(skip(self))]
@@ -1826,6 +1846,7 @@ Frist is its own outcome — processd `list_overdue_processes`.",
     /// which this count does not compute; use it for capacity planning, and
     /// `list_overdue_deadlines` for what needs attention.
     #[tool(
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         description = "Return how many MaKo processes this instance has started for its tenant, finished ones included."
     )]
@@ -1855,6 +1876,7 @@ Frist is its own outcome — processd `list_overdue_processes`.",
     /// BDEW cutover: *are both the outgoing and incoming format versions
     /// dispatchable right now, or have we already switched?*
     #[tool(
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         description = "Report per message type whether today is inside a BDEW format-version \
                        transition window, naming the outgoing and incoming releases. Use during \
@@ -1931,6 +1953,7 @@ Frist is its own outcome — processd `list_overdue_processes`.",
     /// the outbox?").  A non-zero queue with old messages indicates a stalled
     /// outbox worker or unavailable trading partner.
     #[tool(
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         description = "Return current AS4 outbox delivery status: pending count and age."
     )]
@@ -1980,6 +2003,7 @@ Frist is its own outcome — processd `list_overdue_processes`.",
     /// the message it built, segment by segment with the MIG's names. Writes
     /// nothing — no process, no outbox entry, no idempotency record.
     #[tool(
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         description = "Rehearse a MaKo command before go-live: run its door up to the pre-send AHB check and return the verdict (`urteil`, the door's own refusal in `grund`) and the message it built, each segment named as its format version's profile names the place. Nothing is queued, sent or stored. Only commands whose door checks before it writes are rehearsable.",
         output_schema = rmcp::handler::server::tool::schema_for_output::<crate::commands_api::probe::Probe>()
@@ -2043,6 +2067,7 @@ Frist is its own outcome — processd `list_overdue_processes`.",
     /// the count of every record, so a reader never takes the page for the
     /// total.
     #[tool(
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         description = "The 20 most recent permanently dead-lettered messages, the most recent first, and `gesamt`: how many dead letters the store holds in all.",
         output_schema = rmcp::handler::server::tool::schema_for_output::<DeadLetters>()
@@ -2817,6 +2842,9 @@ pub(crate) fn dispatch_error_to_string(e: crate::commands_api::DispatchError) ->
                 "process_not_found: No active {workflow_name} process for '{business_key}'. \
                  Initiate via the corresponding anmelden command first."
             )
+        }
+        DispatchError::ReadingOrderMismatch { pids } => {
+            format!("reading_order_mismatch: select an open orders_pid from {pids:?}.")
         }
         DispatchError::AmbiguousProcess {
             business_key,

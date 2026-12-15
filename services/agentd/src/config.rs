@@ -585,17 +585,49 @@ pub struct ProviderConfig {
     /// API key / secret (never logged).
     /// Use `"env:OPENAI_API_KEY"` form in TOML to read from environment.
     #[serde(default)]
-    pub api_key: SecretString,
+    pub api_key: Option<SecretString>,
     /// AWS region, for `bedrock`. Credentials come from the standard AWS chain
     /// (IAM role, environment, profile) and deliberately not from this file.
     pub aws_region: Option<String>,
+}
+
+impl ProviderConfig {
+    pub(crate) fn endpoint_error(&self) -> Option<(&'static str, &'static str)> {
+        use secrecy::ExposeSecret as _;
+        if let Some(base) = &self.api_base {
+            if !reqwest::Url::parse(base).is_ok_and(|url| {
+                matches!(url.scheme(), "http" | "https")
+                    && url.has_host()
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.query().is_none()
+                    && url.fragment().is_none()
+            }) {
+                return Some((
+                    "api_base",
+                    "use an HTTP(S) base URL without credentials, query or fragment",
+                ));
+            }
+        } else if self.backend == "chat-completions" {
+            return Some(("api_base", "chat-completions needs a server address"));
+        }
+        let required = matches!(self.backend.as_str(), "anthropic" | "gemini")
+            || (self.backend == "openai" && self.api_base.is_none());
+        match self.api_key.as_ref() {
+            None if required => Some(("api_key", "this provider requires an API key")),
+            Some(key) if key.expose_secret().trim().is_empty() => {
+                Some(("api_key", "a configured key cannot be blank"))
+            }
+            _ => None,
+        }
+    }
 }
 
 impl std::fmt::Debug for ProviderConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ProviderConfig")
             .field("backend", &self.backend)
-            .field("api_base", &self.api_base)
+            .field("api_base", &self.api_base.as_ref().map(|_| "[configured]"))
             .field("api_key", &"[REDACTED]")
             .field("aws_region", &self.aws_region)
             .finish()
@@ -684,6 +716,14 @@ impl AgentdConfig {
     pub fn validate(&self) -> Vec<mako_service::Befund> {
         use mako_service::findings::{Befund, Bereich};
         let mut out = Vec::new();
+        for (name, provider) in &self.providers {
+            if let Some((field, reason)) = provider.endpoint_error() {
+                out.push(
+                    Befund::blockiert(format!("providers.{name}.{field}"), reason)
+                        .bereich(Bereich::Zugriff),
+                );
+            }
+        }
         if !self.allow_insecure_no_auth && self.oidc.is_none() {
             out.push(Befund::blockiert(
                 "oidc",
@@ -708,6 +748,17 @@ impl AgentdConfig {
                 "audit_hmac_secret",
                 "audit_webhook_url requires audit_hmac_secret so decision deliveries are authenticated",
             ).bereich(Bereich::Zugriff));
+        }
+        if self.audit_hmac_secret_previous.is_some()
+            && (self.audit_webhook_url.is_none() || self.audit_hmac_secret.is_none())
+        {
+            out.push(
+                Befund::blockiert(
+                    "audit_hmac_secret_previous",
+                    "key rotation requires audit_webhook_url and audit_hmac_secret",
+                )
+                .bereich(Bereich::Zugriff),
+            );
         }
         if self.policy.agent_posture.get() == AgentPosture::Supervised
             && self
@@ -753,7 +804,7 @@ impl AgentdConfig {
     ///
     /// # Errors
     ///
-    /// Returns an error naming the missing environment variable.
+    /// Names a missing variable or unusable credential without echoing its value.
     pub fn resolve_secrets(&self) -> anyhow::Result<Secrets> {
         use mako_service::config::{resolve_env, resolve_env_secret};
         use secrecy::ExposeSecret as _;
@@ -761,7 +812,11 @@ impl AgentdConfig {
         let mut providers = HashMap::with_capacity(self.providers.len());
         for (name, p) in &self.providers {
             let mut resolved = p.clone();
-            resolved.api_key = resolve_env_secret(p.api_key.expose_secret())
+            resolved.api_key = p
+                .api_key
+                .as_ref()
+                .map(|key| resolve_env_secret(key.expose_secret()))
+                .transpose()
                 .map_err(|e| anyhow::anyhow!("providers.{name}.api_key: {e}"))?;
             providers.insert(name.clone(), resolved);
         }
@@ -770,7 +825,7 @@ impl AgentdConfig {
             resolve_env_secret(s.expose_secret()).map_err(|e| anyhow::anyhow!("{field}: {e}"))
         };
 
-        Ok(Secrets {
+        let secrets = Secrets {
             providers,
             mcp_api_key: secret("mcp_api_key", &self.mcp_api_key)?,
             audit_hmac_secret: self
@@ -806,7 +861,23 @@ impl AgentdConfig {
                 }
                 JournalConfig::Redb { .. } => None,
             },
-        })
+        };
+        if let Some(key) = &secrets.inbound_hmac_secret {
+            mako_service::webhook::signing_key(key.expose_secret())
+                .map_err(|_| anyhow::anyhow!("inbound_hmac_secret is not a valid webhook key"))?;
+        }
+        if let (Some(key), Some(previous)) = (
+            &secrets.audit_hmac_secret,
+            &secrets.audit_hmac_secret_previous,
+        ) {
+            let decode =
+                |key: &SecretString| mako_service::webhook::signing_key(key.expose_secret());
+            anyhow::ensure!(
+                decode(key)? != decode(previous)?,
+                "audit_hmac_secret_previous must differ from audit_hmac_secret"
+            );
+        }
+        Ok(secrets)
     }
 }
 
@@ -932,6 +1003,25 @@ mod tests {
         .expect("valid config")
     }
 
+    #[test]
+    fn webhook_rotation_requires_distinct_keys_and_a_destination() {
+        let mut cfg = cfg_with_key("local");
+        cfg.audit_hmac_secret_previous = Some("whsec_YWJj".into());
+        assert!(
+            cfg.validate()
+                .iter()
+                .any(|finding| finding.pfad == "audit_hmac_secret_previous")
+        );
+        cfg.audit_webhook_url = Some("https://example.test/audit".into());
+        cfg.audit_hmac_secret = Some("abc".into());
+        assert!(cfg.resolve_secrets().is_err());
+        cfg.audit_hmac_secret = Some("a-distinct-credential-for-the-current-key".into());
+        cfg.audit_hmac_secret_previous = Some("a-distinct-credential-for-the-previous-key".into());
+        assert!(cfg.resolve_secrets().is_ok());
+        cfg.inbound_hmac_secret = Some("whsec_".into());
+        assert!(cfg.resolve_secrets().is_err());
+    }
+
     /// Non-placeholder values pass through untouched; a missing environment
     /// variable is a descriptive startup error, not a literal token sent to
     /// the provider.
@@ -939,7 +1029,11 @@ mod tests {
     fn passthrough_and_missing_var_error() {
         let secrets = cfg_with_key("sk-plain").resolve_secrets().expect("resolve");
         assert_eq!(
-            secrets.providers["openai"].api_key.expose_secret(),
+            secrets.providers["openai"]
+                .api_key
+                .as_ref()
+                .unwrap()
+                .expose_secret(),
             "sk-plain"
         );
 

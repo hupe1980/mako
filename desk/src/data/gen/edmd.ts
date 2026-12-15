@@ -281,6 +281,10 @@ export interface EdmdTools {
          */
         event_id: string;
         /**
+         * The CloudEvent source that scopes the event ID.
+         */
+        event_source: string;
+        /**
          * The CloudEvent `type`.
          */
         event_type: string;
@@ -547,4 +551,4 @@ export interface TotalEstimate1 {
 export const edmdUntyped = ["get_annual_forecast","get_billing_period","get_device_history","get_gas_quality","get_imbalance","get_policy","get_quality_assessments","get_summenzeitreihe","list_reading_orders","trigger_jahresablesung","trigger_substitution","validate_timeseries"] as const;
 
 /** Each typed tool's fingerprint (src/data/oberflaeche.ts): what the drift banner compares. */
-export const edmdOberflaeche: Record<string, string> = {"get_correction_history":"d7416ed5","get_coverage":"fa510e18","get_quality_warnings":"a2044016","get_timeseries":"3ae64296","list_overdue_reading_orders":"42cd50df","list_webhook_deliveries":"e800e762","list_webhook_endpoints":"834d761c"};
+export const edmdOberflaeche: Record<string, string> = {"get_correction_history":"d7416ed5","get_coverage":"fa510e18","get_quality_warnings":"a2044016","get_timeseries":"3ae64296","list_overdue_reading_orders":"42cd50df","list_webhook_deliveries":"83cc44d8","list_webhook_endpoints":"834d761c"};

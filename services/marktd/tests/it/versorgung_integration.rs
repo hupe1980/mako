@@ -502,7 +502,8 @@ async fn the_nb_event_preserves_each_new_percentage_share() {
             panic!("expected one workflow notification: {events:?}")
         };
         h.ingest(&serde_json::json!({
-            "specversion": "1.0", "id": uuid::Uuid::new_v4(), "source": "/makod/test",
+            "dataclassification":"confidential", "datacategory":"standard", "dataregulation":"GDPR",
+        "specversion": "1.0", "id": uuid::Uuid::new_v4(), "source": "/makod/test",
             "subject": origin, "time": "2026-09-20T08:00:00Z", "type": ce_type,
             "makopid": pid, "data": data
         }))
@@ -1071,11 +1072,30 @@ async fn bilanzierung_temporal_resource_resolves_by_point_in_time() {
     };
 
     let repo = PgBilanzierungRepository::new(pool.clone());
+    let mut group = mk(datetime!(2024-01-01 00:00 UTC), None, "THE0BFH000000001");
+    assert!(matches!(
+        repo.upsert(&group).await,
+        Err(mako_markt::error::MdmError::Unprocessable { .. })
+    ));
+    sqlx::query("INSERT INTO malo (malo_id, sparte, data) VALUES ($1, 'STROM', '{}'::jsonb)")
+        .bind(malo)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for invalid in ["THE0BFH000000001", "invalid", " "] {
+        group.bilanzkreis = Some(invalid.into());
+        group.data["bilanzkreis"] = invalid.into();
+        assert!(matches!(
+            repo.upsert(&group).await,
+            Err(mako_markt::error::MdmError::Unprocessable { .. })
+        ));
+    }
+    assert!(repo.history(tenant, malo).await.unwrap().is_empty());
     // BK "A" valid 2024-01-01 .. 2025-06-01, then BK "B" open-ended.
     repo.upsert(&mk(
         datetime!(2024-01-01 00:00 UTC),
         Some(datetime!(2025-06-01 00:00 UTC)),
-        "11XMAKO-BK-TEST9",
+        "11YN-0000-0001-Q",
     ))
     .await
     .expect("upsert A");
@@ -1102,7 +1122,7 @@ async fn bilanzierung_temporal_resource_resolves_by_point_in_time() {
         bk_at(&repo, tenant, malo, datetime!(2024-06-01 00:00 UTC))
             .await
             .as_deref(),
-        Some("11XMAKO-BK-TEST9")
+        Some("11YN-0000-0001-Q")
     );
     assert_eq!(
         bk_at(&repo, tenant, malo, datetime!(2025-07-01 00:00 UTC))
@@ -1165,7 +1185,7 @@ async fn bilanzierung_write_derives_the_malo_fallgruppe_column() {
         malo_id: malo.to_owned(),
         bilanzierungsbeginn: datetime!(2024-01-01 00:00 UTC),
         bilanzierungsende: None,
-        bilanzkreis: Some("11XWBK---------E".to_owned()),
+        bilanzkreis: Some("THE0BFH000000001".to_owned()),
         aggregationsverantwortung: Some("VNB".to_owned()),
         abwicklungsmodell: Some("MODELL_1".to_owned()),
         aggregationszustaendigkeit: Some("VERTEILNETZBETREIBER".to_owned()),

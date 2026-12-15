@@ -245,6 +245,10 @@ export interface MarktdTools {
          */
         event_id: string;
         /**
+         * The CloudEvent source that scopes the event ID.
+         */
+        event_source: string;
+        /**
          * The CloudEvent `type`.
          */
         event_type: string;
@@ -653,4 +657,4 @@ export interface PartnerName {
 export const marktdUntyped = ["get_correlation","get_malo","get_melo","get_melo_standorteigenschaften","get_nb_contract","get_nb_energiemix","get_partner","get_policy","get_preisblatt","get_referenzwert","get_rollenzuordnung","get_steuerbare_ressource","get_technische_ressource","get_versorgungsstatus","list_malo","list_partners","list_pricat_versions","list_referenzreihen"] as const;
 
 /** Each typed tool's fingerprint (src/data/oberflaeche.ts): what the drift banner compares. */
-export const marktdOberflaeche: Record<string, string> = {"get_lokationsbuendel":"62d812b6","get_paket_id_at":"d6c0a85c","get_versorgung_at":"dd023f2a","get_versorgungsstatus_history":"76c7f659","list_webhook_deliveries":"e800e762","list_webhook_endpoints":"834d761c","partner_namen":"3a65fea4"};
+export const marktdOberflaeche: Record<string, string> = {"get_lokationsbuendel":"62d812b6","get_paket_id_at":"d6c0a85c","get_versorgung_at":"dd023f2a","get_versorgungsstatus_history":"76c7f659","list_webhook_deliveries":"83cc44d8","list_webhook_endpoints":"834d761c","partner_namen":"3a65fea4"};

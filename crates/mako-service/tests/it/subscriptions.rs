@@ -948,3 +948,116 @@ async fn an_endpoint_is_replaced_and_deleted_under_if_match() {
         "nothing has left the retention window"
     );
 }
+
+/// CloudEvents 1.0 §3.1.1 makes the source part of event identity. The feed,
+/// fan-out and replay must agree even when two producers choose the same id.
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn source_scopes_identity_and_tenant_scopes_delivery_and_replay() {
+    let (pool, _postgres) = pg_pool().await;
+    let subs = module(&pool);
+    let (app, _) = app(&subs, POLICY);
+    let (rx, url) = receiver().await;
+    let endpoint = create(&app, "erp", &url, None).await;
+    let id = endpoint["endpoint"]["id"].as_str().unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    for (service, tenant) in [("first", "other:t1"), ("first", TENANT), ("second", TENANT)] {
+        let event = CloudEvent::new(
+            mako_service::source(service, tenant),
+            mako_events::vertrag::AKTIV,
+            service,
+            json!({"producer":service}),
+        )
+        .with_id("shared")
+        .extension(
+            "traceparent",
+            "00-01234567890123456789012345678901-0123456789012345-01",
+        );
+        outbox::enqueue(&mut tx, &event).await.unwrap();
+        outbox::enqueue(&mut tx, &event).await.unwrap();
+    }
+    tx.commit().await.unwrap();
+    let expected = ["first", "second"].map(|s| mako_service::source(s, TENANT));
+    let (status, _, page) = call(&app, "GET", "/api/v1/events?limit=2", &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert!(page["next_cursor"].is_null());
+    let sources: Vec<_> = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["source"].as_str().unwrap())
+        .collect();
+    assert_eq!(sources, expected);
+    let check = || {
+        let mut sources = Vec::new();
+        for (key, _, _, bytes) in rx.got.lock().unwrap().drain(..) {
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(key, "shared");
+            assert_eq!(body["id"], key);
+            assert_eq!(
+                body["traceparent"],
+                "00-01234567890123456789012345678901-0123456789012345-01"
+            );
+            sources.push(body["source"].as_str().unwrap().to_owned());
+        }
+        sources.sort();
+        assert_eq!(sources, expected);
+    };
+    subs.drain().await;
+    check();
+    let now = time::OffsetDateTime::now_utc();
+    let fmt = |t: time::OffsetDateTime| {
+        t.format(&time::format_description::well_known::Rfc3339)
+            .unwrap()
+    };
+    let (status, _, replayed) = call(
+        &app, "POST", &format!("/api/v1/webhooks/endpoints/{id}/replay"), &[],
+        Some(json!({"from":fmt(now - time::Duration::hours(1)), "to":fmt(now + time::Duration::hours(1))})),
+    ).await;
+    assert_eq!(status, StatusCode::OK, "{replayed}");
+    assert_eq!(replayed["queued"], 2);
+    subs.drain().await;
+    check();
+    let (status, _, log) = call(
+        &app,
+        "GET",
+        &format!("/api/v1/webhooks/endpoints/{id}/deliveries"),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{log}");
+    let rows = log["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    let selected = rows
+        .iter()
+        .find(|row| row["event_source"] == expected[1])
+        .unwrap();
+    assert_eq!(selected["event_id"], "shared");
+    let delivery = selected["id"].as_str().unwrap();
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/webhooks/deliveries/{delivery}/replay"),
+        &[],
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    subs.drain().await;
+    {
+        let got = rx.got.lock().unwrap();
+        assert_eq!(got.len(), 1);
+        let event: serde_json::Value = serde_json::from_slice(&got[0].3).unwrap();
+        assert_eq!(event["source"], expected[1]);
+    }
+    let waiting: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM event_outbox WHERE fanned_out_at IS NULL")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        waiting, 1,
+        "the other tenant must be free to fan out its own event"
+    );
+}

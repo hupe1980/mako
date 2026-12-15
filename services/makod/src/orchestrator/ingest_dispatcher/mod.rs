@@ -259,7 +259,7 @@ impl IngestOutcome {
 /// key — the ingest-side equivalent of
 /// [`mako_engine::workflow::OccupiesBusinessKey::occupies_business_key`].
 ///
-/// 22 dispatch arms consult workflow state — 19 through that trait, 3 through an inherent state predicate.
+/// 20 dispatch arms consult workflow state — 18 through that trait, 2 through an inherent state predicate.
 /// A document keyed by its own reference stays occupied after settlement, so a replay
 /// cannot start a second process. These arms use [`occupied_by_own_reference`].
 type Occupancy<W> = fn(&<W as Workflow>::State) -> bool;
@@ -981,32 +981,19 @@ impl EdifactIngestDispatcher {
         }
     }
 
-    /// Gate an inbound ESA `WertebestellungCommand` against the consent registry.
-    ///
-    /// Thin boundary wrapper: extracts the ESA/MSB/location identifiers from the
-    /// wire message and delegates the fail-open policy to
-    /// [`mako_wim::consent::gate_inbound`]. With no marktd client configured the
-    /// command passes through unchanged (the gate is defence-in-depth; the
-    /// durable stop signal remains the 17008 Abbestellung fired on revocation).
-    /// Gate an inbound ESA order against the consent registry.
-    ///
-    /// `location` must be supplied for a Bestellung: only the REQOTE carries a
-    /// `LOC`, so extracting one from an ORDERS finds nothing and the check
-    /// would pass on an empty key. The caller reads it from the running
-    /// process ([`Self::esa_location_of`]).
+    /// The order inherits its location from the addressed offer.
     async fn gate_esa_consent(
         &self,
         msg: &AnyMessage,
         cmd: mako_wim::wertebestellung::WertebestellungCommand,
-        location: Option<&str>,
+        location: &str,
     ) -> mako_wim::wertebestellung::WertebestellungCommand {
         let Some(marktd) = &self.marktd_client else {
             return cmd;
         };
         let esa = extract_sender_mp_id(msg);
         let msb = extract_receiver_mp_id(msg);
-        let location =
-            location.map_or_else(|| extract_malo_from_msg(msg), mako_engine::types::MaLo::new);
+        let location = mako_engine::types::MaLo::new(location);
         mako_wim::consent::gate_inbound(
             cmd,
             &esa,
@@ -1015,34 +1002,6 @@ impl EdifactIngestDispatcher {
             &MarktdConsentGate { client: marktd },
         )
         .await
-    }
-
-    /// The location an ESA-Wertebestellung process is running for, found by
-    /// one of its correlation keys.
-    ///
-    /// The consent registry is keyed on locations, and every message after the
-    /// opening REQOTE carries only a Belegnummer — so a re-check between the
-    /// Angebot and the Bestellung has to read the location back off the
-    /// process. `None` when no process matches, which is the orphan case the
-    /// caller skips anyway.
-    async fn esa_location_of(&self, key: &str) -> Option<String> {
-        if key.is_empty() {
-            return None;
-        }
-        let candidates = self
-            .store
-            .as_process_registry()
-            .lookup_correlated(self.tenant_id, key)
-            .await
-            .ok()?;
-        let identity =
-            response_identity(candidates, mako_wim::wertebestellung::WORKFLOW_NAME).ok()?;
-        let process = Process::<
-            mako_wim::wertebestellung::WimWertebestellungWorkflow,
-            Arc<SlateDbStore>,
-        >::from_identity(Arc::clone(&self.store), identity);
-        let state = process.state().await.ok()?;
-        state.data().map(|d| d.lokations_id.clone())
     }
 
     /// File the prices of a just-accepted Angebot where `invoicd` looks.
@@ -2068,13 +2027,32 @@ impl EdifactIngestDispatcher {
         W::Command: CommandPayload + Clone,
         W::State: serde::Serialize,
     {
+        self.resume_indexed_identity::<W>(inbound, workflow_name_static, identity, cmd, &[])
+            .await
+    }
+
+    async fn resume_indexed_identity<W>(
+        &self,
+        inbound: Inbound<'_>,
+        workflow_name_static: &'static str,
+        identity: ProcessIdentity,
+        cmd: W::Command,
+        extra_keys: &[&str],
+    ) -> Result<IngestOutcome, EngineError>
+    where
+        W: Workflow + 'static,
+        W::Command: CommandPayload + Clone,
+        W::State: serde::Serialize,
+    {
         let process =
             Process::<W, Arc<SlateDbStore>>::from_identity(Arc::clone(&self.store), identity);
         let process_id = process.process_id();
         let (windows, owed_with_aperak) = inbound.aperak_deadlines(&process);
-        let receipt_keys = inbound.receipt_key.map_or_else(Vec::new, |key| {
-            correlation_entries(self.tenant_id, &process, [key])
-        });
+        let receipt_keys = correlation_entries(
+            self.tenant_id,
+            &process,
+            extra_keys.iter().copied().chain(inbound.receipt_key),
+        );
         process
             .run(
                 cmd,
@@ -2769,27 +2747,6 @@ pub fn extract_receiver_mp_id(msg: &AnyMessage) -> MarktpartnerCode {
             .and_then(|s| s.component_str(1, 0))
             .unwrap_or(""),
     )
-}
-
-/// Extract the Lokations-ID the first UTILMD transaction names.
-///
-/// `SG5 LOC+Z17` for a Messlokation, falling back to `LOC+Z16` for a
-/// Marktlokation — the WiM MSB processes (55039, 55042, 55051, 55168) name a
-/// MeLo, the GPKE and GeLi Gas ones a MaLo. It is never read from `IDE`, whose
-/// DE 7402 is the sender's **Vorgangsnummer** (UTILMD AHB Strom 2.2 marks
-/// `SG4 IDE 7495 = 24` and `7402 = Vorgangsnummer` on all three 55039 columns,
-/// with the MeLo in `SG5 LOC 3227 = Z17`).
-///
-/// Returns an empty string when the message is not a UTILMD or names no Lokation.
-pub fn extract_melo_from_utilmd(msg: &AnyMessage) -> String {
-    let AnyMessage::Utilmd(u) = msg else {
-        return String::new();
-    };
-    u.transactions()
-        .first()
-        .and_then(|t| t.messlokation().or_else(|| t.marktlokation()))
-        .unwrap_or("")
-        .to_owned()
 }
 
 /// DOC DE1004 names the original INVOIC BGM (REMADV AHB 1.0a pp. 8–9, COMDIS AHB 1.0h pp. 7–8).

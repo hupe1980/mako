@@ -41,6 +41,7 @@ mod db_scenarios {
 
     fn ce(ce_type: &str, process: Uuid, data: serde_json::Value) -> serde_json::Value {
         serde_json::json!({
+            "dataclassification": "confidential", "dataregulation": "GDPR", "datacategory": "standard",
             "type": ce_type, "subject": process.to_string(), "makopid": 55_001, "data": data,
         })
     }
@@ -277,13 +278,19 @@ mod db_scenarios {
         for (process, role) in [(nb, "NB"), (lf, "LF")] {
             sqlx::query(
                 "INSERT INTO process_projections (process_id, pid, state, started_at,
-                   last_event_at, mdm_role, tenant)
-                 VALUES ($1, 55001, 'running', $2, $2, $3, $4)",
+                   last_event_at, mdm_role, tenant, market_reference, answer_context)
+                 VALUES ($1, 21029, 'running', $2, $2, $3, $4, $5, 'informational')",
             )
             .bind(process)
             .bind(at)
             .bind(role)
             .bind(TENANT)
+            .bind(serde_json::json!({
+                "document":format!("BGM-{role}"), "transaction":format!("CNI-{role}"),
+                "direction":"inbound", "pruefidentifikator":"21029",
+                "sender":{"id":"9900555000005","role":"MSB"},
+                "receiver":{"id":if role=="NB" {"9900357000004"} else {"9900077000006"},"role":role}
+            }))
             .execute(&pool)
             .await
             .expect("seed projection");
@@ -297,6 +304,7 @@ mod db_scenarios {
                 .expect("write");
         }
         let dead_letter = serde_json::json!({
+            "dataclassification": "confidential", "dataregulation": "GDPR", "datacategory": "standard",
             "type": mako_events::mako::DEAD_LETTER_RECORDED,
             "data": { "reason": "unknown_pid", "dead_letter_id": "d-1" },
         });
@@ -328,6 +336,14 @@ mod db_scenarios {
         let mcp = mcp_call(&base, &lf_token, "list_klaerfaelle").await;
         let structured = &mcp["result"]["structuredContent"];
         assert_eq!(refs(structured), [lf_ref], "MCP: {mcp}");
+
+        for response in [&rest, structured] {
+            let item = &response["klaerfaelle"][0];
+            assert_eq!(item["market_reference"]["document"], "BGM-LF");
+            assert_eq!(item["market_reference"]["transaction"], "CNI-LF");
+            assert_eq!(item["answer_context"], "informational");
+            assert!(!response.to_string().contains("BGM-NB"));
+        }
 
         let admin = demo::mint(demo::persona("admin").expect("admin persona"));
         let all = mcp_call(&base, &admin, "list_klaerfaelle").await;
@@ -740,6 +756,7 @@ mod db_scenarios {
         let at = datetime!(2026-11-17 09:00 UTC);
         for n in 0..1_000 {
             let event = serde_json::json!({
+                "dataclassification": "confidential", "dataregulation": "GDPR", "datacategory": "standard",
                 "type": mako_events::mako::DEAD_LETTER_RECORDED,
                 "data": { "reason": "unknown_pid", "dead_letter_id": format!("d-{n}"),
                           "sender": "9900000000003" },
@@ -1057,6 +1074,7 @@ mod db_scenarios {
         let (pool, url, _pg) = database().await;
         let base = app_on(&pool, url).await;
         let event = serde_json::json!({
+            "dataclassification": "confidential", "dataregulation": "GDPR", "datacategory": "standard",
             "type": mako_events::mako::DEAD_LETTER_RECORDED,
             "data": { "reason": "unknown_pid", "dead_letter_id": "d-1" },
         });
@@ -1210,6 +1228,7 @@ mod db_scenarios {
                 .expect("write");
         }
         let dead_letter = serde_json::json!({
+            "dataclassification": "confidential", "dataregulation": "GDPR", "datacategory": "standard",
             "type": mako_events::mako::DEAD_LETTER_RECORDED,
             "data": { "reason": "unknown_pid", "dead_letter_id": "d-1" },
         });

@@ -37,6 +37,7 @@ use tokio_util::sync::CancellationToken;
 
 #[derive(Clone)]
 pub struct AccountingdMcpState {
+    pub suspension_reviewers: Vec<String>,
     pub pool: PgPool,
     /// The doubleentry ledger — authoritative balances, statements, open items.
     pub ledger: Arc<crate::ledger::PgLedger>,
@@ -229,6 +230,12 @@ pub struct AccountingdMcpHandler {
 
 #[tool_router]
 impl AccountingdMcpHandler {
+    #[must_use = "invalid tool authority must prevent startup"]
+    pub(crate) fn validate_tools() -> anyhow::Result<()> {
+        mako_service::mcp::read_tools::validate_authority(Self::tool_router().list_all())?;
+        Ok(())
+    }
+
     fn new(state: Arc<AccountingdMcpState>) -> Self {
         Self {
             state,
@@ -239,6 +246,7 @@ impl AccountingdMcpHandler {
 
     #[tool(
         description = "The operator policy and posture this accountingd deployment runs under: each entry with its value and whether it was set or defaulted. Read-only; a setting changes only by editing the config and restarting.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_policy(&self) -> Result<CallToolResult, McpError> {
@@ -249,6 +257,7 @@ impl AccountingdMcpHandler {
 
     #[tool(
         description = "Get the current open-items balance (in 1/100 EUR cents) for a customer MaLo. Negative = credit; positive = amount owed.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<Kontostand>()
     )]
@@ -269,6 +278,7 @@ impl AccountingdMcpHandler {
 
     #[tool(
         description = "Get the BO4E `Vorauszahlung` (monthly Abschlag) of a customer MaLo — the same body `GET /api/v1/accounts/{malo_id}/vorauszahlung` serves: the stored typed record (`source: stored`), or one derived from `abschlag_ct` when none is stored (`source: derived_from_abschlag_ct`).",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_vorauszahlung(
@@ -301,6 +311,7 @@ impl AccountingdMcpHandler {
 
     #[tool(
         description = "List ledger movements (RECHNUNG, ZAHLUNG, GUTSCHRIFT, ABSCHLAG, etc.) for a MaLo, newest first, with the `opening_ct` the window starts from — `opening_ct` plus the movements is the newest line's `running_ct`, so a page truncated by `limit` still adds up.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<Kontoauszug>()
     )]
@@ -323,6 +334,7 @@ impl AccountingdMcpHandler {
 
     #[tool(
         description = "List open dunning cases (Mahnstufe 1-3), newest Mahnung first, `limit` of them (default 100, at most 1000): each with its account_id, stufe, amount_due_ct, issued_at and due_date. `saturated` says more may be open than were listed.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<Mahnfaelle>()
     )]
@@ -331,7 +343,13 @@ impl AccountingdMcpHandler {
         Parameters(p): Parameters<DunningParams>,
     ) -> Result<CallToolResult, McpError> {
         mako_service::mcp::answer(
-            crate::reads::dunning(&self.state.pool, &self.state.tenant, p.limit).await,
+            crate::reads::dunning(
+                &self.state.pool,
+                &self.state.tenant,
+                p.limit,
+                &self.state.suspension_reviewers,
+            )
+            .await,
         )
     }
 
@@ -345,6 +363,7 @@ creditor gave it back via pain.007). \
 Filter with `status` and/or `malo_id`. Use this to reconcile a collection run, to find the mandates \
 a rejection batch hit, or to pick the entry_id an operator needs for POST /api/v1/sepa/reversals — \
 issuing the reversal itself is an operator decision and is not exposed as a tool.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_sepa_collections(
@@ -375,6 +394,7 @@ issuing the reversal itself is an operator decision and is not exposed as a tool
 each names its plant (tr_id), MaLo, billing month, amount in ct, creditor and pain.002 status. \
 Filter by tr_id, malo_id, year/month, payment_type or status (PDNG, ACCP, ACSC, RJCT, CANC, or NULL \
 for not yet submitted). Read-only; held to the NB role like GET /api/v1/eeg/payouts.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<crate::reads::EegAuszahlungen>()
     )]
@@ -389,6 +409,7 @@ for not yet submitted). Read-only; held to the NB role like GET /api/v1/eeg/payo
 
     #[tool(
         description = "List the bank lines no account claimed (flat import and camt.052/053/054), oldest value date first, `limit` of them (default 100, at most 1000): each with payment_id, amount_ct, is_return, value_date, reference, end_to_end_id and the payer's IBAN masked. Propose an account with `suggest_payment_match`; an operator books it with POST /api/v1/payments/{payment_id}/assign.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<crate::unmatched::UnzugeordneteZahlungen>()
     )]
@@ -403,6 +424,7 @@ for not yet submitted). Read-only; held to the NB role like GET /api/v1/eeg/payo
 
     #[tool(
         description = "List the Guthaben Schlussrechnungen owe back (§ 40c Abs. 3 EnWG: paid out within two weeks of the Rechnungsdatum), earliest due date first: each with payout_id, rechnungsnummer, malo_id, amount_ct, due_on, status (open, paid, cancelled) and overdue. Default: the open ones; `overdue=true` only those past due_on.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<crate::guthaben::Guthabenauszahlungen>()
     )]
@@ -424,6 +446,7 @@ for not yet submitted). Read-only; held to the NB role like GET /api/v1/eeg/payo
     #[tool(
         output_schema = rmcp::handler::server::tool::schema_for_output::<UeberfaelligeKonten>(),
         description = "List the accounts with an open balance (balance_ct > 0), largest first. An EEG plant account is never listed: what a plant operator owes back is an EEG Rückforderung (GET /api/v1/eeg/rueckforderungen), not dunned.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_overdue(
@@ -444,7 +467,8 @@ for not yet submitted). Read-only; held to the NB role like GET /api/v1/eeg/payo
         description = "Update the monthly advance payment (Abschlag) for a customer MaLo in ct. \
 Call after the annual Jahresabschluss to re-calibrate based on actual consumption. \
 Also sets the SEPA billing_day (day of month for direct debit).",
-        annotations(idempotent_hint = true, open_world_hint = false)
+        meta = mako_service::mcp::approval_meta(),
+        annotations(read_only_hint = false, idempotent_hint = true, open_world_hint = false)
     )]
     async fn update_abschlag(
         &self,
@@ -502,7 +526,8 @@ Also sets the SEPA billing_day (day of month for direct debit).",
 Each entry requires: malo_id, amount_ct (positive = credit) and reference. \
 Returns `booked` (written to the ledger), `unmatched` (no such account) and `failed` \
 (the write errored — the money is NOT applied), with the per-entry reasons in `errors`.",
-        annotations(idempotent_hint = false, open_world_hint = false)
+        meta = mako_service::mcp::approval_meta(),
+        annotations(read_only_hint = false, idempotent_hint = false, open_world_hint = false)
     )]
     async fn import_payments(
         &self,
@@ -594,6 +619,7 @@ Returns `booked` (written to the ledger), `unmatched` (no such account) and `fai
         description = "Generate a SEPA pain.008 XML for all active mandates with a positive account balance. \
 Returns the XML as a string ready for submission to the bank / payment service provider. \
 Only generates for MaLo accounts that have an IBAN + signed mandate (sequence_type = FRST or RCUR).",
+        meta = mako_service::mcp::approval_meta(),
         annotations(
             read_only_hint = false,
             idempotent_hint = true,
@@ -676,6 +702,7 @@ Erstattung/refund) plus the recommended new monthly Abschlag (annual billing ÷ 
 recalibrating the Abschlag is POST /api/v1/jahresabschluss/{malo_id}, idempotent per \
 (MaLo, year). \
 Regulatory: §40 Abs. 1 EnWG — Abschlag must reflect actual estimated consumption.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
     )]
     async fn trigger_jahresabschluss(
@@ -749,6 +776,7 @@ receipt — the money arrives later as a ZAHLUNG credit that clears this debit F
 Without automation, operators must trigger this manually each month — missed runs cause \
 SEPA pre-notification failures. \
 ⚠ dry_run=true returns affected account count without posting entries.",
+        meta = mako_service::mcp::approval_meta(),
         annotations(
             read_only_hint = false,
             idempotent_hint = false,
@@ -812,6 +840,7 @@ pRAP is read from the ledger: the credit balance of Erhaltene Anzahlungen — ad
 and not yet absorbed by a settling invoice. Not proxied from customer credit balances, which \
 can equally be a Gutschrift or an overpayment. \
 aRAP (unbilled) cannot be computed here — requires GET edmd /api/v1/billing-period per MaLo.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn compute_bilanzielle_abgrenzung(
@@ -883,6 +912,7 @@ balance is to the payment (confidence HIGH/MEDIUM/LOW). \
 Pass `iban` when the bank reported the counterparty account — that is the strongest evidence of all. \
 For each candidate: account_id, malo_id, open_balance_ct, matched_by, similarity_score. \
 Confirm with post_manual_booking or by importing the bank file.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<Zahlungszuordnung>()
     )]
@@ -911,6 +941,7 @@ EEG_AUSZAHLUNG (a settled EEG payout), EEG_RUECKZAHLUNG (a plant operator's repa
 BANKRUECKLAST, SEPA_STORNO, MAHNGEBUEHR, VERZUGSZINSEN, VERZUGSPAUSCHALE, ABSCHLAG, ABSCHLAG_VERRECHNUNG, JAHRESABSCHLUSS, KORREKTUR, STORNO. \
 amount_ct: positive = debit (increases balance); negative = credit (reduces balance). \
 ⚠ This is an authorised operator action — always document via reference_id and description.",
+        meta = mako_service::mcp::approval_meta(),
         annotations(read_only_hint = false, open_world_hint = false)
     )]
     async fn post_manual_booking(
@@ -970,6 +1001,7 @@ amount_ct: positive = debit (increases balance); negative = credit (reduces bala
 
     #[tool(
         description = "Bookings the ledger refused for good, oldest first: each a booking draft committed with its business change whose entry the ledger would not take — a date in a festgeschriebene (sealed) month (`code` 301), a date before the calendar (300), an account not yet open (304), a key already holding another booking (200). Each carries the refusal (`meldung`), what to do about it (`hinweis`) and, for a sealed month, the first open date (`vorschlag_datum`). Resolved by `POST /api/v1/bookings/{key}/rebook` on an open date or `POST /api/v1/bookings/{key}/discard` with a reason. `count` is the whole parked list; `saturated` means it is longer than `buchungen`.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<crate::booking::GeparkteBuchungen>()
     )]
@@ -994,6 +1026,7 @@ amount_ct: positive = debit (increases balance); negative = credit (reduces bala
 
     #[tool(
         description = "One parked booking by its key — the same fields `list_parked_bookings` lists: the Buchungsart, MaLo, amount, refused Buchungsdatum and Beleg, the refusal (`code`, `meldung`), what to do (`hinweis`) and, for a sealed month, the first open date (`vorschlag_datum`). An unknown or already resolved key is an error.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<crate::booking::GeparkteBuchung>()
     )]

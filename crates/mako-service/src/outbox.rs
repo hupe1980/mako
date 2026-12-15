@@ -64,7 +64,14 @@ CREATE TABLE IF NOT EXISTS event_outbox (
     id               UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
     seq              BIGSERIAL   NOT NULL UNIQUE,
     txid             BIGINT      NOT NULL DEFAULT (pg_current_xact_id()::text::bigint),
-    event_id         TEXT        NOT NULL UNIQUE,
+    event_id         TEXT        NOT NULL CHECK (btrim(event_id) <> ''),
+    event_source     TEXT GENERATED ALWAYS AS
+        (CASE WHEN kind = 'command' THEN '' ELSE envelope ->> 'source' END) STORED NOT NULL,
+    event_tenant     TEXT GENERATED ALWAYS AS
+        (CASE WHEN kind = 'cloudevent' THEN
+            substring(envelope ->> 'source' FROM '^urn:mako:[^:]+:tenant:(.+)$') END) STORED,
+    UNIQUE (event_source, event_id),
+    CHECK (kind = 'command' OR (btrim(event_source) <> '' AND event_id IS NOT DISTINCT FROM envelope ->> 'id')),
     kind             TEXT        NOT NULL DEFAULT 'cloudevent'
                                  CHECK (kind IN ('cloudevent', 'command')),
     upstream         TEXT,
@@ -89,7 +96,7 @@ CREATE INDEX IF NOT EXISTS event_outbox_dead ON event_outbox (dead_lettered_at)
     WHERE dead_lettered_at IS NOT NULL;
 -- The fan-out's queue and the event feed: CloudEvents for the subscribers,
 -- in commit order.
-CREATE INDEX IF NOT EXISTS event_outbox_unfanned ON event_outbox (txid, seq)
+CREATE INDEX IF NOT EXISTS event_outbox_unfanned ON event_outbox (event_tenant, txid, seq)
     WHERE fanned_out_at IS NULL AND kind = 'cloudevent' AND upstream IS NULL;
 CREATE INDEX IF NOT EXISTS event_outbox_feed ON event_outbox (txid, seq)
     WHERE kind = 'cloudevent' AND upstream IS NULL;
@@ -149,7 +156,7 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
 /// Pass the business transaction (`&mut tx`) so the event and the domain write
 /// commit atomically — that atomicity is the whole point. The row is immediately
 /// pending (`next_attempt_at` defaults to `now()`). Enqueue is idempotent on the
-/// `CloudEvent` `id` (`ON CONFLICT DO NOTHING`), so a retried command cannot
+/// `CloudEvent` `(source, id)` pair, so a retried command cannot
 /// double-enqueue.
 ///
 /// **Nothing to call afterwards.** The `event_outbox_notify` trigger raises a
@@ -166,11 +173,14 @@ pub async fn enqueue<E: serde::Serialize + Sync>(
     event: &CloudEvent<E>,
 ) -> Result<(), sqlx::Error> {
     let ordering_key = event.partitionkey.as_deref();
+    event
+        .check_catalogue()
+        .map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
     let envelope = serde_json::to_value(event).map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
     sqlx::query(
         "INSERT INTO event_outbox (event_id, ce_type, envelope, ordering_key)
          VALUES ($1, $2, $3, $4)
-         ON CONFLICT (event_id) DO NOTHING",
+         ON CONFLICT (event_source, event_id) DO NOTHING",
     )
     .bind(&event.id)
     .bind(&event.ce_type)
@@ -195,10 +205,13 @@ pub async fn enqueue_to(
     target: &str,
     event: &CloudEvent,
 ) -> Result<(), sqlx::Error> {
+    event
+        .check_catalogue()
+        .map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
     let envelope = serde_json::to_value(event).map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
     sqlx::query(
         "INSERT INTO event_outbox (event_id, upstream, ce_type, envelope, ordering_key) VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (event_id) DO NOTHING",
+         ON CONFLICT (event_source, event_id) DO NOTHING",
     )
     .bind(&event.id)
     .bind(target)
@@ -212,7 +225,7 @@ pub async fn enqueue_to(
 
 /// An HTTP call owed to one upstream service, persisted like an event.
 ///
-/// `key` is the obligation's identity: it is the row's unique `event_id`, so a
+/// `key` is the obligation's identity: it is unique among commands, so a
 /// retried business command enqueues it once, and it travels as the
 /// `Idempotency-Key` header on every delivery attempt.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -263,7 +276,7 @@ pub async fn enqueue_command(
     sqlx::query(
         "INSERT INTO event_outbox (event_id, kind, upstream, ce_type, envelope)
          VALUES ($1, 'command', $2, $3, $4)
-         ON CONFLICT (event_id) DO NOTHING",
+         ON CONFLICT (event_source, event_id) DO NOTHING",
     )
     .bind(&command.key)
     .bind(&command.upstream)

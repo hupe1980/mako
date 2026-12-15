@@ -1157,7 +1157,8 @@ pub(super) fn render_quotes(
                 )
                 .into(),
             };
-            let kind = mako_wim::esa::Preistyp::from_article(article).ok_or_else(mismatch)?;
+            let kind =
+                mako_wim::esa::Preistyp::for_product(article, product.code).ok_or_else(mismatch)?;
             if offered.contains(&kind)
                 || price
                     .art

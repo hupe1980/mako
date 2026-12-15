@@ -20,6 +20,7 @@ pub struct AtQuery {
 #[utoipa::path(get, path = "/api/v1/malos/{id}/paket-id", tag = "malo",
     operation_id = "get_paket_id_at",
     params(("id" = String, Path), ("at" = String, Query, description = "Required RFC3339 instant")),
+    extensions(("x-mcp" = json!({"tool":"get_paket_id_at","level":"read","manual":true}))),
     responses((status = 200, body = crate::reads::PaketIdAt, description = "Effective authoritative state"),
         (status = 403, description = "Missing read-utilmd-stammdaten"),
         (status = 404, description = "Unknown MaLo in this tenant"),

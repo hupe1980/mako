@@ -10,7 +10,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.56.0"
+    "version": "0.57.0"
   },
   "paths": {
     "/api/v1/accounts/{malo_id}": {
@@ -262,6 +262,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "update_abschlag",
+          "level": "act-with-approval"
         }
       }
     },
@@ -271,7 +275,7 @@
           "accounts"
         ],
         "summary": "`POST /api/v1/accounts/{malo_id}/anonymize`",
-        "description": "Pseudonymize all PII for an account while preserving financial records.\n\n## What is anonymized\n\n- `accounts.iban` → `\"ANONYMIZED\"`\n- `accounts.mandatsref` → `NULL`\n- `accounts.zahlungsinformation` → `NULL`\n- `accounts.vorauszahlung` → `NULL`\n- `sepa_mandates.iban` → `\"ANONYMIZED\"`\n- `sepa_mandates.kontoinhaber` → `\"ANONYMIZED\"`\n- `sepa_mandates.bic` → `NULL`\n\n## What is preserved\n\nAll `ledger_entries` (amounts, dates, types, references) are kept intact.\n`malo_id` is retained (location pseudonym, not personal data per BDEW).\nFinancial records are exempt from GDPR Art. 17 erasure under Art. 17(3)(b)\nand the § 257 Abs. 4 HGB / § 147 Abs. 3 AO retention periods.\n\n## Audit trail\n\nAn immutable record is written to `anonymization_log` for GDPR Art. 5(2)\naccountability.\n\n## Error responses\n\n- `404` — account not found\n- `409` — already anonymized\n- `422` — missing `requested_by` or `legal_basis`",
+        "description": "Remove live payment details, customer links and addresses. The audit records\nthe authenticated operator. The ledger and payout evidence remain available.",
         "operationId": "post_anonymize",
         "parameters": [
           {
@@ -389,6 +393,11 @@
           "404": {
             "description": "`account_not_found`"
           }
+        },
+        "x-mcp": {
+          "tool": "get_balance",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -450,6 +459,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "post_manual_booking",
+          "level": "act-with-approval"
         }
       }
     },
@@ -825,6 +838,11 @@
           "404": {
             "description": "`account_not_found`"
           }
+        },
+        "x-mcp": {
+          "tool": "list_ledger",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -1246,6 +1264,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_vorauszahlung",
+          "level": "read",
+          "manual": true
         }
       },
       "put": {
@@ -1787,6 +1810,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_credit_payouts",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -1906,6 +1934,11 @@
           "403": {
             "description": "Cedar `read-books` refused"
           }
+        },
+        "x-mcp": {
+          "tool": "list_dunning",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -2395,6 +2428,70 @@
         }
       }
     },
+    "/api/v1/dunning/{id}/notices/{notice_id}/approval": {
+      "put": {
+        "tags": [
+          "dunning"
+        ],
+        "summary": "Approve one delivered announcement. The worker rechecks the decision before dispatch.",
+        "operationId": "approve_suspension",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "notice_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SuspensionApproval"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Review recorded"
+          },
+          "403": {
+            "description": "Named supplier reviewer required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Announcement or debt no longer matches",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/dunning/{id}/notices/{notice_id}/delivery": {
       "put": {
         "tags": [
@@ -2503,6 +2600,59 @@
           },
           "404": {
             "description": "No such dunning case",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/dunning/{id}/supplier-execution": {
+      "get": {
+        "tags": [
+          "dunning"
+        ],
+        "summary": "Read the sector evidence without issuing a market command.",
+        "operationId": "get",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Dunning case UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Case-owned market orders and NB execution times in Unix seconds",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Evidence"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No commissioned order",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Inconsistent order evidence",
             "content": {
               "application/json": {
                 "schema": {
@@ -2729,6 +2879,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_eeg_payouts",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -3312,6 +3467,11 @@
           "422": {
             "description": "`invalid_min_balance`"
           }
+        },
+        "x-mcp": {
+          "tool": "list_overdue",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -3449,6 +3609,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "import_payments",
+          "level": "act-with-approval"
         }
       }
     },
@@ -3640,6 +3804,11 @@
           "422": {
             "description": "A body that is not a payment to match"
           }
+        },
+        "x-mcp": {
+          "tool": "suggest_payment_match",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -3683,6 +3852,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_unmatched_payments",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -4582,17 +4756,12 @@
       "AnonymizeRequest": {
         "type": "object",
         "required": [
-          "requested_by",
           "legal_basis"
         ],
         "properties": {
           "legal_basis": {
             "type": "string",
             "description": "Legal basis for erasure (e.g. `\"GDPR Art. 17 - customer request #42\"`)."
-          },
-          "requested_by": {
-            "type": "string",
-            "description": "Operator identity for the GDPR Art. 5(2) audit log."
           }
         },
         "additionalProperties": false
@@ -5179,6 +5348,87 @@
             "type": "integer",
             "format": "int32",
             "description": "Mahnstufe, 1–3 (the `dunning_cases.stufe` range)."
+          }
+        }
+      },
+      "Evidence": {
+        "type": "object",
+        "required": [
+          "suspension"
+        ],
+        "properties": {
+          "restoration": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Execution"
+              }
+            ]
+          },
+          "suspension": {
+            "$ref": "#/components/schemas/Execution"
+          }
+        }
+      },
+      "Execution": {
+        "type": "object",
+        "required": [
+          "tenant",
+          "process_id",
+          "order_id",
+          "malo_id",
+          "lf_mp_id",
+          "pid",
+          "issued_at"
+        ],
+        "properties": {
+          "earliest_start": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "executed_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "issued_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "lf_mp_id": {
+            "type": "string"
+          },
+          "malo_id": {
+            "type": "string"
+          },
+          "order_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "pid": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "process_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "tenant": {
+            "type": "string"
+          },
+          "unfulfilled": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -5881,6 +6131,33 @@
           "paid",
           "cancelled"
         ]
+      },
+      "SuspensionApproval": {
+        "type": "object",
+        "description": "The facts the reviewer sees on the announced interruption.",
+        "required": [
+          "malo_id",
+          "lf_mp_id",
+          "amount_due_ct",
+          "geplantes_sperrdatum"
+        ],
+        "properties": {
+          "amount_due_ct": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "geplantes_sperrdatum": {
+            "type": "string",
+            "format": "date"
+          },
+          "lf_mp_id": {
+            "type": "string"
+          },
+          "malo_id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       },
       "UeberfaelligeKonten": {
         "type": "object",

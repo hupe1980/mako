@@ -168,13 +168,25 @@ pub async fn upsert_account(
     mp_id: &str,
     tenant: &str,
 ) -> anyhow::Result<Uuid> {
+    Ok(upsert_account_state(executor, malo_id, mp_id, tenant)
+        .await?
+        .0)
+}
+
+/// The upsert locks the account until commit, so dependent writes cannot race erasure.
+pub(crate) async fn upsert_account_state(
+    executor: impl sqlx::PgExecutor<'_>,
+    malo_id: &str,
+    mp_id: &str,
+    tenant: &str,
+) -> anyhow::Result<(Uuid, bool)> {
     let row = sqlx::query(
         // ON CONFLICT names the UNIQUE (malo_id, mp_id, tenant) constraint exactly;
         // a column list without `tenant` matches no constraint and is refused.
         r"INSERT INTO accounts (malo_id, mp_id, tenant)
           VALUES ($1, $2, $3)
           ON CONFLICT (malo_id, mp_id, tenant) DO UPDATE SET updated_at = now()
-          RETURNING account_id",
+          RETURNING account_id, anonymized_at IS NOT NULL AS erased",
     )
     .bind(malo_id)
     .bind(mp_id)
@@ -182,7 +194,7 @@ pub async fn upsert_account(
     .fetch_one(executor)
     .await
     .context("upsert_account")?;
-    Ok(row.try_get("account_id")?)
+    Ok((row.try_get("account_id")?, row.try_get("erased")?))
 }
 
 /// Fetch an account by (malo_id, mp_id, tenant) — full tenant isolation.
@@ -256,7 +268,7 @@ pub async fn set_account_kunden_nr(
 ) -> anyhow::Result<u64> {
     let r = sqlx::query(
         "UPDATE accounts SET kunden_nr = $1, updated_at = now() \
-         WHERE malo_id = $2 AND mp_id = $3 AND tenant = $4",
+         WHERE malo_id = $2 AND mp_id = $3 AND tenant = $4 AND anonymized_at IS NULL",
     )
     .bind(kunden_nr)
     .bind(malo_id)
@@ -410,7 +422,7 @@ pub async fn update_account_tenanted(
               addr_post_code       = COALESCE($13, addr_post_code),
               addr_country_subdivision = COALESCE($14, addr_country_subdivision),
               updated_at  = now()
-          WHERE malo_id = $1 AND mp_id = $2 AND tenant = $3",
+          WHERE malo_id = $1 AND mp_id = $2 AND tenant = $3 AND anonymized_at IS NULL",
     )
     .bind(malo_id)
     .bind(mp_id)
@@ -832,7 +844,7 @@ pub async fn resolve_account_for_payment(
         let rows = sqlx::query_as::<_, (Uuid, String, String)>(
             r"SELECT DISTINCT a.account_id, a.malo_id, a.mp_id
               FROM accounts a
-              WHERE a.tenant = $1
+              WHERE a.tenant = $1 AND a.anonymized_at IS NULL
                 AND (a.account_id IN (SELECT account_id FROM sepa_collection_entries
                                       WHERE tenant = $1 AND end_to_end_id = $2)
                   OR a.account_id IN (SELECT account_id FROM sepa_mandates
@@ -860,7 +872,7 @@ pub async fn resolve_account_for_payment(
     let row = sqlx::query_as::<_, (Uuid, String, String)>(
         r"SELECT DISTINCT a.account_id, a.malo_id, a.mp_id
           FROM accounts a
-          WHERE a.tenant = $1
+          WHERE a.tenant = $1 AND a.anonymized_at IS NULL
             AND (a.malo_id = ANY($2)
               OR a.account_id IN (SELECT account_id FROM sepa_mandates
                                   WHERE tenant = $1 AND mandatsref_norm = ANY($2)))
@@ -1529,12 +1541,12 @@ pub async fn upsert_vorauszahlung(
     vzahlung: serde_json::Value,
     abschlag_ct_override: Option<i64>,
 ) -> anyhow::Result<()> {
-    sqlx::query(
+    let updated = sqlx::query(
         r"UPDATE accounts
           SET vorauszahlung = $4,
               abschlag_ct   = COALESCE($5, abschlag_ct),
               updated_at    = now()
-          WHERE malo_id = $1 AND mp_id = $2 AND tenant = $3",
+          WHERE malo_id = $1 AND mp_id = $2 AND tenant = $3 AND anonymized_at IS NULL",
     )
     .bind(malo_id)
     .bind(mp_id)
@@ -1544,6 +1556,7 @@ pub async fn upsert_vorauszahlung(
     .execute(pool)
     .await
     .context("upsert_vorauszahlung")?;
+    anyhow::ensure!(updated.rows_affected() == 1, "no active account");
     Ok(())
 }
 
@@ -1798,7 +1811,9 @@ pub async fn create_mandate(
     let mut tx = pool.begin().await.context("begin create_mandate")?;
 
     // Look up account.
-    let account_id = upsert_account(&mut *tx, &req.malo_id, &req.lf_mp_id, tenant).await?;
+    let (account_id, erased) =
+        upsert_account_state(&mut *tx, &req.malo_id, &req.lf_mp_id, tenant).await?;
+    anyhow::ensure!(!erased, "account already anonymized");
 
     let row = sqlx::query(
         // ON CONFLICT on (tenant, mandatsref): unique per tenant, so two tenants
@@ -1821,6 +1836,7 @@ pub async fn create_mandate(
               debtor_post_code = EXCLUDED.debtor_post_code,
               debtor_country_subdivision = EXCLUDED.debtor_country_subdivision,
               updated_at = now()
+          WHERE sepa_mandates.account_id = EXCLUDED.account_id
           RETURNING mandate_id",
     )
     .bind(account_id)
@@ -1838,9 +1854,10 @@ pub async fn create_mandate(
     .bind(&req.debtor_address.building_number)
     .bind(&req.debtor_address.post_code)
     .bind(&req.debtor_address.country_subdivision)
-    .fetch_one(&mut *tx)
+    .fetch_optional(&mut *tx)
     .await
-    .context("create_mandate")?;
+    .context("create_mandate")?
+    .context("mandate reference belongs to a different account")?;
 
     // Link iban + mandatsref to account for fast lookup. `iban_hash` is the key
     // CAMT.054 matching resolves the account by, so it must be written here too.
@@ -2079,8 +2096,9 @@ pub async fn list_open_dunning(
     pool: &PgPool,
     tenant: &str,
     limit: i64,
+    reviewers: &[String],
 ) -> anyhow::Result<Vec<DunningCaseRow>> {
-    sqlx::query_as::<_, DunningCaseRow>(
+    let sql = format!(
         r"SELECT dc.*,
             CASE
                 WHEN dc.entsperrauftrag_ce_id IS NOT NULL OR dc.suspension_not_executed_at IS NOT NULL THEN NULL
@@ -2089,20 +2107,24 @@ pub async fn list_open_dunning(
                 WHEN dc.stand_down_at IS NOT NULL THEN 'addressed_suspension_outcome'
                 WHEN dc.suspension_request IS NOT NULL AND dc.sperrauftrag_ce_id IS NULL THEN 'suspension_order_receipt'
                 WHEN dc.sperrankuendigung_at IS NOT NULL AND announcement.delivered_at IS NULL THEN 'postal_announcement_delivery_receipt'
+                WHEN dc.sperrauftrag_ce_id IS NULL AND announcement.delivered_at IS NOT NULL
+                  AND NOT {CURRENT_APPROVAL} THEN 'suspension_approval'
                 WHEN dc.sperrandrohung_at IS NOT NULL AND warning.delivered_at IS NULL THEN 'warning_delivery_receipt'
             END AS pending_evidence
-          FROM dunning_cases dc
+          FROM dunning_cases dc JOIN accounts a ON a.tenant=dc.tenant AND a.account_id=dc.account_id
           LEFT JOIN dunning_notices warning ON warning.tenant=dc.tenant AND warning.case_id=dc.id AND warning.kind='warning' AND warning.queued_at=dc.sperrandrohung_at
           LEFT JOIN dunning_notices announcement ON announcement.tenant=dc.tenant AND announcement.case_id=dc.id AND announcement.kind='announcement' AND announcement.queued_at=dc.sperrankuendigung_at
           WHERE dc.tenant=$1 AND dc.resolved_at IS NULL
           ORDER BY dc.issued_at DESC
           LIMIT $2",
-    )
-    .bind(tenant)
-    .bind(limit)
-    .fetch_all(pool)
-    .await
-    .context("list_open_dunning")
+    );
+    sqlx::query_as::<_, DunningCaseRow>(mako_service::sql::dynamic(sql))
+        .bind(tenant)
+        .bind(limit)
+        .bind(reviewers)
+        .fetch_all(pool)
+        .await
+        .context("list_open_dunning")
 }
 
 /// Returns all accounts that have an active SEPA mandate and a positive abschlag_ct.
@@ -2494,42 +2516,7 @@ pub struct AnonymizeResult {
     pub anonymized_at: OffsetDateTime,
 }
 
-/// Pseudonymize all PII in an account and its SEPA mandates.
-///
-/// ## What is anonymized
-///
-/// | Table | Column | Action |
-/// |---|---|---|
-/// | `accounts` | `iban` | → `"ANONYMIZED"` |
-/// | `accounts` | `mandatsref` | → `NULL` |
-/// | `accounts` | `zahlungsinformation` | → `NULL` |
-/// | `accounts` | `vorauszahlung` | → `NULL` |
-/// | `accounts` | `anonymized_at` | → `now()` |
-/// | `sepa_mandates` | `iban` | → `"ANONYMIZED"` |
-/// | `sepa_mandates` | `kontoinhaber` | → `"ANONYMIZED"` |
-/// | `sepa_mandates` | `bic` | → `NULL` |
-///
-/// ## What is preserved
-///
-/// All `ledger_entries` are kept intact — amounts, dates, entry_type, description,
-/// and reference_id are **not** modified. This satisfies:
-/// - § 257 Abs. 1 Nr. 1 / Nr. 4, Abs. 4 HGB: Handelsbücher ten years, Belege
-///   für Buchungen eight years, from the end of the calendar year (Abs. 5)
-/// - § 147 Abs. 1, Abs. 3 AO: the same records for tax purposes
-/// - GDPR Art. 17(3)(b): erasure exemption for legal obligations
-///
-/// The `malo_id` (MaLo = market location) is **not** personal data per BDEW
-/// definition — it identifies a grid connection point, not a person.
-///
-/// ## Audit log
-///
-/// An immutable record is written to `anonymization_log` for GDPR Art. 5(2)
-/// accountability.
-///
-/// ## Parameters
-///
-/// - `requested_by` — operator identity string (user ID, API key hash, etc.)
-/// - `legal_basis` — e.g. `"GDPR Art. 17 - customer request ref#42"`
+/// Remove live account and payment links while preserving ledger and payout evidence.
 pub async fn anonymize_account(
     pool: &PgPool,
     account_id: Uuid,
@@ -2537,14 +2524,14 @@ pub async fn anonymize_account(
     requested_by: &str,
     legal_basis: &str,
 ) -> anyhow::Result<AnonymizeResult> {
-    // Verify account exists and belongs to this tenant.
+    let mut tx = pool.begin().await.context("anonymize: begin tx")?;
     let acct = sqlx::query(
         "SELECT account_id, malo_id, anonymized_at \
-         FROM accounts WHERE account_id = $1 AND tenant = $2",
+         FROM accounts WHERE account_id = $1 AND tenant = $2 FOR UPDATE",
     )
     .bind(account_id)
     .bind(tenant)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .context("anonymize: fetch account")?;
 
@@ -2564,6 +2551,9 @@ pub async fn anonymize_account(
     // Buchungsbeleg and carry the statutory retention the ledger entries do.
     let anonymized_fields = serde_json::json!([
         "accounts.iban",
+        "accounts.iban_hash",
+        "accounts.iban_encrypted",
+        "accounts.kunden_nr",
         "accounts.mandatsref",
         "accounts.zahlungsinformation",
         "accounts.vorauszahlung",
@@ -2577,12 +2567,12 @@ pub async fn anonymize_account(
         "eeg_belege.creditor_*"
     ]);
 
-    let mut tx = pool.begin().await.context("anonymize: begin tx")?;
-
-    // 1. Anonymize accounts table PII.
     sqlx::query(
         "UPDATE accounts
-         SET iban               = 'ANONYMIZED',
+         SET iban               = NULL,
+             iban_hash          = NULL,
+             iban_encrypted     = false,
+             kunden_nr          = NULL,
              mandatsref         = NULL,
              zahlungsinformation = NULL,
              vorauszahlung      = NULL,
@@ -2609,6 +2599,7 @@ pub async fn anonymize_account(
          SET iban          = 'ANONYMIZED',
              kontoinhaber  = 'ANONYMIZED',
              bic           = NULL,
+             revoked_at    = COALESCE(revoked_at, heute()),
              debtor_town   = NULL,
              debtor_country = NULL,
              debtor_street = NULL,
@@ -2616,18 +2607,16 @@ pub async fn anonymize_account(
              debtor_post_code = NULL,
              debtor_country_subdivision = NULL,
              updated_at    = $2
-         WHERE account_id = $1",
+         WHERE account_id = $1 AND tenant = $3",
     )
     .bind(account_id)
     .bind(anonymized_at)
+    .bind(tenant)
     .execute(&mut *tx)
     .await
     .context("anonymize: update sepa_mandates")?;
 
-    // 3. The creditor einsd forwarded with each EEG receipt, its address
-    //    included. It is a routing hint, not a Buchungsbeleg — the order
-    //    snapshots what was sent — so it is erased with the account; an outstanding chain then waits for a
-    //    new zahlungsinformation.
+    // The payout order holds the booking evidence. Receipts only need the settlement data.
     sqlx::query(
         "UPDATE eeg_belege
             SET bank_iban = NULL, zahlungsempfaenger = NULL,
@@ -2663,8 +2652,6 @@ pub async fn anonymize_account(
 
     tracing::info!(
         account_id = %account_id,
-        malo_id = %malo_id,
-        requested_by = requested_by,
         "accountingd: GDPR Art.17 anonymization applied"
     );
 
@@ -3057,25 +3044,39 @@ pub async fn list_sperrauftrag_candidates(
     phase_candidates(pool, tenant, threshold_ct, PHASE_3_SPERRAUFTRAG, &[]).await
 }
 
+// The operator view and both dispatch locks must agree on exactly what was approved.
+const CURRENT_APPROVAL: &str = "EXISTS (
+    SELECT 1 FROM suspension_approvals r
+    WHERE r.tenant=dc.tenant AND r.case_id=dc.id AND r.notice_id=announcement.notice_id
+      AND r.malo_id=a.malo_id AND r.lf_mp_id=a.mp_id AND r.amount_due_ct=a.verzug_ct
+      AND r.planned=dc.geplantes_sperrdatum AND r.reviewer=ANY($3))";
+
+#[derive(sqlx::FromRow)]
+pub(crate) struct SuspensionReview {
+    pub geplantes_sperrdatum: time::Date,
+    pub delivered_at: time::OffsetDateTime,
+    pub verzug_ct: i64,
+    pub suspension_request: Option<serde_json::Value>,
+    pub notice_id: Uuid,
+    pub malo_id: String,
+    pub mp_id: String,
+    pub approved: bool,
+}
+
 /// Recheck the live supply debt and the current postal receipt under the dispatch lock.
-pub async fn lock_suspension(
+pub(crate) async fn lock_suspension(
     conn: &mut sqlx::PgConnection,
     tenant: &str,
     threshold: i64,
     case: Uuid,
-) -> anyhow::Result<
-    Option<(
-        time::Date,
-        time::OffsetDateTime,
-        i64,
-        Option<serde_json::Value>,
-    )>,
-> {
-    let sql = format!("SELECT dc.geplantes_sperrdatum,n.delivered_at,a.verzug_ct,dc.suspension_request
+    reviewers: &[String],
+) -> anyhow::Result<Option<SuspensionReview>> {
+    let sql = format!("SELECT dc.geplantes_sperrdatum,announcement.delivered_at,a.verzug_ct,dc.suspension_request,
+        announcement.notice_id,a.malo_id,a.mp_id,{CURRENT_APPROVAL} AS approved
         FROM dunning_cases dc JOIN accounts a ON a.account_id=dc.account_id AND a.tenant=dc.tenant
-        JOIN dunning_notices n ON n.case_id=dc.id AND n.tenant=dc.tenant AND n.kind='announcement'
-            AND n.queued_at=dc.sperrankuendigung_at AND n.channel='post' AND n.delivered_at IS NOT NULL
-        WHERE dc.tenant=$1 AND dc.id=$3 AND dc.resolved_at IS NULL AND dc.stufe=3
+        JOIN dunning_notices announcement ON announcement.case_id=dc.id AND announcement.tenant=dc.tenant AND announcement.kind='announcement'
+            AND announcement.queued_at=dc.sperrankuendigung_at AND announcement.channel='post' AND announcement.delivered_at IS NOT NULL
+        WHERE dc.tenant=$1 AND dc.id=$4 AND dc.resolved_at IS NULL AND dc.stufe=3
             AND dc.stand_down_at IS NULL AND dc.sperrauftrag_ce_id IS NULL AND dc.geplantes_sperrdatum IS NOT NULL
             AND NOT EXISTS (SELECT 1 FROM dunning_cases other WHERE other.tenant=dc.tenant AND other.account_id=dc.account_id
                 AND other.id<>dc.id AND (other.suspension_request IS NOT NULL OR other.sperrauftrag_ce_id IS NOT NULL)
@@ -3085,6 +3086,7 @@ pub async fn lock_suspension(
     Ok(sqlx::query_as(mako_service::sql::dynamic(sql))
         .bind(tenant)
         .bind(threshold)
+        .bind(reviewers)
         .bind(case)
         .fetch_optional(conn)
         .await?)

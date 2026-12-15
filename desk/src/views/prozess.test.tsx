@@ -74,7 +74,7 @@ const projection = (fields: Record<string, unknown> = {}) => ({
   malo_id: KEY,
   partner_mp_id: "9900357000004",
   mdm_role: null,
-  answer_context: null,
+  answer_context: "unresolved",
   deadline_at: "2031-01-02T10:00:00Z",
   deadline_source: "BK6-24-174 GPKE Teil 2",
   deadline_risk: "ok",
@@ -340,8 +340,8 @@ describe("the Prozess page", () => {
   });
 
   it.each([
-    ["owed", "Dein wMSB ist für die Antwort zuständig"],
-    ["expected", "Antwort des wMSB an deinen gMSB"],
+    ["owed", "Du bist für die Antwort zuständig"],
+    ["expected", "Dein Marktpartner ist für die Antwort zuständig"],
     ["informational", "Information ohne Antwortpflicht"],
     ["unresolved", "Antwortpflicht ungeklärt"],
   ])("states the recipient-specific answer context %s", async (context, label) => {

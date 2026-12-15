@@ -86,6 +86,7 @@ fn initiated(process: &str, pid: u32, data: serde_json::Value) -> serde_json::Va
         "specversion": "1.0",
         "id": format!("evt-{process}"),
         "source": "makod",
+        "dataclassification": "confidential", "dataregulation": "GDPR", "datacategory": "standard",
         "type": mako_events::mako::PROCESS_INITIATED,
         "subject": process,
         "time": OffsetDateTime::now_utc().format(&Rfc3339).expect("rfc3339"),

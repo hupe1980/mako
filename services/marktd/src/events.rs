@@ -115,26 +115,6 @@ pub fn process_id(event: &InboundMakoEvent) -> Option<uuid::Uuid> {
     event.subject.as_deref()?.parse().ok()
 }
 
-/// Refuse unknown handling labels so forwarding cannot silently reduce a producer's restrictions.
-#[must_use]
-pub fn accepts_handling(event: &InboundMakoEvent) -> bool {
-    let classification = event.dataclassification.as_deref();
-    matches!(
-        classification,
-        None | Some("public" | "internal" | "confidential" | "restricted")
-    ) && matches!(
-        (
-            event.dataregulation.as_deref(),
-            event.datacategory.as_deref()
-        ),
-        (None, None)
-            | (
-                Some("GDPR"),
-                Some("standard" | "sensitive" | "special-category")
-            )
-    )
-}
-
 /// A new marktd publication keeps the occurrence time and derives routing locally.
 #[must_use]
 pub fn forward(event: InboundMakoEvent, tenant: &str) -> MarktEvent {
@@ -177,32 +157,12 @@ pub fn forward(event: InboundMakoEvent, tenant: &str) -> MarktEvent {
     if let Some(key) = event.partitionkey {
         forwarded = forwarded.with_partition_key(key);
     }
-    // A republished payload retains any stricter handling chosen upstream.
-    forwarded.dataclassification = stricter(
-        forwarded.dataclassification,
-        event.dataclassification,
-        &["public", "internal", "confidential", "restricted"],
-    );
-    forwarded.datacategory = stricter(
-        forwarded.datacategory,
-        event.datacategory,
-        &["standard", "sensitive", "special-category"],
-    );
-    if event.dataregulation.is_some() {
-        forwarded.dataregulation = event.dataregulation;
-    }
+    forwarded.dataclassification = event.dataclassification;
+    forwarded.datacategory = event.datacategory;
+    forwarded.dataregulation = event.dataregulation;
     forwarded.time = event.time;
     forwarded.dataschema = event.dataschema;
     forwarded
-}
-
-fn stricter(local: Option<String>, upstream: Option<String>, levels: &[&str]) -> Option<String> {
-    let rank = |value: &Option<String>| levels.iter().position(|&s| Some(s) == value.as_deref());
-    if rank(&upstream) > rank(&local) {
-        upstream
-    } else {
-        local
-    }
 }
 
 fn marktrole_from_workflow(workflow_name: Option<&str>) -> Option<String> {
@@ -211,7 +171,7 @@ fn marktrole_from_workflow(workflow_name: Option<&str>) -> Option<String> {
         // "-lf" suffix:  gpke-sperrung-lf, geli-gas-sperrung-lf, …
         // "-lf-" infix:  gpke-lf-anmeldung, gpke-lf-abmeldung, …
         "LF"
-    } else if name.starts_with("wim-") {
+    } else if name.starts_with("wim-") || name.ends_with("-msb") {
         "MSB"
     } else if name.starts_with("mabis-") {
         "BIKO"
@@ -227,7 +187,8 @@ mod tests {
     use super::*;
     fn engine_wire() -> Value {
         serde_json::json!({
-            "specversion": "1.0", "id": "first-hop", "source": "urn:example:engine",
+            "dataclassification":"confidential", "datacategory":"standard", "dataregulation":"GDPR",
+        "specversion": "1.0", "id": "first-hop", "source": "urn:example:engine",
             "type": mako_events::mako::PROCESS_COMPLETED, "time": "2026-11-21T10:12:13+01:00",
             "data": {"own_role": "LF", "sparte": "GAS"}, "makoworkflow": "wim-ersteinbau",
             "datacontenttype": "text/plain", "makofailreason": "engine only", "makocausationid": "cause",
@@ -276,6 +237,26 @@ mod tests {
     }
 
     #[test]
+    fn orders_addressed_to_the_msb_reach_msb_subscribers() {
+        for (workflow, pid, sector) in [
+            ("gpke-sperrung-msb", 17116, "STROM"),
+            ("geli-gas-sperrung-msb", 17116, "GAS"),
+            ("gpke-datenabruf-msb", 17102, "STROM"),
+        ] {
+            let mut wire = engine_wire();
+            wire["makoworkflow"] = workflow.into();
+            wire["makopid"] = pid.into();
+            wire["data"] = serde_json::json!({"own_role":"MSB", "sparte":sector});
+            let event = forward(serde_json::from_value(wire).unwrap(), "local");
+            assert_eq!(
+                event.extensions.marktrole.as_deref(),
+                Some("MSB"),
+                "{workflow}"
+            );
+        }
+    }
+
+    #[test]
     fn modell_2_forwards_the_lf_role_only_on_the_assignment_end_leg() {
         let mut wire = engine_wire();
         wire["makoworkflow"] = "emob-zuordnungsende".into();
@@ -293,10 +274,10 @@ mod tests {
         wire["partitionkey"] = "aggregate".into();
         wire["correlationid"] = "conversation".into();
         wire["dataclassification"] = "restricted".into();
-        wire["dataregulation"] = "GDPR".into();
+        wire["dataregulation"] = "GDPR,ISO-27001".into();
         wire["datacategory"] = "sensitive".into();
-        let event = serde_json::from_value(wire).unwrap();
-        assert!(accepts_handling(&event));
+        let event: InboundMakoEvent = serde_json::from_value(wire).unwrap();
+        assert!(event.has_valid_handling());
         let event = forward(event, "local");
         assert_eq!(
             event.extensions.correlationid.as_deref(),
@@ -305,6 +286,7 @@ mod tests {
         assert_eq!(event.extensions.causationid.as_deref(), Some("first-hop"));
         assert_eq!(event.partitionkey.as_deref(), Some("aggregate"));
         assert_eq!(event.dataclassification.as_deref(), Some("restricted"));
+        assert_eq!(event.dataregulation.as_deref(), Some("GDPR,ISO-27001"));
         assert_eq!(event.datacategory.as_deref(), Some("sensitive"));
     }
 
@@ -319,7 +301,11 @@ mod tests {
             wire["dataregulation"] = regulation.into();
             wire["datacategory"] = category.into();
             wire["dataclassification"] = classification.into();
-            assert!(!accepts_handling(&serde_json::from_value(wire).unwrap()));
+            assert!(
+                !serde_json::from_value::<InboundMakoEvent>(wire)
+                    .unwrap()
+                    .has_valid_handling()
+            );
         }
     }
 

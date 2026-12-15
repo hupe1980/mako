@@ -29,22 +29,22 @@
     },
     "events": [
       {
-        "event_id": "dbcba171-49a1-4f54-8382-0df48d1ff779",
-        "stream_id": "process/8f69b338-0ce4-5707-a626-bde5d9a29d93/26fa7ce4-2b6f-4c87-9b5e-a11aa69ca2a9",
+        "event_id": "a6d4d687-300c-4036-bcd3-d5451e7db8f9",
+        "stream_id": "process/8f69b338-0ce4-5707-a626-bde5d9a29d93/7ee332bf-492b-4717-8a88-359a50343f9d",
         "sequence_number": 1,
-        "timestamp": "2026-12-13T20:35:24.477391Z",
+        "timestamp": "2026-12-14T22:14:02.425953Z",
         "deadlines": [
           {
-            "id": "05d89485-38a4-41e4-9038-1322bdec9710",
+            "id": "6ce533c6-24e8-4063-80a5-e18f3482c940",
             "label": "esa-wertebestellung-angebot",
             "due_at": "2026-02-09T23:59:59.999999999+01:00",
             "fired": false
           }
         ],
-        "correlation_id": "46db6814-ce89-42b6-b272-d8f69dc49608",
+        "correlation_id": "2de66d6d-b9c6-41f3-83fb-9d95c109bef5",
         "causation_id": null,
-        "conversation_id": "33a35992-09f0-484d-91f8-8f90c628eb0b",
-        "process_id": "26fa7ce4-2b6f-4c87-9b5e-a11aa69ca2a9",
+        "conversation_id": "528a7793-6b09-4545-b82b-a1f7a743fc78",
+        "process_id": "7ee332bf-492b-4717-8a88-359a50343f9d",
         "tenant_id": "8f69b338-0ce4-5707-a626-bde5d9a29d93",
         "workflow_id": {
           "name": "esa-wertebestellung",
@@ -174,22 +174,22 @@
     },
     "events": [
       {
-        "event_id": "68d21fde-536d-42e9-b855-595a4436ed30",
-        "stream_id": "process/117c9192-5a2e-58bc-b354-b0384a990cdf/2422976b-49aa-4576-bb1b-433ab5581317",
+        "event_id": "4d2b907a-5717-4af4-adfc-e0a54a7fa728",
+        "stream_id": "process/117c9192-5a2e-58bc-b354-b0384a990cdf/67e4e5a7-6a78-4b58-894d-f5ff60788521",
         "sequence_number": 1,
-        "timestamp": "2026-12-13T20:35:24.478314Z",
+        "timestamp": "2026-12-14T22:14:02.43078Z",
         "deadlines": [
           {
-            "id": "396b4405-9e85-42cd-81d1-d262fa1dfa4a",
+            "id": "0879d2b5-76c5-4310-bace-126e6d9124c8",
             "label": "wim-wertebestellung-angebot",
             "due_at": "2026-03-09T23:59:59.999999999+01:00",
             "fired": false
           }
         ],
-        "correlation_id": "f2617f19-7647-4b77-9781-07761e90eee7",
+        "correlation_id": "55d34e1d-dbf4-4c6c-9e50-967f9edc0091",
         "causation_id": null,
-        "conversation_id": "15464305-366e-4e45-a291-7926bebd8cb0",
-        "process_id": "2422976b-49aa-4576-bb1b-433ab5581317",
+        "conversation_id": "1fbee15b-8b52-4e08-9de3-5dd3050f0e0e",
+        "process_id": "67e4e5a7-6a78-4b58-894d-f5ff60788521",
         "tenant_id": "117c9192-5a2e-58bc-b354-b0384a990cdf",
         "workflow_id": {
           "name": "wim-wertebestellung",
@@ -303,13 +303,13 @@
       "SendAngebot": {
         "document_number": "OFFER-BGM",
         "message_ref": "UNH-15003",
-        "bindungsfrist": "2026-03-16 17:00:00.0 +00:00:00",
+        "bindungsfrist_tage": 14,
         "fruehester_start": null,
         "angebot": {
           "waehrung": "EUR",
           "preise": [
             {
-              "artikel_id": "9990001100002",
+              "artikel_id": "9991000003056-02",
               "preistyp": "betrieb",
               "betrag": "0.004500",
               "einheit": "DAY"
@@ -329,22 +329,22 @@
     },
     "events": [
       {
-        "event_id": "2220cae7-dde8-4bde-84ab-9c3932af95c1",
-        "stream_id": "process/117c9192-5a2e-58bc-b354-b0384a990cdf/2422976b-49aa-4576-bb1b-433ab5581317",
+        "event_id": "d02b0906-6e2b-478d-a316-f3bddf850e82",
+        "stream_id": "process/117c9192-5a2e-58bc-b354-b0384a990cdf/67e4e5a7-6a78-4b58-894d-f5ff60788521",
         "sequence_number": 2,
-        "timestamp": "2026-12-13T20:35:24.479034Z",
+        "timestamp": "2026-12-14T22:14:02.432181Z",
         "deadlines": [
           {
-            "id": "d5f1680e-a4f3-447e-84da-0e8237afea31",
+            "id": "db209a2e-164b-4af8-88fb-e32f10bc329b",
             "label": "wim-wertebestellung-bindungsfrist",
-            "due_at": "2026-03-16T17:00:00Z",
+            "due_at": "2026-03-16T10:00:00Z",
             "fired": false
           }
         ],
-        "correlation_id": "d95941e0-851a-4c37-8c43-b6a562c6567f",
+        "correlation_id": "5faca363-87fe-462d-904f-11e35ced6444",
         "causation_id": null,
-        "conversation_id": "9e380330-bcfc-459c-ae43-3084445fceae",
-        "process_id": "2422976b-49aa-4576-bb1b-433ab5581317",
+        "conversation_id": "54bfbe29-3ff4-4694-84db-d8e6d16bb6c5",
+        "process_id": "67e4e5a7-6a78-4b58-894d-f5ff60788521",
         "tenant_id": "117c9192-5a2e-58bc-b354-b0384a990cdf",
         "workflow_id": {
           "name": "wim-wertebestellung",
@@ -357,7 +357,7 @@
           "data": {
             "document_number": "OFFER-BGM",
             "message_ref": "UNH-15003",
-            "bindungsfrist": "2026-03-16T17:00:00Z"
+            "bindungsfrist": "2026-03-16T10:00:00Z"
           }
         },
         "verlauf": {
@@ -380,6 +380,7 @@
           "receiver": "9905550000005",
           "message_ref": "UNH-15003",
           "document_id": "OFFER-BGM",
+          "document_date": "202603021000",
           "location": "51238696012",
           "korrelation_ref": "ESA-WA-1",
           "bindungsfrist_tage": 14,
@@ -389,7 +390,7 @@
           "contact_comm": "service@example.de",
           "messprodukt": "9991000003056",
           "artikel_ids": [
-            "9990001100002"
+            "9991000003056-02"
           ],
           "obis": [
             "1-1:1.29.0"
@@ -412,7 +413,7 @@
     "deadlines": [
       {
         "label": "wim-wertebestellung-bindungsfrist",
-        "due_at": "2026-03-16 17:00:00.0 +00:00:00"
+        "due_at": "2026-03-16 10:00:00.0 +00:00:00"
       }
     ],
     "state": {
@@ -437,13 +438,13 @@
           "inbound_order_ref": null,
           "stornierung_ref": null,
           "offene_antwort_abo": null,
-          "bindungsfrist": "2026-03-16T17:00:00Z",
+          "bindungsfrist": "2026-03-16T10:00:00Z",
           "abo_beginn": null,
           "juengste_lieferung": null,
           "bereits_beendet_zum": null,
           "lieferung_begonnen": false
         },
-        "bindungsfrist": "2026-03-16T17:00:00Z"
+        "bindungsfrist": "2026-03-16T10:00:00Z"
       }
     }
   },
@@ -465,13 +466,13 @@
         "document_number": "OFFER-BGM",
         "content_digest": "quote-content",
         "message_ref": "UNH-15003",
-        "bindungsfrist": "2026-03-16 17:00:00.0 +00:00:00",
+        "bindungsfrist": "2026-03-16 10:00:00.0 +00:00:00",
         "fruehester_start": null,
         "angebot": {
           "waehrung": "EUR",
           "preise": [
             {
-              "artikel_id": "9990001100002",
+              "artikel_id": "9991000003056-02",
               "preistyp": "betrieb",
               "betrag": "0.004500",
               "einheit": "DAY"
@@ -486,22 +487,22 @@
     },
     "events": [
       {
-        "event_id": "9be9a00a-b025-42d6-9abb-7ee0daf8ede2",
-        "stream_id": "process/8f69b338-0ce4-5707-a626-bde5d9a29d93/26fa7ce4-2b6f-4c87-9b5e-a11aa69ca2a9",
+        "event_id": "c7b2f9b7-a83a-49bd-9998-19268959df8e",
+        "stream_id": "process/8f69b338-0ce4-5707-a626-bde5d9a29d93/7ee332bf-492b-4717-8a88-359a50343f9d",
         "sequence_number": 2,
-        "timestamp": "2026-12-13T20:35:24.47968Z",
+        "timestamp": "2026-12-14T22:14:02.433199Z",
         "deadlines": [
           {
-            "id": "d8ee4a67-f929-42d0-8e2a-b8a14fe5a23f",
+            "id": "e76f02b8-f648-4ffa-b746-15ed99412723",
             "label": "esa-wertebestellung-bindungsfrist",
-            "due_at": "2026-03-16T17:00:00Z",
+            "due_at": "2026-03-16T10:00:00Z",
             "fired": false
           }
         ],
-        "correlation_id": "43d62991-a1b8-406a-8b3f-c0c5ff6bd011",
+        "correlation_id": "d07d7660-d214-469e-adbd-9cf8253d1646",
         "causation_id": null,
-        "conversation_id": "9e83507e-601e-45d9-9745-e8017f86ff34",
-        "process_id": "26fa7ce4-2b6f-4c87-9b5e-a11aa69ca2a9",
+        "conversation_id": "c4ceb27f-58eb-4367-93a9-fd1bd2705124",
+        "process_id": "7ee332bf-492b-4717-8a88-359a50343f9d",
         "tenant_id": "8f69b338-0ce4-5707-a626-bde5d9a29d93",
         "workflow_id": {
           "name": "esa-wertebestellung",
@@ -515,13 +516,13 @@
             "document_number": "OFFER-BGM",
             "content_digest": "quote-content",
             "message_ref": "UNH-15003",
-            "bindungsfrist": "2026-03-16T17:00:00Z",
+            "bindungsfrist": "2026-03-16T10:00:00Z",
             "fruehester_start": null,
             "angebot": {
               "waehrung": "EUR",
               "preise": [
                 {
-                  "artikel_id": "9990001100002",
+                  "artikel_id": "9991000003056-02",
                   "preistyp": "betrieb",
                   "betrag": "0.004500",
                   "einheit": "DAY"
@@ -548,7 +549,7 @@
     "deadlines": [
       {
         "label": "esa-wertebestellung-bindungsfrist",
-        "due_at": "2026-03-16 17:00:00.0 +00:00:00"
+        "due_at": "2026-03-16 10:00:00.0 +00:00:00"
       }
     ],
     "state": {
@@ -578,7 +579,7 @@
             "waehrung": "EUR",
             "preise": [
               {
-                "artikel_id": "9990001100002",
+                "artikel_id": "9991000003056-02",
                 "preistyp": "betrieb",
                 "betrag": "0.004500",
                 "einheit": "DAY"
@@ -592,7 +593,7 @@
           "smgw_quelle": null,
           "letzte_antwort": null
         },
-        "bindungsfrist": "2026-03-16T17:00:00Z"
+        "bindungsfrist": "2026-03-16T10:00:00Z"
       }
     }
   },
@@ -610,22 +611,22 @@
     },
     "events": [
       {
-        "event_id": "13a7583a-8d50-4b28-9c8a-7f05a17e1da8",
-        "stream_id": "process/8f69b338-0ce4-5707-a626-bde5d9a29d93/26fa7ce4-2b6f-4c87-9b5e-a11aa69ca2a9",
+        "event_id": "38d799ce-b82a-484f-be81-577786b78095",
+        "stream_id": "process/8f69b338-0ce4-5707-a626-bde5d9a29d93/7ee332bf-492b-4717-8a88-359a50343f9d",
         "sequence_number": 3,
-        "timestamp": "2026-12-13T20:35:24.480278Z",
+        "timestamp": "2026-12-14T22:14:02.433895Z",
         "deadlines": [
           {
-            "id": "71e0982f-3a1b-41ae-8593-2ad6f212653d",
+            "id": "60b965dd-1250-4ec9-9f6c-d3bf9975294b",
             "label": "esa-wertebestellung-antwort",
             "due_at": "2026-03-11T23:59:59.999999999+01:00",
             "fired": false
           }
         ],
-        "correlation_id": "fb370948-1578-4aba-bee2-72d9672bfbb1",
+        "correlation_id": "cf117b44-798d-4fd9-9f8f-fe45f107b8dc",
         "causation_id": null,
-        "conversation_id": "94e96aaf-d687-4170-a910-a0aaad6addd8",
-        "process_id": "26fa7ce4-2b6f-4c87-9b5e-a11aa69ca2a9",
+        "conversation_id": "1ab61443-8abc-4fb7-8d3a-26985e92cb12",
+        "process_id": "7ee332bf-492b-4717-8a88-359a50343f9d",
         "tenant_id": "8f69b338-0ce4-5707-a626-bde5d9a29d93",
         "workflow_id": {
           "name": "esa-wertebestellung",
@@ -700,7 +701,7 @@
           "waehrung": "EUR",
           "preise": [
             {
-              "artikel_id": "9990001100002",
+              "artikel_id": "9991000003056-02",
               "preistyp": "betrieb",
               "betrag": "0.004500",
               "einheit": "DAY"

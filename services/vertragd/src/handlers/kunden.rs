@@ -1,6 +1,6 @@
 //! Kunden, portal identities, and the DSGVO data-subject rights.
 
-use std::{collections::HashSet, sync::Arc};
+use std::sync::Arc;
 
 use axum::{
     Extension,
@@ -33,6 +33,24 @@ fn validate_reseller_evidence(
     Ok(())
 }
 
+pub(super) fn portal_write(result: pg::PortalWrite) -> ApiResult<Uuid> {
+    match result {
+        pg::PortalWrite::Saved(id) => Ok(id),
+        pg::PortalWrite::CustomerNotFound => Err(ApiError::NotFound),
+        pg::PortalWrite::InvalidSubject => {
+            Err(ApiError::unprocessable("oidc_sub is required").with_code("invalid_portal_subject"))
+        }
+        pg::PortalWrite::SubjectTaken => {
+            Err(ApiError::unprocessable("portal identity unavailable")
+                .with_code("portal_identity_unavailable"))
+        }
+        pg::PortalWrite::LimitReached => Err(ApiError::unprocessable(
+            "maximum active identities reached — deactivate one first",
+        )
+        .with_code("portal_identity_limit")),
+    }
+}
+
 // ── Kunde ─────────────────────────────────────────────────────────────────────
 
 /// `POST /api/v1/kunden` — create or update a customer profile (B2C or B2B).
@@ -59,9 +77,24 @@ pub async fn create_kunde(
 ) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
     authorize(&enforcer, &claims, "write-kunde", ctx.tenant())?;
     validate_reseller_evidence(input.electricity_reseller_evidence.as_deref())?;
-    let id = pg::upsert_kunde(&ctx.pool, ctx.tenant(), &input)
+    if input.oidc_sub.is_some() {
+        authorize(
+            &enforcer,
+            &claims,
+            "manage-portal-identitaeten",
+            ctx.tenant(),
+        )?;
+    }
+    let id = portal_write(
+        pg::upsert_kunde(
+            &ctx.pool,
+            ctx.tenant(),
+            &input,
+            ctx.cfg.max_identitaeten_per_kunde,
+        )
         .await
-        .map_err(ApiError::Internal)?;
+        .map_err(ApiError::Internal)?,
+    )?;
     Ok((
         StatusCode::CREATED,
         Json(serde_json::json!({ "customer_id": id })),
@@ -74,6 +107,7 @@ pub async fn create_kunde(
     path = "/api/v1/kunden/{id}",
     tag = "kunden",
     params(("id" = uuid::Uuid, Path, description = "The resource's id")),
+    extensions(("x-mcp" = json!({"tool":"get_kunde","level":"read","manual":true}))),
     responses(
         (status = 200, body = serde_json::Value),
         (status = 401, description = "No valid token", body = ApiError),
@@ -148,6 +182,7 @@ pub struct KundenListQuery {
     path = "/api/v1/kunden",
     tag = "kunden",
     params(KundenListQuery),
+    extensions(("x-mcp" = json!({"tool":"list_alle_kunden","level":"read","manual":true}))),
     responses(
         (status = 200, body = serde_json::Value),
         (status = 401, description = "No valid token", body = ApiError),
@@ -190,6 +225,7 @@ pub async fn list_kunden(
     path = "/api/v1/kunden/by-sub/{sub}",
     tag = "kunden",
     params(("sub" = String, Path, description = "The OIDC subject")),
+    extensions(("x-mcp" = json!({"tool":"get_kunde_by_sub","level":"read","manual":true}))),
     responses(
         (status = 200, body = serde_json::Value),
         (status = 401, description = "No valid token", body = ApiError),
@@ -208,52 +244,16 @@ pub async fn get_kunde_by_sub(
     } else {
         authorize(&enforcer, &claims, "read-kunde", ctx.tenant())?;
     }
-    let kunde = pg::fetch_kunde_by_sub(&ctx.pool, &oidc_sub, ctx.tenant())
+    let view = pg::fetch_kunde_by_sub(&ctx.pool, &oidc_sub, ctx.tenant())
         .await
         .map_err(ApiError::Internal)?
         .ok_or(ApiError::NotFound)?;
-    let identity = pg::fetch_identitaet_by_sub(&ctx.pool, &oidc_sub, ctx.tenant())
-        .await
-        .map_err(ApiError::Internal)?;
-    let vertraege = pg::list_vertraege_by_kunde(&ctx.pool, kunde.id, ctx.tenant())
-        .await
-        .map_err(ApiError::Internal)?;
-    let mut malo_ids = pg::list_aktive_malo_ids(&ctx.pool, kunde.id, ctx.tenant())
-        .await
-        .map_err(ApiError::Internal)?;
-    if let Some(filter) = identity.as_ref().and_then(|i| i.standort_filter.as_deref()) {
-        let scoped = scoped_malos(&ctx, &vertraege, filter).await?;
-        malo_ids.retain(|m| scoped.contains(m));
-    }
     ok(serde_json::json!({
-        "kunde": kunde,
-        "active_malo_ids": malo_ids,
-        "vertraege_count": vertraege.len(),
-        "standort_filter": identity.as_ref().and_then(|i| i.standort_filter.as_deref()),
+        "kunde": view.kunde,
+        "active_malo_ids": view.active_malo_ids,
+        "vertraege_count": view.contract_count,
+        "standort_filter": view.standort_filter,
     }))
-}
-
-/// The MaLos reachable from the contracts matching a site scope.
-async fn scoped_malos(
-    ctx: &Ctx,
-    vertraege: &[pg::VersorgungsvertragRow],
-    filter: &str,
-) -> ApiResult<HashSet<String>> {
-    let mut out = HashSet::new();
-    for v in vertraege
-        .iter()
-        .filter(|v| v.standort_bezeichnung.as_deref() == Some(filter))
-    {
-        for komp in pg::list_komponenten(&ctx.pool, v.id)
-            .await
-            .map_err(ApiError::Internal)?
-        {
-            if let Some(m) = komp.malo_id {
-                out.insert(m);
-            }
-        }
-    }
-    Ok(out)
 }
 
 #[derive(Deserialize, utoipa::IntoParams)]
@@ -299,35 +299,17 @@ pub async fn authenticate(
         ctx.tenant(),
     )?;
     let sub = claims.sub().to_owned();
-    let kunde = pg::fetch_kunde_by_sub(&ctx.pool, &sub, ctx.tenant())
+    let view = pg::fetch_kunde_by_sub(&ctx.pool, &sub, ctx.tenant())
         .await
         .map_err(ApiError::Internal)?
         .ok_or(ApiError::Forbidden)?;
-
-    let malo_ids = pg::list_aktive_malo_ids(&ctx.pool, kunde.id, ctx.tenant())
-        .await
-        .map_err(ApiError::Internal)?;
-    if !malo_ids.iter().any(|id| id == &q.malo_id) {
+    if !view.active_malo_ids.contains(&q.malo_id) {
         return Err(ApiError::Forbidden);
     }
-
-    let identity = pg::fetch_identitaet_by_sub(&ctx.pool, &sub, ctx.tenant())
-        .await
-        .map_err(ApiError::Internal)?;
-    if let Some(filter) = identity.as_ref().and_then(|i| i.standort_filter.as_deref()) {
-        let vertraege = pg::list_vertraege_by_kunde(&ctx.pool, kunde.id, ctx.tenant())
-            .await
-            .map_err(ApiError::Internal)?;
-        if !scoped_malos(&ctx, &vertraege, filter)
-            .await?
-            .contains(&q.malo_id)
-        {
-            return Err(ApiError::Forbidden);
-        }
-    }
+    let kunde = view.kunde;
 
     // Best-effort audit trail: a failed stamp must not deny a valid request.
-    if let Err(e) = pg::update_letzter_login(&ctx.pool, &sub, ctx.tenant()).await {
+    if let Err(e) = pg::update_letzter_login(&ctx.pool, view.identity_id, ctx.tenant()).await {
         tracing::warn!(error = %e, "vertragd: letzter_login update failed");
     }
 
@@ -368,26 +350,17 @@ pub async fn upsert_identitaet(
         "manage-portal-identitaeten",
         ctx.tenant(),
     )?;
-    require_kunde(&ctx, customer_id).await?;
-    // Only a genuinely new sub counts against the cap; re-POSTing an existing
-    // one is an update, not a new seat.
-    let existing = pg::fetch_identitaet_by_sub(&ctx.pool, &input.oidc_sub, ctx.tenant())
+    let id = portal_write(
+        pg::upsert_identitaet(
+            &ctx.pool,
+            customer_id,
+            ctx.tenant(),
+            &input,
+            ctx.cfg.max_identitaeten_per_kunde,
+        )
         .await
-        .map_err(ApiError::Internal)?;
-    if existing.is_none() {
-        let count = pg::count_active_identitaeten(&ctx.pool, customer_id, ctx.tenant())
-            .await
-            .map_err(ApiError::Internal)?;
-        if count >= i64::from(ctx.cfg.max_identitaeten_per_kunde) {
-            return Err(ApiError::unprocessable(format!(
-                "maximum {} active identities per customer — deactivate one first",
-                ctx.cfg.max_identitaeten_per_kunde
-            )));
-        }
-    }
-    let id = pg::upsert_identitaet(&ctx.pool, customer_id, ctx.tenant(), &input)
-        .await
-        .map_err(ApiError::Internal)?;
+        .map_err(ApiError::Internal)?,
+    )?;
     Ok((
         StatusCode::CREATED,
         Json(serde_json::json!({
@@ -607,6 +580,7 @@ pub async fn put_zahlungsinformation(
     path = "/api/v1/kunden/{id}/zahlungsinformation",
     tag = "kunden",
     params(("id" = uuid::Uuid, Path, description = "The resource's id")),
+    extensions(("x-mcp" = json!({"tool":"get_zahlungsinformation","level":"read","manual":true}))),
     responses(
         (status = 200, body = serde_json::Value),
         (status = 401, description = "No valid token", body = ApiError),
@@ -780,6 +754,7 @@ pub async fn anonymize(
     path = "/api/v1/kunden/{id}/portfolio",
     tag = "kunden",
     params(("id" = uuid::Uuid, Path, description = "The resource's id")),
+    extensions(("x-mcp" = json!({"tool":"get_customer_portfolio","level":"read","manual":true}))),
     responses(
         (status = 200, body = serde_json::Value),
         (status = 401, description = "No valid token", body = ApiError),

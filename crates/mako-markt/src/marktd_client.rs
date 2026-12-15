@@ -1832,8 +1832,6 @@ impl MarktdClient {
     /// `GET /api/v1/steuerbare-ressourcen/{sr_id}`
     ///
     /// Returns the full JSONB payload for a `SteuerbareRessource`.
-    /// Used by `processd` N5 (§14a `Steuerungsauftrag` auto-ORDRSP) to check
-    /// `istFernschaltbar` before auto-confirming a control command.
     pub async fn get_steuerbare_ressource(
         &self,
         sr_id: &str,
@@ -1943,8 +1941,7 @@ impl MarktdClient {
     /// `GET /api/v1/steuerbare-ressourcen/{sr_id}/konfigurationsprodukte`
     ///
     /// Returns the contracted `Konfigurationsprodukte` for a `SteuerbareRessource`.
-    /// Used by the `makod` Konfigurationsprodukt guard to verify that the requested `produkt_code` is
-    /// in the list before dispatching a positive ORDRSP `bestaetigen`.
+    /// Rejects incomplete lists and responses naming a different resource.
     ///
     /// Returns `None` on 404 (SR not found in `marktd`).
     /// Returns an empty `Vec` when the SR has no contracted products.
@@ -1976,12 +1973,37 @@ impl MarktdClient {
             .json()
             .await
             .map_err(|e| MarktdClientError::Deserialization(e.to_string()))?;
-        let products = body
-            .get("konfigurationsprodukte")
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default();
-        Ok(Some(products))
+        Self::checked_products(sr_id, body).map(Some)
+    }
+
+    #[must_use = "refuse incomplete or misaddressed product evidence"]
+    fn checked_products(
+        sr_id: &str,
+        body: serde_json::Value,
+    ) -> Result<Vec<serde_json::Value>, MarktdClientError> {
+        #[derive(serde::Deserialize)]
+        struct Response {
+            sr_id: String,
+            konfigurationsprodukte: Vec<serde_json::Value>,
+            count: usize,
+            schema_drift: usize,
+        }
+        let response: Response = serde_json::from_value(body)
+            .map_err(|e| MarktdClientError::Deserialization(e.to_string()))?;
+        if response.sr_id != sr_id
+            || response.schema_drift != 0
+            || response.count != response.konfigurationsprodukte.len()
+            || response.konfigurationsprodukte.iter().any(|p| {
+                p["produktcode"]
+                    .as_str()
+                    .is_none_or(|v| v.trim().is_empty())
+            })
+        {
+            return Err(MarktdClientError::Deserialization(
+                "Incomplete or misaddressed contracted products".into(),
+            ));
+        }
+        Ok(response.konfigurationsprodukte)
     }
 
     /// `PATCH /api/v1/melos/{melo_id}/standorteigenschaften`
@@ -2391,6 +2413,37 @@ struct SheetEnvelope<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_complete_product_list_for_the_requested_resource_is_authoritative() {
+        use serde_json::json;
+        let body = json!({"sr_id":"target","count":1,"schema_drift":0,"konfigurationsprodukte":[{"produktcode":"A"}]});
+        assert_eq!(
+            MarktdClient::checked_products("target", body.clone())
+                .unwrap()
+                .len(),
+            1
+        );
+        for (field, value) in [
+            ("sr_id", json!("other")),
+            ("count", json!(2)),
+            ("schema_drift", json!(1)),
+            ("konfigurationsprodukte", json!(null)),
+            ("konfigurationsprodukte", json!([{}])),
+        ] {
+            let mut wrong = body.clone();
+            wrong[field] = value;
+            assert!(MarktdClient::checked_products("target", wrong).is_err());
+        }
+        assert!(
+            MarktdClient::checked_products(
+                "target",
+                json!({"sr_id":"target","count":0,"schema_drift":0,"konfigurationsprodukte":[]})
+            )
+            .unwrap()
+            .is_empty()
+        );
+    }
 
     fn unreachable_client() -> MarktdClient {
         // TEST-NET-1 style refused endpoint: nothing listens on the discard

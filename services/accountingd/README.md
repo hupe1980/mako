@@ -28,10 +28,14 @@ ACCOUNTINGD_CONFIG=deploy/demo/accountingd.toml cargo run -p accountingd -- --ch
 
 `just test-accountingd-db` runs the PostgreSQL scenarios. It requires Docker. Ledger and receivables tests fail during setup if PostgreSQL, the schema, the outbox or the ledger cannot initialize.
 
+Set top-level `suspension_reviewers` to the personal OIDC subjects allowed to approve Sperraufträge. An empty list holds new orders. Cancellation and restoration remain available.
+
 ## API
 
 | Route | Purpose |
 |---|---|
+| `PUT /api/v1/dunning/{id}/notices/{notice_id}/approval` | Approve the delivered announcement as a named LF reviewer |
+| `GET /api/v1/dunning/{id}/supplier-execution` | Verify the case’s frozen suspension and restoration orders against their makod processes (`read-books`) |
 | `/api/v1/accounts/{malo_id}/…` | balance, ledger, Kontoauszug, open items, Abschläge, payment plans, locks |
 | `GET /api/v1/aging` · `/offene-posten` · `/trial-balance` | reports |
 | `/api/v1/dunning/…` | open cases, Mahnstufen, Einwände, Abwendung, escalation into the Sperr-Sequenz |
@@ -68,6 +72,12 @@ locks, interest, payment assignment) keep `?lf_mp_id=`. Both default to
 `lf_mp_id`, and a key a route does not take is refused.
 
 Set `[eeg] payout_mode = "konto"` when konto owns feed-in payments. Local manual and automatic transfers are disabled in this mode.
+
+Use `POST /api/v1/accounts/{malo_id}/anonymize` with `legal_basis` and the
+account’s `mp_id` query parameter. The audit identifies the authenticated
+operator. Erasure removes the customer and bank links, revokes mandates
+and excludes the account from automatic payment matching. A later receipt
+can correct a booking without restoring the payee.
 
 ## Configuration
 

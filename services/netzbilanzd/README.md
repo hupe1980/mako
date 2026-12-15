@@ -36,7 +36,7 @@ NETZBILANZD_CONFIG=deploy/demo/netzbilanzd.toml cargo run -p netzbilanzd -- --ch
 | `POST /api/v1/billing/mmm-run/{malo_id}`, `/ggv-nne/{ggv_malo_id}` | Mehr-/Mindermengen, § 42b EnWG GGV |
 | `/api/v1/redispatch/kostenblatt`, `/ausfallarbeit/*` | BilAReM settlement for one TR or a shared Netzlokation, counterparty reconciliation and Kostenblätter |
 | `POST /api/v1/mabis/sync`, `GET /api/v1/mabis/runs` | MaBiS Summenzeitreihen (with `[mabis]`) |
-| `POST /api/v1/webhooks/remadv` | inbound REMADV, HMAC-verified |
+| `POST /api/v1/webhooks/remadv` | [ERP remittance](https://hupe1980.github.io/mako/docs/services/netzbilanzd/#how-do-i-apply-a-remadv) signed with `inbound_secret`. Match the draft UUID and invoice number. |
 | `/api/v1/webhooks/endpoints` (+ `/deliveries`, `/replay`, `/test`), `GET /api/v1/events` | Webhook subscriptions and the event feed (`ADMIN`). The MCP reads use the same permissions and endpoint `id` |
 | `GET /api/v1/openapi.json` | The OpenAPI document, committed as `openapi.json` |
 

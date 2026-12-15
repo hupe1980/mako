@@ -50,6 +50,7 @@ pub(crate) const FORECAST_LEGAL_BASIS: &str =
     path = "/api/v1/forecast/{malo_id}",
     tag = "forecast",
     params(("malo_id" = String, Path, description = "11-digit Marktlokations-ID"), SimpleTimeParams),
+    extensions(("x-mcp" = json!({"tool":"get_annual_forecast","level":"read","manual":true}))),
     responses(
         (status = 200, description = "OK", body = serde_json::Value),
         (status = 401, description = "No or unverifiable token", body = mako_service::ApiError),

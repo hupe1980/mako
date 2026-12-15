@@ -115,6 +115,7 @@ pub struct Tagesbereich {
     path = "/api/v1/timeseries/{malo_id}",
     tag = "messwerte",
     params(("malo_id" = String, Path, description = "11-digit Marktlokations-ID"), Fenster),
+    extensions(("x-mcp" = json!({"tool":"get_timeseries","level":"read","manual":true}))),
     responses(
         (status = 200, description = "The series", body = Messwerte),
         (status = 400, description = "invalid_instant, zeitraum_ungueltig"),
@@ -140,6 +141,7 @@ pub async fn get_timeseries(
     path = "/api/v1/quality/{malo_id}",
     tag = "messwerte",
     params(("malo_id" = String, Path, description = "11-digit Marktlokations-ID"), OffenesFenster),
+    extensions(("x-mcp" = json!({"tool":"get_quality_warnings","level":"read","manual":true}))),
     responses(
         (status = 200, description = "The verdict", body = Qualitaetsbefund),
         (status = 400, description = "invalid_instant"),
@@ -171,6 +173,7 @@ pub async fn get_quality(
     path = "/api/v1/corrections/{malo_id}",
     tag = "messwerte",
     params(("malo_id" = String, Path, description = "11-digit Marktlokations-ID"), KorrekturFenster),
+    extensions(("x-mcp" = json!({"tool":"get_correction_history","level":"read","manual":true}))),
     responses(
         (status = 200, description = "The corrections, newest first", body = Korrekturen),
         (status = 400, description = "invalid_instant"),
@@ -203,6 +206,7 @@ pub async fn get_corrections(
     path = "/api/v1/coverage/{malo_id}",
     tag = "messwerte",
     params(("malo_id" = String, Path, description = "11-digit Marktlokations-ID"), Tagesbereich),
+    extensions(("x-mcp" = json!({"tool":"get_coverage","level":"read","manual":true}))),
     responses(
         (status = 200, description = "One state per day", body = Abdeckung),
         (status = 400, description = "invalid_date, zeitraum_ungueltig"),

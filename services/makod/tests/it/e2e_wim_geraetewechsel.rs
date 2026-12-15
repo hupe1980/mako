@@ -162,6 +162,7 @@ impl<S: ScenarioStore> MockNb<S> {
 
         let cmd = match cmd {
             DeviceChangeCommand::ReceiveUtilmd {
+                document_number,
                 transaktionsgrund,
                 pid,
                 sender,
@@ -198,6 +199,7 @@ impl<S: ScenarioStore> MockNb<S> {
                 );
                 // Override validation_passed to bypass AHB profile check.
                 DeviceChangeCommand::ReceiveUtilmd {
+                    document_number,
                     transaktionsgrund,
                     pid,
                     sender,
@@ -485,6 +487,7 @@ async fn e2e_wim_geraetewechsel_ahb_validation_failure<S: ScenarioStore>() {
     nb.process
         .run(
             DeviceChangeCommand::ReceiveUtilmd {
+                document_number: "BGM-TEST-1".to_owned(),
                 transaktionsgrund: Some("E03".to_owned()),
                 pid: Pruefidentifikator::new(55042).unwrap(),
                 sender: MarktpartnerCode::new(NMSB_ID),

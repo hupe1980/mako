@@ -44,7 +44,7 @@ UNB+UNOC:3+4012345000023:14+9900357000004:500+250115:0800+WIM-2025-001'\
 UNH+MSG-001+UTILMD:D:11A:UN:S2.1'\
 BGM+E01:::+00055042::+9'\
 DTM+137:202501150800?+00:303'\
-NAD+MS+4012345000023::293'\
+NAD+MS+4012345000023::9'\
 NAD+MR+9900357000004::293'\
 IDE+24+VORGANG-0001'\
 LOC+Z17+DE0001000001234567890000000000001'\
@@ -84,54 +84,33 @@ async fn end_to_end_geraetewechsel_pipeline() {
     .expect("PID in range");
     assert_eq!(pid.as_u32(), 55042, "PID must be 55042 (Anmeldung MSB)");
 
-    let (sender, receiver, melo_id, document_date, message_ref) =
-        if let AnyMessage::Utilmd(utilmd) = &msg {
-            let sender = MarktpartnerCode::new(
-                utilmd
-                    .sender()
-                    .and_then(|n| n.party_id.as_deref())
-                    .unwrap_or("UNKNOWN"),
-            );
-            let receiver = MarktpartnerCode::new(
-                utilmd
-                    .receiver()
-                    .and_then(|n| n.party_id.as_deref())
-                    .unwrap_or("UNKNOWN"),
-            );
-            let document_date = utilmd
-                .dtm()
-                .iter()
-                .find(|d| d.is_document_date())
-                .and_then(|d| d.value_str())
-                .unwrap_or("19700101")
-                .to_owned();
-            let message_ref = MessageRef::new(
-                utilmd
-                    .references()
-                    .iter()
-                    .next()
-                    .and_then(|r| r.rff.reference.as_deref())
-                    .unwrap_or("REF-UNKNOWN"),
-            );
-            // The MeLo lives in `SG5 LOC+Z17`; `IDE+24` carries a Vorgangsnummer.
-            let melo_id = MeLo::new(
-                utilmd
-                    .transactions()
-                    .first()
-                    .and_then(|tx| tx.messlokation())
-                    .unwrap_or("MELO-UNKNOWN"),
-            );
-            (sender, receiver, melo_id, document_date, message_ref)
-        } else {
-            panic!("expected AnyMessage::Utilmd variant");
-        };
+    let AnyMessage::Utilmd(utilmd) = &msg else {
+        panic!("expected UTILMD")
+    };
+    let sender = MarktpartnerCode::new(utilmd.sender().unwrap().party_id.as_deref().unwrap());
+    let receiver = MarktpartnerCode::new(utilmd.receiver().unwrap().party_id.as_deref().unwrap());
+    let document_date = utilmd
+        .dtm()
+        .iter()
+        .find(|d| d.is_document_date())
+        .unwrap()
+        .value_str()
+        .unwrap()
+        .to_owned();
+    let document_number = utilmd.bgm().unwrap().document_id.clone().unwrap();
+    let message_ref = MessageRef::new(msg.message_ref());
+    let [tx] = utilmd.transactions() else {
+        panic!("expected one transaction")
+    };
+    let melo_id = MeLo::new(tx.messlokation().unwrap());
+    let transaction = tx.vorgangsnummer().unwrap();
+    assert_eq!(document_number, "00055042");
+    assert_eq!(transaction, "VORGANG-0001");
+    assert_eq!(msg.message_ref(), "MSG-001");
 
-    // ── Step 4: Build command ─────────────────────────────────────────────────
-    //
-    // The UtilmdMessage API does not expose LOC segments directly, so we
-    // fall back to a well-known value from the fixture for this test.
     let device_id = DeviceId::new("ZHR-12345678");
     let command = DeviceChangeCommand::ReceiveUtilmd {
+        document_number,
         transaktionsgrund: Some("E03".to_owned()),
         pid,
         sender,
@@ -140,7 +119,7 @@ async fn end_to_end_geraetewechsel_pipeline() {
         device_id,
         document_date,
         message_ref,
-        vorgangsnummer: Some("VG-TEST-001".to_owned()),
+        vorgangsnummer: Some(transaction.to_owned()),
         process_date: Some("20260401".to_owned()),
         validation_passed,
         validation_errors,
@@ -320,6 +299,7 @@ async fn wrong_pid_returns_workflow_error() {
     let result = process
         .run(
             DeviceChangeCommand::ReceiveUtilmd {
+                document_number: "BGM-TEST-1".to_owned(),
                 transaktionsgrund: Some("E03".to_owned()),
                 pid: Pruefidentifikator::new(55001).unwrap(), // GPKE PID — wrong for WiM
                 sender: "4012345000023".into(),

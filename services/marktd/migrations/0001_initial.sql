@@ -263,7 +263,7 @@ CREATE TABLE bilanzierungen (
     bilanzierungsbeginn       TIMESTAMPTZ NOT NULL,   -- validity start (inclusive)
     bilanzierungsende         TIMESTAMPTZ,            -- validity end (exclusive); NULL = open
     -- Typed columns extracted from the BO4E Bilanzierung JSONB.
-    bilanzkreis               TEXT,                   -- Bilanzkreis EIC
+    bilanzkreis               TEXT CHECK (btrim(bilanzkreis) <> ''), -- Strom EIC or Gas balance group
     -- BO4E wire values, not the German abbreviations: `Aggregationsverantwortung`
     -- spells them UENB | VNB.
     aggregationsverantwortung TEXT,

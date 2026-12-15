@@ -80,16 +80,11 @@ pub async fn handle_webhook(
 ) -> impl IntoResponse {
     // Redelivery signs the original body with fresh transport headers.
     let secret = (*state.inbound_secret).as_ref().map(|s| s.expose_secret());
-    if let Err(err) = mako_service::webhook::verify_configured_request(secret, &headers, &body) {
-        warn!(%err, "invoicd: inbound webhook refused");
-        return StatusCode::from(err).into_response();
-    }
-
-    // The subscription also receives other workflows. Require invoice fields only after routing.
-    let Ok(event) = serde_json::from_slice::<serde_json::Value>(&body) else {
-        warn!("invoicd: inbound webhook body is not JSON");
-        return mako_service::ApiError::bad_request("invalid JSON").into_response();
-    };
+    let event =
+        match mako_service::webhook::verify_cloud_event(&state.tenant, secret, &headers, &body) {
+            Ok(event) => event,
+            Err(err) => return err.into_response(),
+        };
 
     let ce_type = event["type"].as_str().unwrap_or_default();
     let data = &event["data"];
@@ -2029,13 +2024,11 @@ mod tests {
 
     // ── Reference data that could not be read ────────────────────────────────
 
-    /// A `HandlerState` whose only live upstream is the `marktd` at `url`.
-    ///
     fn signed_invoice_headers(body: &[u8]) -> HeaderMap {
         let mut headers = HeaderMap::new();
         for (name, value) in mako_service::webhook::configured_headers(
             "test-invoice-key",
-            &Uuid::new_v4().to_string(),
+            "invoice-delivery",
             OffsetDateTime::now_utc().unix_timestamp(),
             body,
         )
@@ -2173,6 +2166,8 @@ mod tests {
 
         let (state, server) = marktd_broken_under("/api/v1").await;
         let event = serde_json::json!({
+            "id": "invoice-delivery",
+            "dataclassification": "confidential", "dataregulation": "GDPR", "datacategory": "standard",
             "type": mako_events::mako::PROCESS_INITIATED,
             "subject": Uuid::new_v4().to_string(),
             "time": "2026-03-31T22:30:00Z",
@@ -2205,6 +2200,8 @@ mod tests {
     async fn invoice_receipt_requires_a_signed_representable_original_occurrence() {
         let state = state_with_marktd("http://127.0.0.1:1");
         let mut event = serde_json::json!({
+            "id": "invoice-delivery",
+            "dataclassification": "confidential", "dataregulation": "GDPR", "datacategory": "standard",
             "type": mako_events::mako::PROCESS_INITIATED,
             "subject": Uuid::new_v4(), "data": {"pid": 31002}
         });

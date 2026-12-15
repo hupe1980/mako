@@ -513,6 +513,7 @@ fn next_cursor(rows: &[pg::DraftSummaryRow], limit: i64) -> Option<String> {
         ("after" = Option<String>, Query, description = "next_cursor of the previous page"),
         ("limit" = Option<i64>, Query, description = "Rows, at most 1 000"),
     ),
+    extensions(("x-mcp" = json!({"tool":"list_drafts","level":"read","manual":true}))),
     responses(
         (status = 200, description = "A page of drafts", body = serde_json::Value),
         (status = 403, description = "Cedar refused the action", body = ApiError),
@@ -562,6 +563,7 @@ pub async fn list_drafts(
     params(
         ("id" = uuid::Uuid, Path, description = "The invoice draft"),
     ),
+    extensions(("x-mcp" = json!({"tool":"get_draft","level":"read","manual":true}))),
     responses(
         (status = 200, description = "The draft with its BO4E document and findings", body = serde_json::Value),
         (status = 403, description = "Cedar refused the action", body = ApiError),
@@ -1613,7 +1615,7 @@ fn rechnungskreis_of(rechnungsnummer: &str) -> Option<&str> {
 // ── REMADV lifecycle ──────────────────────────────────────────────────────────
 
 /// Request body for `mark-paid`.
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MarkPaidRequest {
     /// The reference carried on the REMADV 33001.
@@ -1635,7 +1637,7 @@ pub struct MarkPaidRequest {
     params(
         ("id" = uuid::Uuid, Path, description = "The invoice draft"),
     ),
-    request_body(content = serde_json::Value, description = "`MarkPaidRequest`: the REMADV 33001 reference"),
+    request_body(content = MarkPaidRequest, description = "`MarkPaidRequest`: the REMADV 33001 reference"),
     responses(
         (status = 200, description = "Marked paid", body = serde_json::Value),
         (status = 403, description = "Cedar refused the action", body = ApiError),
@@ -1652,24 +1654,10 @@ pub async fn mark_paid(
 ) -> ApiResult<Json<serde_json::Value>> {
     authorize(&cedar, &claims, "record-payment", &cfg.tenant)?;
     let mut tx = pool.begin().await.map_err(ApiError::from)?;
-    if !pg::mark_paid(&mut tx, &cfg.tenant, id, &req.remadv_ref)
-        .await
-        .map_err(ApiError::Internal)?
-    {
-        return Err(ApiError::NotFound);
-    }
-    emit(
-        &mut tx,
-        &cfg,
-        id,
-        &crate::events::Paid {
-            draft_id: id.to_string(),
-            tenant: &cfg.tenant,
-            remadv_ref: &req.remadv_ref,
-        },
-    )
-    .await
-    .map_err(ApiError::from)?;
+    let event = RemadvDecision::Paid(req.clone())
+        .apply(&mut tx, &cfg.tenant, id)
+        .await?;
+    mako_service::outbox::enqueue(&mut tx, &event).await?;
     tx.commit().await.map_err(ApiError::from)?;
     Ok(Json(
         serde_json::json!({ "draft_id": id, "status": "paid", "remadv_ref": req.remadv_ref }),
@@ -1677,7 +1665,7 @@ pub async fn mark_paid(
 }
 
 /// Request body for `mark-disputed`.
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MarkDisputedRequest {
     /// The EDIFACT ERC code from the REMADV Abweisung.
@@ -1702,7 +1690,7 @@ pub struct MarkDisputedRequest {
     params(
         ("id" = uuid::Uuid, Path, description = "The invoice draft"),
     ),
-    request_body(content = serde_json::Value, description = "`MarkDisputedRequest`: the REMADV 33002/33003/33004 and its codes"),
+    request_body(content = MarkDisputedRequest, description = "`MarkDisputedRequest`: the REMADV 33002/33003/33004 and its codes"),
     responses(
         (status = 200, description = "Marked disputed", body = serde_json::Value),
         (status = 403, description = "Cedar refused the action", body = ApiError),
@@ -1719,25 +1707,10 @@ pub async fn mark_disputed(
 ) -> ApiResult<Json<serde_json::Value>> {
     authorize(&cedar, &claims, "record-payment", &cfg.tenant)?;
     let mut tx = pool.begin().await.map_err(ApiError::from)?;
-    if !pg::mark_disputed(&mut tx, &cfg.tenant, id, &req.erc_code, &req.reason)
-        .await
-        .map_err(ApiError::Internal)?
-    {
-        return Err(ApiError::NotFound);
-    }
-    emit(
-        &mut tx,
-        &cfg,
-        id,
-        &crate::events::Disputed {
-            draft_id: id.to_string(),
-            tenant: &cfg.tenant,
-            erc_code: &req.erc_code,
-            reason: &req.reason,
-        },
-    )
-    .await
-    .map_err(ApiError::from)?;
+    let event = RemadvDecision::Disputed(req.clone())
+        .apply(&mut tx, &cfg.tenant, id)
+        .await?;
+    mako_service::outbox::enqueue(&mut tx, &event).await?;
     tx.commit().await.map_err(ApiError::from)?;
     Ok(Json(serde_json::json!({
         "draft_id": id,
@@ -1747,35 +1720,98 @@ pub async fn mark_disputed(
     })))
 }
 
-/// Inbound REMADV CloudEvent.
-#[derive(Debug, Deserialize)]
+/// ERP evidence for one issued invoice.
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
-pub struct RemadvWebhookBody {
-    /// The CloudEvent type.
-    #[serde(rename = "type")]
-    pub ce_type: String,
-    /// The event payload.
-    pub data: serde_json::Value,
+pub struct RemadvData {
+    draft_id: Uuid,
+    invoice_ref: String,
+    decision: RemadvDecision,
 }
 
-/// `POST /api/v1/webhooks/remadv`
-///
-/// Closes the payment lifecycle from `makod` or an ERP bridge without operator
-/// intervention.
-///
-/// # Errors
-///
-/// - `401` when the HMAC signature does not verify.
-/// - `400` on a malformed body or a `data.draft_id` that is not a UUID.
-/// - `404` when the referenced draft is not in a state the event applies to.
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+enum RemadvDecision {
+    Paid(MarkPaidRequest),
+    Disputed(MarkDisputedRequest),
+}
+
+impl RemadvDecision {
+    fn validate(&self) -> ApiResult<()> {
+        let complete = match self {
+            Self::Paid(req) => !req.remadv_ref.trim().is_empty(),
+            Self::Disputed(req) => !req.erc_code.trim().is_empty() && !req.reason.trim().is_empty(),
+        };
+        if !complete {
+            return Err(ApiError::unprocessable("REMADV evidence cannot be blank")
+                .with_code("missing_remadv_evidence"));
+        }
+        Ok(())
+    }
+
+    async fn apply(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        tenant: &str,
+        id: Uuid,
+    ) -> ApiResult<mako_service::CloudEvent> {
+        self.validate()?;
+        let source = mako_service::source("netzbilanzd", tenant);
+        let draft_id = id.to_string();
+        let event = match self {
+            Self::Paid(req) => {
+                if !pg::mark_paid(conn, tenant, id, &req.remadv_ref)
+                    .await
+                    .map_err(ApiError::Internal)?
+                {
+                    return Err(ApiError::NotFound);
+                }
+                mako_service::CloudEvent::typed(
+                    source,
+                    &draft_id,
+                    &crate::events::Paid {
+                        draft_id: draft_id.clone(),
+                        tenant,
+                        remadv_ref: &req.remadv_ref,
+                    },
+                )
+            }
+            Self::Disputed(req) => {
+                if !pg::mark_disputed(conn, tenant, id, &req.erc_code, &req.reason)
+                    .await
+                    .map_err(ApiError::Internal)?
+                {
+                    return Err(ApiError::NotFound);
+                }
+                mako_service::CloudEvent::typed(
+                    source,
+                    &draft_id,
+                    &crate::events::Disputed {
+                        draft_id: draft_id.clone(),
+                        tenant,
+                        erc_code: &req.erc_code,
+                        reason: &req.reason,
+                    },
+                )
+            }
+        };
+        event.map_err(ApiError::internal)
+    }
+}
+
+/// Apply a signed ERP remittance to the named invoice. The issuer’s draft ID
+/// and invoice number must agree. An invoicd receipt describes the other side.
 #[utoipa::path(
     post,
     path = "/api/v1/webhooks/remadv",
     tag = "webhooks-inbound",
-    request_body(content = serde_json::Value, description = "A REMADV CloudEvent, signed with the inbound secret (Standard Webhooks)"),
+    request_body(content = serde_json::Value, description = "Signed CloudEvent remadv with dataschema urn:mako:netzbilanzd:remadv:1 and RemadvData in data"),
     responses(
-        (status = 204, description = "Applied"),
+        (status = 204, description = "Applied or identical retry"),
+        (status = 400, description = "Malformed event", body = ApiError),
         (status = 401, description = "The signature does not verify", body = ApiError),
+        (status = 404, description = "No matching invoice in the required state", body = ApiError),
+        (status = 409, description = "An event identity was reused with different content", body = ApiError),
         (status = 422, description = "The event is refused", body = ApiError),
     )
 )]
@@ -1785,110 +1821,99 @@ pub async fn post_remadv_webhook(
     headers: axum::http::HeaderMap,
     raw: axum::body::Bytes,
 ) -> ApiResult<StatusCode> {
-    // A forged REMADV would mark an invoice paid, or contest one that was not —
-    // and a *replayed* one would do it twice, which is why this goes through the
-    // shared verifier's timestamp check rather than a local signature compare.
-    if let Err(err) = mako_service::webhook::verify_configured_request(
+    let value = mako_service::webhook::verify_cloud_event(
+        &cfg.tenant,
         cfg.inbound_secret.as_deref(),
         &headers,
         &raw,
-    ) {
-        tracing::warn!(%err, "netzbilanzd: inbound REMADV refused");
-        return Err(ApiError::Unauthorized);
-    }
-
-    let body: RemadvWebhookBody = serde_json::from_slice(&raw)
+    )?;
+    let event: mako_service::CloudEvent = serde_json::from_value(value)
         .map_err(|e| ApiError::bad_request(format!("malformed CloudEvent: {e}")))?;
-    let id: Uuid = body
-        .data
-        .get("draft_id")
-        .and_then(|v| v.as_str())
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(|| ApiError::bad_request("data.draft_id must be a UUID"))?;
-
-    let mut tx = pool.begin().await.map_err(ApiError::from)?;
-    // Delivery is at-least-once, so the same REMADV arrives more than once.
-    // The status is read inside the transaction, before the transition, so a
-    // replay can be told apart from an event that genuinely does not apply.
-    let before = pg::fetch_draft(&mut *tx, &cfg.tenant, id)
-        .await
-        .map_err(ApiError::Internal)?
-        .map(|row| row.status);
-
-    let (applied, event, terminal) = match body.ce_type.as_str() {
-        mako_events::invoic::RECEIPT_SETTLED => {
-            let remadv_ref = body
-                .data
-                .get("remadv_ref")
-                .and_then(|v| v.as_str())
-                .unwrap_or("REMADV");
-            (
-                pg::mark_paid(&mut tx, &cfg.tenant, id, remadv_ref)
-                    .await
-                    .map_err(ApiError::Internal)?,
-                mako_service::CloudEvent::typed(
-                    mako_service::source("netzbilanzd", &cfg.tenant),
-                    id.to_string(),
-                    &crate::events::Paid {
-                        draft_id: id.to_string(),
-                        tenant: &cfg.tenant,
-                        remadv_ref,
-                    },
-                )
-                .map_err(ApiError::internal)?,
-                "paid",
-            )
-        }
-        mako_events::invoic::RECEIPT_DISPUTED => {
-            let erc = body
-                .data
-                .get("erc_code")
-                .and_then(|v| v.as_str())
-                .unwrap_or("Z00");
-            let reason = body
-                .data
-                .get("reason")
-                .and_then(|v| v.as_str())
-                .unwrap_or("REMADV Abweisung");
-            (
-                pg::mark_disputed(&mut tx, &cfg.tenant, id, erc, reason)
-                    .await
-                    .map_err(ApiError::Internal)?,
-                mako_service::CloudEvent::typed(
-                    mako_service::source("netzbilanzd", &cfg.tenant),
-                    id.to_string(),
-                    &crate::events::Disputed {
-                        draft_id: id.to_string(),
-                        tenant: &cfg.tenant,
-                        erc_code: erc,
-                        reason,
-                    },
-                )
-                .map_err(ApiError::internal)?,
-                "disputed",
-            )
-        }
-        other => {
-            tracing::debug!(ce_type = other, "netzbilanzd: REMADV event not handled");
+    if event.ce_type != "remadv"
+        || event.dataschema.as_deref() != Some("urn:mako:netzbilanzd:remadv:1")
+        || event
+            .extensions
+            .get("tenantid")
+            .and_then(serde_json::Value::as_str)
+            != Some(cfg.tenant.as_str())
+        || event.source.trim().is_empty()
+        || event.id.trim().is_empty()
+        || !matches!(
+            event.dataclassification.as_deref(),
+            Some("confidential" | "restricted")
+        )
+    {
+        return Err(
+            ApiError::unprocessable("expected a tenant-bound ERP remittance")
+                .with_code("invalid_remadv_event"),
+        );
+    }
+    let body: RemadvData = serde_json::from_value(event.data)
+        .map_err(|e| ApiError::bad_request(format!("malformed REMADV data: {e}")))?;
+    let mut tx = pool.begin().await?;
+    // The unique key serializes concurrent deliveries. Only a committed decision
+    // consumes the ID, even when the draft is missing or the outbox refuses it.
+    let inserted = sqlx::query(
+        "INSERT INTO remadv_deliveries (tenant, source, event_id, digest)
+        VALUES ($1,$2,$3,sha256($4)) ON CONFLICT DO NOTHING",
+    )
+    .bind(&cfg.tenant)
+    .bind(&event.source)
+    .bind(&event.id)
+    .bind(raw.as_ref())
+    .execute(&mut *tx)
+    .await?;
+    if inserted.rows_affected() == 0 {
+        let identical: bool = sqlx::query_scalar(
+            "SELECT digest=sha256($4) FROM remadv_deliveries
+            WHERE tenant=$1 AND source=$2 AND event_id=$3",
+        )
+        .bind(&cfg.tenant)
+        .bind(&event.source)
+        .bind(&event.id)
+        .bind(raw.as_ref())
+        .fetch_one(&mut *tx)
+        .await?;
+        if identical {
             return Ok(StatusCode::NO_CONTENT);
         }
-    };
-
-    if !applied {
-        // The invoice already holds the state this event asks for, so this is a
-        // redelivery and there is nothing to do; answering 404 would tell a
-        // retrying sender it had failed. Anything else really is a 404: an
-        // unknown draft, or one in a status the transition does not reach.
-        if before.as_deref() == Some(terminal) {
-            tracing::debug!(%id, ce_type = %body.ce_type, "netzbilanzd: REMADV already applied");
-            return Ok(StatusCode::NO_CONTENT);
-        }
+        return Err(
+            ApiError::conflict("REMADV event content differs").with_code("remadv_id_conflict")
+        );
+    }
+    let invoice = sqlx::query(
+        "SELECT id FROM invoice_drafts WHERE tenant=$1 AND id=$2 AND rechnungsnummer=$3 FOR UPDATE",
+    )
+    .bind(&cfg.tenant)
+    .bind(body.draft_id)
+    .bind(body.invoice_ref)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if invoice.is_none() {
         return Err(ApiError::NotFound);
     }
-    mako_service::outbox::enqueue(&mut tx, &event)
-        .await
-        .map_err(ApiError::from)?;
-    tx.commit().await.map_err(ApiError::from)?;
+    let mut result = body
+        .decision
+        .apply(&mut tx, &cfg.tenant, body.draft_id)
+        .await?;
+    result.dataclassification = event.dataclassification;
+    result.dataregulation = event.dataregulation;
+    result.datacategory = event.datacategory;
+    for key in ["traceparent", "tracestate", "correlationid"] {
+        if let Some(value) = event
+            .extensions
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+        {
+            result.extensions.insert(key.to_owned(), value.into());
+        }
+    }
+    if !result.has_valid_handling() {
+        return Err(ApiError::unprocessable("invalid REMADV handling labels")
+            .with_code("event_handling_invalid"));
+    }
+    mako_service::outbox::enqueue(&mut tx, &result).await?;
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1916,6 +1941,7 @@ pub struct SummaryQuery {
         ("year" = Option<i32>, Query, description = "Year"),
         ("month" = Option<u8>, Query, description = "Month 1–12"),
     ),
+    extensions(("x-mcp" = json!({"tool":"get_billing_summary","level":"read","manual":true}))),
     responses(
         (status = 200, description = "Totals by PID, Sparte, status and Rechnungsart", body = serde_json::Value),
         (status = 403, description = "Cedar refused the action", body = ApiError),

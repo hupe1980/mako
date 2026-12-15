@@ -1995,13 +1995,7 @@ async fn issue_decommission_notice(
     ]));
     let locks = crate::ingest_dispatcher::business_key_locks();
     let _guard = locks.acquire(&issued).await;
-    if let Some(known) = state
-        .store
-        .as_process_registry()
-        .lookup_correlated(state.tenant_id, &issued)
-        .await?
-        .first()
-    {
+    if let Some(known) = super::correlated_owner(state, &issued, None, None).await? {
         return Err(DispatchError::DuplicateProcess {
             process_id: known.process_id,
             malo_id: point.into(),
@@ -2174,13 +2168,7 @@ async fn issue_gas_master_data_inquiry(
     ]));
     let locks = crate::ingest_dispatcher::business_key_locks();
     let _guard = locks.acquire(&key).await;
-    if let Some(known) = state
-        .store
-        .as_process_registry()
-        .lookup_correlated(state.tenant_id, &key)
-        .await?
-        .first()
-    {
+    if let Some(known) = super::correlated_owner(state, &key, None, None).await? {
         return Err(DispatchError::DuplicateProcess {
             process_id: known.process_id,
             malo_id: key,
@@ -2991,13 +2979,7 @@ async fn issue_electricity_metering_point_request(
     let key = mako_service::market_reference::document_key(17104, sender, receiver, document);
     let lock = crate::ingest_dispatcher::business_key_locks();
     let _guard = lock.acquire(&key).await;
-    if let Some(known) = state
-        .store
-        .as_process_registry()
-        .lookup_correlated(state.tenant_id, &key)
-        .await?
-        .first()
-    {
+    if let Some(known) = super::correlated_owner(state, &key, None, None).await? {
         return Err(DispatchError::DuplicateProcess {
             process_id: known.process_id,
             malo_id: key,

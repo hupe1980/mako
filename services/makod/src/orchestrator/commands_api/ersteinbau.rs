@@ -26,6 +26,7 @@ struct AntwortBody {
     /// The Messlokation the Vorabinformation named.
     melo_id: String,
     /// Omit only when one eligible announcement is open for this party and location.
+    #[serde(default, deserialize_with = "super::present_reference")]
     market_reference: Option<MarketReference>,
     /// The `E_0233` code — `A03` rides 21030, `A01`/`A02`/`A04` ride 21031.
     antwortcode: String,
@@ -38,6 +39,7 @@ struct ScheiternBody {
     /// The Messlokation of the failed Eigenausbau.
     melo_id: String,
     /// Omit only when one eligible announcement is open for this party and location.
+    #[serde(default, deserialize_with = "super::present_reference")]
     market_reference: Option<MarketReference>,
     /// `SG15 STS` DE 9013 — `Z74` kein Zugang or `Z75` Kommunikationsstörung.
     grund: String,
@@ -318,6 +320,7 @@ async fn versorgung_der_messlokation(
 struct MarktpartnerinformationBody {
     continuation: Option<mako_wim::ersteinbau::ContinuedAttempt>,
     melo_id: String,
+    #[serde(default, deserialize_with = "super::present_reference")]
     market_reference: Option<MarketReference>,
     preisreferenz: mako_engine::types::Preisreferenz,
 }

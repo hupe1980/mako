@@ -8,7 +8,10 @@
 
 use mako_service::subscriptions::Subscriptions;
 use utoipa::OpenApi;
-use utoipa_axum::{router::OpenApiRouter, routes};
+use utoipa_axum::{
+    router::{OpenApiRouter, UtoipaMethodRouterExt},
+    routes,
+};
 
 use crate::handlers;
 
@@ -70,6 +73,12 @@ pub fn api(subs: &Subscriptions) -> OpenApiRouter {
         .routes(routes!(handlers::post_release))
         .routes(routes!(handlers::post_reviewed))
         .routes(routes!(handlers::get_record))
+        // A 10,000-claim snapshot with corrections exceeds the default 2 MiB.
+        // Keep the entire check in one database snapshot.
+        .routes(
+            routes!(handlers::match_charges)
+                .layer(axum::extract::DefaultBodyLimit::max(8 * 1024 * 1024)),
+        )
         .routes(routes!(handlers::get_charge_evidence))
         .routes(routes!(handlers::get_xrechnung))
         .routes(routes!(handlers::get_invoice_pdf))

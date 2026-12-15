@@ -297,6 +297,7 @@ pub async fn put_nb_contract(
     path = "/api/v1/nb-contracts/{id}",
     tag = "nb-contract",
     params(("id" = String, Path, description = "Identifier of the resource")),
+    extensions(("x-mcp" = json!({"tool":"get_nb_contract","level":"read","manual":true}))),
     responses(
         (status = 200, description = "OK", body = serde_json::Value),
         (status = 401, description = "No valid credentials", body = ApiError),

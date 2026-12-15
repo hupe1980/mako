@@ -839,7 +839,7 @@ pub fn validate_bilanzkreise(rows: &[BilanzkreisEintrag]) -> Vec<mako_service::B
                 ("standard", &row.standard),
             ] {
                 for (index, value) in values.iter().enumerate() {
-                    if let Err(error) = edi_energy::utilmd_codes::StromBilanzkreis::new(value) {
+                    if let Err(error) = edi_energy::utilmd_codes::BilanzkreisId::new(value) {
                         out.push(
                             Befund::blockiert(
                                 format!("{pfad}.{key}[{index}]"),

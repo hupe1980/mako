@@ -724,11 +724,12 @@ pub fn command(tenant: &str, task: &Task) -> Result<Command> {
 /// Propagates storage errors and [`command`]'s refusals.
 pub async fn enqueue(conn: &mut sqlx::PgConnection, tenant: &str, task: &Task) -> Result<bool> {
     let cmd = command(tenant, task)?;
-    let known: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM event_outbox WHERE event_id = $1)")
-            .bind(&cmd.key)
-            .fetch_one(&mut *conn)
-            .await?;
+    let known: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM event_outbox WHERE kind = 'command' AND event_id = $1)",
+    )
+    .bind(&cmd.key)
+    .fetch_one(&mut *conn)
+    .await?;
     if known {
         return Ok(false);
     }
@@ -929,7 +930,7 @@ pub async fn follow_up(
                  not retried, recorded on the delivery"
             );
             if let Some(key) = &delivered.subject {
-                sqlx::query("UPDATE event_outbox SET last_error = $2 WHERE event_id = $1")
+                sqlx::query("UPDATE event_outbox SET last_error = $2 WHERE kind = 'command' AND event_id = $1")
                     .bind(key)
                     .bind(&detail)
                     .execute(&mut *conn)

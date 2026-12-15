@@ -124,7 +124,7 @@ Every REST route extracts `Claims`, which also rejects a token whose
 `WARN`). The two webhook routes (`POST /api/v1/events`,
 `POST /api/v1/webhooks/angebot`) are authenticated by the Standard Webhooks
 signature over the raw body. `vertragd` refuses to start without **both**
-`[oidc]` and `inbound_secret` unless `allow_insecure_no_auth = true`. Both endpoints deduplicate on the event’s `source` and `id` within the receiving tenant. Accepting a quotation commits the customer, framework contract and all site contracts together. A failed site leaves the quotation available for redelivery.
+`[oidc]` and `inbound_secret` unless `allow_insecure_no_auth = true`. Both endpoints require CloudEvents 1.0 and return `400 webhook_id_mismatch` when the signed `webhook-id` differs from `id`. They deduplicate on the event’s `source` and `id` within the receiving tenant. Accepting a quotation commits the customer, framework contract and all site contracts together. A failed site leaves the quotation available for redelivery.
 
 `billingd` and `portald` read contract data with an `[[oidc.service_keys]]`
 credential.
@@ -207,11 +207,13 @@ Kunde (B2C: Haushalt/SLP, B2B: Unternehmen/RLM/HV)
 `vertrags_nr` and `rahmenvertrag_nr` come from a sequence (§ 41 Abs. 1 Nr. 1
 EnWG).
 
-**A component names its Bilanzkreis** (`bilanzkreis`): which Bilanzkreis a
-supply runs in is the Lieferant's choice per contract. A Strom Bilanzkreis is an
-X-type EIC with its check character; a Gas one is the code its
-Marktgebietsverantwortlicher issues; a component that is no supply carries
-none. Without one, processd fills in the single `standard` entry of the
+**Set `bilanzkreis` on each supply component.** For Strom, use an X-EIC or
+a Y-EIC registered as a Balance Group (BDEW-AWH EIC-Vergabe V1.0,
+ch. 3.5.1 and 3.6.1, pp. 12–14). Mako checks the type and check character.
+For Gas, use the code issued by the Marktgebietsverantwortlicher.
+Omit the field for other components.
+
+If a supply component omits the code, processd fills in the single `standard` entry of the
 contract's Sparte in its `[[lf.bilanzkreise]]` and refuses the Anmeldung (`MISSING_BILANZKREIS`) when it
 lists none or several — the UTILMD AHB Strom 2.2 Kap. 5.3 makes the Bilanzkreis
 Muss on a 55001, so the refusal is dead-lettered for the operator rather than
@@ -296,6 +298,12 @@ Customer calls portald /api/v1/portal/{malo_id}/…
      → 200 { customer_id, kundentyp, malo_id }  or  403
 ```
 
+A tenant can bind an `oidc_sub` to one customer. Creating a primary login also
+requires `manage-portal-identitaeten`. Adding or reactivating a login consumes
+one of `max_identitaeten_per_kunde` seats. A conflict returns `422` with
+`portal_identity_unavailable` or `portal_identity_limit`. Customer updates
+preserve the site filter. Change it at `POST /api/v1/kunden/{id}/identitaeten`.
+
 **`standort_filter` is the one restriction an identity carries.** It narrows
 an identity to the MaLos whose `standort_bezeichnung` matches, on every read
 that returns customer data, the per-request check included. An identity has no
@@ -379,7 +387,11 @@ For a multi-point contract, `product.id` identifies the contract. A component ev
 
 ### Creditor suspension orders
 
-Set `[konto].url` to the HTTPS kontod base URL and `[konto].token` to its creditor-scoped mako producer credential. Subscribe kontod to `de.mako.contract.suspension-order.changed`. Vertragd pulls orders once per minute and reports each `order@1` item through the webhook outbox.
+Configure `[konto]` with two HTTPS services. Set `url` and `token` for the
+creditor’s kontod producer account. Set `billingd_url` and a separate
+`billingd_token` with `read-billing` for the same tenant. Subscribe kontod to
+`de.mako.contract.suspension-order.changed`. Vertragd polls once a minute
+and reports each `order@1` item through the webhook outbox.
 
 For a multi-point product, send the contract component UUID in `items[].site.component`. The optional `site.contract` names `mako:vertrag/<contract number or UUID>`. A single-component product can omit `site`.
 
@@ -389,19 +401,44 @@ Vertragd ignores additional fields in an `order@1` request. A replay must carry 
 
 Vertragd checks the creditor-scoped `/v1/orders/claims` snapshot against the order’s account, contract, decision date and evidence digest. The count must cover the entire list, including any credits.
 
-Each bill can appear only once for the reviewed contract. Its `bill#posting` key must name that bill and a decimal posting index from 0 to 65535 without signs or leading zeros. Every claim needs matching contract sources, a valid due date and a nonzero signed balance in whole cents.
+Konto 0.12 supplies the numeric posting index, charge references and evidence
+digests. Each `bill#posting` must agree with the bill and index. The snapshot
+and every claim must be `traced` with no withheld charges. Each bill and
+charge appears once. Each claim needs a due date and a nonzero signed
+balance in whole cents.
 
 | Hold reason | What to check |
 |---|---|
 | `binding_missing` | Check the active supply site in kontod for this component. |
 | `case_ownership_unverified` | Check the decision identity and every reviewed posting, including the last entry in a large snapshot. A malformed claim cannot establish ownership. |
-| `local_claim_match_required` | Reconcile the reviewed postings with local records for this supply point. Contract references can span multiple sites. The order stays held. |
+| `local_claim_match_required` | Check the charge references, digests and corrections against the issued lines for this contract and MaLo in billingd. |
+| `commissioning_required` | All charges match. Verify the sector case before linking it. |
+| `physical_outcome_required` | Refresh the linked case after the NB reports the outcome. |
 
-A failed request to kontod awaits retry. A successful response containing invalid claim evidence produces a hold.
+Failed requests to either service await retry. A successful response with invalid claim evidence produces a hold.
 
 Set `items[].lifts` on a resume to `{"client_reference":"konto:suspend/1","item":"first"}`, using the actual suspension order reference and item ID. Vertragd verifies the creditor, account, product and site against that item, including after binding revocation. A missing or unmatched target stays held with `original_suspension_unverified`. Submit a corrected request with a fresh order reference.
 
-The outcome carries the original suspension decision and lists item findings in `extensions["de.mako"].findings`. Accountingd requires its own addressed market evidence for a physical restoration.
+The outcome carries the original decision and item findings in `extensions["de.mako"].findings`.
+
+#### Reconcile a commissioned Strom suspension
+
+Use an OIDC `ADMIN` token for the same tenant. Demo and disabled authentication
+cannot link cases. Set the top-level `accountingd_url` to an HTTPS endpoint
+and give `accountingd_api_key` a separate `read-books` credential.
+
+Verify the dunning case against the reviewed claims. Send the original
+`client_reference`, `item` ID, Konto `account`, site `binding_id`,
+decision `evidence_digest` and accountingd `case_id` to
+`POST /api/v1/konto/suspensions/reconcile`. This records your assignment.
+It cannot issue, cancel or restore a supply order. A case belongs to one item.
+
+Repeat the same request to refresh the evidence. A null `suspended_at`
+with no `unfulfilled` outcome means execution is pending. A confirmed
+failure, refusal or cancellation closes the item without a suspension.
+After execution, an addressed lift waits for `restored_at`. Both times
+are Unix seconds from the NB report. A mismatch returns HTTP 409 and
+leaves the recorded outcome intact.
 
 
 Supply continues through the inclusive Lieferende. After the last supplied component ends and no component is pending, the daily worker emits `de.mako.vertrag.belieferung.beendet`. Its `dataschema` is `urn:open-utility-stack:product-lifecycle:1`. A contract spanning different supply sectors carries `sector: "other"`.
@@ -879,6 +916,8 @@ vertragd delivers contract and erasure events through `event_outbox` and signs t
 [Standard Webhooks](https://www.standardwebhooks.com/).
 Each carries the `tenantid` and `correlationid` extensions. Contract
 events identify the product by contract ID in `subject`. Order outcomes identify the order by the partner’s original `bestellreferenz`. When one fact changes both, its two events share the Bestellung UUID as `correlationid`.
+
+Route by `dataschema` after verifying the signature. Deduplicate deliveries by `source` and `id`. Using `correlationid` for deduplication can discard a valid order update that accompanies a product change.
 
 | `type` | When | Payload |
 |---|---|---|

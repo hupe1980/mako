@@ -8,8 +8,8 @@
 //! `utoipa-axum`, and requires the Cedar action `manage-subscription` (the
 //! feed: `read-events`).
 //!
-//! Delivery is [Standard Webhooks]: `webhook-id` the CloudEvent `id` (the key a
-//! receiver deduplicates on), a per-attempt `webhook-timestamp`, and one `v1,`
+//! Delivery is [Standard Webhooks]: `webhook-id` the CloudEvent `id`
+//! (receivers deduplicate by `source` and `id`), a per-attempt `webhook-timestamp`, and one `v1,`
 //! signature per active secret. Deliveries with the same `partitionkey`
 //! reach an endpoint in commit order; other keys never wait. A `410 Gone`
 //! deactivates the endpoint. An endpoint registered through the API must be

@@ -24,29 +24,50 @@ def endpoint(base, path):
     return base.rstrip("/") + path
 
 
+def evidence_history(reference, fetch):
+    history = {}
+    original = None
+    charge = reference
+    while True:
+        if not isinstance(charge, str) or not charge or charge in history or len(history) >= 101:
+            raise ValueError("invalid or cyclic charge history")
+        document = fetch(charge)
+        content = json.loads(document)["content"]
+        if content["client_reference"] != charge:
+            raise ValueError("billingd returned evidence for a different charge")
+        history[charge] = document
+        if "corrects" not in content:
+            if original is not None and charge != original:
+                raise ValueError("history ends at a different booking")
+            break
+        if original is None:
+            original = content["corrects"]
+        if not original or content["corrects"] != original or charge == original:
+            raise ValueError("corrections must name one original booking")
+        energy = content.get("extensions", {}).get("energy", {})
+        charge = energy.get("previous_reference", original)
+
+    return reversed(history.items())
+
+
 def deliver(reference, billingd, konto, read_token, producer_token):
     opener = build_opener(NoRedirect)
 
-    def transfer(charge, original=False):
+    def fetch(charge):
         encoded = quote(charge, safe="")
         request = Request(endpoint(billingd, f"/api/v1/billing/charges/{encoded}/evidence"),
                           headers={"Authorization": "Bearer " + read_token})
         with opener.open(request, timeout=30) as reply:
-            document = reply.read()
-        content = json.loads(document)["content"]
-        if content["client_reference"] != charge:
-            raise ValueError("billingd returned evidence for a different charge")
-        if "corrects" in content:
-            if original or content["corrects"] == charge:
-                raise ValueError("a correction must name an original booking")
-            transfer(content["corrects"], original=True)
+            return reply.read()
+
+    for charge, document in evidence_history(reference, fetch):
+        encoded = quote(charge, safe="")
         request = Request(endpoint(konto, f"/v1/charges/{encoded}/evidence"), method="PUT",
                           headers={"Authorization": "Bearer " + producer_token,
                                    "Content-Type": "application/json"}, data=document)
         with opener.open(request, timeout=30):
             pass
 
-    transfer(reference)
 
 
 if __name__ == "__main__":

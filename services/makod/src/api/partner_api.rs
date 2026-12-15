@@ -144,6 +144,7 @@ fn internal_error(e: impl std::fmt::Display) -> ApiError {
     get,
     path = "/admin/partners",
     tag = "admin",
+    extensions(("x-mcp" = json!({"tool":"list_partners","level":"read","manual":true}))),
     responses(
         (status = 200, description = "List of partners", body = ListResponse),
         (status = 401, description = "Missing or invalid bearer token"),
@@ -184,6 +185,7 @@ pub(crate) async fn handle_list(
     operation_id = "get_partner",
     tag = "admin",
     params(("mp_id" = String, Path, description = "Marktpartner-ID")),
+    extensions(("x-mcp" = json!({"tool":"get_partner","level":"read","manual":true}))),
     responses(
         (status = 200, description = "Partner record", body = PartnerResponse),
         (status = 401, description = "Missing or invalid bearer token"),

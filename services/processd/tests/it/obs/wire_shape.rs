@@ -26,7 +26,7 @@ fn projection() -> ProcessProjection {
         malo_id: None,
         partner_mp_id: None,
         mdm_role: None,
-        answer_context: None,
+        answer_context: processd::obs::domain::AnswerContext::Unresolved,
         market_reference: None,
         eingriff: None,
         deadline_at: Some(OffsetDateTime::UNIX_EPOCH),

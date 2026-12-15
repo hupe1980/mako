@@ -144,7 +144,8 @@ pub async fn upsert_kunde<'c>(
     pool: impl sqlx::Acquire<'c, Database = sqlx::Postgres>,
     tenant: &str,
     input: &CreateKundeInput,
-) -> Result<Uuid> {
+    limit: u32,
+) -> Result<PortalWrite> {
     let mut tx = pool.begin().await?;
     let id = Uuid::new_v4();
     let haushaltskunde = input.haushaltskunde.unwrap_or(input.kundentyp == "B2C");
@@ -208,10 +209,14 @@ pub async fn upsert_kunde<'c>(
             display_name: None,
             standort_filter: None,
         };
-        upsert_identitaet_tx(&mut tx, actual_id, tenant, &identity).await?;
+        let outcome =
+            upsert_identitaet_tx(&mut tx, actual_id, tenant, &identity, limit, true).await?;
+        if !matches!(outcome, PortalWrite::Saved(_)) {
+            return Ok(outcome);
+        }
     }
     tx.commit().await?;
-    Ok(actual_id)
+    Ok(PortalWrite::Saved(actual_id))
 }
 
 /// Apply a partial update. `NULL` fields are left untouched.
@@ -286,23 +291,37 @@ pub async fn fetch_kunde(
     )
 }
 
-/// Resolve an OIDC sub to the associated Kunde.
-///
-/// Joins through `kunden_identitaeten` so that B2B users (one company, N
-/// logins) all map to the same Kunde.
-///
-/// # Errors
-///
-/// Propagates storage errors.
+#[derive(sqlx::FromRow)]
+pub struct PortalCustomer {
+    #[sqlx(flatten)]
+    pub kunde: KundeRow,
+    pub identity_id: Uuid,
+    pub standort_filter: Option<String>,
+    pub active_malo_ids: Vec<String>,
+    pub contract_count: i64,
+}
+
+/// Read the active login and its allowed sites in one snapshot.
 pub async fn fetch_kunde_by_sub(
     pool: &PgPool,
     oidc_sub: &str,
     tenant: &str,
-) -> Result<Option<KundeRow>> {
+) -> Result<Option<PortalCustomer>> {
     Ok(sqlx::query_as(
-        "SELECT k.* FROM kunden k
-         JOIN kunden_identitaeten i ON i.customer_id = k.id
-         WHERE i.oidc_sub = $1 AND i.tenant = $2 AND i.aktiv = true",
+        "SELECT k.*, i.id AS identity_id, i.standort_filter,
+                (SELECT count(*) FROM versorgungsvertraege v
+                 WHERE v.customer_id=k.id AND v.tenant=k.tenant
+                   AND (i.standort_filter IS NULL OR v.standort_bezeichnung=i.standort_filter)
+                ) AS contract_count,
+                ARRAY(SELECT DISTINCT c.malo_id FROM versorgungsvertraege v
+                      JOIN vertragskomponenten c ON c.vertrag_id=v.id AND c.tenant=v.tenant
+                      WHERE v.customer_id=k.id AND v.tenant=k.tenant
+                        AND (i.standort_filter IS NULL OR v.standort_bezeichnung=i.standort_filter)
+                        AND c.status IN ('AKTIV','BESTAETIGT') AND c.malo_id IS NOT NULL
+                      ORDER BY c.malo_id) AS active_malo_ids
+         FROM kunden k
+         JOIN kunden_identitaeten i ON i.customer_id=k.id AND i.tenant=k.tenant
+         WHERE i.oidc_sub=$1 AND i.tenant=$2 AND i.aktiv",
     )
     .bind(oidc_sub)
     .bind(tenant)
@@ -612,27 +631,63 @@ pub async fn fetch_zahlungsinformation(
 
 // ── Portal identities ─────────────────────────────────────────────────────────
 
-/// Upsert a portal identity. Idempotent on `oidc_sub`.
-///
-/// # Errors
-///
-/// Propagates storage errors.
+/// Outcome of an atomic customer or portal identity write.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PortalWrite {
+    Saved(Uuid),
+    CustomerNotFound,
+    InvalidSubject,
+    SubjectTaken,
+    LimitReached,
+}
+
+/// A subject belongs to exactly one customer within its tenant.
 pub async fn upsert_identitaet(
     pool: &PgPool,
     customer_id: Uuid,
     tenant: &str,
     input: &UpsertIdentitaetInput,
-) -> Result<Uuid> {
-    let mut conn = pool.acquire().await?;
-    upsert_identitaet_tx(&mut conn, customer_id, tenant, input).await
+    limit: u32,
+) -> Result<PortalWrite> {
+    let mut tx = pool.begin().await?;
+    // Serialize the seat count with all other additions and erasure for this customer.
+    if sqlx::query_scalar::<_, Uuid>("SELECT id FROM kunden WHERE tenant=$1 AND id=$2 FOR UPDATE")
+        .bind(tenant)
+        .bind(customer_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .is_none()
+    {
+        return Ok(PortalWrite::CustomerNotFound);
+    }
+    let outcome = upsert_identitaet_tx(&mut tx, customer_id, tenant, input, limit, false).await?;
+    tx.commit().await?;
+    Ok(outcome)
 }
 
-pub(crate) async fn upsert_identitaet_tx(
+async fn upsert_identitaet_tx(
     conn: &mut sqlx::PgConnection,
     customer_id: Uuid,
     tenant: &str,
     input: &UpsertIdentitaetInput,
-) -> Result<Uuid> {
+    limit: u32,
+    primary: bool,
+) -> Result<PortalWrite> {
+    if input.oidc_sub.trim().is_empty() {
+        return Ok(PortalWrite::InvalidSubject);
+    }
+    let others: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM kunden_identitaeten
+         WHERE customer_id = $1 AND tenant = $2 AND aktiv AND oidc_sub <> $3",
+    )
+    .bind(customer_id)
+    .bind(tenant)
+    .bind(&input.oidc_sub)
+    .fetch_one(&mut *conn)
+    .await?;
+    if others >= i64::from(limit) {
+        return Ok(PortalWrite::LimitReached);
+    }
     let id = Uuid::new_v4();
     let row = sqlx::query(
         "INSERT INTO kunden_identitaeten
@@ -641,9 +696,10 @@ pub(crate) async fn upsert_identitaet_tx(
          ON CONFLICT (tenant, oidc_sub) DO UPDATE
            SET email           = COALESCE(EXCLUDED.email, kunden_identitaeten.email),
                display_name    = COALESCE(EXCLUDED.display_name, kunden_identitaeten.display_name),
-               standort_filter = EXCLUDED.standort_filter,
+               standort_filter = CASE WHEN $8 THEN kunden_identitaeten.standort_filter ELSE EXCLUDED.standort_filter END,
                aktiv           = true,
                updated_at      = now()
+         WHERE kunden_identitaeten.customer_id = EXCLUDED.customer_id
          RETURNING id",
     )
     .bind(id)
@@ -653,9 +709,13 @@ pub(crate) async fn upsert_identitaet_tx(
     .bind(&input.email)
     .bind(&input.display_name)
     .bind(&input.standort_filter)
-    .fetch_one(&mut *conn)
+    .bind(primary)
+    .fetch_optional(&mut *conn)
     .await?;
-    Ok(row.try_get("id")?)
+    match row {
+        Some(row) => Ok(PortalWrite::Saved(row.try_get("id")?)),
+        None => Ok(PortalWrite::SubjectTaken),
+    }
 }
 
 /// # Errors
@@ -725,36 +785,16 @@ pub async fn deactivate_identitaet_by_sub(
 /// # Errors
 ///
 /// Propagates storage errors.
-pub async fn update_letzter_login(pool: &PgPool, oidc_sub: &str, tenant: &str) -> Result<()> {
+pub async fn update_letzter_login(pool: &PgPool, identity_id: Uuid, tenant: &str) -> Result<()> {
     sqlx::query(
         "UPDATE kunden_identitaeten SET letzter_login = now(), updated_at = now()
-         WHERE oidc_sub = $1 AND tenant = $2 AND aktiv = true",
+         WHERE id = $1 AND tenant = $2 AND aktiv = true",
     )
-    .bind(oidc_sub)
+    .bind(identity_id)
     .bind(tenant)
     .execute(pool)
     .await?;
     Ok(())
-}
-
-/// Count active identities — enforces `max_identitaeten_per_kunde`.
-///
-/// # Errors
-///
-/// Propagates storage errors.
-pub async fn count_active_identitaeten(
-    pool: &PgPool,
-    customer_id: Uuid,
-    tenant: &str,
-) -> Result<i64> {
-    Ok(sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM kunden_identitaeten
-         WHERE customer_id = $1 AND tenant = $2 AND aktiv = true",
-    )
-    .bind(customer_id)
-    .bind(tenant)
-    .fetch_one(pool)
-    .await?)
 }
 
 // ── GGV-Betreiber (§ 42b EnWG) ────────────────────────────────────────────────

@@ -539,6 +539,7 @@ pub mod idempotency;
 mod invoic_stellen;
 mod lf_anmeldung_gas;
 mod lieferbeginn_receipts;
+mod supplier_execution;
 pub(crate) use lieferbeginn_receipts::has_signed_confirmation;
 mod billing_offer;
 mod emob;
@@ -1067,6 +1068,14 @@ fn answering_strom_msb(state: &CommandsApiState) -> Result<&str, DispatchError> 
         })
 }
 
+// Only omission permits location-only selection. A null selector must not
+// authorize an answer to whichever transaction happens to remain open.
+fn present_reference<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<mako_service::market_reference::MarketReference>, D::Error> {
+    mako_service::market_reference::MarketReference::deserialize(deserializer).map(Some)
+}
+
 fn select_market_reference(
     mut candidates: Vec<(
         mako_engine::ids::ProcessIdentity,
@@ -1154,28 +1163,36 @@ async fn find_correlated_identity(
     workflow_name: &'static str,
     process_id: Option<mako_engine::ids::ProcessId>,
 ) -> Result<mako_engine::ids::ProcessIdentity, DispatchError> {
-    let identities = state
+    correlated_owner(state, business_key, Some(workflow_name), process_id)
+        .await?
+        .ok_or_else(|| DispatchError::ProcessNotFound {
+            business_key: business_key.to_owned(),
+            workflow_name,
+        })
+}
+
+/// A duplicate receipt identifies the same owner regardless of registry iteration order.
+async fn correlated_owner(
+    state: &CommandsApiState,
+    business_key: &str,
+    workflow: Option<&str>,
+    process: Option<mako_engine::ids::ProcessId>,
+) -> Result<Option<mako_engine::ids::ProcessIdentity>, DispatchError> {
+    let mut owners = state
         .store
         .as_process_registry()
         .lookup_correlated(state.tenant_id, business_key)
-        .await
-        .map_err(|e| {
-            DispatchError::Engine(mako_engine::error::EngineError::store(e.to_string()))
-        })?;
-    let mut matching: Vec<_> = identities
-        .into_iter()
-        .filter(|id| id.workflow_id.name.as_ref() == workflow_name)
-        .filter(|id| process_id.is_none_or(|expected| id.process_id == expected))
-        .collect();
-    match matching.len() {
-        0 => Err(DispatchError::ProcessNotFound {
+        .await?;
+    owners.retain(|id| {
+        workflow.is_none_or(|name| id.workflow_id.name.as_ref() == name)
+            && process.is_none_or(|expected| id.process_id == expected)
+    });
+    match owners.as_slice() {
+        [] => Ok(None),
+        [owner] => Ok(Some(owner.clone())),
+        _ => Err(DispatchError::AmbiguousProcess {
             business_key: business_key.to_owned(),
-            workflow_name,
-        }),
-        1 => Ok(matching.remove(0)),
-        n => Err(DispatchError::AmbiguousProcess {
-            business_key: business_key.to_owned(),
-            count: n,
+            count: owners.len(),
         }),
     }
 }
@@ -1354,13 +1371,7 @@ async fn issue_readings(
     let key = mako_service::market_reference::document_key(17102, requester, operator, number);
     let lock = crate::ingest_dispatcher::business_key_locks();
     let _guard = lock.acquire(&key).await;
-    if let Some(known) = state
-        .store
-        .as_process_registry()
-        .lookup_correlated(state.tenant_id, &key)
-        .await?
-        .first()
-    {
+    if let Some(known) = correlated_owner(state, &key, None, None).await? {
         return Err(DispatchError::DuplicateProcess {
             process_id: known.process_id,
             malo_id: key,

@@ -119,6 +119,7 @@
     "ItemState": {
       "type": "string",
       "enum": [
+        "failed",
         "held",
         "rejected",
         "completed",

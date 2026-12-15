@@ -89,6 +89,14 @@ function stub() {
                 {
                   id: "k-1",
                   message_ref: "UTILMD-2031-0007",
+                  market_reference: {
+                    document: "UTILMD-2031-0007",
+                    transaction: "IDE-0007",
+                    sender: { role: "LF", id: "9900077000006" },
+                    receiver: { role: "NB", id: "9900357000004" },
+                    direction: "outbound",
+                    pruefidentifikator: "55001",
+                  },
                   process_id: "p-7",
                   pid: 55001,
                   origins: ["aperak"],
@@ -138,6 +146,7 @@ describe("the Arbeitsvorrat on Heute", () => {
     const fall = (await screen.findByText(/Prüfidentifikator unbekannt/)).closest("li");
     expect(fall?.textContent).toContain("Korrigieren und neu senden");
     expect(fall?.textContent).toContain("UTILMD-2031-0007");
+    expect(fall?.textContent).toContain("IDE-0007");
     // invoicd did not answer: unavailable, never 0.
     await waitFor(() =>
       expect(row(list, /^Gehaltene Rechnungen/)?.textContent).toMatch(/nicht erreichbar/),

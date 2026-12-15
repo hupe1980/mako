@@ -501,6 +501,7 @@ fn an_unreported_msb_wechsel_renders_a_sendable_21013() {
     let (state, _) = step(
         DeviceChangeState::default(),
         C::ReceiveUtilmd {
+            document_number: "BGM-TEST-1".into(),
             transaktionsgrund: Some("E03".to_owned()),
             pid: Pruefidentifikator::new(55_042).expect("valid"),
             sender: MarktpartnerCode::new(MSBN),
@@ -586,6 +587,7 @@ fn a_refused_zuordnung_renders_a_sendable_21011_to_three_recipients() {
     let (state, _) = step(
         DeviceChangeState::default(),
         C::ReceiveUtilmd {
+            document_number: "BGM-TEST-1".into(),
             transaktionsgrund: Some("E03".to_owned()),
             pid: Pruefidentifikator::new(55_042).expect("valid"),
             sender: MarktpartnerCode::new(MSBN),

@@ -37,7 +37,6 @@ spec:
       - `de.mako.messwert.smgw.cert.expiry-warning` — cert 90/30/7 days from expiry; escalate renewal to the MSB before §14a Fernsteuerbarkeit is lost
       - `de.mako.messwert.reading.quality.warning` — SMGW may be cause of quality degradation
       - `de.mako.messwert.reading.direct.stored`   — verify gateway session is healthy post-push
-      - `de.mako.engine.process.initiated`       — §14a Steuerungsauftrag (check CLS channel)
       - `de.mako.markt.geraet.konfiguration.updated` — device config changed, re-check compliance
 
       ## PROCEDURE

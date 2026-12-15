@@ -1030,6 +1030,36 @@ pub struct EdmdClient {
     up: Upstream,
 }
 
+// Edmd emits decimal strings. A JSON number may already have lost precision.
+fn sharing_kwh(value: &serde_json::Value) -> Option<Decimal> {
+    let raw = value.as_str()?;
+    let digits = raw.strip_prefix('-').unwrap_or(raw);
+    if !digits.starts_with(|c: char| c.is_ascii_digit())
+        || digits.ends_with('.')
+        || !digits.bytes().all(|c| c.is_ascii_digit() || c == b'.')
+    {
+        return None;
+    }
+    Decimal::from_str_exact(raw).ok()
+}
+
+/// Reconcile the community and member balances before accepting a credit.
+fn sharing_generation(body: &serde_json::Value, allocated: Decimal) -> Option<Decimal> {
+    let nonnegative = |key: &str| sharing_kwh(&body[key]).filter(|n| *n >= Decimal::ZERO);
+    let production = sharing_kwh(&body["total_production_kwh"])?;
+    let pool = nonnegative("total_pool_kwh")?;
+    let total = nonnegative("total_allocated_kwh")?;
+    let residual = nonnegative("unallocated_kwh")?;
+    let demand = nonnegative("consumption_kwh")?;
+    let grid = nonnegative("net_grid_draw_kwh")?;
+    // Each plant is clamped in each quarter, so signed production may be negative.
+    (production <= pool
+        && allocated <= total
+        && billing::exact::add(total, residual).ok()? == pool
+        && billing::exact::add(allocated, grid).ok()? == demand)
+        .then_some(production)
+}
+
 impl EdmdClient {
     pub fn new(base_url: &str, api_key: Option<String>) -> Self {
         Self {
@@ -1209,12 +1239,14 @@ impl EdmdClient {
                 serde_json::json!({"malo_id": malo_id, "expected_intervals": expected, "received_intervals": received}),
             ));
         }
-        let allocated_kwh = decimal_from_json(body.get("allocated_kwh")).ok_or_else(|| {
-            BillingError::upstream(
-                "edmd",
-                format!("no readable allocated_kwh for MaLo {malo_id}"),
+        let invalid_balance = || {
+            BillingError::unprocessable_with(
+                "SHARING_BALANCE_INVALID",
+                "The sharing totals must reconcile with the participant credit and the community pool.",
+                serde_json::json!({"malo_id":malo_id,"community_id":community_id}),
             )
-        })?;
+        };
+        let allocated_kwh = sharing_kwh(&body["allocated_kwh"]).ok_or_else(invalid_balance)?;
         if allocated_kwh < rust_decimal::Decimal::ZERO {
             return Err(BillingError::unprocessable_with(
                 "SHARING_ALLOCATION_NEGATIVE",
@@ -1227,7 +1259,7 @@ impl EdmdClient {
         let sum = values.and_then(|rows| {
             rows.iter()
                 .try_fold(rust_decimal::Decimal::ZERO, |sum, row| {
-                    let quantity = rust_decimal::Decimal::from_str_exact(row.as_str()?).ok()?;
+                    let quantity = sharing_kwh(row)?;
                     (quantity >= rust_decimal::Decimal::ZERO).then_some(())?;
                     billing::exact::add(sum, quantity).ok()
                 })
@@ -1246,12 +1278,13 @@ impl EdmdClient {
                 "The quarter-hour quantities must cover the billing window and sum exactly to the allocation.",
             ));
         }
+        let production = sharing_generation(&body, allocated_kwh).ok_or_else(invalid_balance)?;
         let trace = serde_json::json!({"from":from_dt.to_offset(time::UtcOffset::UTC).format(&rfc3339).context("format UTC start")?,
             "step_minutes":15,"unit":"KWH","values":trace["values"]});
         Ok(Some((
             energy_billing::EnergyShareMeterInput {
                 allocated_kwh,
-                total_plant_generation_kwh: decimal_from_json(body.get("total_production_kwh")),
+                total_plant_generation_kwh: Some(production),
                 // Capping each quarter at consumption gives no fixed fraction for the period.
                 allocation_fraction: None,
                 gemeinschaft_id: Some(community_id.to_owned()),

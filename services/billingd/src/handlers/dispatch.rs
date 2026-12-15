@@ -1972,6 +1972,11 @@ mod sharing_allocation_tests {
                 "interval_count": 2976,
                 "allocated_kwh": "123.456789",
                 "total_production_kwh": "900",
+                "total_pool_kwh": "900",
+                "total_allocated_kwh": "800",
+                "unallocated_kwh": "100",
+                "consumption_kwh": "124",
+                "net_grid_draw_kwh": "0.543211",
             }),
         )
         .await
@@ -2102,6 +2107,69 @@ mod sharing_allocation_tests {
     }
 
     #[tokio::test]
+    async fn a_balanced_trace_cannot_authorize_an_impossible_credit() {
+        use axum::http::StatusCode;
+        use serde_json::json;
+        let day = date!(2026 - 03 - 29);
+        // Signed generation can fall below the sum of the clamped pools.
+        let balance = json!({
+            "interval_count":92, "allocated_kwh":"2",
+            "total_production_kwh":"-1", "total_pool_kwh":"5",
+            "total_allocated_kwh":"3","unallocated_kwh":"2",
+            "consumption_kwh":"3","net_grid_draw_kwh":"1"
+        });
+        let bill = async |reply| {
+            let url = allocation_server(StatusCode::OK, reply).await;
+            build_quantities(
+                &deps(&url),
+                Some(PLANT),
+                &sharing(),
+                &req(),
+                "51238696012",
+                day,
+                day,
+            )
+            .await
+        };
+        let (q, _) = bill(balance.clone()).await.expect("92 quarters");
+        let share = q.energy_share.unwrap();
+        assert_eq!(share.allocated_kwh, dec!(2));
+        assert_eq!(share.total_plant_generation_kwh, Some(dec!(-1)));
+        for (field, value) in [
+            ("total_pool_kwh", json!("1")),
+            ("total_pool_kwh", json!("-1")),
+            ("total_production_kwh", json!("5.01")),
+            ("total_production_kwh", json!(null)),
+            ("total_allocated_kwh", json!("1")),
+            ("unallocated_kwh", json!("-1")),
+            ("consumption_kwh", json!("-1")),
+            ("net_grid_draw_kwh", json!("0")),
+            ("consumption_kwh", json!("3.00000000000000000000000000001")),
+            ("total_pool_kwh", json!(5)),
+            ("consumption_kwh", json!("3_0")),
+            (
+                "total_allocated_kwh",
+                json!("79228162514264337593543950335"),
+            ),
+        ] {
+            let mut reply = balance.clone();
+            reply[field] = value;
+            let err = bill(reply).await.expect_err(field);
+            assert_eq!(err.code(), "SHARING_BALANCE_INVALID", "{field}");
+        }
+        let mut reply = balance;
+        reply["total_allocated_kwh"] = json!("1");
+        reply["unallocated_kwh"] = json!("4");
+        assert_eq!(
+            bill(reply)
+                .await
+                .expect_err("participant exceeds community")
+                .code(),
+            "SHARING_BALANCE_INVALID"
+        );
+    }
+
+    #[tokio::test]
     async fn a_sharing_total_must_equal_its_quarters() {
         let url = allocation_server(axum::http::StatusCode::OK, serde_json::json!({
             "interval_count":96, "allocated_kwh":"1",
@@ -2204,7 +2272,10 @@ mod sharing_allocation_tests {
         assert_eq!(err.body()["error"]["expected_intervals"], 100);
         let url = allocation_server(
             StatusCode::OK,
-            json!({"interval_count":100,"allocated_kwh":"0"}),
+            json!({"interval_count":100,"allocated_kwh":"0",
+                "total_production_kwh":"-2","total_pool_kwh":"0",
+                "total_allocated_kwh":"0","unallocated_kwh":"0",
+                "consumption_kwh":"3","net_grid_draw_kwh":"3"}),
         )
         .await;
         let (q, _) = build_quantities(

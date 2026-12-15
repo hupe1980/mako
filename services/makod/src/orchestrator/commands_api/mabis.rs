@@ -363,14 +363,7 @@ pub(super) async fn dispatch_mabis_summenzeitreihe_uebermitteln(
     );
     let lock = crate::ingest_dispatcher::business_key_locks();
     let _guard = lock.acquire(&key).await;
-    if let Some(known) = state
-        .store
-        .as_process_registry()
-        .lookup_correlated(state.tenant_id, &key)
-        .await?
-        .into_iter()
-        .find(|id| id.workflow_id.name.as_ref() == "mabis-billing")
-    {
+    if let Some(known) = super::correlated_owner(state, &key, Some("mabis-billing"), None).await? {
         return Err(DispatchError::DuplicateProcess {
             process_id: known.process_id,
             malo_id: key,
@@ -921,14 +914,7 @@ async fn issue_order(
     let key = original.key();
     let locks = crate::ingest_dispatcher::business_key_locks();
     let _guard = locks.acquire(&key).await;
-    if let Some(known) = state
-        .store
-        .as_process_registry()
-        .lookup_correlated(state.tenant_id, &key)
-        .await?
-        .into_iter()
-        .find(|id| id.workflow_id.name.as_ref() == WORKFLOW_NAME)
-    {
+    if let Some(known) = super::correlated_owner(state, &key, Some(WORKFLOW_NAME), None).await? {
         return Err(DispatchError::DuplicateProcess {
             process_id: known.process_id,
             malo_id: key,
@@ -1209,14 +1195,7 @@ async fn send_zp_request(
     .expect("strings serialize");
     let lock = crate::ingest_dispatcher::business_key_locks();
     let _guard = lock.acquire(&key).await;
-    if let Some(known) = state
-        .store
-        .as_process_registry()
-        .lookup_correlated(state.tenant_id, &key)
-        .await?
-        .into_iter()
-        .find(|id| id.workflow_id.name.as_ref() == WORKFLOW_NAME)
-    {
+    if let Some(known) = super::correlated_owner(state, &key, Some(WORKFLOW_NAME), None).await? {
         return Err(DispatchError::DuplicateProcess {
             process_id: known.process_id,
             malo_id: key,
@@ -1290,13 +1269,8 @@ async fn issue_profile(
     let key = mako_mabis::issued_profile_key(issuer, lf, document);
     let lock = crate::ingest_dispatcher::business_key_locks();
     let _guard = lock.acquire(&key).await;
-    if let Some(known) = state
-        .store
-        .as_process_registry()
-        .lookup_correlated(state.tenant_id, &key)
-        .await?
-        .into_iter()
-        .find(|id| id.workflow_id.name.as_ref() == PROFIL_WORKFLOW_NAME)
+    if let Some(known) =
+        super::correlated_owner(state, &key, Some(PROFIL_WORKFLOW_NAME), None).await?
     {
         return Err(DispatchError::DuplicateProcess {
             process_id: known.process_id,

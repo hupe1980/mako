@@ -976,7 +976,7 @@ impl EdifactIngestDispatcher {
                     .map_err(|_| bad())?;
                     let bilanzkreis = tx
                         .bilanzkreis()
-                        .filter(|v| edi_energy::utilmd_codes::StromBilanzkreis::new(v).is_ok())
+                        .filter(|v| edi_energy::utilmd_codes::BilanzkreisId::new(v).is_ok())
                         .ok_or_else(bad)?;
                     Some(mako_gpke::generation_assignment::Confirmation {
                         start,
@@ -1736,8 +1736,8 @@ impl EdifactIngestDispatcher {
                         .into_iter()
                         .filter(|l| !l.is_empty())
                         .collect();
+                    let name = mako_gpke::datenabruf_msb::WORKFLOW_NAME;
                     if pid == 17113 {
-                        let name = mako_gpke::datenabruf_msb::WORKFLOW_NAME;
                         if !matches!(
                             &cmd,
                             mako_gpke::DatenabrufMsbCommand::ReceiveAnfrage {
@@ -1770,34 +1770,22 @@ impl EdifactIngestDispatcher {
                                 reason: "unverified_metering_original",
                             });
                         }
-                        let receipt = match self.market_document_receipt(msg, name).await? {
-                            Ok(r) => r,
-                            Err(outcome) => return Ok(outcome),
-                        };
-                        let mut correlated = extra;
-                        correlated.extend([key.as_str(), receipt.contents.as_str()]);
-                        return self
-                            .spawn_or_resume_keyed::<GpkeDatenabrufMsbWorkflow>(
-                                inbound,
-                                &receipt.address,
-                                name,
-                                cmd,
-                                &fv,
-                                &frist,
-                                &correlated,
-                                Some(occupied_by_own_reference),
-                            )
-                            .await;
                     }
+                    let receipt = match self.market_document_receipt(msg, name).await? {
+                        Ok(r) => r,
+                        Err(outcome) => return Ok(outcome),
+                    };
+                    let mut correlated = extra;
+                    correlated.extend([key.as_str(), receipt.contents.as_str()]);
                     self.spawn_or_resume_keyed::<GpkeDatenabrufMsbWorkflow>(
                         inbound,
-                        &key,
-                        "gpke-datenabruf-msb",
+                        &receipt.address,
+                        name,
                         cmd,
                         &fv,
                         &frist,
-                        &extra,
-                        Some(|s| !s.is_terminal()),
+                        &correlated,
+                        Some(occupied_by_own_reference),
                     )
                     .await
                 } else {

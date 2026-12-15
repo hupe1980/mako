@@ -14,9 +14,6 @@ use sqlx::{PgPool, Row};
 // ── SteuerbareRessource ───────────────────────────────────────────────────────
 
 /// Persistent store for `SteuerbareRessource` registrations.
-///
-/// Populated by the WiM iMS Steuerungsauftrag process (PID 55168)
-/// and by operator REST uploads.
 #[derive(Clone, Debug)]
 pub struct PgSteuerbareRessourceRepository {
     pool: PgPool,

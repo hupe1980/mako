@@ -23,8 +23,12 @@ just test                     # the whole suite, under cargo-nextest when instal
 just test-crate mako-fristen   # cargo test -p mako-fristen --all-features
 just test-doc                  # doctests — `--all-targets` does not run them
 just recovery-drill --json     # measured cold restore with duplicate-delivery checks
+just check-sql                 # prepare SQL against each service schema (Docker or MAKO_CHECK_SQL_URL)
 just test-db                   # the real-PostgreSQL suites (needs Docker)
 ```
+
+Bind runtime SQL values as parameters, including lists with `= ANY($1)`.
+`just check-sql` fails on unresolved format captures and prints the source location.
 
 A crate's integration tests are one binary, `tests/it/main.rs`, with one
 module per file under `tests/it/`. Add a test file there and name it in

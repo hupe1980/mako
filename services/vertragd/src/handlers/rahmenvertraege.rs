@@ -129,6 +129,7 @@ pub async fn list_by_kunde(
     tag = "rahmenvertraege",
     operation_id = "get_rahmenvertrag",
     params(("id" = uuid::Uuid, Path, description = "The resource's id")),
+    extensions(("x-mcp" = json!({"tool":"get_rahmenvertrag","level":"read","manual":true}))),
     responses(
         (status = 200, body = serde_json::Value),
         (status = 401, description = "No valid token", body = ApiError),

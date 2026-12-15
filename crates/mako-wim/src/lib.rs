@@ -68,6 +68,7 @@
 //! let AnyMessage::Utilmd(u) = &msg else { anyhow::bail!("not UTILMD") };
 //!
 //! let cmd = DeviceChangeCommand::ReceiveUtilmd {
+//!     document_number: u.bgm().and_then(|b| b.document_id.clone()).ok_or_else(|| anyhow::anyhow!("missing BGM"))?,
 //!     pid:               msg.detect_pruefidentifikator()?,
 //!     sender:            u.sender().and_then(|n| n.party_id.clone()).unwrap_or_default(),
 //!     receiver:          u.receiver().and_then(|n| n.party_id.clone()).unwrap_or_default(),

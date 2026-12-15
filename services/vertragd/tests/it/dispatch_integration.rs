@@ -1,17 +1,4 @@
-//! Real-PostgreSQL guards for the contract-lifecycle invariants that live in
-//! SQL, not in Rust: idempotent supply-contract creation (no duplicate
-//! Lieferbeginn), the Stornierung state guard, and tenant-scoped mutation.
-//!
-//! PostgreSQL is self-managed via testcontainers (a Docker daemon is the only
-//! requirement); the tests skip gracefully when Docker is unavailable:
-//!
-//! ```bash
-//! just test-vertragd-db
-//! ```
-#![expect(
-    clippy::disallowed_methods,
-    reason = "a test connects straight to its throwaway container; pool sizing and lifetimes are a deployment concern"
-)]
+//! Run the contract lifecycle checks against disposable PostgreSQL containers with `just test-vertragd-db`.
 
 mod konto;
 mod supply;
@@ -22,9 +9,8 @@ use vertragd::pg::{self, Initiator};
 
 const SCHEMA: &str = include_str!("../../migrations/0001_schema.sql");
 
-async fn test_pool(_test_name: &str) -> Option<(PgPool, PgContainer)> {
-    let (url, container) = pg_container().await?;
-    let pool = PgPool::connect(&url).await.ok()?;
+pub(crate) async fn test_pool() -> (PgPool, PgContainer) {
+    let (pool, container) = mako_test_support::postgres::postgres(10).await;
     sqlx::raw_sql(SCHEMA)
         .execute(&pool)
         .await
@@ -32,7 +18,7 @@ async fn test_pool(_test_name: &str) -> Option<(PgPool, PgContainer)> {
     mako_service::outbox::ensure_schema(&pool)
         .await
         .expect("outbox schema");
-    Some((pool, container))
+    (pool, container)
 }
 
 /// The commands of `kind` this tenant owes, not yet delivered or dead-lettered.
@@ -128,9 +114,7 @@ const MALO: &str = "51238696012";
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn reposting_same_erp_contract_id_dispatches_no_second_lieferbeginn() {
-    let Some((pool, _pg)) = test_pool("idempotent_create").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let tenant = "9800000000002";
     let kunde = make_kunde(&pool, tenant).await;
     let input = vertrag_input("ERP-CONTRACT-1");
@@ -230,7 +214,7 @@ pub(crate) async fn activate(pool: &PgPool, vertrag_id: Uuid) {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_bg7_buyer_resolves_from_the_kunde_behind_the_malo() {
-    let (pool, _pg) = test_pool("bg7_buyer").await.expect("PostgreSQL");
+    let (pool, _pg) = test_pool().await;
     let tenant = "9800000000009";
     let kunde = make_kunde(&pool, tenant).await;
 
@@ -331,9 +315,7 @@ async fn the_bg7_buyer_resolves_from_the_kunde_behind_the_malo() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_kunde_without_master_data_yields_empty_buyer_terms() {
-    let Some((pool, _pg)) = test_pool("bg7_buyer_empty").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let tenant = "9800000000010";
     let kunde = make_kunde(&pool, tenant).await;
     let v =
@@ -365,9 +347,7 @@ async fn a_kunde_without_master_data_yields_empty_buyer_terms() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_rechnungsempfaenger_is_classified_by_its_own_kundentyp() {
-    let Some((pool, _pg)) = test_pool("bg7_unternehmer").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let tenant = "9800000000013";
     let kunde = make_kunde(&pool, tenant).await;
     sqlx::query(
@@ -409,9 +389,7 @@ async fn the_rechnungsempfaenger_is_classified_by_its_own_kundentyp() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_rahmenvertrag_holder_resolves_as_the_bundled_invoice_buyer() {
-    let Some((pool, _pg)) = test_pool("bg7_rahmenvertrag").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let tenant = "9800000000011";
     let kunde = make_kunde(&pool, tenant).await;
     sqlx::query("UPDATE kunden SET geschaeftspartner = $2::jsonb WHERE id = $1")
@@ -458,9 +436,7 @@ async fn the_rahmenvertrag_holder_resolves_as_the_bundled_invoice_buyer() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn stornierung_is_refused_on_an_active_contract() {
-    let Some((pool, _pg)) = test_pool("storniere_guard").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let tenant = "9800000000002";
     let kunde = make_kunde(&pool, tenant).await;
     let inserted =
@@ -504,14 +480,35 @@ async fn stornierung_is_refused_on_an_active_contract() {
     assert_eq!(still_active, "AKTIV", "the active contract is untouched");
 }
 
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn strom_contract_persists_a_y_balance_group() {
+    let (pool, _pg) = test_pool().await;
+    let tenant = "9800000000002";
+    let kunde = make_kunde(&pool, tenant).await;
+    let mut input = vertrag_input("ERP-Y");
+    let group = "11YBK-BEISPIEL-1";
+    input.komponenten[0].bilanzkreis = Some(group.to_owned());
+    let contract = pg::insert_versorgungsvertrag(&pool, kunde, tenant, tenant, &input)
+        .await
+        .expect("store the Y-EIC");
+    let stored: String = sqlx::query_scalar(
+        "SELECT bilanzkreis FROM vertragskomponenten WHERE tenant = $1 AND vertrag_id = $2",
+    )
+    .bind(tenant)
+    .bind(contract.id)
+    .fetch_one(&pool)
+    .await
+    .expect("read the supply component");
+    assert_eq!(stored, group);
+}
+
 // ── D18 — tenant-scoped mutation ──────────────────────────────────────────────
 
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn update_vertrag_status_is_tenant_scoped() {
-    let Some((pool, _pg)) = test_pool("tenant_scope").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let tenant = "9800000000002";
     let other = "9800000000099";
     let kunde = make_kunde(&pool, tenant).await;
@@ -569,10 +566,7 @@ fn agg_input(
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn overlapping_aggregatorvertraege_are_refused() {
-    let Some((pool, _c)) = test_pool("agg_overlap").await else {
-        eprintln!("skipping: Docker unavailable");
-        return;
-    };
+    let (pool, _c) = test_pool().await;
     let t = "9900357000004";
 
     // 2026-01-01 .. open-ended
@@ -607,10 +601,7 @@ async fn overlapping_aggregatorvertraege_are_refused() {
 async fn back_to_back_aggregatorvertraege_are_allowed() {
     use std::str::FromStr as _;
 
-    let Some((pool, _c)) = test_pool("agg_succession").await else {
-        eprintln!("skipping: Docker unavailable");
-        return;
-    };
+    let (pool, _c) = test_pool().await;
     let t = "9900357000004";
     let sr = "C1234567890123456789012345678901";
 
@@ -668,9 +659,7 @@ async fn back_to_back_aggregatorvertraege_are_allowed() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_ggv_bundle_buyer_resolves_from_the_betreiber_kunde() {
-    let Some((pool, _pg)) = test_pool("ggv_betreiber").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let tenant = "9800000000009";
     let kunde = make_kunde(&pool, tenant).await;
     sqlx::query("UPDATE kunden SET geschaeftspartner = $2::jsonb WHERE id = $1")
@@ -761,9 +750,7 @@ async fn the_ggv_bundle_buyer_resolves_from_the_betreiber_kunde() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_confirmed_component_is_a_billing_candidate() {
-    let Some((pool, _pg)) = test_pool("billing_candidates").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let tenant = "9800000000002";
     let kunde = make_kunde(&pool, tenant).await;
     let created =
@@ -806,9 +793,7 @@ async fn a_confirmed_component_is_a_billing_candidate() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_ended_supply_is_a_candidate_for_twelve_weeks() {
-    let Some((pool, _pg)) = test_pool("billing_candidates_ended").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let tenant = "9800000000002";
     let kunde = make_kunde(&pool, tenant).await;
     let created =
@@ -879,9 +864,7 @@ async fn an_ended_supply_is_a_candidate_for_twelve_weeks() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_kuendigung_ends_the_term_and_enqueues_both_obligations() {
-    let Some((pool, _pg)) = test_pool("kuendigung").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let tenant = "9800000000010";
     let kunde = make_kunde(&pool, tenant).await;
     let created =
@@ -1032,9 +1015,7 @@ async fn armed(pool: &PgPool, tenant: &str, kind: &str) -> Vec<String> {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_widerruf_parks_the_queued_lieferende_and_its_ablesung() {
-    let Some((pool, _pg)) = test_pool("widerruf_parks").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let tenant = "9800000000030";
     let kunde = make_kunde(&pool, tenant).await;
     let created =
@@ -1080,9 +1061,7 @@ async fn a_widerruf_parks_the_queued_lieferende_and_its_ablesung() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_reissued_kuendigung_queues_its_new_date() {
-    let Some((pool, _pg)) = test_pool("reissue_new_date").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let tenant = "9800000000031";
     let kunde = make_kunde(&pool, tenant).await;
     let created =
@@ -1147,9 +1126,7 @@ async fn a_reissued_kuendigung_queues_its_new_date() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_registration_is_enqueued_once_however_often_the_contract_is_posted() {
-    let Some((pool, _pg)) = test_pool("dispatch_dedupe").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let tenant = "9800000000011";
     let kunde = make_kunde(&pool, tenant).await;
     let input = vertrag_input("D-1");
@@ -1207,9 +1184,7 @@ async fn the_registration_is_enqueued_once_however_often_the_contract_is_posted(
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn stornierung_withdraws_a_registration_that_has_not_left_the_queue() {
-    let Some((pool, _pg)) = test_pool("storno_withdraws").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let tenant = "9800000000012";
     let kunde = make_kunde(&pool, tenant).await;
     let created =
@@ -1234,9 +1209,7 @@ async fn stornierung_withdraws_a_registration_that_has_not_left_the_queue() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn supply_that_has_run_out_closes_its_contract() {
-    let Some((pool, _pg)) = test_pool("close_due").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let tenant = "9800000000016";
     let kunde = make_kunde(&pool, tenant).await;
     // Supply that actually started: the schema refuses a Lieferende before the
@@ -1316,9 +1289,7 @@ async fn supply_that_has_run_out_closes_its_contract() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_contract_closes_only_with_its_event() {
-    let Some((pool, _pg)) = test_pool("close_with_event").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     mako_service::outbox::ensure_schema(&pool)
         .await
         .expect("outbox schema");
@@ -1455,9 +1426,7 @@ async fn a_contract_closes_only_with_its_event() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_failing_task_dead_letters_then_can_be_requeued() {
-    let Some((pool, _pg)) = test_pool("outbound_backoff").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let tenant = "9800000000017";
     let kunde = make_kunde(&pool, tenant).await;
     pg::insert_versorgungsvertrag(&pool, kunde, tenant, tenant, &vertrag_input("O-1"))
@@ -1522,9 +1491,7 @@ async fn a_failing_task_dead_letters_then_can_be_requeued() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_period_containing_a_tarifwechsel_comes_back_as_two_tiling_slices() {
-    let Some((pool, _pg)) = test_pool("produkt_slices").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let tenant = "9800000000020";
     let kunde = make_kunde(&pool, tenant).await;
     let created =
@@ -1583,9 +1550,7 @@ async fn a_period_containing_a_tarifwechsel_comes_back_as_two_tiling_slices() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_future_tarifwechsel_is_invisible_until_it_starts() {
-    let Some((pool, _pg)) = test_pool("produkt_future").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let tenant = "9800000000021";
     let kunde = make_kunde(&pool, tenant).await;
     let created =
@@ -1640,9 +1605,7 @@ async fn a_future_tarifwechsel_is_invisible_until_it_starts() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn overlapping_product_slices_are_unrepresentable() {
-    let Some((pool, _pg)) = test_pool("produkt_overlap").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let tenant = "9800000000022";
     let kunde = make_kunde(&pool, tenant).await;
     let created =
@@ -1690,9 +1653,7 @@ async fn overlapping_product_slices_are_unrepresentable() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_replay_is_idempotent_and_a_backdated_change_is_refused() {
-    let Some((pool, _pg)) = test_pool("produkt_replay").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let tenant = "9800000000023";
     let kunde = make_kunde(&pool, tenant).await;
     let created =
@@ -1835,9 +1796,7 @@ async fn anzeigen(pool: &PgPool) -> i64 {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_notice_that_cannot_be_rendered_is_never_recorded_as_sent() {
-    let Some((pool, _pg)) = test_pool("notice_failure").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     mako_service::outbox::ensure_schema(&pool)
         .await
         .expect("outbox schema");
@@ -1900,9 +1859,7 @@ async fn a_notice_that_cannot_be_rendered_is_never_recorded_as_sent() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_cloudevent_notice_is_issued_without_price_lines() {
-    let Some((pool, _pg)) = test_pool("notice_erp_umfang").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     mako_service::outbox::ensure_schema(&pool)
         .await
         .expect("outbox schema");
@@ -1948,6 +1905,7 @@ async fn the_cloudevent_notice_is_issued_without_price_lines() {
         Some(&serde_json::json!(true)),
         "the § 41 Abs. 5 Satz 4 termination right is stated either way"
     );
+    super::capture_sales_events(&pool).await;
 }
 
 /// With the Umfang stated, the notice goes out — once — and the slice is then
@@ -1955,9 +1913,7 @@ async fn the_cloudevent_notice_is_issued_without_price_lines() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_issuable_notice_is_sent_once_and_then_marked() {
-    let Some((pool, _pg)) = test_pool("notice_sent").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     mako_service::outbox::ensure_schema(&pool)
         .await
         .expect("outbox schema");
@@ -2056,6 +2012,7 @@ async fn an_issuable_notice_is_sent_once_and_then_marked() {
         pass["extensions"]["de.mako"]["sonderkuendigungsrecht"]["besteht"],
         false
     );
+    super::capture_sales_events(&pool).await;
 }
 
 /// A tariff the customer asked for is not announced as one the supplier
@@ -2068,9 +2025,7 @@ async fn an_issuable_notice_is_sent_once_and_then_marked() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_customer_initiated_switch_is_not_announced() {
-    let Some((pool, _pg)) = test_pool("notice_initiator").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     mako_service::outbox::ensure_schema(&pool)
         .await
         .expect("outbox schema");
@@ -2108,9 +2063,7 @@ async fn a_customer_initiated_switch_is_not_announced() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_replay_cannot_cancel_a_pending_price_change_notice() {
-    let Some((pool, _pg)) = test_pool("notice_initiator_flip").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let tenant = "9800000000039";
     let kunde = make_kunde(&pool, tenant).await;
     let created =
@@ -2193,9 +2146,7 @@ async fn a_replay_cannot_cancel_a_pending_price_change_notice() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_unannounced_change_already_in_force_is_reported() {
-    let Some((pool, _pg)) = test_pool("notice_breach").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let tenant = "9800000000033";
     let kunde = make_kunde(&pool, tenant).await;
     let heute = mako_fristen::heute();
@@ -2240,25 +2191,27 @@ async fn an_unannounced_change_already_in_force_is_reported() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn erasure_waits_for_the_contract_to_end_and_survives_several_logins() {
-    let Some((pool, _pg)) = test_pool("erasure").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let tenant = "9800000000013";
     let kunde = make_kunde(&pool, tenant).await;
     for sub in ["auth0|ceo", "auth0|buchhaltung"] {
-        pg::upsert_identitaet(
-            &pool,
-            kunde,
-            tenant,
-            &pg::UpsertIdentitaetInput {
-                oidc_sub: sub.to_owned(),
-                email: Some(format!("{sub}@example.test")),
-                display_name: None,
-                standort_filter: None,
-            },
-        )
-        .await
-        .expect("identity");
+        assert!(matches!(
+            pg::upsert_identitaet(
+                &pool,
+                kunde,
+                tenant,
+                &pg::UpsertIdentitaetInput {
+                    oidc_sub: sub.to_owned(),
+                    email: Some(format!("{sub}@example.test")),
+                    display_name: None,
+                    standort_filter: None,
+                },
+                2,
+            )
+            .await
+            .expect("identity"),
+            pg::PortalWrite::Saved(_)
+        ));
     }
     let created =
         pg::insert_versorgungsvertrag(&pool, kunde, tenant, tenant, &vertrag_input("G-1"))
@@ -2379,6 +2332,7 @@ async fn erasure_waits_for_the_contract_to_end_and_survives_several_logins() {
     .unwrap();
     assert_eq!(count, 1, "the commercial record is retained");
     assert!(adresse.is_none(), "the supply address is personal data too");
+    super::capture_sales_events(&pool).await;
 }
 
 // ── Sammelrechnung site enumeration ──────────────────────────────────────────
@@ -2389,9 +2343,7 @@ async fn erasure_waits_for_the_contract_to_end_and_survives_several_logins() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn each_sammelrechnung_site_reports_its_own_product() {
-    let Some((pool, _pg)) = test_pool("sammelrechnung").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let tenant = "9800000000014";
     let kunde = make_kunde(&pool, tenant).await;
     let rahmen = pg::insert_rahmenvertrag(
@@ -2482,7 +2434,7 @@ async fn each_sammelrechnung_site_reports_its_own_product() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn notice_dates_distinguish_fixed_terms_renewal_and_price_guarantees() {
-    let (pool, _pg) = test_pool("term_notices").await.expect("PostgreSQL");
+    let (pool, _pg) = test_pool().await;
     mako_service::outbox::ensure_schema(&pool).await.unwrap();
     let tenant = "notice-dates";
     let customer = make_kunde(&pool, tenant).await;
@@ -2519,6 +2471,7 @@ async fn notice_dates_distinguish_fixed_terms_renewal_and_price_guarantees() {
         );
         assert!(event.get("pass_through").is_none());
     }
+    super::capture_sales_events(&pool).await;
 }
 
 /// A consumer contract that renews must end up **unbefristet** with at most a
@@ -2527,9 +2480,7 @@ async fn notice_dates_distinguish_fixed_terms_renewal_and_price_guarantees() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_consumer_contract_renews_into_an_open_ended_one() {
-    let Some((pool, _pg)) = test_pool("renewal").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let tenant = "9800000000015";
     let kunde = make_kunde(&pool, tenant).await;
     let mut input = vertrag_input("R-1");
@@ -2584,9 +2535,7 @@ async fn a_consumer_contract_renews_into_an_open_ended_one() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_customer_search_finds_by_name_number_and_malo_and_nothing_wider() {
-    let Some((pool, _pg)) = test_pool("customer_search").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let erika = make_kunde(&pool, "t1").await;
     sqlx::query(
         r#"UPDATE kunden SET kunden_nr = 'K-10042',
@@ -2695,9 +2644,7 @@ async fn the_customer_search_finds_by_name_number_and_malo_and_nothing_wider() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_customer_search_is_an_index_lookup_with_a_bound_pattern() {
-    let Some((pool, _pg)) = test_pool("customer_search_plan").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     // A tenant of 50 000 customers, analysed — on an empty table every plan
     // is an index scan on the tenant and proves nothing.
     sqlx::query(
@@ -2742,9 +2689,7 @@ async fn the_customer_search_is_an_index_lookup_with_a_bound_pattern() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_kunde_view_lists_each_lieferstelle_and_stays_in_its_tenant() {
-    let Some((pool, _pg)) = test_pool("kunde_view").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let erika = make_kunde(&pool, "t1").await;
     sqlx::query(
         r#"UPDATE kunden SET kunden_nr = 'K-10042',
@@ -2790,9 +2735,7 @@ async fn the_kunde_view_lists_each_lieferstelle_and_stays_in_its_tenant() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn every_anmeldung_is_listed_with_its_customer_and_no_age_filter() {
-    let Some((pool, _pg)) = test_pool("anmeldungen").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let erika = make_kunde(&pool, "t1").await;
     sqlx::query(r#"UPDATE kunden SET person = '{"vorname": "Erika", "nachname": "Mustermann"}' WHERE id = $1"#)
         .bind(erika)
@@ -2870,9 +2813,7 @@ pub(crate) type PgContainer =
 async fn a_second_overlapping_messstellenvertrag_is_refused() {
     use vertragd::pg::{UpsertMessstellenvertragInput, upsert_messstellenvertrag};
 
-    let Some((pool, _pg)) = test_pool("msv_overlap").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let tenant = "9900357000004";
     let melo = "DE0000000001234567890000000000001";
     let msb = "9900000000003";
@@ -3034,9 +2975,7 @@ async fn the_contract_round_trips_the_three_e0200_readings() {
         upsert_messstellenvertrag,
     };
 
-    let Some((pool, _pg)) = test_pool("msv_readings").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let tenant = "9900357000004";
     let melo = "DE0000000001234567890000000000002";
     let msb = "9900000000003";
@@ -3133,20 +3072,12 @@ async fn the_contract_round_trips_the_three_e0200_readings() {
     );
 }
 
-/// Start a fresh throwaway `postgres:17-alpine` and return its URL plus the
-/// container guard. `None` when Docker is unavailable (tests skip gracefully).
-pub(crate) async fn pg_container() -> Option<(String, PgContainer)> {
-    use testcontainers::ImageExt;
-    use testcontainers::runners::AsyncRunner;
-    use testcontainers_modules::postgres::Postgres;
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .ok()?;
-    let port = container.get_host_port_ipv4(5432).await.ok()?;
-    let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-    Some((url, container))
+/// A ready database for tests that build the daemon from its URL.
+pub(crate) async fn pg_container() -> (PgPool, String, PgContainer) {
+    use sqlx::ConnectOptions as _;
+    let (pool, container) = mako_test_support::postgres::postgres(10).await;
+    let url = pool.connect_options().to_url_lossy().to_string();
+    (pool, url, container)
 }
 
 // ── Leader election for the daily lifecycle workers ──────────────────────────
@@ -3165,9 +3096,7 @@ pub(crate) async fn pg_container() -> Option<(String, PgContainer)> {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn only_one_replica_runs_a_lifecycle_worker() {
-    let Some((pool, _pg)) = test_pool("worker_lock").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
 
     for worker in vertragd::workers::Worker::all() {
         let key = worker.lock_key();
@@ -3198,9 +3127,7 @@ async fn only_one_replica_runs_a_lifecycle_worker() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_lifecycle_workers_do_not_contend_with_one_another() {
-    let Some((pool, _pg)) = test_pool("worker_lock_distinct").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
 
     let mut held = Vec::new();
     for worker in vertragd::workers::Worker::all() {
@@ -3222,9 +3149,7 @@ async fn the_lifecycle_workers_do_not_contend_with_one_another() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_locked_out_worker_reports_the_skip() {
-    let Some((pool, _pg)) = test_pool("worker_lock_skip").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let worker = vertragd::workers::Worker::Preisanpassung;
     let mut held = pg::try_worker_lock(&pool, worker.lock_key())
         .await
@@ -3265,9 +3190,7 @@ async fn a_locked_out_worker_reports_the_skip() {
 async fn a_reading_order_is_keyed_by_its_date() {
     use vertragd::outbound;
 
-    let Some((pool, _pg)) = test_pool("ablesung_key").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let tenant = "9900000000001";
     let kunde = make_kunde(&pool, tenant).await;
     let vertrag =
@@ -3440,9 +3363,7 @@ async fn drain(pool: &PgPool, cfg: &vertragd::config::VertragdConfig) {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_failed_follow_up_does_not_repeat_a_delivered_call() {
-    let Some((pool, _pg)) = test_pool("follow_up").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let tenant = "9800000000032";
     let kunde = make_kunde(&pool, tenant).await;
     let created =
@@ -3518,9 +3439,7 @@ async fn a_failed_follow_up_does_not_repeat_a_delivered_call() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_204_completes_the_abrechnungskonto_task() {
-    let Some((pool, _pg)) = test_pool("accounts_204").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let tenant = "9800000000033";
     let kunde = make_kunde(&pool, tenant).await;
     let created =
@@ -3604,9 +3523,7 @@ async fn gas_kunde(pool: &PgPool, tenant: &str) -> Uuid {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_gas_contract_enqueues_the_full_anmeldung() {
-    let Some((pool, _pg)) = test_pool("gas_anmeldung").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let tenant = "t-gas";
     let kunde = gas_kunde(&pool, tenant).await;
     let created =
@@ -3642,9 +3559,7 @@ async fn a_gas_contract_enqueues_the_full_anmeldung() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_strom_contract_enqueues_the_full_anmeldung() {
-    let Some((pool, _pg)) = test_pool("strom_anmeldung").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let tenant = "t-strom";
     let kunde = make_kunde(&pool, tenant).await;
     let mut input = vertrag_input("STROM-1");
@@ -3695,9 +3610,7 @@ async fn a_strom_contract_enqueues_the_full_anmeldung() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_gas_contract_without_the_anmeldung_facts_is_refused() {
-    let Some((pool, _pg)) = test_pool("gas_anmeldung_refused").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let tenant = "t-gas-2";
     let kunde = make_kunde(&pool, tenant).await;
     sqlx::query("UPDATE kunden SET geschaeftspartner=NULL WHERE id=$1")
@@ -3738,9 +3651,7 @@ async fn a_gas_contract_without_the_anmeldung_facts_is_refused() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_sect14a_module_state_is_stored_and_served_per_period() {
     use pg::Sect14aModul::{Modul1, Modul2, Modul3};
-    let Some((pool, _pg)) = test_pool("sect14a").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let tenant = "9800000000021";
     let kunde = make_kunde(&pool, tenant).await;
     pg::insert_versorgungsvertrag(&pool, kunde, tenant, tenant, &vertrag_input("S-1"))
@@ -3836,4 +3747,188 @@ async fn the_sect14a_module_state_is_stored_and_served_per_period() {
         .await,
         Err(pg::Sect14aError::KeineKomponente(_))
     ));
+}
+
+/// A portal login cannot change customer or broaden its site scope through a customer update.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn portal_subject_ownership_survives_collisions_and_erasure() {
+    use pg::PortalWrite;
+    let (pool, _db) = test_pool().await;
+    let tenant = "north";
+    let other = "south";
+    let owner = make_kunde(&pool, tenant).await;
+    let second = make_kunde(&pool, tenant).await;
+    let foreign = make_kunde(&pool, other).await;
+    let mut login = pg::UpsertIdentitaetInput {
+        oidc_sub: "oidc|shared".into(),
+        email: None,
+        display_name: None,
+        standort_filter: Some("office".into()),
+    };
+    for (id, scope) in [(owner, tenant), (foreign, other)] {
+        assert!(matches!(
+            pg::upsert_identitaet(&pool, id, scope, &login, 1)
+                .await
+                .unwrap(),
+            PortalWrite::Saved(_)
+        ));
+    }
+    login.standort_filter = None;
+    assert_eq!(
+        pg::upsert_identitaet(&pool, second, tenant, &login, 1)
+            .await
+            .unwrap(),
+        PortalWrite::SubjectTaken
+    );
+    assert_eq!(
+        pg::upsert_identitaet(&pool, owner, other, &login, 1)
+            .await
+            .unwrap(),
+        PortalWrite::CustomerNotFound
+    );
+    let primary: pg::CreateKundeInput = serde_json::from_value(serde_json::json!({
+        "kundentyp":"B2C","oidc_sub":"oidc|shared","erp_customer_id":"primary"
+    }))
+    .unwrap();
+    assert_eq!(
+        pg::upsert_kunde(&pool, tenant, &primary, 1).await.unwrap(),
+        PortalWrite::SubjectTaken
+    );
+    let updated = sqlx::query("UPDATE kunden SET erp_customer_id='primary' WHERE id=$1")
+        .bind(owner)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(updated.rows_affected(), 1);
+    assert_eq!(
+        pg::upsert_kunde(&pool, tenant, &primary, 1).await.unwrap(),
+        PortalWrite::Saved(owner)
+    );
+    assert_eq!(
+        pg::fetch_identitaet_by_sub(&pool, &login.oidc_sub, tenant)
+            .await
+            .unwrap()
+            .unwrap()
+            .standort_filter
+            .as_deref(),
+        Some("office")
+    );
+    assert!(
+        sqlx::query(
+            "INSERT INTO kunden_identitaeten (tenant,customer_id,oidc_sub) VALUES ($1,$2,'another')"
+        )
+        .bind(other)
+        .bind(owner)
+        .execute(&pool)
+        .await
+        .is_err()
+    );
+    pg::anonymize_kunde(&pool, owner, tenant, "dpo", None, false)
+        .await
+        .unwrap();
+    assert!(
+        pg::fetch_kunde_by_sub(&pool, &login.oidc_sub, tenant)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        pg::fetch_identitaet_by_sub(&pool, &login.oidc_sub, other)
+            .await
+            .unwrap()
+            .unwrap()
+            .customer_id,
+        foreign
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn portal_subject_addition_and_reactivation_share_the_last_seat() {
+    use pg::PortalWrite;
+    let (pool, _db) = test_pool().await;
+    let tenant = "north";
+    let owner = make_kunde(&pool, tenant).await;
+    let login = |sub: &str| pg::UpsertIdentitaetInput {
+        oidc_sub: sub.into(),
+        email: None,
+        display_name: None,
+        standort_filter: None,
+    };
+    let a = login("first");
+    let b = login("second");
+    assert!(matches!(
+        pg::upsert_identitaet(&pool, owner, tenant, &a, 1)
+            .await
+            .unwrap(),
+        PortalWrite::Saved(_)
+    ));
+    assert!(
+        pg::deactivate_identitaet_by_sub(&pool, owner, tenant, &a.oidc_sub)
+            .await
+            .unwrap()
+    );
+    let (first, second) = tokio::try_join!(
+        pg::upsert_identitaet(&pool, owner, tenant, &a, 1),
+        pg::upsert_identitaet(&pool, owner, tenant, &b, 1)
+    )
+    .unwrap();
+    assert!(matches!(
+        (first, second),
+        (PortalWrite::Saved(_), PortalWrite::LimitReached)
+            | (PortalWrite::LimitReached, PortalWrite::Saved(_))
+    ));
+    assert_eq!(
+        pg::list_identitaeten(&pool, owner, tenant)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+/// A customer can have an inactive component at the visible site and active supply elsewhere.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn portal_subject_requires_active_supply_on_the_scoped_contract() {
+    let (pool, _db) = test_pool().await;
+    let tenant = "north";
+    let owner = make_kunde(&pool, tenant).await;
+    let login = pg::UpsertIdentitaetInput {
+        oidc_sub: "oidc|office".into(),
+        email: None,
+        display_name: None,
+        standort_filter: Some("office".into()),
+    };
+    assert!(matches!(
+        pg::upsert_identitaet(&pool, owner, tenant, &login, 1)
+            .await
+            .unwrap(),
+        pg::PortalWrite::Saved(_)
+    ));
+    let mut contract = vertrag_input("scoped");
+    contract.standort_bezeichnung = Some("store".into());
+    let created = pg::insert_versorgungsvertrag(&pool, owner, tenant, tenant, &contract)
+        .await
+        .unwrap();
+    activate(&pool, created.id).await;
+    let read = || pg::fetch_kunde_by_sub(&pool, &login.oidc_sub, tenant);
+    let view = read().await.unwrap().unwrap();
+    assert_eq!(view.contract_count, 0);
+    assert!(view.active_malo_ids.is_empty());
+    sqlx::query("UPDATE versorgungsvertraege SET standort_bezeichnung='office' WHERE id=$1")
+        .bind(created.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let view = read().await.unwrap().unwrap();
+    assert_eq!(view.contract_count, 1);
+    assert_eq!(view.active_malo_ids, [MALO]);
+    assert!(
+        pg::deactivate_identitaet_by_sub(&pool, owner, tenant, &login.oidc_sub)
+            .await
+            .unwrap()
+    );
+    assert!(read().await.unwrap().is_none());
 }

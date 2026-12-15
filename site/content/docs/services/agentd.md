@@ -43,7 +43,7 @@ Port: **`:9580`**
 | `GET /.well-known/agents/{name}` | A2A Agent Card, derived from the manifest |
 | `GET /api/v1/policy` · `GET /admin/einrichtung` | The operator policy and the configuration findings the runner built at boot. OIDC + Cedar `read-policy` / `read-config` (`policies/agentd.cedar`, any caller of the tenant) |
 | `/api/v1/oversight/*` | The operator surface: worklist, runs, cases, breached obligations, event delivery, and a skill's track record over a window — runs by outcome and each person's latest verdict per metric (`capabilities/{capability}/track-record`, `api:capability.track`) (OIDC required) |
-| `GET /health/live` · `GET /health/ready` · `GET /metrics` | Liveness, readiness, agentplane instruments (from the `mako_service` runner) |
+| `GET /health/live` · `GET /health/ready` · `/metrics` (operations listener) | Liveness, readiness, agentplane instruments (from the `mako_service` runner) |
 
 `GET /api/v1/openapi.json` serves the OpenAPI 3.1 document of agentd's own
 `/api/v1` routes above, committed as `services/agentd/openapi.json`. The
@@ -263,8 +263,10 @@ The worklist itself is agentplane's operator surface, mounted at
 The Desk puts the same oversight in front of operators in two places. A
 triage row is a **Hinweis** under the MaLo, MeLo or process it names
 (`GET /api/v1/hinweise`). A question is a `desk-assistant` run (**Fragen**) that
-reads and never acts: a proposed decision only fills the Desk's form, and the
-person sends it. Each answer and Hinweis takes a „Hilfreich?" verdict, and a
+can read the case and fill a proposed decision into the Desk’s form. The
+operator sends it. The question field identifies the AI assistant and its
+read-only access before submission, including for screen readers. It names
+the model when available. Each answer and Hinweis takes a „Hilfreich?" verdict, and a
 proposal records whether it was sent, edited or dismissed
 (`POST /api/v1/runs/{run}/bewertung`).
 
@@ -525,7 +527,7 @@ Five checks run in CI:
 
 | Guard | Refuses |
 |---|---|
-| `cargo xtask check-tool-grants` | A grant naming a tool no MCP server declares; a `mutates` flag that disagrees with the server's own `read_only_hint`; a mutating grant on a `tool-calling` agent, which could never dispatch it |
+| `cargo xtask check-tool-grants` | A grant naming a tool no MCP server declares; a `mutates` flag that disagrees with the server's `readOnlyHint` and `_meta.x-mcp.level = read` declarations; a mutating grant on a `tool-calling` agent, which could never dispatch it |
 | `cargo xtask check-eval-cases` | A `tool-calling` specialist (read off each manifest's `execution.kind`) without a positive and a negative or escalation eval case, unless it is on the shrink-only ratchet; a case carrying an e-mail address, an IBAN or a name that is not synthetic |
 | `cargo xtask check-prompt-tools` | A *procedure* instructing a call the manifest never granted — **and** a grant no procedure step mentions |
 | `cargo xtask check-wire-timestamps` | A `time` value reaching a JSON wire as its component array instead of RFC 3339 |
@@ -596,7 +598,7 @@ graph TB
         OVERSIGHT["Worklist<br/>triage for terminal findings<br/>bounded and escalating"]
     end
 
-    subgraph tools ["MCP Tools — 11 services, 214 tools"]
+    subgraph tools ["MCP Tools — 11 services, 217 tools"]
         T1["makod · marktd · billingd"]
         T2["edmd · accountingd · processd"]
         T3["einsd · netzbilanzd · ..."]
@@ -703,23 +705,32 @@ role's specialists, so `enable_all` never activates another Marktrolle's agents.
 
 ## Model providers
 
-`agentplane` ships the drivers; `[providers.<name>]` supplies the credentials.
-The key must match the `provider` a manifest's `spec.models` names.
+Open one of the 30 manifests in `agents/` and find `spec.models`.
+Use the provider name there as the TOML table name.
+Choose the protocol your server supports with `backend`.
 
-| Provider | `backend` | Notes |
+| Provider | `backend` | Connection |
 |---|---|---|
-| Anthropic | `anthropic` | Claude — the default in every shipped manifest |
-| OpenAI | `openai` | `api_base` overrides the endpoint (Azure, a gateway, a recording proxy) |
-| Google Gemini | `gemini` | |
-| Self-hosted | `chat-completions` | The OpenAI-compatible wire: TGI, vLLM, Ollama, llama.cpp. `api_base` is **required**; a local endpoint may have no key |
-| AWS Bedrock | `bedrock` | Behind `--features bedrock`. Credentials come from the standard AWS chain, never from `agentd.toml` |
+| Anthropic | `anthropic` | API key required |
+| OpenAI Responses | `openai` | The default endpoint requires a key. A custom `api_base` accepts an optional bearer. |
+| Google Gemini | `gemini` | API key required |
+| Chat Completions | `chat-completions` | Set `api_base` for vLLM, Ollama or another compatible server. The key is optional. |
+| AWS Bedrock | `bedrock` | Build with `--features bedrock` and set `aws_region`. Credentials come from the AWS chain. |
 
-The table key is the name a manifest refers to; `backend` is the wire. So
-`[providers.anthropic]` backed by `chat-completions` against your own vLLM
-changes not one of the 30 manifests — and keeps customer data off a third-party endpoint
-(Art. 28 / Art. 44 DSGVO). `agentd` refuses to start with no provider, an unknown
-`backend`, a hosted driver with no key, or `chat-completions` without
-`api_base`.
+### How do I use a local Responses server?
+
+Replace the matching provider table. For a manifest naming `anthropic`, use
+
+```toml
+[providers.anthropic]
+backend = "openai"
+api_base = "http://localhost:8000/v1"
+```
+
+Agentd posts to `/v1/responses`. The server must serve the model named in the
+manifest. Omit `api_key` to send no authorization header. For an authenticated
+gateway add `api_key = "env:GATEWAY_KEY"`. Agentd reads only that table’s key.
+A blank key or a base URL with credentials, a query or a fragment blocks startup.
 
 ---
 
@@ -933,15 +944,27 @@ productd    = "http://productd:9080/mcp"
 vertragd    = "http://vertragd:9780/mcp"
 ```
 
-A name in `enable` that matches no compiled specialist is a **startup failure**,
-not an inactive agent. In a role-scoped build the usual cause is a name that
-exists only in another Marktrolle's binary.
+### Why does agentd refuse an MCP connection?
+
+Check that the deployed Marktrolle includes the specialist in `enable` and its tools.
+At startup, agentd calls `tools/list` on each required server. Each granted tool must
+appear exactly once. Reads require `readOnlyHint: true`, `_meta.x-mcp.level: read`
+and no destructive hint. Writes require `readOnlyHint: false` and
+`act-with-approval`. The shipped advisory grants allow only reads.
+
+If startup reports an authority mismatch, compare the live tool with its manifest
+and server snapshot. An optional `reviewed_authority` must match the live level.
+Changing a server declaration cannot expand a grant.
 
 ---
 
 ## Triggering an agent run
 
-**Via CloudEvent webhook:**
+**Via CloudEvent webhook**
+
+Set `WEBHOOK_ID` to the body’s `id` and sign the exact bytes you send.
+A mismatched ID returns `400 webhook_id_mismatch`. A conflicting `tenantid`
+or another tenant’s marktd feed returns `403 event_tenant_mismatch`.
 
 ```bash
 curl -X POST http://agentd:9580/webhook \
@@ -958,8 +981,8 @@ curl -X POST http://agentd:9580/webhook \
   }'
 ```
 
-`type`, `source` and `id` are required; reposting the same envelope answers
-`202` with the run it already started.
+`type`, `source` and `id` are required. Reposting the same envelope returns
+`202` with the existing run.
 
 **Starting a run** — `agent` addresses one specialist directly, bypassing
 routing; without it, every specialist subscribed to `event_type` runs, and none
@@ -1038,10 +1061,9 @@ graph LR
     RX -.->|"non-2xx"| W
 ```
 
-The registration is made at admission and the cursor advances **only on HTTP
-2xx**, so a crash re-delivers rather than loses. A receiver past the retry
-ceiling is **parked**, not deleted: rows and cursor survive and
-`PushStore::parked` lists it; `POST /api/v1/oversight/push/rearm` resumes it.
+Agentd registers delivery at admission. Only HTTP 2xx advances the cursor.
+After the retry limit, the receiver is parked with its cursor intact.
+Use `POST /api/v1/oversight/push/rearm` to resume it.
 
 ```toml
 audit_webhook_url = "https://erp.example/hooks/agent-decisions"
@@ -1050,8 +1072,9 @@ audit_webhook_url = "https://erp.example/hooks/agent-decisions"
 # `mako_service::webhook::verify_request`.
 audit_hmac_secret = "env:AGENTD_AUDIT_HMAC"
 
-# Mid-rotation only: deliveries carry both signatures; alone it is a startup failure.
+# During rotation, send both signatures in a single header.
 # audit_hmac_secret_previous = "env:AGENTD_AUDIT_HMAC_OLD"
 ```
 
-A bad key is refused at startup, naming the destination.
+Use distinct signing keys of at least 24 bytes each. Remove
+`audit_hmac_secret_previous` once every receiver accepts the current key.

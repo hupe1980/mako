@@ -170,13 +170,24 @@ async fn dispatch_suspensions(
 ) -> anyhow::Result<u64> {
     let tenant = &cfg.tenant;
     let mut dispatched = 0;
-    for (case_id, malo, lf, _) in pg::list_sperrauftrag_candidates(pool, tenant, threshold).await? {
+    for (case_id, _, _, _) in pg::list_sperrauftrag_candidates(pool, tenant, threshold).await? {
         let mut tx = pool.begin().await?;
-        let Some((date, delivered, _, intent)) =
-            pg::lock_suspension(&mut tx, tenant, threshold, case_id).await?
+        let Some(review) = pg::lock_suspension(
+            &mut tx,
+            tenant,
+            threshold,
+            case_id,
+            &cfg.suspension_reviewers,
+        )
+        .await?
         else {
             continue;
         };
+        let date = review.geplantes_sperrdatum;
+        let delivered = review.delivered_at;
+        let intent = review.suspension_request;
+        let malo = review.malo_id;
+        let lf = review.mp_id;
         let cal = HolidayCalendar::BdewMaKo;
         let timely = fristen::checked_add_werktage(fristen::berlin_date(delivered), 8, cal)
             .is_some_and(|minimum| date >= minimum)
@@ -195,6 +206,9 @@ async fn dispatch_suspensions(
             }
             tx.commit().await?;
             tracing::warn!(%case_id, evidence="timely_postal_announcement", "customer or market lead time unavailable");
+            continue;
+        }
+        if !review.approved || lf != cfg.lf_mp_id {
             continue;
         }
         let payload = if let Some(value) = intent {
@@ -223,11 +237,28 @@ async fn dispatch_suspensions(
         // Freeze the addressed order before I/O, then recheck the account and hold
         // its lock until the exact remote receipt and local announcement commit.
         let mut tx = pool.begin().await?;
-        let Some((_, _, verzug, _)) =
-            pg::lock_suspension(&mut tx, tenant, threshold, case_id).await?
+        let Some(current) = pg::lock_suspension(
+            &mut tx,
+            tenant,
+            threshold,
+            case_id,
+            &cfg.suspension_reviewers,
+        )
+        .await?
         else {
             continue;
         };
+        if !current.approved
+            || current.notice_id != review.notice_id
+            || current.malo_id != malo
+            || current.mp_id != lf
+            || current.geplantes_sperrdatum != date
+            || current.verzug_ct != review.verzug_ct
+            || current.suspension_request.as_ref() != Some(&payload)
+        {
+            continue;
+        }
+        let verzug = current.verzug_ct;
         let cmd = command(
             mako_markt::commands::GPKE_SPERRUNG_BEAUFTRAGEN,
             &malo,

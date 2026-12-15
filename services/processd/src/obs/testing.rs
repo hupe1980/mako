@@ -32,12 +32,22 @@ impl ProcessProjectionRepository for InMemoryProcessProjectionRepository {
     }
 
     async fn query(&self, q: &ObsQuery) -> Result<Vec<ProcessProjection>, ObsError> {
+        q.validate()?;
         let guard = self.projections.lock().unwrap();
         let mut results: Vec<ProcessProjection> = guard
             .values()
             .filter(|p| {
                 q.state.is_none_or(|s| p.state == s)
                     && q.pid.is_none_or(|pid| p.pid == pid)
+                    && q.answer_context.is_none_or(|c| p.answer_context == c)
+                    && q.document.as_ref().is_none_or(|d| {
+                        p.market_reference.as_ref().is_some_and(|r| {
+                            &r.document == d
+                                && q.transaction
+                                    .as_ref()
+                                    .is_none_or(|t| r.transaction.as_ref() == Some(t))
+                        })
+                    })
                     && q.partner_mp_id
                         .as_deref()
                         .is_none_or(|g| p.partner_mp_id.as_deref() == Some(g))
@@ -51,7 +61,7 @@ impl ProcessProjectionRepository for InMemoryProcessProjectionRepository {
             .cloned()
             .collect();
 
-        results.sort_by_key(|r| std::cmp::Reverse(r.last_event_at));
+        results.sort_by_key(|r| (std::cmp::Reverse(r.last_event_at), r.process_id));
         results.truncate(q.limit as usize);
         Ok(results)
     }
@@ -241,7 +251,7 @@ mod tests {
             malo_id: Some("DE00001".into()),
             partner_mp_id: Some("9900000000001".into()),
             mdm_role: Some("LF".into()),
-            answer_context: None,
+            answer_context: crate::obs::domain::AnswerContext::Unresolved,
             market_reference: None,
             eingriff: None,
             deadline_at: None,
@@ -284,7 +294,7 @@ mod tests {
                 state: ProcessState::Completed,
                 malo_id: None,
                 partner_mp_id: None,
-                answer_context: None,
+                answer_context: crate::obs::domain::AnswerContext::Unresolved,
                 market_reference: None,
                 eingriff: None,
                 mdm_role: None,

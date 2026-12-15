@@ -172,6 +172,7 @@ fn invoice_event(id: &str, rechnungsnummer: &str, zu_zahlen: &str, extra: Value)
         "specversion": "1.0",
         "id": id,
         "source": mako_service::source("billingd", TENANT),
+        "dataclassification": "confidential", "dataregulation": "GDPR", "datacategory": "standard",
         "type": "de.mako.billing.rechnung.erstellt",
         "subject": MALO,
         "data": data,
@@ -308,6 +309,7 @@ async fn credit_payout_is_raised_once_per_invoice() {
         "specversion": "1.0",
         "id": "ce-storno-1",
         "source": mako_service::source("billingd", TENANT),
+        "dataclassification": "confidential", "dataregulation": "GDPR", "datacategory": "standard",
         "type": "de.mako.billing.rechnung.erstellt",
         "subject": MALO,
         "data": {

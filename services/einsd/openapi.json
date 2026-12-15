@@ -10,7 +10,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.56.0"
+    "version": "0.57.0"
   },
   "paths": {
     "/api/v1/anlagen": {
@@ -92,6 +92,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_plants",
+          "level": "read",
+          "manual": true
         }
       },
       "post": {
@@ -236,6 +241,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_expiring",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -266,6 +276,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_plants_without_mastr",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -328,6 +343,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_unsettled_plants",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -379,6 +399,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_plant",
+          "level": "read",
+          "manual": true
         }
       },
       "put": {
@@ -534,6 +559,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_aw_reduktionen",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -1355,6 +1385,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "trigger_settle",
+          "level": "act-with-approval"
         }
       }
     },
@@ -1436,6 +1470,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_settlements",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -1618,6 +1657,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "explain_settlement",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -2268,6 +2312,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_epex_monthly_price",
+          "level": "read",
+          "manual": true
         }
       },
       "put": {
@@ -2332,6 +2381,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "import_epex_monthly_price",
+          "level": "act-with-approval"
         }
       }
     },
@@ -2513,6 +2566,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_marktwert",
+          "level": "read",
+          "manual": true
         }
       },
       "put": {
@@ -2596,6 +2654,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "import_marktwert",
+          "level": "act-with-approval"
         }
       }
     },

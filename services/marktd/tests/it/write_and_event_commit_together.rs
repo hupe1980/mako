@@ -413,6 +413,7 @@ async fn a_package_clearing_reply_cannot_write_master_data() {
     let h = harness().await;
     h.sql("INSERT INTO malo (malo_id, sparte, data, netzebene) VALUES ('51238696012', 'STROM', '{}', 'NSP')").await;
     let mut event = serde_json::json!({
+        "dataclassification":"confidential", "datacategory":"standard", "dataregulation":"GDPR",
         "specversion": "1.0", "id": "package-reply", "source": "/makod/test",
         "time": "2026-12-12T08:00:00Z", "type": mako_events::mako::PROCESS_COMPLETED,
         "subject": "6f1c1e8e-0000-4000-8000-000000000001", "makopid": 55692,
@@ -451,6 +452,7 @@ async fn a_failed_stammdaten_apply_leaves_the_event_redeliverable() {
     )
     .await;
     let event = serde_json::json!({
+        "dataclassification":"confidential", "datacategory":"standard", "dataregulation":"GDPR",
         "specversion": "1.0",
         "id": "evt-stammdaten-1",
         "source": "/makod/test",
@@ -501,6 +503,7 @@ async fn an_anmeldung_uses_the_process_subject_across_signed_deliveries() {
     let h = harness().await;
     let origin = uuid::Uuid::new_v4();
     let mut event = serde_json::json!({
+        "dataclassification":"confidential", "datacategory":"standard", "dataregulation":"GDPR",
         "specversion": "1.0", "id": "application-1", "source": "/makod/test",
         "time": "2026-11-10T08:00:00Z", "type": mako_events::mako::PROCESS_INITIATED,
         "makopid": 55_001, "data": {"malo_id": "51238696012", "new_supplier": "9911111111111",
@@ -571,6 +574,7 @@ async fn an_anmeldung_uses_the_process_subject_across_signed_deliveries() {
     assert_eq!(h.events(mako_events::markt::VERSORGUNG_CHANGED).await, 2);
     let unmeasured = uuid::Uuid::new_v4();
     let mut application = serde_json::json!({
+        "dataclassification":"confidential", "datacategory":"standard", "dataregulation":"GDPR",
         "specversion":"1.0", "id":"unmeasured-1", "source":"/makod/test", "subject":unmeasured,
         "time":"2026-11-11T08:00:00Z", "type":mako_events::mako::PROCESS_INITIATED, "makopid":55_077,
         "data":{"malo_id":"51238696012","new_supplier":"9911111111111","grid_operator":NB,
@@ -620,6 +624,7 @@ async fn the_signed_existing_tranche_switch_projects_only_its_dated_parent() {
     };
     assert_eq!(dated("2026-09-30").send().await.unwrap().status(), 404);
     let mut event = serde_json::json!({
+        "dataclassification":"confidential", "datacategory":"standard", "dataregulation":"GDPR",
         "specversion":"1.0", "id":"existing-tranche", "source":"/makod/test", "subject":origin,
         "time":"2026-11-10T08:00:00Z", "type":mako_events::mako::PROCESS_INITIATED, "makopid":55_077,
         "data":{"malo_id":tranche, "transaktionsgrund_ergaenzung":"ZW1", "new_supplier":"9900000000003","grid_operator":NB,"process_date":"20261201"}
@@ -700,7 +705,8 @@ async fn a_bounded_anmeldung_cancels_only_its_confirmed_future_assignments() {
                ($1,'51238696012','9900000000003',100,'Aktiv','2027-01-01',NULL),
                ($1,'51238696012','9911111111111',100,'Angekuendigt','2026-12-15',NULL)").await;
     let origin = uuid::Uuid::new_v4();
-    let mut event = serde_json::json!({"specversion":"1.0", "id":"bounded-in","source":"/makod/test","subject":origin,
+    let mut event = serde_json::json!({"dataclassification":"confidential", "datacategory":"standard", "dataregulation":"GDPR",
+        "specversion":"1.0", "id":"bounded-in","source":"/makod/test","subject":origin,
         "type":mako_events::mako::PROCESS_INITIATED, "time":"2026-11-10T08:00:00Z","makopid":55_001,
         "data":{"malo_id":"51238696012","new_supplier":"9900357000004","grid_operator":NB,"process_date":"20261201","fixed_term":{"end":"20270101","reason":"E03"}}});
     assert_eq!(h.ingest(&event).await.status(), 202);
@@ -753,9 +759,17 @@ async fn a_bounded_anmeldung_cancels_only_its_confirmed_future_assignments() {
 async fn each_source_can_publish_its_own_event_id_once() {
     let h = harness().await;
     let mut event = serde_json::json!({
+        "dataclassification":"confidential", "datacategory":"standard", "dataregulation":"GDPR",
         "specversion": "1.0", "id": "delivery-1", "source": "/makod/first",
-        "type": "de.mako.test.notice", "time":"2026-12-01T12:00:00Z", "data": {}
+        "type": mako_events::mako::MESSAGE_SENT, "time":"2026-12-01T12:00:00Z", "data": {}
     });
+    let mut missing = event.clone();
+    missing
+        .as_object_mut()
+        .unwrap()
+        .remove("dataclassification");
+    assert_eq!(h.ingest(&missing).await.status(), 422);
+    assert_eq!(h.events(mako_events::mako::MESSAGE_SENT).await, 0);
     for source in [
         "/makod/first",
         "/makod/second",
@@ -766,5 +780,5 @@ async fn each_source_can_publish_its_own_event_id_once() {
         let response = h.ingest(&event).await;
         assert_eq!(response.status(), 202, "{}", response.text().await.unwrap());
     }
-    assert_eq!(h.events("de.mako.test.notice").await, 2);
+    assert_eq!(h.events(mako_events::mako::MESSAGE_SENT).await, 2);
 }

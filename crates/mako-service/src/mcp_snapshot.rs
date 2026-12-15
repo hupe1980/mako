@@ -1,6 +1,6 @@
 //! Pin a service's MCP tool contract to a committed `mcp.snapshot.json`.
 //!
-//! The snapshot holds, per tool, its name, annotations, input schema and output
+//! The snapshot holds, per tool, its name, authority metadata, annotations, input and output
 //! schema — the typing contract — and leaves out the description, which is
 //! prose. Two readers depend on it: an agent learns from `outputSchema` what a
 //! tool returns, and the Desk generates its TypeScript types from the file. A
@@ -30,9 +30,21 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
+/// Check that an MCP tool explicitly declares matching access and approval requirements.
+#[must_use]
+pub fn valid_authority(hint: Option<bool>, level: Option<&str>) -> bool {
+    matches!(
+        (hint, level),
+        (Some(true), Some("read")) | (Some(false), Some("act-with-approval"))
+    )
+}
+
 /// Why a tool list does not match its snapshot.
 #[derive(Debug, thiserror::Error)]
 pub enum SnapshotError {
+    /// An advisory grant requires two consistent declarations on the wire.
+    #[error("{0}: missing or inconsistent readOnlyHint and _meta.x-mcp.level")]
+    ReadAuthority(String),
     /// The snapshot file could not be read or written.
     #[error("{path}: {source}")]
     Io {
@@ -63,7 +75,13 @@ pub fn render(tools: &[Value]) -> String {
         .iter()
         .map(|tool| {
             let mut entry = Map::new();
-            for key in ["name", "annotations", "inputSchema", "outputSchema"] {
+            for key in [
+                "name",
+                "_meta",
+                "annotations",
+                "inputSchema",
+                "outputSchema",
+            ] {
                 entry.insert(
                     key.to_owned(),
                     tool.get(key).cloned().unwrap_or(Value::Null),
@@ -88,6 +106,15 @@ pub fn render(tools: &[Value]) -> String {
 /// [`SnapshotError::Io`] when it cannot be read or written.
 #[must_use = "a snapshot comparison that is not checked proves nothing"]
 pub fn compare(tools: &[Value], path: &Path) -> Result<(), SnapshotError> {
+    for tool in tools {
+        let hint = tool
+            .pointer("/annotations/readOnlyHint")
+            .and_then(Value::as_bool);
+        let level = tool.pointer("/_meta/x-mcp/level").and_then(Value::as_str);
+        if !valid_authority(hint, level) {
+            return Err(SnapshotError::ReadAuthority(tool["name"].to_string()));
+        }
+    }
     compare_text(&render(tools), path)
 }
 
@@ -152,7 +179,28 @@ mod tests {
             "inputSchema": {"type": "object"},
             "outputSchema": {"type": "object", "properties": {output_field: {"type": "string"}}},
             "annotations": {"readOnlyHint": true},
+            "_meta": {"x-mcp": {"level":"read"}},
         })
+    }
+
+    #[test]
+    fn writes_require_explicit_approval_authority() {
+        assert!(valid_authority(Some(false), Some("act-with-approval")));
+        for level in [None, Some("read"), Some("act"), Some("propose")] {
+            assert!(!valid_authority(Some(false), level));
+        }
+        assert!(!valid_authority(None, None));
+        assert!(!valid_authority(None, Some("act-with-approval")));
+    }
+
+    #[test]
+    fn an_unclassified_read_cannot_be_blessed() {
+        let mut read = tool("get_x", "id");
+        read["_meta"] = Value::Null;
+        assert!(matches!(
+            compare(&[read], Path::new("unused")),
+            Err(SnapshotError::ReadAuthority(_))
+        ));
     }
 
     #[test]

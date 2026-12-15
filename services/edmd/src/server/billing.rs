@@ -121,6 +121,7 @@ pub(crate) struct ImbalanceParams {
     path = "/api/v1/imbalance/{malo_id}/{year}/{month}",
     tag = "billing",
     params(("malo_id" = String, Path, description = "11-digit Marktlokations-ID"), ("year" = i32, Path, description = "Calendar year"), ("month" = u8, Path, description = "Month, 1–12"), ImbalanceParams),
+    extensions(("x-mcp" = json!({"tool":"get_imbalance","level":"read","manual":true}))),
     responses(
         (status = 200, description = "OK", body = serde_json::Value),
         (status = 400, description = "Malformed request", body = mako_service::ApiError),
@@ -247,6 +248,7 @@ pub(crate) struct BillingPeriodParams {
     path = "/api/v1/billing-period/{malo_id}",
     tag = "billing",
     params(("malo_id" = String, Path, description = "11-digit Marktlokations-ID"), BillingPeriodParams),
+    extensions(("x-mcp" = json!({"tool":"get_billing_period","level":"read","manual":true}))),
     responses(
         (status = 200, description = "OK", body = serde_json::Value),
         (status = 400, description = "Malformed request", body = mako_service::ApiError),

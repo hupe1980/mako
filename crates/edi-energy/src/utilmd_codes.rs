@@ -23,40 +23,7 @@
 /// A German electricity balance-group EIC. Its registered function distinguishes a
 /// Y-EIC balance group from a metering grid area (BDEW-AWH EIC-Vergabe V1.0,
 /// ch. 3.5.1 and 3.6.1, pp. 12–14).
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(try_from = "rubo4e::identifiers::EicCode")]
-pub struct StromBilanzkreis(rubo4e::identifiers::EicCode);
-
-impl StromBilanzkreis {
-    /// Parse the EIC and verify its object type and check character.
-    ///
-    /// # Errors
-    /// Returns an identifier error for an invalid EIC or an ineligible object type.
-    #[must_use = "use the validated balance group"]
-    pub fn new(value: &str) -> Result<Self, rubo4e::error::IdentifierError> {
-        rubo4e::identifiers::EicCode::new(value)?.try_into()
-    }
-}
-
-impl TryFrom<rubo4e::identifiers::EicCode> for StromBilanzkreis {
-    type Error = rubo4e::error::IdentifierError;
-
-    fn try_from(eic: rubo4e::identifiers::EicCode) -> Result<Self, Self::Error> {
-        if matches!(eic.type_char(), 'X' | 'Y') {
-            Ok(Self(eic))
-        } else {
-            Err(Self::Error::InvalidFormat {
-                description: "a Strom Bilanzkreis requires an X-EIC or Y-EIC".into(),
-            })
-        }
-    }
-}
-
-impl AsRef<str> for StromBilanzkreis {
-    fn as_ref(&self) -> &str {
-        self.0.as_ref()
-    }
-}
+pub use rubo4e::identifiers::BilanzkreisId;
 
 // ── IDE (SG4) ─────────────────────────────────────────────────────────────────
 
@@ -647,11 +614,11 @@ impl Produkt {
     /// The mandatory **Bilanzkreis** product (`9991000002082`), whose
     /// Merkmalswert is the Bilanzkreis itself.
     #[must_use]
-    pub fn bilanzkreis(bk: &StromBilanzkreis) -> Self {
+    pub fn bilanzkreis(bk: &BilanzkreisId) -> Self {
         Self {
             produkt_code: produkt::BILANZKREIS.to_owned(),
             eigenschaft: None,
-            wert: Some(bk.0.to_string()),
+            wert: Some(bk.to_string()),
         }
     }
 
@@ -795,7 +762,7 @@ impl Produktpaket {
     /// needs [`Produktpaket::tranchenbildung`] — the Codeliste makes the
     /// Tranchengröße mandatory there, and it is not in this package.
     #[must_use]
-    pub fn bilanzkreis(bk: &StromBilanzkreis) -> Self {
+    pub fn bilanzkreis(bk: &BilanzkreisId) -> Self {
         Self {
             paket_id: 1,
             produkte: vec![Produkt::bilanzkreis(bk)],
@@ -812,7 +779,7 @@ impl Produktpaket {
     /// Geschäftsvorfall 3 … zwingend". An Anmeldung under `ZW2` carrying only
     /// the Bilanzkreis is one the NB has to refuse.
     #[must_use]
-    pub fn tranchenbildung(bk: &StromBilanzkreis, groesse: &Tranchengroesse) -> Self {
+    pub fn tranchenbildung(bk: &BilanzkreisId, groesse: &Tranchengroesse) -> Self {
         Self {
             paket_id: 1,
             produkte: vec![Produkt::bilanzkreis(bk), Produkt::tranchengroesse(groesse)],
@@ -1057,12 +1024,12 @@ mod tests {
     fn balance_group_json_checks_the_object_type_and_checksum() {
         for code in ["11XBK-STD------Y", "11YN-0000-0001-Q"] {
             let input = serde_json::Value::from(code);
-            let group: super::StromBilanzkreis = serde_json::from_value(input.clone()).unwrap();
+            let group: super::BilanzkreisId = serde_json::from_value(input.clone()).unwrap();
             assert_eq!(serde_json::to_value(group).unwrap(), input);
         }
         let wrong_checksum = "11XBK-STD------Y".replace('Y', "0");
         for invalid in [wrong_checksum.as_str(), "11WD8JAEN1L---D7"] {
-            assert!(serde_json::from_value::<super::StromBilanzkreis>(invalid.into()).is_err());
+            assert!(serde_json::from_value::<super::BilanzkreisId>(invalid.into()).is_err());
         }
     }
 

@@ -45,8 +45,7 @@ pub const fn upstream(channel: Channel) -> &'static str {
 
 /// The `event_outbox` join that reads a delivery's attempt track off the
 /// command that carries it.
-const DELIVERY_OUTBOX_JOIN: &str =
-    "LEFT JOIN event_outbox o ON o.event_id = 'de.output.delivery/' || dd.delivery_id::TEXT";
+const DELIVERY_OUTBOX_JOIN: &str = "LEFT JOIN event_outbox o ON o.kind = 'command' AND o.event_id = 'de.output.delivery/' || dd.delivery_id::TEXT";
 
 /// The [`DeliveryRow`] columns, read through [`DELIVERY_OUTBOX_JOIN`].
 const DELIVERY_COLUMNS: &str = "dd.delivery_id, dd.document_id, dd.channel, dd.status, dd.target, \
@@ -755,7 +754,7 @@ pub async fn fail_dead_lettered(pool: &PgPool, tenant: &str) -> Result<Vec<GaveU
                  updated_at   = now()
             FROM event_outbox o
            WHERE dd.tenant = $1 AND dd.status = 'PENDING'
-             AND o.event_id = 'de.output.delivery/' || dd.delivery_id::TEXT
+             AND o.kind = 'command' AND o.event_id = 'de.output.delivery/' || dd.delivery_id::TEXT
              AND o.dead_lettered_at IS NOT NULL
           RETURNING dd.delivery_id, dd.channel, o.attempts::INTEGER AS attempts,
                     dd.last_error",

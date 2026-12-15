@@ -15,9 +15,14 @@ mako consists of **14 independently deployable services**, each a self-contained
 Docker image built on the [`mako-service`](https://github.com/hupe1980/mako/tree/main/crates/mako-service)
 SDK, with TOML configuration (`env:` and `_FILE` secrets), OIDC/JWT and API-key
 authentication, Cedar ABAC, OpenTelemetry, `/health/live` · `/health/ready` ·
-`/metrics`, and an MCP server at `/mcp` (Streamable HTTP) on 11 of the 14 —
+a separate metrics listener, and an MCP server at `/mcp` (Streamable HTTP) on 11 of the 14 —
 all except outputd, portald and agentd (the MCP host). `just dev` runs them all,
 each on its `deploy/demo/<service>.toml`, seeded with one Stadtwerk.
+
+Set `MAKO_OPERATIONS_ADDR` per process (for example `127.0.0.1:9101`) for a
+stable scrape target. The default binds a free loopback port and logs the
+address. Keep `/livez`, `/readyz` and `/metrics` on a private network.
+The API serves `/health/live` and `/health/ready`. An invalid address or a port in use prevents startup.
 
 ---
 
@@ -136,7 +141,7 @@ flowchart TD
     cfg --> pool["connect tuned pool<br/>DatabaseConfig::connect(url, NAME)<br/>sets application_name"]
     pool --> migrate["D::migrate<br/>sqlx::migrate! + outbox::ensure_schema"]
     migrate --> build["D::build(cfg, ctx)<br/>domain Router + spawn workers on ctx.shutdown"]
-    build --> infra["mount infra routes<br/>/health · /health/live · /health/ready · /metrics"]
+    build --> infra["mount infra routes<br/>/health · /health/live · /health/ready + separate operations listener"]
     infra --> serve["serve with graceful drain<br/>SIGINT / SIGTERM"]
     serve -.->|readiness| ready["/health/ready = bounded SELECT 1 + D::ready"]
 ```
@@ -162,6 +167,8 @@ API — with retry, a dead-letter state and replay. `marktd` reaches the other
 services this way. Commands owed to another service drain through
 `OutboxWorker::commands`. Every envelope is built by `CloudEvent::new` and
 signed as Standard Webhooks (`webhook-signature`).
+
+A failed signature check returns HTTP 401 with `code: webhook_signature_invalid`. Verify the key, signed bytes, delivery ID and clock. During rotation, send both signatures in one header until every receiver uses the new key. Sign retries with a fresh timestamp and keep the CloudEvent source and ID unchanged.
 
 The SDK outbox wakes its workers from an `AFTER INSERT` trigger's `NOTIFY`, which Postgres holds until commit; the 30 s poll is the fallback.
 

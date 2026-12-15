@@ -1,6 +1,11 @@
 [
   {
     "name": "approve_queue_entry",
+    "_meta": {
+      "x-mcp": {
+        "level": "act-with-approval"
+      }
+    },
     "annotations": {
       "readOnlyHint": false,
       "idempotentHint": false,
@@ -123,6 +128,11 @@
   },
   {
     "name": "assign_klaerfall",
+    "_meta": {
+      "x-mcp": {
+        "level": "act-with-approval"
+      }
+    },
     "annotations": {
       "readOnlyHint": false,
       "idempotentHint": true,
@@ -289,6 +299,11 @@
   },
   {
     "name": "count_open_processes",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -349,6 +364,11 @@
   },
   {
     "name": "dispatch_klaerfall",
+    "_meta": {
+      "x-mcp": {
+        "level": "act-with-approval"
+      }
+    },
     "annotations": {
       "readOnlyHint": false,
       "destructiveHint": true,
@@ -516,6 +536,11 @@
   },
   {
     "name": "get_counterparty_record",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -891,6 +916,11 @@
   },
   {
     "name": "get_decision",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -912,6 +942,11 @@
   },
   {
     "name": "get_klaerfall",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -936,6 +971,27 @@
           "description": "One case as the Desk's Heute and an integrator read it.",
           "type": "object",
           "properties": {
+            "market_reference": {
+              "description": "Original addressed message on the role-visible process.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/MarketReference"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "answer_context": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AnswerContext"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "id": {
               "type": "string"
             },
@@ -1101,6 +1157,125 @@
             "occurrences",
             "opened_at",
             "closed_at"
+          ]
+        },
+        "MarketReference": {
+          "description": "The document, transaction and addressed parties of the original message.",
+          "type": "object",
+          "properties": {
+            "document": {
+              "description": "BGM document number.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 35
+            },
+            "transaction": {
+              "description": "Original CNI or IDE, omitted for REQOTE, QUOTES, ORDERS and ORDRSP.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 35
+            },
+            "sender": {
+              "description": "Party sending the original.",
+              "$ref": "#/$defs/MarketParty"
+            },
+            "receiver": {
+              "description": "Party the original addresses.",
+              "$ref": "#/$defs/MarketParty"
+            },
+            "direction": {
+              "description": "Direction of the original from this deployment.",
+              "$ref": "#/$defs/Direction"
+            },
+            "pruefidentifikator": {
+              "description": "Prüfidentifikator when the message carries one.",
+              "type": "string",
+              "pattern": "^[0-9]{5}$"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "document",
+            "sender",
+            "receiver",
+            "direction"
+          ],
+          "if": {
+            "properties": {
+              "pruefidentifikator": {
+                "pattern": "^(15|17|19|35)[0-9]{3}$"
+              }
+            },
+            "required": [
+              "pruefidentifikator"
+            ]
+          },
+          "else": {
+            "required": [
+              "transaction"
+            ]
+          }
+        },
+        "MarketParty": {
+          "description": "A participant addressed in one market role.",
+          "type": "object",
+          "properties": {
+            "id": {
+              "description": "MP-ID on the original message.",
+              "type": "string",
+              "pattern": "^[0-9]{13}$"
+            },
+            "role": {
+              "description": "Market role on the original message.",
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 8
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "role"
+          ]
+        },
+        "Direction": {
+          "description": "Direction from the perspective of the local party.",
+          "oneOf": [
+            {
+              "description": "Received by this deployment.",
+              "type": "string",
+              "const": "inbound"
+            },
+            {
+              "description": "Sent by this deployment.",
+              "type": "string",
+              "const": "outbound"
+            }
+          ]
+        },
+        "AnswerContext": {
+          "description": "The business answer on a recipient-specific IFTSTA 21029 leg.",
+          "oneOf": [
+            {
+              "description": "The local party owes the decision.",
+              "type": "string",
+              "const": "owed"
+            },
+            {
+              "description": "The addressed counterparty owes the decision.",
+              "type": "string",
+              "const": "expected"
+            },
+            {
+              "description": "The addressed LF or NB receives a notice.",
+              "type": "string",
+              "const": "informational"
+            },
+            {
+              "description": "The projection lacks consistent evidence of the addressed leg.",
+              "type": "string",
+              "const": "unresolved"
+            }
           ]
         },
         "Zustand": {
@@ -1421,6 +1596,11 @@
   },
   {
     "name": "get_kpi_report",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -1655,6 +1835,11 @@
   },
   {
     "name": "get_parity_report",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -1678,6 +1863,11 @@
   },
   {
     "name": "get_policy",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -1690,6 +1880,11 @@
   },
   {
     "name": "get_process",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -1746,7 +1941,7 @@
               "maxLength": 35
             },
             "transaction": {
-              "description": "Original CNI or IDE, absent for a single-transaction ORDERS or ORDRSP.",
+              "description": "Original CNI or IDE, omitted for REQOTE, QUOTES, ORDERS and ORDRSP.",
               "type": "string",
               "minLength": 1,
               "maxLength": 35
@@ -1779,7 +1974,7 @@
           "if": {
             "properties": {
               "pruefidentifikator": {
-                "pattern": "^(17|19)[0-9]{3}$"
+                "pattern": "^(15|17|19|35)[0-9]{3}$"
               }
             },
             "required": [
@@ -1909,14 +2104,7 @@
         },
         "answer_context": {
           "description": "Recipient-specific responsibility for the business answer.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/AnswerContext"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/AnswerContext"
         },
         "market_reference": {
           "anyOf": [
@@ -1991,6 +2179,11 @@
   },
   {
     "name": "get_process_stp_rate",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -2089,6 +2282,11 @@
   },
   {
     "name": "get_queue_entry",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -2538,7 +2736,55 @@
     }
   },
   {
+    "name": "get_sperr_order",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "required": [
+        "id"
+      ],
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "UUID of the Sperrung order.",
+          "type": "string"
+        }
+      }
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "get_sperr_stats",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "outputSchema": null
+  },
+  {
     "name": "get_stp_breakdown_by_erc",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -2562,6 +2808,11 @@
   },
   {
     "name": "get_stp_rate",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -2618,6 +2869,11 @@
   },
   {
     "name": "get_switch_briefing",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "destructiveHint": false
@@ -2828,6 +3084,11 @@
   },
   {
     "name": "list_affiliate_decisions",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -2859,6 +3120,11 @@
   },
   {
     "name": "list_counterparties",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -2984,6 +3250,11 @@
   },
   {
     "name": "list_decisions",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -3005,7 +3276,29 @@
     "outputSchema": null
   },
   {
+    "name": "list_due_orders",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "outputSchema": null
+  },
+  {
     "name": "list_klaerfaelle",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -3039,6 +3332,27 @@
           "description": "One case as the Desk's Heute and an integrator read it.",
           "type": "object",
           "properties": {
+            "market_reference": {
+              "description": "Original addressed message on the role-visible process.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/MarketReference"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "answer_context": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AnswerContext"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "id": {
               "type": "string"
             },
@@ -3206,6 +3520,125 @@
             "closed_at"
           ]
         },
+        "MarketReference": {
+          "description": "The document, transaction and addressed parties of the original message.",
+          "type": "object",
+          "properties": {
+            "document": {
+              "description": "BGM document number.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 35
+            },
+            "transaction": {
+              "description": "Original CNI or IDE, omitted for REQOTE, QUOTES, ORDERS and ORDRSP.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 35
+            },
+            "sender": {
+              "description": "Party sending the original.",
+              "$ref": "#/$defs/MarketParty"
+            },
+            "receiver": {
+              "description": "Party the original addresses.",
+              "$ref": "#/$defs/MarketParty"
+            },
+            "direction": {
+              "description": "Direction of the original from this deployment.",
+              "$ref": "#/$defs/Direction"
+            },
+            "pruefidentifikator": {
+              "description": "Prüfidentifikator when the message carries one.",
+              "type": "string",
+              "pattern": "^[0-9]{5}$"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "document",
+            "sender",
+            "receiver",
+            "direction"
+          ],
+          "if": {
+            "properties": {
+              "pruefidentifikator": {
+                "pattern": "^(15|17|19|35)[0-9]{3}$"
+              }
+            },
+            "required": [
+              "pruefidentifikator"
+            ]
+          },
+          "else": {
+            "required": [
+              "transaction"
+            ]
+          }
+        },
+        "MarketParty": {
+          "description": "A participant addressed in one market role.",
+          "type": "object",
+          "properties": {
+            "id": {
+              "description": "MP-ID on the original message.",
+              "type": "string",
+              "pattern": "^[0-9]{13}$"
+            },
+            "role": {
+              "description": "Market role on the original message.",
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 8
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "role"
+          ]
+        },
+        "Direction": {
+          "description": "Direction from the perspective of the local party.",
+          "oneOf": [
+            {
+              "description": "Received by this deployment.",
+              "type": "string",
+              "const": "inbound"
+            },
+            {
+              "description": "Sent by this deployment.",
+              "type": "string",
+              "const": "outbound"
+            }
+          ]
+        },
+        "AnswerContext": {
+          "description": "The business answer on a recipient-specific IFTSTA 21029 leg.",
+          "oneOf": [
+            {
+              "description": "The local party owes the decision.",
+              "type": "string",
+              "const": "owed"
+            },
+            {
+              "description": "The addressed counterparty owes the decision.",
+              "type": "string",
+              "const": "expected"
+            },
+            {
+              "description": "The addressed LF or NB receives a notice.",
+              "type": "string",
+              "const": "informational"
+            },
+            {
+              "description": "The projection lacks consistent evidence of the addressed leg.",
+              "type": "string",
+              "const": "unresolved"
+            }
+          ]
+        },
         "Zustand": {
           "description": "Where a case stands.",
           "oneOf": [
@@ -3300,6 +3733,11 @@
   },
   {
     "name": "list_open_processes",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -3404,14 +3842,7 @@
             },
             "answer_context": {
               "description": "Recipient-specific responsibility for the business answer.",
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/AnswerContext"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/$defs/AnswerContext"
             },
             "market_reference": {
               "anyOf": [
@@ -3483,7 +3914,7 @@
               "maxLength": 35
             },
             "transaction": {
-              "description": "Original CNI or IDE, absent for a single-transaction ORDERS or ORDRSP.",
+              "description": "Original CNI or IDE, omitted for REQOTE, QUOTES, ORDERS and ORDRSP.",
               "type": "string",
               "minLength": 1,
               "maxLength": 35
@@ -3516,7 +3947,7 @@
           "if": {
             "properties": {
               "pruefidentifikator": {
-                "pattern": "^(17|19)[0-9]{3}$"
+                "pattern": "^(15|17|19|35)[0-9]{3}$"
               }
             },
             "required": [
@@ -3592,6 +4023,11 @@
   },
   {
     "name": "list_overdue_processes",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -3660,14 +4096,7 @@
             },
             "answer_context": {
               "description": "Recipient-specific responsibility for the business answer.",
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/AnswerContext"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/$defs/AnswerContext"
             },
             "market_reference": {
               "anyOf": [
@@ -3739,7 +4168,7 @@
               "maxLength": 35
             },
             "transaction": {
-              "description": "Original CNI or IDE, absent for a single-transaction ORDERS or ORDRSP.",
+              "description": "Original CNI or IDE, omitted for REQOTE, QUOTES, ORDERS and ORDRSP.",
               "type": "string",
               "minLength": 1,
               "maxLength": 35
@@ -3772,7 +4201,7 @@
           "if": {
             "properties": {
               "pruefidentifikator": {
-                "pattern": "^(17|19)[0-9]{3}$"
+                "pattern": "^(15|17|19|35)[0-9]{3}$"
               }
             },
             "required": [
@@ -3858,6 +4287,11 @@
   },
   {
     "name": "list_pending_approvals",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -4372,18 +4806,70 @@
   },
   {
     "name": "list_processes_by_family",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
     },
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "required": [
-        "family",
-        "state"
-      ],
+      "$defs": {
+        "AnswerContext": {
+          "description": "The business answer on a recipient-specific IFTSTA 21029 leg.",
+          "oneOf": [
+            {
+              "description": "The local party owes the decision.",
+              "type": "string",
+              "const": "owed"
+            },
+            {
+              "description": "The addressed counterparty owes the decision.",
+              "type": "string",
+              "const": "expected"
+            },
+            {
+              "description": "The addressed LF or NB receives a notice.",
+              "type": "string",
+              "const": "informational"
+            },
+            {
+              "description": "The projection lacks consistent evidence of the addressed leg.",
+              "type": "string",
+              "const": "unresolved"
+            }
+          ]
+        }
+      },
       "type": "object",
       "properties": {
+        "document": {
+          "description": "Exact original BGM document number.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "transaction": {
+          "description": "Original transaction within the given document.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "answer_context": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AnswerContext"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "family": {
           "description": "Process family — one of the families the projection writes.",
           "type": "string",
@@ -4426,12 +4912,384 @@
           "format": "uint32",
           "minimum": 0
         }
+      },
+      "additionalProperties": false,
+      "required": [
+        "family",
+        "state"
+      ]
+    },
+    "outputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$defs": {
+        "ProcessProjectionView": {
+          "description": "One projection, as every tool on this surface renders it.\n\nOne type so a field added to the read-model reaches all of them, and so\ntwo tools cannot disagree about what `state` is called.",
+          "type": "object",
+          "properties": {
+            "process_id": {
+              "type": "string"
+            },
+            "pid": {
+              "description": "BDEW Prüfidentifikator.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "family": {
+              "type": "string"
+            },
+            "workflow_name": {
+              "type": "string"
+            },
+            "state": {
+              "type": "string"
+            },
+            "malo_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "partner_mp_id": {
+              "description": "The counterparty's MP-ID.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "mdm_role": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "deadline_at": {
+              "description": "When the business Antwortfrist ends, RFC 3339 in UTC.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time"
+            },
+            "deadline_source": {
+              "description": "The Festlegung the deadline came from.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "answer_context": {
+              "description": "Recipient-specific responsibility for the business answer.",
+              "$ref": "#/$defs/AnswerContext"
+            },
+            "market_reference": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/MarketReference"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "answered_at": {
+              "description": "When the recorded business answer occurred, RFC 3339.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time"
+            },
+            "deadline_risk": {
+              "type": "string"
+            },
+            "started_at": {
+              "description": "RFC 3339 in UTC.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time"
+            },
+            "last_event_at": {
+              "description": "RFC 3339 in UTC.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time"
+            },
+            "erc_code": {
+              "description": "The APERAK error code, set only when an APERAK refused a message.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "antwort_code": {
+              "description": "The Antwortcode the counterparty's business answer carried\n(`STS+E01` on a UTILMD, `AJT` on an ORDRSP).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "antwort_codeliste": {
+              "description": "The tree or Codeliste that answer named for its code.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "bedeutung": {
+              "description": "The BDEW's wording of `antwort_code` within `antwort_codeliste`;\nabsent when the answer named no list or the list does not publish the\ncode. Quote it — a code means something only within its tree.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "initiator_is_affiliate": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "process_id",
+            "pid",
+            "family",
+            "workflow_name",
+            "state",
+            "malo_id",
+            "partner_mp_id",
+            "mdm_role",
+            "deadline_at",
+            "deadline_source",
+            "answer_context",
+            "market_reference",
+            "answered_at",
+            "deadline_risk",
+            "started_at",
+            "last_event_at",
+            "erc_code",
+            "antwort_code",
+            "antwort_codeliste",
+            "bedeutung",
+            "initiator_is_affiliate"
+          ]
+        },
+        "AnswerContext": {
+          "description": "The business answer on a recipient-specific IFTSTA 21029 leg.",
+          "oneOf": [
+            {
+              "description": "The local party owes the decision.",
+              "type": "string",
+              "const": "owed"
+            },
+            {
+              "description": "The addressed counterparty owes the decision.",
+              "type": "string",
+              "const": "expected"
+            },
+            {
+              "description": "The addressed LF or NB receives a notice.",
+              "type": "string",
+              "const": "informational"
+            },
+            {
+              "description": "The projection lacks consistent evidence of the addressed leg.",
+              "type": "string",
+              "const": "unresolved"
+            }
+          ]
+        },
+        "MarketReference": {
+          "description": "The document, transaction and addressed parties of the original message.",
+          "type": "object",
+          "properties": {
+            "document": {
+              "description": "BGM document number.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 35
+            },
+            "transaction": {
+              "description": "Original CNI or IDE, omitted for REQOTE, QUOTES, ORDERS and ORDRSP.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 35
+            },
+            "sender": {
+              "description": "Party sending the original.",
+              "$ref": "#/$defs/MarketParty"
+            },
+            "receiver": {
+              "description": "Party the original addresses.",
+              "$ref": "#/$defs/MarketParty"
+            },
+            "direction": {
+              "description": "Direction of the original from this deployment.",
+              "$ref": "#/$defs/Direction"
+            },
+            "pruefidentifikator": {
+              "description": "Prüfidentifikator when the message carries one.",
+              "type": "string",
+              "pattern": "^[0-9]{5}$"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "document",
+            "sender",
+            "receiver",
+            "direction"
+          ],
+          "if": {
+            "properties": {
+              "pruefidentifikator": {
+                "pattern": "^(15|17|19|35)[0-9]{3}$"
+              }
+            },
+            "required": [
+              "pruefidentifikator"
+            ]
+          },
+          "else": {
+            "required": [
+              "transaction"
+            ]
+          }
+        },
+        "MarketParty": {
+          "description": "A participant addressed in one market role.",
+          "type": "object",
+          "properties": {
+            "id": {
+              "description": "MP-ID on the original message.",
+              "type": "string",
+              "pattern": "^[0-9]{13}$"
+            },
+            "role": {
+              "description": "Market role on the original message.",
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 8
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "role"
+          ]
+        },
+        "Direction": {
+          "description": "Direction from the perspective of the local party.",
+          "oneOf": [
+            {
+              "description": "Received by this deployment.",
+              "type": "string",
+              "const": "inbound"
+            },
+            {
+              "description": "Sent by this deployment.",
+              "type": "string",
+              "const": "outbound"
+            }
+          ]
+        }
+      },
+      "required": [
+        "family",
+        "state_filter",
+        "count",
+        "saturated",
+        "limit",
+        "processes"
+      ],
+      "type": "object",
+      "properties": {
+        "family": {
+          "type": "string"
+        },
+        "state_filter": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "count": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "saturated": {
+          "description": "Another matching row exists beyond the limit.",
+          "type": "boolean"
+        },
+        "limit": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "processes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProcessProjectionView"
+          }
+        }
       }
+    }
+  },
+  {
+    "name": "list_sperr_orders",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "status": {
+          "description": "Filter by status: `pending`, `executed`, `failed`, `cancelled`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "malo_id": {
+          "description": "Filter to one Marktlokation.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "due": {
+          "description": "Only orders whose requested execution date (`DTM+203` or `DTM+469`) has\narrived — the field-dispatch list.",
+          "type": "boolean",
+          "default": false
+        },
+        "limit": {
+          "description": "Maximum results (default 50).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        }
+      },
+      "type": "object"
     },
     "outputSchema": null
   },
   {
     "name": "list_webhook_deliveries",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true
     },
@@ -4483,6 +5341,7 @@
             "required": [
               "id",
               "endpoint_id",
+              "event_source",
               "event_id",
               "event_type",
               "status",
@@ -4508,6 +5367,10 @@
               "event_id": {
                 "type": "string",
                 "description": "The CloudEvent `id`, sent as `webhook-id`."
+              },
+              "event_source": {
+                "type": "string",
+                "description": "The CloudEvent source that scopes the event ID."
               },
               "event_type": {
                 "type": "string",
@@ -4617,6 +5480,11 @@
   },
   {
     "name": "list_webhook_endpoints",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true
     },
@@ -4795,6 +5663,11 @@
   },
   {
     "name": "rehearse_decision",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -4999,6 +5872,11 @@
   },
   {
     "name": "reject_queue_entry",
+    "_meta": {
+      "x-mcp": {
+        "level": "act-with-approval"
+      }
+    },
     "annotations": {
       "readOnlyHint": false,
       "idempotentHint": false,
@@ -5121,6 +5999,11 @@
   },
   {
     "name": "resolve_klaerfall",
+    "_meta": {
+      "x-mcp": {
+        "level": "act-with-approval"
+      }
+    },
     "annotations": {
       "readOnlyHint": false,
       "idempotentHint": false,

@@ -115,7 +115,7 @@ pub enum ErpEventType {
         /// Human-readable failure description.
         reason: Box<str>,
     },
-    /// A WiM Steuerungsauftrag (PID 55168) dispatch was positively confirmed by
+    /// A Steuerungsauftrag receives a positive execution report from
     /// the MSB (`EndantwortPositiv`). Triggers downstream VPP settlement billing
     /// in `billingd` via `POST /api/v1/webhooks/vpp-dispatch`.
     ///

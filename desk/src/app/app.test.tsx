@@ -821,7 +821,10 @@ describe("the Desk", () => {
     await open("/prozess?key=51238696012");
     // The model that answers, named before anything is asked.
     expect(
-      await screen.findByText("Antwortet mit claude-sonnet-5 · anthropic · liest nur, handelt nie"),
+      await screen.findByRole("textbox", {
+        name: "Frage an den Assistenten",
+        description: "KI-Assistent · claude-sonnet-5 · anthropic · nur Lesezugriff",
+      }),
     ).toBeTruthy();
     fireEvent.click(await screen.findByRole("button", { name: "Was ist hier offen?" }));
     expect(await screen.findByText("KI-generiert.")).toBeTruthy();

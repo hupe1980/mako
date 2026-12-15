@@ -104,9 +104,7 @@ pub async fn put_bilanzierung(
         zustaendigkeit = rec.aggregationszustaendigkeit.as_deref().unwrap_or("-"),
         "marktd: upserting BO4E Bilanzierung"
     );
-    repo.upsert(&rec)
-        .await
-        .map_err(|e| ApiError::Internal(anyhow::Error::new(e)))?;
+    repo.upsert(&rec).await.map_err(super::mdm_error)?;
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -560,7 +560,7 @@ pub(super) fn render_utilmd(
             ),
             _ => {
                 let bk =
-                    edi_energy::utilmd_codes::StromBilanzkreis::new(bilanzkreis).map_err(|e| {
+                    edi_energy::utilmd_codes::BilanzkreisId::new(bilanzkreis).map_err(|e| {
                         RenderError::MissingField {
                             message_type: mt.into(),
                             field: format!("invalid bilanzkreis: {e}").into(),

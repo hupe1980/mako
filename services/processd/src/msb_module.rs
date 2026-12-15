@@ -139,6 +139,7 @@ pub struct MsbWechselPayload {
     pub pid: u32,
     pub malo_id: Option<String>,
     pub melo_id: String,
+    pub market_reference: Option<mako_service::market_reference::MarketReference>,
     /// MP-ID of the MSB that sent the order — the MSBN on 55039/55042, the
     /// MSBA on 55051.
     pub msb_mp_id: String,
@@ -228,7 +229,33 @@ impl MsbWechselPayload {
         {
             return None;
         }
+        let market_reference =
+            if matches!(pid, 55_168 | 44_168) || data.get("market_reference").is_some() {
+                use mako_service::market_reference::{Direction, MarketReference};
+                let reference: MarketReference =
+                    serde_json::from_value(data["market_reference"].clone()).ok()?;
+                let (sender, receiver) = match pid {
+                    55_168 | 44_168 => ("NB", "MSB"),
+                    55_039 | 44_039 => ("MSB", "MSB"),
+                    _ => ("MSB", "NB"),
+                };
+                if !reference.is_valid()
+                    || reference.direction != Direction::Inbound
+                    || reference.pruefidentifikator.as_deref() != Some(pid.to_string().as_str())
+                    || reference.sender.role != sender
+                    || reference.receiver.role != receiver
+                    || data["partner_mp_id"] != reference.sender.id
+                    || data["own_mp_id"] != reference.receiver.id
+                    || reference.transaction.as_deref() != data["vorgangsnummer"].as_str()
+                {
+                    return None;
+                }
+                Some(reference)
+            } else {
+                None
+            };
         Some(Self {
+            market_reference,
             process_id,
             pid,
             malo_id,
@@ -847,23 +874,24 @@ async fn dispatch(
 
 /// The body of a Bestätigung or Ablehnung — what the automatic path posts and
 /// what a held Accept is frozen with on the approval queue.
+fn answer_address(payload: &MsbWechselPayload) -> serde_json::Value {
+    let mut address =
+        serde_json::json!({"process_id":payload.process_id,"melo_id":payload.melo_id});
+    if let Some(reference) = &payload.market_reference {
+        address["market_reference"] = serde_json::json!(reference);
+    }
+    address
+}
+
 fn answer_body(
     payload: &MsbWechselPayload,
     antwortcode: &str,
     bemerkung: Option<&String>,
     abweichender_termin: Option<time::Date>,
 ) -> serde_json::Value {
-    let mut body = serde_json::json!({
-        "process_id": payload.process_id,
-        // The queue forwards only the row's MaLo, so the MeLo the answer is
-        // addressed by rides in the body.
-        "melo_id": payload.melo_id,
-        // The Antwortcode rides `SG4 STS+E01` DE 9013; makod resolves the EBD
-        // (DE 1131) from the process's own PID, so it cannot drift from the
-        // tree the code was drawn from.
-        "antwortcode": antwortcode,
-        "auto_stp": true,
-    });
+    let mut body = answer_address(payload);
+    body["antwortcode"] = antwortcode.into();
+    body["auto_stp"] = true.into();
     if let Some(text) = bemerkung {
         body["bemerkung"] = serde_json::Value::String(text.clone());
     }
@@ -897,7 +925,7 @@ async fn post_answer(
     let cmd = mako_markt::makod_client::ForwardCommand {
         marktrolle: Some(marktrolle.to_owned()),
         command: command_name.to_owned(),
-        malo_id: payload.malo_id.clone(),
+        malo_id: None,
         melo_id: Some(payload.melo_id.clone()),
         payload: body,
     };
@@ -949,12 +977,8 @@ async fn enqueue(
         "msb-module",
     )
     .with_commands(approve.0, reject.0, Some(approve.1))
-    .with_answer_payload(answer.unwrap_or_else(
-        || serde_json::json!({ "melo_id": payload.melo_id, "process_id":payload.process_id }),
-    ))
-    .with_reject_payload(
-        serde_json::json!({ "melo_id": payload.melo_id, "process_id":payload.process_id }),
-    );
+    .with_answer_payload(answer.unwrap_or_else(|| answer_address(payload)))
+    .with_reject_payload(answer_address(payload));
     let entry = match entscheidungsbaum(payload.pid) {
         Some(baum) => entry.with_ebd(baum),
         None => entry,
@@ -1618,6 +1642,12 @@ mod tests {
                     "process_date": "2026-12-14", "vorgangsnummer": "verpflichtung-1",
                     "own_mp_id":"9900357000004","partner_mp_id":"4012345000023",
                     "own_role":"MSB","sparte":"STROM","answer_context":"owed",
+                    "market_reference": {
+                        "sender":{"role":"NB","id":"4012345000023"},
+                        "receiver":{"role":"MSB","id":"9900357000004"},
+                        "direction":"inbound","document":"BGM-1","transaction":"verpflichtung-1",
+                        "pruefidentifikator":"55168"
+                    },
                 }),
                 time,
             ))

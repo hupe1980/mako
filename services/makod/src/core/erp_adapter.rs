@@ -726,6 +726,22 @@ pub fn erp_event(
         None => msg.created_at,
     };
     let mut payload = payload_with_antwort(msg, &event_type);
+    if matches!(pid, 55168 | 44168) && event_type == ErpEventType::ProcessInitiated {
+        let Some(reference) = crate::orchestrator::market_reference::device_change(
+            pid,
+            payload["partner_mp_id"].as_str().unwrap_or_default(),
+            payload["own_mp_id"].as_str().unwrap_or_default(),
+            payload["document_number"].as_str().unwrap_or_default(),
+            payload["vorgangsnummer"].as_str().unwrap_or_default(),
+        ) else {
+            return Some(Err(ErpAdapterError::payload(
+                "incomplete Verpflichtungsanfrage reference",
+            )));
+        };
+        let data = payload.as_object_mut().expect("addressed inquiry");
+        data.remove("document_number");
+        data.insert("market_reference".into(), serde_json::json!(reference));
+    }
     if modell_2
         && matches!(
             event_type,
@@ -971,7 +987,7 @@ fn map_message_type_to_erp_event(msg_type: &str) -> Option<mako_engine::erp::Erp
         "ProcessCompleted" => ErpEventType::ProcessCompleted,
         "ProcessInitiated" => ErpEventType::ProcessInitiated,
         "MaloIdentified" => ErpEventType::MaloIdentified,
-        // WiM Steuerungsauftrag positive Endantwort (PID 55168) — triggers VPP billing.
+        // Confirmed load reduction triggers VPP billing.
         "DispatchConfirmed" => ErpEventType::VppDispatchConfirmed,
         // GaBi Gas § 47 Ziffer 1 KoV XV final-allocation window closed unsettled.
         "GabiFinalAllocationOverdue" => ErpEventType::GabiFinalAllocationOverdue,

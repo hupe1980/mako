@@ -1536,6 +1536,7 @@
       {
         "id": "d-3",
         "endpoint_id": "ep-portal",
+        "event_source": "urn:mako:processd:tenant:stadtwerke-musterstadt",
         "event_id": "ev-d-3",
         "event_type": "de.mako.engine.process.completed",
         "status": "delivered",
@@ -1550,6 +1551,7 @@
       {
         "id": "d-2",
         "endpoint_id": "ep-portal",
+        "event_source": "urn:mako:processd:tenant:stadtwerke-musterstadt",
         "event_id": "ev-d-2",
         "event_type": "de.mako.engine.process.completed",
         "status": "dead_lettered",
@@ -1564,6 +1566,7 @@
       {
         "id": "d-1",
         "endpoint_id": "ep-portal",
+        "event_source": "urn:mako:processd:tenant:stadtwerke-musterstadt",
         "event_id": "ev-d-1",
         "event_type": "de.mako.engine.process.completed",
         "status": "delivered",

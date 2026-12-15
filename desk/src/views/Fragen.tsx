@@ -1,6 +1,6 @@
 import { useMutation } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Button as AriaButton, Form, Input, TextField } from "react-aria-components";
 import { runStatus } from "../app/codes";
 import { quelle } from "../app/dienste";
@@ -249,6 +249,7 @@ export function Fragen({
 }) {
   const t = useT();
   const f = t.fragen;
+  const disclosureId = useId();
   const { rolle } = useRolle();
   const router = useRouter({ warn: false }) as ReturnType<typeof useRouter> | undefined;
   const ankerKey = JSON.stringify(anker);
@@ -324,7 +325,13 @@ export function Fragen({
         className="flex items-center gap-2"
       >
         <Icon name="sparkle" size={16} className="shrink-0 text-ai" />
-        <TextField aria-label={f.feld} value={frage} onChange={setFrage} className="flex-1">
+        <TextField
+          aria-label={f.feld}
+          aria-describedby={disclosureId}
+          value={frage}
+          onChange={setFrage}
+          className="flex-1"
+        >
           <Input
             ref={feld}
             placeholder={f.platzhalter}
@@ -344,11 +351,9 @@ export function Fragen({
         )}
       </Form>
 
-      {modell && (
-        <p className="m-0 mt-2 pl-6 text-caption text-text-2">
-          {f.antwortetMit(modellName(modell))}
-        </p>
-      )}
+      <p id={disclosureId} className="m-0 mt-2 pl-6 text-caption text-text-2">
+        {f.antwortetMit(modell ? modellName(modell) : undefined)}
+      </p>
       {lauf?.stoppFehler && (
         <p className="m-0 mt-2 pl-6 text-caption text-critical">
           {f.nichtStoppbar(lauf.stoppFehler)}

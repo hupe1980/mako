@@ -5,7 +5,7 @@ weight = 3
 
 [extra]
 translated_from = "content/docs/guide/desk/index.md"
-source_sha256 = "3b4cc48a93252eb98102cafbcbcbf14ca5def14b8855503b77e2093729620fc7"
+source_sha256 = "0f69d8f0506fd9c99fecd05b1019f5bfc390a4e9a64b3d7509dab5b10192fa52"
 
 +++
 **mako Desk** ist deine Arbeitsoberfläche im Betrieb. Er liest die MCP-Tools
@@ -677,7 +677,8 @@ lesen**: Er ändert sich in der TOML, nicht hier.
 
 Öffnest du einen Endpunkt, siehst du seine Zustellungen — jede mit Ereignistyp,
 dem Status des Dienstes und dem letzten HTTP-Statuscode, der Laufzeit und
-**Erneut senden**. **Testereignis senden** zeigt die Antwort sofort, **Letzten
+**Erneut senden**. Öffne den Ereignistyp, um vor dem erneuten Senden die
+Quelle und die Ereignis-ID zu prüfen. **Testereignis senden** zeigt die Antwort sofort, **Letzten
 Tag erneut senden** plant alles seit gestern Mitternacht (Europe/Berlin) erneut
 ein, und **Schlüssel erneuern** gibt einen neuen Signaturschlüssel aus, während
 der bisherige noch 24 Stunden mitsigniert. Einen neuen Endpunkt legst du unter

@@ -272,6 +272,7 @@ impl InvoicdMcpHandler {
 
     #[tool(
         description = "The operator policy and posture this invoicd deployment runs under: each setting with its value, whether it was set or defaulted, and the primary source of the value. Read-only; a setting changes only by editing the config and restarting.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_policy(&self) -> Result<CallToolResult, McpError> {
@@ -287,6 +288,7 @@ impl InvoicdMcpHandler {
     /// payload is not returned — use `get_check_result` to inspect findings.
     #[tool(
         description = "Read a single INVOIC receipt by UUID",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_receipt(
@@ -358,6 +360,7 @@ impl InvoicdMcpHandler {
     /// need manual review and are not auto-settled by `invoicd`.
     #[tool(
         description = "Open INVOIC disputes (outcome=Dispute) of this tenant, the most recent first, at most 200. `frist` is the end of the Berlin day of the invoice's Zahlungsziel (SG8 DTM+265), when it carries one. `abgesendet` says whether the refusal (REMADV) went out; `befunde` are the checker findings the dispute rests on, each with its `art` as `get_check_result` names it. `saturated` means at least 200 matched.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<Disputes>()
     )]
@@ -396,6 +399,7 @@ impl InvoicdMcpHandler {
     /// it again in place.
     #[tool(
         description = "INVOIC receipts held Offen (the Entscheidungsbaum reached a Prüfschritt no record answers; no REMADV was sent), the nearest Zahlungsziel first, at most 200. `offen` lists each unanswered Prüfschritt with its Ebene/Positionsnummer and the missing fact. Prüfschritt 310 is answered by recording a Leistungsnachweis for `bestellung_ref` (POST /api/v1/leistungsnachweise); 310/320/330/80, and in the second round after a COMDIS 29001 (E_0266/E_0276/E_0277) Prüfschritt 1 `einwaende_entkraeftet`, by a statement on the receipt (POST /api/v1/receipts/{id}/feststellungen) — both walk the invoice again.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<GehalteneRechnungen>()
     )]
@@ -475,6 +479,7 @@ impl InvoicdMcpHandler {
     /// Useful for understanding why a receipt was disputed or flagged.
     #[tool(
         description = "Get invoic-checker plausibility findings for a receipt: each with its `kind` (the identifier to cite), its German `bezeichnung`, `is_dispute` and the checker's `message`.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_check_result(
@@ -525,6 +530,7 @@ impl InvoicdMcpHandler {
     /// Zahlungsziel"), WiM Teil 1 Kap. 3.6.3.8.2 („zum Zahlungsziel").
     #[tool(
         description = "List receipts approaching Zahlungsziel without dispatched REMADV (regulatory deadline risk). Returns up to 50 overdue entries.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_overdue_remadv(&self) -> Result<CallToolResult, McpError> {
@@ -577,6 +583,7 @@ impl InvoicdMcpHandler {
     /// plus the individual receipt statuses ordered by `received_at` descending.
     #[tool(
         description = "Payment status per MaLo-ID: settled/pending/overdue counts and receipt list",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_zahlungsstatus(
@@ -660,6 +667,7 @@ impl InvoicdMcpHandler {
     /// Useful for detecting systematic billing errors by one NB.
     #[tool(
         description = "Monthly billing summary per NB (PID breakdown, dispute rate, volume in EUR)",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn summarize_billing_month(
@@ -722,6 +730,7 @@ impl InvoicdMcpHandler {
     /// how.
     #[tool(
         description = "The invoicd exception queues: receipts whose answer never went out, and INVOICs that could not be processed at all",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_exceptions(&self) -> Result<CallToolResult, McpError> {

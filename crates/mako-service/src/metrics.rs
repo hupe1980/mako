@@ -131,13 +131,13 @@ pub async fn metrics_handler() -> impl axum::response::IntoResponse {
 /// it. A request no route matched is labelled `{unmatched}`, which also bounds
 /// the label set against a caller inventing paths.
 pub async fn recording_middleware(req: Request, next: Next) -> Response {
-    let method = req.method().to_string();
+    let method = crate::builder::method_label(req.method());
     let path = route_label(&req);
     let start = Instant::now();
     let response = next.run(req).await;
     let duration = start.elapsed().as_secs_f64();
     let status = response.status().as_u16();
-    record_request(&method, &path, status, duration);
+    record_request(method, &path, status, duration);
     response
 }
 

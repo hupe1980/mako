@@ -29,6 +29,10 @@ MARKTD_CONFIG=deploy/demo/marktd.toml cargo run -p marktd -- --check-config
 
 ## API
 
+Store the Marktlokation before writing a Bilanzierung with a balance group.
+Marktd validates a Strom `bilanzkreis` as a `BilanzkreisId` and preserves a
+nonblank Gas identifier as supplied.
+
 `GET /api/v1/malos/{id}/paket-id?at=<RFC3339 instant>` and MCP `get_paket_id_at`
 return the authoritative assignment, withdrawal or unrecorded state at that
 instant. Recorded state includes the effective instant, retained signed makod
@@ -56,7 +60,7 @@ Every `GET` returns `rubo4e::current` types and every `PUT` passes the BO4E
 gate. The full table is the operator guide's [Endpoints](https://hupe1980.github.io/mako/docs/services/marktd/#endpoints);
 OpenAPI 3.1 at `/api/v1/openapi.json`, committed as `openapi.json`.
 
-marktd republishes engine notifications under its own tenant source and event ID, retaining the occurrence time and deriving the subscriber role locally. Supply events identify the originating process in the CloudEvent subject. A confirmed supplier switch retains the outgoing LF through its inclusive end date. For event routing and dated Gas billing data, see the [operator guide](../../site/content/docs/services/marktd.md).
+marktd republishes engine notifications under its own tenant source and event ID, retaining the handling labels and occurrence time and deriving the subscriber role locally. MSB subscribers receive Sperrung and Datenabruf events from workflows ending in `-msb`. Supply events identify the originating process in the CloudEvent subject. A confirmed supplier switch retains the outgoing LF through its inclusive end date. For event routing and dated Gas billing data, see the [operator guide](../../site/content/docs/services/marktd.md).
 
 ## Configuration
 

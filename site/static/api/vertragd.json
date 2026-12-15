@@ -10,7 +10,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.56.0"
+    "version": "0.57.0"
   },
   "paths": {
     "/api/v1/aggregatorvertraege": {
@@ -779,6 +779,43 @@
         }
       }
     },
+    "/api/v1/konto/suspensions/reconcile": {
+      "post": {
+        "tags": [
+          "vertraege"
+        ],
+        "summary": "Associate an existing dunning case and refresh the original order and its lifts.",
+        "operationId": "reconcile",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Link"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Verified execution times in Unix seconds, null while outstanding",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Reconciliation"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated suspension operator required"
+          },
+          "409": {
+            "description": "The case or evidence does not match the reviewed item"
+          }
+        }
+      }
+    },
     "/api/v1/kunden": {
       "get": {
         "tags": [
@@ -844,6 +881,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_alle_kunden",
+          "level": "read",
+          "manual": true
         }
       },
       "post": {
@@ -1022,6 +1064,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_kunde_by_sub",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -1083,6 +1130,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_kunde",
+          "level": "read",
+          "manual": true
         }
       },
       "put": {
@@ -1716,6 +1768,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_customer_portfolio",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -2065,6 +2122,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_zahlungsinformation",
+          "level": "read",
+          "manual": true
         }
       },
       "put": {
@@ -2378,6 +2440,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_malo_produkt",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -3030,6 +3097,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_rahmenvertrag",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -5407,6 +5479,7 @@
         "required": [
           "id",
           "endpoint_id",
+          "event_source",
           "event_id",
           "event_type",
           "status",
@@ -5432,6 +5505,10 @@
           "event_id": {
             "type": "string",
             "description": "The CloudEvent `id`, sent as `webhook-id`."
+          },
+          "event_source": {
+            "type": "string",
+            "description": "The CloudEvent source that scopes the event ID."
           },
           "event_type": {
             "type": "string",
@@ -5812,6 +5889,39 @@
           "ENDE_ERSATZVERSORGUNG"
         ]
       },
+      "Link": {
+        "type": "object",
+        "required": [
+          "client_reference",
+          "item",
+          "account",
+          "binding_id",
+          "evidence_digest",
+          "case_id"
+        ],
+        "properties": {
+          "account": {
+            "type": "string"
+          },
+          "binding_id": {
+            "type": "string"
+          },
+          "case_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "client_reference": {
+            "type": "string"
+          },
+          "evidence_digest": {
+            "type": "string"
+          },
+          "item": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "Owner": {
         "type": "string",
         "description": "Who owns an endpoint.",
@@ -5835,6 +5945,7 @@
               "required": [
                 "id",
                 "endpoint_id",
+                "event_source",
                 "event_id",
                 "event_type",
                 "status",
@@ -5860,6 +5971,10 @@
                 "event_id": {
                   "type": "string",
                   "description": "The CloudEvent `id`, sent as `webhook-id`."
+                },
+                "event_source": {
+                  "type": "string",
+                  "description": "The CloudEvent source that scopes the event ID."
                 },
                 "event_type": {
                   "type": "string",
@@ -6137,6 +6252,38 @@
           }
         },
         "additionalProperties": false
+      },
+      "Reconciliation": {
+        "type": "object",
+        "required": [
+          "case_id"
+        ],
+        "properties": {
+          "case_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "restored_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "suspended_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "unfulfilled": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
       },
       "ReplayWindow": {
         "type": "object",

@@ -189,6 +189,7 @@ pub fn cache_record(
 
 /// Keeps the MaLo cache current from `marktd`.
 pub struct MaloSync {
+    tenant: Arc<str>,
     http: reqwest::Client,
     base_url: String,
     api_key: SecretString,
@@ -207,6 +208,7 @@ impl MaloSync {
     /// A sync against `marktd` at `base_url`.
     #[must_use]
     pub fn new(
+        tenant: Arc<str>,
         http: reqwest::Client,
         base_url: impl Into<String>,
         api_key: SecretString,
@@ -215,6 +217,7 @@ impl MaloSync {
         registry: Arc<MpIdRegistry>,
     ) -> Self {
         Self {
+            tenant,
             http,
             base_url: base_url.into().trim_end_matches('/').to_owned(),
             api_key,
@@ -391,19 +394,12 @@ async fn handle_webhook(
     body: Bytes,
 ) -> Response {
     let secret = sync.webhook_secret.as_ref().map(|s| s.expose_secret());
-    // Idempotent by construction — every delivery re-reads the current record
-    // — so the webhook id needs no deduplication store.
-    if let Err(e) = mako_service::webhook::verify_configured_request(secret, &headers, &body) {
-        warn!(error = %e, "malo sync: inbound webhook refused");
-        return mako_service::ApiError::from(e).into_response();
-    }
-    let event: serde_json::Value = match serde_json::from_slice(&body) {
-        Ok(v) => v,
-        Err(e) => {
-            warn!(error = %e, "malo sync: delivery is not JSON");
-            return mako_service::ApiError::bad_request("delivery is not JSON").into_response();
-        }
-    };
+    let event =
+        match mako_service::webhook::verify_cloud_event(&sync.tenant, secret, &headers, &body) {
+            Ok(event) => event,
+            Err(err) => return err.into_response(),
+        };
+
     let ce_type = event["type"].as_str().unwrap_or_default();
     if !EVENT_TYPES.contains(&ce_type) {
         return StatusCode::NO_CONTENT.into_response();

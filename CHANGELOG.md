@@ -2,6 +2,47 @@
 
 Versioned changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.57.0] — 2026-12-15
+
+### Breaking
+
+#### Market communication
+
+- Select an open request with `market_reference`. Omit the selector for a unique match. Makod rejects explicit nulls, including null e-mobility registrations. REQOTE, QUOTES, ORDERS and ORDRSP use the document number alone.
+- WiM UTILMD intake requires BGM. Gerätewechsel, Verpflichtungsanfrage and WiM offers and refusals verify the original request and requester role. Supply `messtechnik` for Strom in `wim.stoerung.bestaetigen` and `ergebnis_werktage`.
+- ESA offers use `bindungsfrist_tage` from DTM+137. Each Artikel-ID must match the requested Messprodukt. Consent and ordering use the same offer.
+- Answer MSB control orders in makod. Coded SR confirmations require matching marktd execution evidence. Select ambiguous transactions by process ID.
+- Processd always returns `answer_context`. REST and MCP filter by document, transaction and responsibility. `list_processes_by_family` returns structured results. Invalid PIDs and unknown process query keys are refused.
+- Strom UTILMD builders use `rubo4e` 0.16’s `BilanzkreisId`. Vertragd accepts X- and Y-EICs. Marktd checks the MaLo’s Sparte.
+
+#### Billing and customer data
+
+- Billingd sends Konto 0.12 an ordered Storno and full replacement rating for price changes. Sharing credits require exact decimal balances. Use `metered_import_kwh` for signed readings and `consumption_kwh` for clamped demand.
+- Netzbilanzd accepts `urn:mako:netzbilanzd:remadv:1` with both invoice identifiers and payment or dispute evidence. The billingd VPP webhook requires `data.tx_id`. Both reject changed data under a reused delivery ID with HTTP 409.
+- Set `[konto].billingd_url` and a dedicated `billingd_token` in vertragd. Posting traces must match issued charges for the contract and MaLo. Configure named LF `suspension_reviewers` in accountingd. Orders stay on hold until approved.
+- Portal logins bind to one customer per tenant. Creating the primary login requires identity management permission. REST and MCP restrict site access to the active login.
+- Erasure derives the operator from authenticated claims. Send only `legal_basis` to accountingd or `reason` to edmd. Accountingd removes payment aliases, revokes mandates and blocks automatic matching. Mandate references cannot move between accounts.
+- Edmd requires Meterstore 0.23, a registry scoped by `identity.tenant` and keys for active suppressions. Eeg-billing uses eeg 0.5.1 price types.
+
+#### Deployment and integrations
+
+- Set `MAKO_OPERATIONS_ADDR` for a stable private listener serving `/metrics`, `/livez` and `/readyz`.
+- Recreate the outbox and subscription tables together. CloudEvent identity uses source and ID. Feeds, delivery and replay enforce the source tenant. Undeclared Mako events, shadowed envelope fields and insufficient handling labels are refused.
+- Match `webhook-id` to the CloudEvent ID. Send rotation signatures in one space-separated `webhook-signature` field. Convert `WebhookError` to `ApiError` for HTTP 401 with `webhook_signature_invalid`.
+- Agentd uses Agentplane 0.65. Custom Responses endpoints allow omitted keys. Startup rejects invalid endpoints, blank or duplicate keys and inconsistent tool grants. An omitted `mutates` counts as true.
+
+### Fixed
+
+- Marktd routes MSB Sperrung and Datenabruf to MSB subscribers. Processd checks both parties and the order before starting the Strom deadline. Meter-data redeliveries preserve the first deadline. Use `orders_pid` for reused document numbers.
+- Vertragd reconciles suspensions and lifts with the accountingd case and makod order. Only confirmed execution changes the reported physical state.
+- Billingd checks evidence digests at issuance and retrieval. The Desk and portal distinguish evidence mismatches from arithmetic and seal failures.
+- Energy-api identifies empty trust bundles by index in `root_ca_pems`. The workspace locks `ecdsa` 0.17.1 for [RUSTSEC-2026-0675](https://github.com/RustSec/advisory-db/blob/main/crates/ecdsa/RUSTSEC-2026-0675.md).
+
+### Added
+
+- Klärfälle show the original transaction and answer responsibility in the Desk, REST and MCP. The Desk identifies the read-only AI assistant before the first question.
+- `just check-esales` tests signed contract replay. The Konto check verifies concurrent corrections. Release guards check publishing order, SQL preparation and market reference selection.
+
 ## [0.56.0] — 2026-12-14
 
 ### Breaking changes

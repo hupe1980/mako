@@ -70,7 +70,7 @@ const UPSERT_SQL: &str = r"INSERT INTO process_projections
                                     THEN process_projections.deadline_risk ELSE EXCLUDED.deadline_risk END,
       market_reference       = COALESCE(process_projections.market_reference, EXCLUDED.market_reference),
       answer_context         = COALESCE(NULLIF(process_projections.answer_context, 'unresolved'),
-                                        EXCLUDED.answer_context, process_projections.answer_context),
+                                        EXCLUDED.answer_context),
       last_event_at          = GREATEST(EXCLUDED.last_event_at, process_projections.last_event_at),
       erc_code               = COALESCE(EXCLUDED.erc_code, process_projections.erc_code),
       answered_at            = CASE WHEN EXCLUDED.antwort_code IS NULL THEN process_projections.answered_at
@@ -270,7 +270,7 @@ impl ProcessProjectionRepository for PgProcessProjectionRepository {
     async fn upsert(&self, p: &ProcessProjection) -> Result<(), ObsError> {
         let result = sqlx::query(UPSERT_SQL)
             .bind(p.process_id)
-            .bind(i32::try_from(p.pid).unwrap_or(0))
+            .bind(super::domain::database_pid(p.pid)?)
             .bind(&p.family)
             .bind(&p.workflow_name)
             .bind(p.state.as_str())
@@ -304,6 +304,7 @@ impl ProcessProjectionRepository for PgProcessProjectionRepository {
     }
 
     async fn query(&self, q: &ObsQuery) -> Result<Vec<ProcessProjection>, ObsError> {
+        q.validate()?;
         let tenant = require_tenant(q.tenant.as_deref().unwrap_or_default())?;
         let rows = sqlx::query(mako_service::sql::dynamic(format!(
             "SELECT {PROJECTION_COLUMNS}
@@ -315,17 +316,23 @@ impl ProcessProjectionRepository for PgProcessProjectionRepository {
                 AND ($5::timestamptz IS NULL OR started_at >= $5)
                 AND tenant = $6
                 AND ($7::text IS NULL OR family = $7)
-              ORDER BY last_event_at DESC
+                AND ($9::text IS NULL OR (market_reference IS NOT NULL AND market_reference->>'document' = $9))
+                AND ($10::text IS NULL OR market_reference->>'transaction' = $10)
+                AND ($11::text IS NULL OR answer_context = $11)
+              ORDER BY last_event_at DESC, process_id
               LIMIT $8"
         )))
         .bind(q.state.map(ProcessState::as_str))
-        .bind(q.pid.and_then(|p| i32::try_from(p).ok()))
+        .bind(q.pid.map(super::domain::database_pid).transpose()?)
         .bind(&q.partner_mp_id)
         .bind(&q.mdm_role)
         .bind(q.since)
         .bind(tenant)
         .bind(&q.family)
         .bind(i64::from(q.limit))
+        .bind(&q.document)
+        .bind(&q.transaction)
+        .bind(q.answer_context)
         .fetch_all(&self.pool)
         .await
         .map_err(|e| ObsError::Database(e.to_string()))?;
@@ -361,7 +368,7 @@ impl ProcessProjectionRepository for PgProcessProjectionRepository {
         tenant: &str,
     ) -> Result<KpiReport, ObsError> {
         let row = sqlx::query(KPI_SQL)
-            .bind(i32::try_from(pid).unwrap_or(0))
+            .bind(super::domain::database_pid(pid)?)
             .bind(from)
             .bind(to)
             .bind(require_tenant(tenant)?)
@@ -382,7 +389,7 @@ impl ProcessProjectionRepository for PgProcessProjectionRepository {
         let with_frist = count("total_with_frist");
         let breached = count("total_frist_breached");
         let eingriff_row = sqlx::query(EINGRIFF_SQL)
-            .bind(i32::try_from(pid).unwrap_or(0))
+            .bind(super::domain::database_pid(pid)?)
             .bind(from)
             .bind(to)
             .bind(require_tenant(tenant)?)
@@ -461,7 +468,11 @@ impl ProcessProjectionRepository for PgProcessProjectionRepository {
         after: Option<&crate::obs::repository::OpenCursor>,
         limit: i64,
     ) -> Result<Vec<ProcessProjection>, ObsError> {
-        let pids: Vec<i32> = pids.iter().filter_map(|p| i32::try_from(*p).ok()).collect();
+        let pids: Vec<i32> = pids
+            .iter()
+            .copied()
+            .map(super::domain::database_pid)
+            .collect::<Result<_, _>>()?;
         // Every stored Frist is a finite instant. Start before it on the first
         // page, and place an undated cursor after every finite Frist. Keeping
         // both cases on the bound side lets a generic plan seek into the index.
@@ -501,7 +512,11 @@ impl ProcessProjectionRepository for PgProcessProjectionRepository {
         bis: OffsetDateTime,
     ) -> Result<crate::obs::repository::OpenCount, ObsError> {
         use sqlx::Row;
-        let pids: Vec<i32> = pids.iter().filter_map(|p| i32::try_from(*p).ok()).collect();
+        let pids: Vec<i32> = pids
+            .iter()
+            .copied()
+            .map(super::domain::database_pid)
+            .collect::<Result<_, _>>()?;
         let row = sqlx::query(mako_service::sql::dynamic(format!(
             "SELECT count(*) AS offen,
                     count(*) FILTER (WHERE deadline_at >= $4 AND deadline_at < $5) AS faellig,

@@ -22,16 +22,19 @@ use crate::{
 };
 
 /// Reject a body whose signature does not match before it can mutate anything.
-fn verify_signature(ctx: &Ctx, headers: &HeaderMap, body: &Bytes) -> ApiResult<()> {
+fn verify_signature(
+    ctx: &Ctx,
+    headers: &HeaderMap,
+    body: &Bytes,
+) -> ApiResult<Option<mako_service::webhook::WebhookId>> {
     mako_service::webhook::verify_configured_request(
         ctx.cfg.inbound_secret.as_deref(),
         headers,
         body,
     )
-    .map(|_| ())
     .map_err(|err| {
         tracing::warn!(%err, "vertragd: inbound webhook refused");
-        ApiError::Unauthorized
+        ApiError::from(err)
     })
 }
 
@@ -61,11 +64,12 @@ pub async fn cloud_event(
     headers: HeaderMap,
     body: Bytes,
 ) -> ApiResult<StatusCode> {
-    verify_signature(&ctx, &headers, &body)?;
+    let signed_id = verify_signature(&ctx, &headers, &body)?;
     let ce: serde_json::Value = serde_json::from_slice(&body)
         .map_err(|e| ApiError::bad_request(format!("malformed CloudEvent: {e}")))?;
 
-    let (source, ce_id) = event_identity(&ce)?;
+    let (source, ce_id) = event_identity(&ce, signed_id.as_ref())?;
+    mako_service::webhook::require_event_tenant(ctx.tenant(), &ce)?;
     let ce_type = ce["type"]
         .as_str()
         .filter(|kind| !kind.trim().is_empty())
@@ -124,7 +128,15 @@ pub async fn cloud_event(
     Ok(StatusCode::OK)
 }
 
-fn event_identity(ce: &serde_json::Value) -> ApiResult<(&str, &str)> {
+fn event_identity<'a>(
+    ce: &'a serde_json::Value,
+    signed_id: Option<&mako_service::webhook::WebhookId>,
+) -> ApiResult<(&'a str, &'a str)> {
+    if ce["specversion"] != "1.0" {
+        return Err(
+            ApiError::bad_request("expected CloudEvents 1.0").with_code("invalid_event_version")
+        );
+    }
     let id = ce["id"]
         .as_str()
         .filter(|id| !id.trim().is_empty() && id.chars().count() <= 256)
@@ -132,12 +144,17 @@ fn event_identity(ce: &serde_json::Value) -> ApiResult<(&str, &str)> {
             ApiError::bad_request("CloudEvent id must contain 1 to 256 characters")
                 .with_code("invalid_event_id")
         })?;
+    mako_service::webhook::require_event_id(signed_id, id)?;
     let source = ce["source"]
         .as_str()
         .filter(|source| !source.trim().is_empty())
         .ok_or_else(|| {
             ApiError::bad_request("CloudEvent source is required").with_code("missing_event_source")
         })?;
+    if !mako_service::cloudevent::accepts_handling(ce) {
+        return Err(ApiError::unprocessable("invalid event handling metadata")
+            .with_code("event_handling_invalid"));
+    }
     Ok((source, id))
 }
 
@@ -372,7 +389,7 @@ pub async fn angebot(
     headers: HeaderMap,
     body: Bytes,
 ) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
-    verify_signature(&ctx, &headers, &body)?;
+    let signed_id = verify_signature(&ctx, &headers, &body)?;
     let ce: serde_json::Value = serde_json::from_slice(&body)
         .map_err(|e| ApiError::bad_request(format!("malformed CloudEvent: {e}")))?;
 
@@ -384,7 +401,8 @@ pub async fn angebot(
             mako_events::tarif::ANGEBOT_ANGENOMMEN
         )));
     }
-    let (source, ce_id) = event_identity(&ce)?;
+    let (source, ce_id) = event_identity(&ce, signed_id.as_ref())?;
+    mako_service::webhook::require_event_tenant(ctx.tenant(), &ce)?;
     let data = ce
         .get("data")
         .ok_or_else(|| ApiError::bad_request("missing data field"))?;
@@ -460,8 +478,7 @@ pub async fn angebot(
         })
         .unwrap_or_else(|| angebot_id.to_string());
 
-    let customer_id =
-        resolve_kunde(&mut tx, ctx.tenant(), data, angebot_id, &angebotsnummer).await?;
+    let customer_id = resolve_kunde(&mut tx, &ctx, data, angebot_id, &angebotsnummer).await?;
 
     let rahmen_input = pg::CreateRahmenvertragInput {
         gueltig_von: lieferbeginn,
@@ -557,11 +574,12 @@ pub async fn angebot(
 /// quotation named none.
 async fn resolve_kunde(
     conn: &mut sqlx::PgConnection,
-    tenant: &str,
+    ctx: &Ctx,
     data: &serde_json::Value,
     angebot_id: Uuid,
     angebotsnummer: &str,
 ) -> ApiResult<Uuid> {
+    let tenant = ctx.tenant();
     if let Some(kid) = data
         .get("customer_id")
         .and_then(serde_json::Value::as_str)
@@ -635,9 +653,11 @@ async fn resolve_kunde(
         edi_extrahierbar: None,
         notizen: Some(format!("Interessent aus CPQ-Angebot {angebotsnummer}")),
     };
-    pg::upsert_kunde(conn, tenant, &input)
-        .await
-        .map_err(ApiError::Internal)
+    super::kunden::portal_write(
+        pg::upsert_kunde(conn, tenant, &input, ctx.cfg.max_identitaeten_per_kunde)
+            .await
+            .map_err(ApiError::Internal)?,
+    )
 }
 
 /// Group the accepted supply points by site.

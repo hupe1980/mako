@@ -470,6 +470,7 @@ fn authorize(
     path = "/api/v1/anlagen/{tr_id}",
     tag = "anlagen",
     params(("tr_id" = String, Path, description = "TechnischeRessource ID of the plant")),
+    extensions(("x-mcp" = json!({"tool":"get_plant","level":"read","manual":true}))),
     responses(
         (status = 200, description = "The plant", body = AnlageRow),
         (status = 403, description = "Cedar `read-anlage` refused", body = ApiError),
@@ -493,6 +494,7 @@ async fn rest_get_plant(
     path = "/api/v1/anlagen/foerderung-auslaufend",
     tag = "anlagen",
     params(HorizonQuery),
+    extensions(("x-mcp" = json!({"tool":"list_expiring","level":"read","manual":true}))),
     responses(
         (status = 200, description = "Active plants whose Förderung ends within the horizon", body = AuslaufendeAnlagen),
         (status = 400, description = "A negative horizon", body = ApiError),
@@ -515,6 +517,7 @@ async fn rest_list_expiring(
     operation_id = "list_plants_without_mastr",
     path = "/api/v1/anlagen/ohne-mastr",
     tag = "anlagen",
+    extensions(("x-mcp" = json!({"tool":"list_plants_without_mastr","level":"read","manual":true}))),
     responses(
         (status = 200, description = "Active plants not registered in the MaStR", body = AnlagenOhneMastr),
         (status = 403, description = "Cedar `read-anlage` refused", body = ApiError),
@@ -538,6 +541,7 @@ async fn rest_list_plants_without_mastr(
     path = "/api/v1/anlagen/{tr_id}/settlements",
     tag = "settlements",
     params(("tr_id" = String, Path, description = "TechnischeRessource ID of the plant"), SettlementsQuery),
+    extensions(("x-mcp" = json!({"tool":"list_settlements","level":"read","manual":true}))),
     responses(
         (status = 200, description = "The plant's receipts, the newest month first", body = Abrechnungen),
         (status = 400, description = "A month outside 1–12, or an unknown parameter", body = ApiError),
@@ -569,6 +573,7 @@ async fn rest_list_settlements(
         ("year" = i16, Path, description = "Abrechnungsjahr"),
         ("month" = i16, Path, description = "Abrechnungsmonat, 1–12"),
     ),
+    extensions(("x-mcp" = json!({"tool":"explain_settlement","level":"read","manual":true}))),
     responses(
         (status = 200, description = "The selected receipt for the month with its positions", body = AbrechnungsErklaerung),
         (status = 400, description = "A month outside 1–12", body = ApiError),
@@ -599,6 +604,7 @@ async fn rest_explain_settlement(
         ("year" = i16, Path, description = "Abrechnungsjahr"),
         ("month" = i16, Path, description = "Abrechnungsmonat, 1–12"),
     ),
+    extensions(("x-mcp" = json!({"tool":"list_unsettled_plants","level":"read","manual":true}))),
     responses(
         (status = 200, description = "Active plants with no receipt for the month", body = UnabgerechneteAnlagen),
         (status = 400, description = "A month outside 1–12", body = ApiError),

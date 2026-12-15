@@ -1,6 +1,11 @@
 [
   {
     "name": "check_billing_anomaly",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -35,6 +40,11 @@
   },
   {
     "name": "explain_invoice_position",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -72,6 +82,11 @@
   },
   {
     "name": "get_billing_record",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -93,6 +108,11 @@
   },
   {
     "name": "get_billing_summary",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -136,6 +156,11 @@
   },
   {
     "name": "get_policy",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -148,6 +173,11 @@
   },
   {
     "name": "get_xrechnung",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -169,6 +199,11 @@
   },
   {
     "name": "list_billing_records",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -212,6 +247,11 @@
   },
   {
     "name": "list_corrections",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -255,6 +295,11 @@
   },
   {
     "name": "list_product_categories",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -267,6 +312,11 @@
   },
   {
     "name": "list_review_queue",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -458,6 +508,11 @@
   },
   {
     "name": "list_unbilled_periods",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -672,6 +727,11 @@
   },
   {
     "name": "list_vpp_settlements",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -708,6 +768,11 @@
   },
   {
     "name": "list_webhook_deliveries",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true
     },
@@ -759,6 +824,7 @@
             "required": [
               "id",
               "endpoint_id",
+              "event_source",
               "event_id",
               "event_type",
               "status",
@@ -784,6 +850,10 @@
               "event_id": {
                 "type": "string",
                 "description": "The CloudEvent `id`, sent as `webhook-id`."
+              },
+              "event_source": {
+                "type": "string",
+                "description": "The CloudEvent source that scopes the event ID."
               },
               "event_type": {
                 "type": "string",
@@ -893,6 +963,11 @@
   },
   {
     "name": "list_webhook_endpoints",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true
     },
@@ -1071,6 +1146,11 @@
   },
   {
     "name": "preview_billing",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -1114,6 +1194,11 @@
   },
   {
     "name": "recompute_invoice",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -1139,7 +1224,7 @@
           "type": "object",
           "properties": {
             "matches": {
-              "description": "Every line and total recomputes and the seal holds — „Stimmt überein\".",
+              "description": "All applicable arithmetic, document and rating evidence checks pass.",
               "type": "boolean"
             },
             "arithmetic_matches": {
@@ -1148,6 +1233,13 @@
             },
             "seal_holds": {
               "description": "The stored document still hashes to the seal taken at issue. `None`\nfor a record never issued (no seal yet).",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "rating_evidence_holds": {
+              "description": "Each issued charge matches its digest, including any stored quarter-hour trace.\nAbsent for drafts and invoices without rated charges.",
               "type": [
                 "boolean",
                 "null"
@@ -1170,6 +1262,7 @@
             "matches",
             "arithmetic_matches",
             "seal_holds",
+            "rating_evidence_holds",
             "mismatched_positions",
             "storniert"
           ]
@@ -1403,6 +1496,11 @@
   },
   {
     "name": "summarize_billing_deadlines",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -1562,6 +1660,11 @@
   },
   {
     "name": "validate_tariff_config",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false

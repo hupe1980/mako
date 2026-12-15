@@ -11,6 +11,7 @@ mod openapi_coverage;
 mod router_builds;
 mod schema_code_guard;
 mod seed_payloads;
+mod sharing_allocation;
 mod sharing_participation;
 
 /// The throwaway server provides plaintext PostgreSQL to the meterstore tiers.
@@ -23,10 +24,6 @@ async fn postgres(
 ) {
     use sqlx::ConnectOptions as _;
     let (pool, pg) = mako_test_support::postgres::postgres(max_connections).await;
-    let url = (*pool.connect_options())
-        .clone()
-        .ssl_mode(sqlx::postgres::PgSslMode::Disable)
-        .to_url_lossy()
-        .to_string();
+    let url = pool.connect_options().to_url_lossy().to_string();
     (pool, url, pg)
 }

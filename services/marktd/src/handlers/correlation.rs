@@ -39,6 +39,7 @@ pub struct CorrelationQuery {
     path = "/api/v1/correlations/{id}",
     tag = "correlation",
     params(("id" = String, Path, description = "Identifier of the resource")),
+    extensions(("x-mcp" = json!({"tool":"get_correlation","level":"read","manual":true}))),
     responses(
         (status = 200, description = "OK", body = serde_json::Value),
         (status = 401, description = "No valid credentials", body = ApiError),

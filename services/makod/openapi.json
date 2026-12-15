@@ -10,7 +10,7 @@
     "license": {
       "name": "MIT OR Apache-2.0"
     },
-    "version": "0.56.0"
+    "version": "0.57.0"
   },
   "paths": {
     "/admin/malo/stats": {
@@ -83,7 +83,12 @@
           {
             "bearer_token": []
           }
-        ]
+        ],
+        "x-mcp": {
+          "tool": "get_malo",
+          "level": "read",
+          "manual": true
+        }
       },
       "put": {
         "tags": [
@@ -214,7 +219,12 @@
           {
             "bearer_token": []
           }
-        ]
+        ],
+        "x-mcp": {
+          "tool": "list_partners",
+          "level": "read",
+          "manual": true
+        }
       }
     },
     "/admin/partners/import": {
@@ -306,7 +316,12 @@
           {
             "bearer_token": []
           }
-        ]
+        ],
+        "x-mcp": {
+          "tool": "get_partner",
+          "level": "read",
+          "manual": true
+        }
       },
       "put": {
         "tags": [
@@ -463,7 +478,11 @@
           {
             "bearer_token": []
           }
-        ]
+        ],
+        "x-mcp": {
+          "tool": "submit_command",
+          "level": "act-with-approval"
+        }
       }
     },
     "/api/v1/dev/clock": {
@@ -627,7 +646,12 @@
           {
             "bearer_token": []
           }
-        ]
+        ],
+        "x-mcp": {
+          "tool": "get_format_impact",
+          "level": "read",
+          "manual": true
+        }
       }
     },
     "/api/v1/invoic/{process_id}/rechnung": {
@@ -800,7 +824,12 @@
           {
             "bearer_token": []
           }
-        ]
+        ],
+        "x-mcp": {
+          "tool": "get_policy",
+          "level": "read",
+          "manual": true
+        }
       }
     },
     "/api/v1/probe/{command}": {
@@ -907,6 +936,48 @@
           },
           "500": {
             "description": "Receipt evidence unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/api/v1/processes/{process_id}/supplier-execution": {
+      "get": {
+        "tags": [
+          "commands"
+        ],
+        "operationId": "get_execution",
+        "parameters": [
+          {
+            "name": "process_id",
+            "in": "path",
+            "description": "Supplier order process UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Unix seconds. Only a successful NB report sets executed_at",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SupplierExecution"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ReadProcess denied"
+          },
+          "404": {
+            "description": "Unknown LF order"
           }
         },
         "security": [
@@ -2007,6 +2078,66 @@
           "tuer",
           "pruefung"
         ]
+      },
+      "SupplierExecution": {
+        "type": "object",
+        "required": [
+          "tenant",
+          "process_id",
+          "order_id",
+          "malo_id",
+          "lf_mp_id",
+          "pid",
+          "issued_at"
+        ],
+        "properties": {
+          "earliest_start": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "executed_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "issued_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "lf_mp_id": {
+            "type": "string"
+          },
+          "malo_id": {
+            "type": "string"
+          },
+          "order_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "pid": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "process_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "tenant": {
+            "type": "string"
+          },
+          "unfulfilled": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
       },
       "TenantStats": {
         "type": "object",

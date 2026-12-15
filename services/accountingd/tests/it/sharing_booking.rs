@@ -46,6 +46,7 @@ async fn the_sharing_invoice_is_booked_at_its_gross() {
         "specversion": "1.0",
         "id": "ce-sharing-1",
         "source": mako_service::source("billingd", TENANT),
+        "dataclassification": "confidential", "dataregulation": "GDPR", "datacategory": "standard",
         "type": "de.mako.billing.rechnung.erstellt",
         "time": "2026-08-03T08:00:00Z",
         "subject": malo,

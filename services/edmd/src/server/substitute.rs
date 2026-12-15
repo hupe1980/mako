@@ -115,6 +115,7 @@ pub struct SubstituteRequest {
     tag = "ingest",
     params(("malo_id" = String, Path, description = "11-digit Marktlokations-ID")),
     request_body(content = serde_json::Value, description = "A `SubstituteRequest`"),
+    extensions(("x-mcp" = json!({"tool":"trigger_substitution","level":"act-with-approval"}))),
     responses(
         (status = 200, description = "OK", body = serde_json::Value),
         (status = 400, description = "Malformed request", body = mako_service::ApiError),

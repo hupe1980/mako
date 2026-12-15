@@ -319,6 +319,7 @@ impl MdmdMcpHandler {
 
     #[tool(
         description = "The operator policy and posture this marktd deployment runs under: each setting with its value, whether it was set or defaulted, and the primary source of the value. Read-only; a setting changes only by editing the config and restarting.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_policy(&self) -> Result<CallToolResult, McpError> {
@@ -334,6 +335,7 @@ impl MdmdMcpHandler {
     /// registered with this instance.
     #[tool(
         description = "Read a Marktlokation (MaLo) record by 11-digit malo_id",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_malo(
@@ -409,6 +411,7 @@ impl MdmdMcpHandler {
     /// large directories.
     #[tool(
         description = "List registered trading partners (paginated, max 500)",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_partners(
@@ -477,6 +480,7 @@ impl MdmdMcpHandler {
     /// on a specific billing date (default: today).
     #[tool(
         description = "Read the PreisblattNetznutzung (NNE price sheet) for an NB GLN",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_preisblatt(
@@ -537,6 +541,7 @@ impl MdmdMcpHandler {
     /// and process routing in `makod`.
     #[tool(
         description = "Read the VersorgungsStatus (delivery status) for a MaLo by 11-digit malo_id",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_versorgungsstatus(
@@ -620,6 +625,7 @@ impl MdmdMcpHandler {
     /// retrieve the contract valid on a specific billing date; defaults to today.
     #[tool(
         description = "Read the active NB network contract for a MaLo (netzebene, billing_schedule, RLM/SLP)",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_nb_contract(
@@ -720,6 +726,7 @@ impl MdmdMcpHandler {
     /// a command via `makod` to confirm the process has reached `COMPLETED`.
     #[tool(
         description = "Get a process correlation record by process_id UUID or erp_order_id string",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_correlation(
@@ -798,6 +805,7 @@ impl MdmdMcpHandler {
         description = "List PRICAT (Preisblatt) version history for an NB MP-ID. \
 Shows all PRICAT 27003 versions with valid_from/valid_to dates, dispatch_state (pending/queued/done/error), and source. \
 Use after a tariff change to verify the new PRICAT was dispatched to all LF counterparties.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_pricat_versions(
@@ -838,6 +846,7 @@ Use after a tariff change to verify the new PRICAT was dispatched to all LF coun
 
     #[tool(
         description = "List Marktlokationen with optional filters: sparte (STROM/GAS), bilanzierungsmethode (RLM/SLP/IMS), netzebene. Returns up to 200 MaLos.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_malo(
@@ -882,6 +891,7 @@ Use after a tariff change to verify the new PRICAT was dispatched to all LF coun
 
     #[tool(
         description = "Read a Messlokation (MeLo) record by ID. Returns netzebene_messung, regelzone, standorteigenschaften, and the full BO4E data.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_melo(
@@ -919,6 +929,7 @@ Use after a tariff change to verify the new PRICAT was dispatched to all LF coun
 
     #[tool(
         description = "Get temporal role assignments (Rollenzuordnung) for a MaLo: NB, MSB, LF with valid_from/valid_to dates. Essential for GPKE/GeLi process routing.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_rollenzuordnung(
@@ -968,6 +979,7 @@ Use after a tariff change to verify the new PRICAT was dispatched to all LF coun
     /// The shared read behind `GET /api/v1/versorgung/{malo_id}/history`.
     #[tool(
         description = "Get VersorgungsStatus change history for a MaLo, newest first, paged (page, size). Shows all supply state transitions with the instant each became active — useful for investigating Lieferbeginn/Lieferende timing.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<crate::reads::VersorgungsStatusHistorie>()
     )]
@@ -990,6 +1002,7 @@ Use after a tariff change to verify the new PRICAT was dispatched to all LF coun
     /// The shared authoritative Paket-ID read.
     #[tool(
         description = "Read the authoritative Paket-ID assignment, withdrawal or unrecorded state at a required RFC3339 instant, including its accepted signed source.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<crate::reads::PaketIdAt>()
     )]
@@ -1007,6 +1020,7 @@ Use after a tariff change to verify the new PRICAT was dispatched to all LF coun
     /// The shared read behind `GET /api/v1/malos/{id}/lokationsbuendel`.
     #[tool(
         description = "The Lokationsbündel of a MaLo on a Stichtag (YYYY-MM-DD): every object (MaLo, MeLo, NeLo, Technische/Steuerbare Ressource) with its lokationsbuendelObjektcode, the edges valid that day, the lokationsbuendelcode(s), the Zähler of its MeLos and the NB's Angaben (ÜNB, Netznutzungsabrechnungspositionen, OBIS Verwendungszwecke, Wertegranularität). A code's Bezeichnung is in GET /api/v1/lokationsbuendelstrukturen.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<crate::reads::Lokationsbuendel>()
     )]
@@ -1027,6 +1041,7 @@ Use after a tariff change to verify the new PRICAT was dispatched to all LF coun
 
     #[tool(
         description = "Get the §42 EnWG annual Energiemix (grid-area renewable mix) for a Netzbetreiber. Used by LF for Reststrommix disclosure on customer bills.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_nb_energiemix(
@@ -1058,6 +1073,7 @@ Use after a tariff change to verify the new PRICAT was dispatched to all LF coun
 
     #[tool(
         description = "List the Referenzreihen — every published figure billing reads (KAV Grenzpreis basis, EEG Marktwerte, day-ahead price) with its unit, period, publisher, legal anchor, publication rule, licence and newest stored value.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_referenzreihen(
@@ -1074,6 +1090,7 @@ Use after a tariff change to verify the new PRICAT was dispatched to all LF coun
 
     #[tool(
         description = "Get the value of one Referenzreihe for a calendar year (or year and month), as known at `stand`. A missing value is answered `referenzwert_fehlt` with the series, the period and the publication rule — never a zero.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_referenzwert(
@@ -1131,6 +1148,7 @@ Use after a tariff change to verify the new PRICAT was dispatched to all LF coun
 
     #[tool(
         description = "Get a TechnischeRessource (smart meter, generation unit) by TR-ID. Returns device type, installed capacity, commissioning date, and §14a EnWG steuerkanal info.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_technische_ressource(
@@ -1171,6 +1189,7 @@ Use after a tariff change to verify the new PRICAT was dispatched to all LF coun
 
     #[tool(
         description = "Get a SteuerbareRessource (controllable load, §14a EnWG) by SR-ID, including all Konfigurationsprodukte (produktcode per Codeliste der Konfigurationen 1.4 Kap. 4.1–4.3).",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_steuerbare_ressource(
@@ -1211,6 +1230,7 @@ Use after a tariff change to verify the new PRICAT was dispatched to all LF coun
     /// titles its rows by who sent them without one call per row.
     #[tool(
         description = "Names of up to 200 Marktpartner by MP-ID, in one read: the registered display name, else the BO4E Geschaeftspartner's name1. MP-IDs the registry does not know, or knows no name for, are left out.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<PartnerNamen>()
     )]
@@ -1259,6 +1279,7 @@ Use after a tariff change to verify the new PRICAT was dispatched to all LF coun
     /// or GS1 `9`).
     #[tool(
         description = "Read a single trading partner (Marktpartner) by 13-digit MP-ID",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_partner(
@@ -1305,6 +1326,7 @@ Use after a tariff change to verify the new PRICAT was dispatched to all LF coun
     /// yet (populated by a PUT).
     #[tool(
         description = "Read BO4E Standorteigenschaften for a MeLo (needed for Redispatch 2.0 and Gas zone routing)",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_melo_standorteigenschaften(
@@ -1358,6 +1380,7 @@ Use after a tariff change to verify the new PRICAT was dispatched to all LF coun
     /// `get_versorgungsstatus` instead.
     #[tool(
         description = "Read the VersorgungsStatus for a MaLo as it stood at the end of a German calendar day (YYYY-MM-DD), from the history log",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<crate::reads::VersorgungsStatusResponse>()
     )]

@@ -10,7 +10,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.56.0"
+    "version": "0.57.0"
   },
   "paths": {
     "/api/v1/audit/gleichbehandlung": {
@@ -120,6 +120,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_counterparties",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -206,6 +211,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_counterparty_record",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -234,6 +244,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_decisions",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -547,6 +562,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_klaerfaelle",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -597,6 +617,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_klaerfall",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -667,6 +692,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "assign_klaerfall",
+          "level": "act-with-approval"
         }
       }
     },
@@ -756,6 +785,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "dispatch_klaerfall",
+          "level": "act-with-approval"
         }
       }
     },
@@ -836,6 +869,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "resolve_klaerfall",
+          "level": "act-with-approval"
         }
       }
     },
@@ -1171,6 +1208,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_pending_approvals",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -1276,6 +1318,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "approve_queue_entry",
+          "level": "act-with-approval"
         }
       }
     },
@@ -1285,7 +1331,7 @@
           "queue"
         ],
         "summary": "Reject an approval-queue entry: claim it, then dispatch its refusal.",
-        "description": "The refusal's Antwortcode is the operator's, stated in the body like an\nescalated approval; what the refusal is addressed by (the `tx_id` of a\nSteuerungsauftrag, the MaLo of the row) comes from the entry.",
+        "description": "The operator supplies the refusal code. The entry fixes the addressed order.",
         "operationId": "reject_queue_entry",
         "parameters": [
           {
@@ -1378,6 +1424,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "reject_queue_entry",
+          "level": "act-with-approval"
         }
       }
     },
@@ -1522,6 +1572,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_sperr_orders",
+          "level": "read",
+          "manual": true
         }
       },
       "post": {
@@ -1606,6 +1661,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_sperr_stats",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -1657,6 +1717,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_sperr_order",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -2148,6 +2213,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_switch_briefing",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -3007,6 +3077,7 @@
         "required": [
           "id",
           "endpoint_id",
+          "event_source",
           "event_id",
           "event_type",
           "status",
@@ -3032,6 +3103,10 @@
           "event_id": {
             "type": "string",
             "description": "The CloudEvent `id`, sent as `webhook-id`."
+          },
+          "event_source": {
+            "type": "string",
+            "description": "The CloudEvent source that scopes the event ID."
           },
           "event_type": {
             "type": "string",
@@ -3776,6 +3851,7 @@
               "required": [
                 "id",
                 "endpoint_id",
+                "event_source",
                 "event_id",
                 "event_type",
                 "status",
@@ -3801,6 +3877,10 @@
                 "event_id": {
                   "type": "string",
                   "description": "The CloudEvent `id`, sent as `webhook-id`."
+                },
+                "event_source": {
+                  "type": "string",
+                  "description": "The CloudEvent source that scopes the event ID."
                 },
                 "event_type": {
                   "type": "string",

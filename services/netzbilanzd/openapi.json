@@ -10,7 +10,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.56.0"
+    "version": "0.57.0"
   },
   "paths": {
     "/api/v1/billing/audit": {
@@ -232,6 +232,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_drafts",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -341,6 +346,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_draft",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -521,7 +531,9 @@
           "description": "`MarkDisputedRequest`: the REMADV 33002/33003/33004 and its codes",
           "content": {
             "application/json": {
-              "schema": {}
+              "schema": {
+                "$ref": "#/components/schemas/MarkDisputedRequest"
+              }
             }
           },
           "required": true
@@ -582,7 +594,9 @@
           "description": "`MarkPaidRequest`: the REMADV 33001 reference",
           "content": {
             "application/json": {
-              "schema": {}
+              "schema": {
+                "$ref": "#/components/schemas/MarkPaidRequest"
+              }
             }
           },
           "required": true
@@ -1137,6 +1151,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_billing_summary",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -1425,6 +1444,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_korrekturbedarf",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -2946,11 +2970,10 @@
         "tags": [
           "webhooks-inbound"
         ],
-        "summary": "`POST /api/v1/webhooks/remadv`",
-        "description": "Closes the payment lifecycle from `makod` or an ERP bridge without operator\nintervention.\n\n# Errors\n\n- `401` when the HMAC signature does not verify.\n- `400` on a malformed body or a `data.draft_id` that is not a UUID.\n- `404` when the referenced draft is not in a state the event applies to.",
+        "summary": "Apply a signed ERP remittance to the named invoice. The issuer’s draft ID\nand invoice number must agree. An invoicd receipt describes the other side.",
         "operationId": "post_remadv_webhook",
         "requestBody": {
-          "description": "A REMADV CloudEvent, signed with the inbound secret (Standard Webhooks)",
+          "description": "Signed CloudEvent remadv with dataschema urn:mako:netzbilanzd:remadv:1 and RemadvData in data",
           "content": {
             "application/json": {
               "schema": {}
@@ -2960,10 +2983,40 @@
         },
         "responses": {
           "204": {
-            "description": "Applied"
+            "description": "Applied or identical retry"
+          },
+          "400": {
+            "description": "Malformed event",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           },
           "401": {
             "description": "The signature does not verify",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No matching invoice in the required state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "An event identity was reused with different content",
             "content": {
               "application/json": {
                 "schema": {
@@ -3175,6 +3228,7 @@
         "required": [
           "id",
           "endpoint_id",
+          "event_source",
           "event_id",
           "event_type",
           "status",
@@ -3200,6 +3254,10 @@
           "event_id": {
             "type": "string",
             "description": "The CloudEvent `id`, sent as `webhook-id`."
+          },
+          "event_source": {
+            "type": "string",
+            "description": "The CloudEvent source that scopes the event ID."
           },
           "event_type": {
             "type": "string",
@@ -3565,6 +3623,39 @@
         },
         "additionalProperties": false
       },
+      "MarkDisputedRequest": {
+        "type": "object",
+        "description": "Request body for `mark-disputed`.",
+        "required": [
+          "erc_code",
+          "reason"
+        ],
+        "properties": {
+          "erc_code": {
+            "type": "string",
+            "description": "The EDIFACT ERC code from the REMADV Abweisung."
+          },
+          "reason": {
+            "type": "string",
+            "description": "The counterparty's stated reason."
+          }
+        },
+        "additionalProperties": false
+      },
+      "MarkPaidRequest": {
+        "type": "object",
+        "description": "Request body for `mark-paid`.",
+        "required": [
+          "remadv_ref"
+        ],
+        "properties": {
+          "remadv_ref": {
+            "type": "string",
+            "description": "The reference carried on the REMADV 33001."
+          }
+        },
+        "additionalProperties": false
+      },
       "Message": {
         "type": "object",
         "description": "Versioned market document header.",
@@ -3641,6 +3732,7 @@
               "required": [
                 "id",
                 "endpoint_id",
+                "event_source",
                 "event_id",
                 "event_type",
                 "status",
@@ -3666,6 +3758,10 @@
                 "event_id": {
                   "type": "string",
                   "description": "The CloudEvent `id`, sent as `webhook-id`."
+                },
+                "event_source": {
+                  "type": "string",
+                  "description": "The CloudEvent source that scopes the event ID."
                 },
                 "event_type": {
                   "type": "string",
@@ -3987,6 +4083,54 @@
             "format": "uuid"
           }
         }
+      },
+      "RemadvData": {
+        "type": "object",
+        "description": "ERP evidence for one issued invoice.",
+        "required": [
+          "draft_id",
+          "invoice_ref",
+          "decision"
+        ],
+        "properties": {
+          "decision": {
+            "$ref": "#/components/schemas/RemadvDecision"
+          },
+          "draft_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "invoice_ref": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "RemadvDecision": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "paid"
+            ],
+            "properties": {
+              "paid": {
+                "$ref": "#/components/schemas/MarkPaidRequest"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "disputed"
+            ],
+            "properties": {
+              "disputed": {
+                "$ref": "#/components/schemas/MarkDisputedRequest"
+              }
+            }
+          }
+        ]
       },
       "ReplayWindow": {
         "type": "object",

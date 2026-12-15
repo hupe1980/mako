@@ -11,7 +11,13 @@ does no I/O and parses no EDIFACT; the host (`makod`) builds each command at the
 transport boundary. For ESA price requests and orders, `consent::gate_outbound`
 returns `OutboundConsentError::Denied` or `Unavailable` unless consent is active.
 
+`StoerungsmeldungCommand::DispatchAntwort` requires `Some(Messtechnik)` for a
+Strom confirmation. The workflow refuses a missing classification before
+emitting the answer or opening the Ergebnisfrist. Gas accepts `None`.
+
 For a 55052 confirmation of a Z33 closure, `closure_includes_malo` records whether the MaLo also closes (UTILMD AHB Strom S2.1 ch. 10.4 p. 828 and S2.2 ch. 10.4 p. 801).
+
+Pass the BGM document number, IDE transaction and UNH message reference separately to `DeviceChangeCommand::ReceiveUtilmd`. Only the UNH reference identifies the delivery.
 
 For a Gerätewechsel, the provisional Zuordnungsbeginn from the NB anchors the Realisierungskorridor. The final Zuordnung uses the day reported by the MSBN. A positive assignment requires both dates (BK6-24-174, WiM Teil 1 chapter 2.3.2, steps 5–8, pp. 26–29).
 
@@ -52,7 +58,7 @@ For IFTSTA 21036, `RemovalNotice::reading` gives the expected MSCONS PID and rec
 | `technik_aenderung` | `wim-technik-aenderung` | ORDERS 17011 → ORDRSP 19005/19006, both sides, 10 WT. The 19005 opens the MSB’s execution window. Field evidence settles it and an unsuccessful visit emits 21025/21027 to the Besteller (AWH Änderung der Technik V1.1, pp. 10/18). |
 | `ersteinbau` | `wim-ersteinbau` | Strom iMS notice 21029. The wMSB answers the addressed BGM/CNI with 21030/21031 (`E_0233`) within three Werktage of receipt. After Eigenausbau the gMSB accepts 21027 only from the wMSB at the announced MeLo. LF and NB receive an informational copy (WiM Teil 1 Kap. 3.5.2, pp. 61–64) |
 | `preisanfrage`, `preisliste` | `wim-preisanfrage`, `wim-preisliste` | REQOTE 35001/35002/35004/35005 → QUOTES 15001/15002/15004/15005. Refusals for 35002/35004/35005 use IFTSTA 21033. PRICAT 27001–27003 |
-| `wertebestellung`, `esa_wertebestellung` | `wim-wertebestellung`, `esa-wertebestellung` | REQOTE 35003 → priced QUOTES 15003 or IFTSTA 21033 refusal, ORDERS 17007/17008, ORDCHG 39002, ORDRSP 19011–19014, IFTSTA 21042. Follow-ups name the original BGM and its ESA/MSB pair |
+| `wertebestellung`, `esa_wertebestellung` | `wim-wertebestellung`, `esa-wertebestellung` | REQOTE 35003 → priced QUOTES 15003 or IFTSTA 21033 refusal, ORDERS 17007/17008, ORDCHG 39002, ORDRSP 19011–19014, IFTSTA 21042. `SendAngebot` uses `bindungsfrist_tage` for both the quoted duration and the ordering deadline. Follow-ups name the original BGM and its ESA/MSB pair |
 | `rechnungsabwicklung` | `wim-rechnungsabwicklung` | QUOTES 15002 → ORDERS 17005 or IFTSTA 21032; ORDERS 17006 → ORDRSP 19009/19010 (8 WT) |
 | `insrpt` | `wim-insrpt` | INSRPT 23001 → 23003/23004 → 23008, plus 23005 → 23009 and 23011 → 23012. Each reply names its predecessor’s SG3 DOC and matches the parties and location |
 | `invoic` | `wim-invoic` | INVOIC 31009 (Strom MSB → NB, LF or ESA), 31003, 31004 (Stornorechnung); REMADV and, for a disputed 31009, COMDIS 29001 |

@@ -325,6 +325,12 @@ pub struct EinsdMcpHandler {
 
 #[tool_router]
 impl EinsdMcpHandler {
+    #[must_use = "invalid tool authority must prevent startup"]
+    pub(crate) fn validate_tools() -> anyhow::Result<()> {
+        mako_service::mcp::read_tools::validate_authority(Self::tool_router().list_all())?;
+        Ok(())
+    }
+
     fn new(state: Arc<EinsdMcpState>) -> Self {
         Self {
             state,
@@ -335,6 +341,7 @@ impl EinsdMcpHandler {
 
     #[tool(
         description = "The operator policy and posture this einsd deployment runs under: each [policy] setting (e.g. beihilfe_politik) with its value, whether it was set or defaulted, and the primary source of the value. Read-only; a setting changes only by editing the config and restarting.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_policy(&self) -> Result<CallToolResult, McpError> {
@@ -345,6 +352,7 @@ impl EinsdMcpHandler {
 
     #[tool(
         description = "List EEG/KWKG plants. Filter by malo_id, erzeugungsart (SOLAR/WIND_ONSHORE/KWKG/etc.), or status (aktiv/abgemeldet/foerderung_beendet/repowered).",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_plants(
@@ -369,6 +377,7 @@ impl EinsdMcpHandler {
 
     #[tool(
         description = "Get a single EEG/KWKG plant by TechnischeRessource ID (tr_id). Returns all fields including settlement model, Vergütungssatz, Förderendedatum, and KWKG data.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<crate::pg::AnlageRow>()
     )]
@@ -383,6 +392,7 @@ impl EinsdMcpHandler {
 
     #[tool(
         description = "List plants whose EEG/KWKG Foerderung ends within the given days (default 180). Use to trigger early notification and plan Post-EEG transitions.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<AuslaufendeAnlagen>()
     )]
@@ -398,6 +408,7 @@ impl EinsdMcpHandler {
 
     #[tool(
         description = "Monthly settlement history for a plant, optionally narrowed to one Abrechnungsjahr and/or Abrechnungsmonat. Returns settlement amount, kWh, status, due date, Gutschrift number and immutable rated-charge lines for each receipt.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<Abrechnungen>()
     )]
@@ -418,6 +429,7 @@ impl EinsdMcpHandler {
 
     #[tool(
         description = "Look up the applicable EEG or KWKG Verguetungssatz (tariff rate ct/kWh) for a commissioning date and capacity. The rate is fixed at commissioning for the full 20-year Foerderdauer.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn lookup_verguetungssatz(
@@ -456,7 +468,9 @@ impl EinsdMcpHandler {
         not depend on which one triggered it: Einspeisemenge from edmd, market price from the \
         store, and the §51/§51a figures derived from the ¼h feed-in against the EPEX spot \
         curve, unless supplied. Emits de.mako.eeg.verguetung.berechnet or \
-        de.mako.eeg.marktpraemie.berechnet. KWKG hour-limit enforcement is automatic."
+        de.mako.eeg.marktpraemie.berechnet. KWKG hour-limit enforcement is automatic.",
+        meta = mako_service::mcp::approval_meta(),
+        annotations(read_only_hint = false)
     )]
     async fn trigger_settle(
         &self,
@@ -498,6 +512,7 @@ impl EinsdMcpHandler {
     #[tool(
         description = "List active plants NOT yet settled for the given billing month. \
         Use to preview before POST /api/v1/settle/{year}/{month} batch run.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<UnabgerechneteAnlagen>()
     )]
@@ -521,6 +536,7 @@ impl EinsdMcpHandler {
     #[tool(
         description = "Look up the stored EPEX Spot Day-Ahead monthly average price (ct/kWh). \
         Required for DIREKTVERMARKTUNG (Gleitende Marktpraemie) and POST_EEG_SPOT settlement.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_epex_monthly_price(
@@ -551,7 +567,9 @@ impl EinsdMcpHandler {
 
     #[tool(
         description = "Store or update the EPEX Spot Day-Ahead monthly average price (ct/kWh). \
-        Required before settling DIREKTVERMARKTUNG or POST_EEG_SPOT plants. Idempotent."
+        Required before settling DIREKTVERMARKTUNG or POST_EEG_SPOT plants. Idempotent.",
+        meta = mako_service::mcp::approval_meta(),
+        annotations(read_only_hint = false)
     )]
     async fn import_epex_monthly_price(
         &self,
@@ -591,6 +609,7 @@ impl EinsdMcpHandler {
             Solar requires inbetriebnahme (YYYY-MM-DD): the §49 degression steps on 1 Feb \
             and 1 Aug, so a year alone does not determine a solar rate. For the stored \
             per-plant rate use lookup_verguetungssatz.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn lookup_statutory_rate(
@@ -706,6 +725,7 @@ impl EinsdMcpHandler {
         einsd can derive (§9 Steuerbarkeit, §10b Direktvermarktungspflicht, §21c \
         Wechselmeldung, MaStR), the Pflichtzahlung the settlement engine would charge for \
         them (Abs. 2/3 rates, Abs. 5 cap), and the KWKG hour-limit position.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_compliance_status(
@@ -840,6 +860,7 @@ impl EinsdMcpHandler {
 
     #[tool(
         description = "List plants not registered in MaStR (Marktstammdatenregister). §52 Abs. 1 Nr. 11 EEG 2023 charges 10 €/kW/month for them; a plant under the pre-2023 regime instead loses its Vergütung entirely and owes no Pflichtzahlung, so its monthly_penalty_eur is null and it is excluded from the total.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<AnlagenOhneMastr>()
     )]
@@ -861,6 +882,7 @@ impl EinsdMcpHandler {
     #[tool(
         name = "check_einspeiseverguetung_anspruch",
         description = "List active plants above 100 kW assigned to the Einspeisevergütung. §21 Abs. 1 Satz 1 Nr. 1 EEG 2023 grants that claim only up to 100 kW, so the settlement answers kein_anspruch and the operator is paid nothing until the Veräußerungsform is changed. It is not a §52 penalty case.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn check_einspeiseverguetung_anspruch(&self) -> Result<CallToolResult, McpError> {
@@ -929,6 +951,7 @@ impl EinsdMcpHandler {
         first generated during it. Applies to BIOGAS above 100 kW except a §44 plant; a plant with a \
         Zuschlag nach §39 only until the Commission's approval of §44b Abs. 1 Satz 3 is recorded \
         (§101 Abs. 2 EEG 2023: the Fassung of 24.02.2025 until then).",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn check_sect44b_quota(
@@ -1031,7 +1054,9 @@ exists only once the year is over. Which series a plant settles on follows its I
 Zuschlag date (Nr. 2), never the operator: before 01.01.2023 the Monatsmarktwert, otherwise the \
 Jahresmarktwert. erzeugungsart is SOLAR, WIND_ONSHORE or WIND_OFFSHORE for the Nr. 3.3/4.3 values \
 (one SOLAR figure for every Bauform; SOLAR_* is refused), a Nr. 3.2 technology (BIOMASSE, BIOGAS, \
-WASSERKRAFT, etc.), or 'DEFAULT' for the spot mean, which Wind and Solar plants never read."
+WASSERKRAFT, etc.), or 'DEFAULT' for the spot mean, which Wind and Solar plants never read.",
+        meta = mako_service::mcp::approval_meta(),
+        annotations(read_only_hint = false)
     )]
     async fn import_marktwert(
         &self,
@@ -1099,6 +1124,7 @@ MONATSMARKTWERT (Anlage 1 Nr. 3, needs billing_month) or JAHRESMARKTWERT (Nr. 4,
 Returns NOT_FOUND when no row exists — a settlement then falls back to the generic EPEX average \
 within the same series and is PriceMissing if that is absent too. It never substitutes the other \
 series. Use 'DEFAULT' as erzeugungsart to check the generic fallback row.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_marktwert_tool(
@@ -1152,6 +1178,7 @@ sect. 53c = Stromsteuerbefreiung for grid-transited electricity, capped at the s
 full rate of 2.05 ct/kWh. sect. 54 = solar first-segment auction defects (0.3 / 0.3 / 2.5 ct/kWh, \
 or AW to zero). All of them cut the AW BEFORE the settlement formula, and the gleitende \
 Marktpraemie is floored at zero, so a cut can reduce the payment to zero but never below it.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_aw_reduktionen(
@@ -1180,6 +1207,7 @@ Marktpraemie is floored at zero, so a cut can reduce the payment to zero but nev
 (tr_id). Returns all state changes (Active → Reduced → Suspended → PostEeg → Ended) with \
 effective dates and transition reasons. Required for BNetzA regulatory audit and §20 EnWG \
 compliance reporting.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_settlement_state_history(
@@ -1233,6 +1261,7 @@ compliance reporting.",
              SettlePosition entries (description, legal_basis, kWh, rate_ct_kwh, EUR) for the \
              settlement receipt. Essential for operator audits, BNetzA inspections, and dispute \
              resolution. A month with no receipt is refused as settlement_not_found.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<AbrechnungsErklaerung>()
     )]

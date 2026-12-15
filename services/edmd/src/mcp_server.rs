@@ -402,6 +402,7 @@ impl EdmdMcpHandler {
 
     #[tool(
         description = "The operator policy and posture this edmd deployment runs under: each [policy] setting (physische_loeschung) with its value, whether it was set or defaulted, and its source, and whether the erasure suppression key and [oidc] are configured. Read-only; a setting changes only by editing the config and restarting.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_policy(&self) -> Result<CallToolResult, McpError> {
@@ -417,6 +418,7 @@ impl EdmdMcpHandler {
     /// means no MSCONS data has been received yet for this MaLo and period.
     #[tool(
         description = "Read the stored meter data of a MaLo between from..to (RFC 3339, at most 93 days): every register's intervals, oldest first, with quantity (decimal string), quality and OBIS code. Same read as GET /api/v1/timeseries/{malo_id}.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<crate::reads::Messwerte>()
     )]
@@ -452,6 +454,7 @@ impl EdmdMcpHandler {
                        Naming is from the network operator\'s side (GPKE Teil 1 Kap. 8.4): \
                        consuming *under* the profile is a MEHRmenge the NB credits; \
                        consuming over it is a MINDERmenge the NB invoices.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_imbalance(
@@ -528,6 +531,7 @@ impl EdmdMcpHandler {
     /// for NNE invoice generation.
     #[tool(
         description = "Get aggregated billing period summary for a MaLo (arbeitsmenge, spitzenleistung, brennwert, zustandszahl). Used by invoicd and netzbilanzd.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_billing_period(
@@ -596,6 +600,7 @@ Use this to build the LanceDB RAG index for `agentd` MSB natural-language querie
 'list all meters at address X that required emergency readings' / \
 'show quality issues for meter Y'. \
 POST the returned text to agentd POST /api/v1/rag/ingest with source=msb-{malo_id}.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_device_history(
@@ -798,6 +803,7 @@ POST the returned text to agentd POST /api/v1/rag/ingest with source=msb-{malo_i
     /// recomputed from the version-resolved series.
     #[tool(
         description = "Quality verdict for a MaLo over from..to (RFC 3339; default the last 30 days): grade A/B/C/F, gaps, zero runs, coverage %, outlier and capacity instants, recomputed from the stored series by the ingest scorer. `no_data` when nothing is stored in the window. Same read as GET /api/v1/quality/{malo_id}.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<crate::reads::Qualitaetsbefund>()
     )]
@@ -820,6 +826,7 @@ POST the returned text to agentd POST /api/v1/rag/ingest with source=msb-{malo_i
     /// `get_coverage` — the completeness ribbon: one state per day.
     #[tool(
         description = "One state per day for a MaLo from..to (YYYY-MM-DD, at most 366 days): gemessen, ersatzwert (an Ersatz- or Prognosewert), korrigiert, or fehlt (any slot of an energy register without a billable value). Gas days are Gastage (06:00-06:00 Berlin). Days not yet ended are left out; `bis` names the last day answered. Same read as GET /api/v1/coverage/{malo_id}.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<crate::reads::Abdeckung>()
     )]
@@ -847,6 +854,7 @@ POST the returned text to agentd POST /api/v1/rag/ingest with source=msb-{malo_i
     /// INSRPT_STOERUNG sonderablesung status, and Lieferbeginn/ende readings.
     #[tool(
         description = "List Ablesesteuerung reading orders for a MaLo. Filter by status (OFFEN/BEAUFTRAGT/AUSGEFUEHRT) and anlass (JAHRESABLESUNG/LIEFERBEGINN/SONDERABLESUNG/…).",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_reading_orders(
@@ -906,6 +914,7 @@ POST the returned text to agentd POST /api/v1/rag/ingest with source=msb-{malo_i
     /// missing and the Mehr-/Mindermengen are estimated, not metered.
     #[tool(
         description = "Reading orders past their ausfuehrt_bis deadline (§ 40b Abs. 1 EnWG), the oldest deadline first: OFFEN and BEAUFTRAGT, and FEHLGESCHLAGEN — closed, but the reading is still owed. `frist` is the instant the deadline lapsed, the end of the Berlin day ausfuehrt_bis. `saturated` means at least `limit` orders matched.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<UeberfaelligeAbleseauftraege>()
     )]
@@ -977,7 +986,9 @@ POST the returned text to agentd POST /api/v1/rag/ingest with source=msb-{malo_i
     /// preview the count without creating orders.
     #[tool(
         description = "Launch § 40b Abs. 1 EnWG Jahresablesung campaign: creates JAHRESABLESUNG reading orders for all SLP MaLos without a scheduled reading this year. Set dry_run=true to preview.",
+        meta = mako_service::mcp::approval_meta(),
         annotations(
+            read_only_hint = false,
             destructive_hint = true,
             idempotent_hint = true,
             open_world_hint = false
@@ -1063,7 +1074,9 @@ POST the returned text to agentd POST /api/v1/rag/ingest with source=msb-{malo_i
 
     #[tool(
         description = "Generate and store § 60 Abs. 1 MsbG Ersatzwerte (substitute values) for a gap window. The method follows MeteringCode 2006: gaps up to 2 h are interpolated (Z92), longer ones take the Vergleichswert of the same slot on comparable days (ZJ2 Strom, Z95 Gas); `hold` (gas only, Z93) and `confirmed_outage` (zeros) are opt-in. A slot no rule can fill is refused, never invented. Requires `reason` (STS+Z40); `bundesland` (holidays decide the day class) defaults to the Land cached for the MaLo from marktd and is refused when neither is known. Never overwrites a billable reading; every substitute is logged to substitute_value_log (§ 147 Abs. 1 AO / § 146 Abs. 4 AO (GoBD) audit trail). Runs the same core as POST /api/v1/meter-reads/{malo_id}/substitute.",
+        meta = mako_service::mcp::approval_meta(),
         annotations(
+            read_only_hint = false,
             destructive_hint = true,
             idempotent_hint = true,
             open_world_hint = false
@@ -1123,6 +1136,7 @@ POST the returned text to agentd POST /api/v1/rag/ingest with source=msb-{malo_i
     #[tool(
         name = "get_correction_history",
         description = "§ 147 Abs. 1 AO / § 146 Abs. 4 AO (GoBD) audit: the retroactive corrections recorded for a MaLo, newest first, by corrected_at in from..to (RFC 3339; default the last 90 days), at most `limit` (100, max 1000; `saturated` when reached). Each names the interval, register, original and corrected value and quality, reason, source and who corrected it. Same read as GET /api/v1/corrections/{malo_id}.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<crate::reads::Korrekturen>()
     )]
@@ -1166,6 +1180,7 @@ POST the returned text to agentd POST /api/v1/rag/ingest with source=msb-{malo_i
                        Use before billing to detect intervals requiring § 60 Abs. 1 MsbG \
                        substitute values (§ 40a Abs. 2 EnWG: an undeterminable consumption \
                        may only be billed as a labelled estimate).",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn validate_timeseries(
@@ -1267,6 +1282,7 @@ POST the returned text to agentd POST /api/v1/rag/ingest with source=msb-{malo_i
                        grade (A/B/C/F), coverage %, gap count, billing_blocked flag. \
                        Use to investigate recurring quality issues or § 147 Abs. 1 AO / § 146 Abs. 4 AO (GoBD) audit. \
                        Params: malo_id (required), from / to (ISO 8601, optional).",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_quality_assessments(
@@ -1335,6 +1351,7 @@ POST the returned text to agentd POST /api/v1/rag/ingest with source=msb-{malo_i
                        Feeds the MaBiS Summenzeitreihe (MSCONS 13003, BK6-24-174 Anlage 3) and \
                        the Mehr-/Mindermengensaldo (GPKE BK6-24-174 Teil 1 Kap. 8.4). \
                        Params: malo_id (required), from / to (ISO 8601 UTC).",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_summenzeitreihe(
@@ -1425,6 +1442,7 @@ POST the returned text to agentd POST /api/v1/rag/ingest with source=msb-{malo_i
                        observed_kwh, observed_days, seasonal_factor. \
                        Minimum 7 days of data and 90 % billable coverage required. \
                        Params: malo_id (required), from / to (ISO 8601 UTC, optional).",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_annual_forecast(
@@ -1484,6 +1502,7 @@ POST the returned text to agentd POST /api/v1/rag/ingest with source=msb-{malo_i
                        for a Gas MaLo from PID 13007 deliveries. Required for Gas m³ → kWh_Hs \
                        conversion (§25 Nr. 4 MessEV / DVGW G 685). \
                        Params: malo_id (required), from / to (date YYYY-MM-DD, optional).",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_gas_quality_data(

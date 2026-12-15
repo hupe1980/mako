@@ -10,10 +10,6 @@
 //! that got past the body would fail on the database instead: a `422` proves
 //! the body alone decided it. The PostgreSQL test proves the valid documents
 //! are still stored, and that a refused one leaves the stored one untouched.
-#![expect(
-    clippy::disallowed_methods,
-    reason = "a test connects straight to its throwaway container; pool sizing and lifetimes are a deployment concern"
-)]
 
 use uuid::Uuid;
 
@@ -134,10 +130,7 @@ async fn a_misspelt_key_is_refused_on_every_bo4e_put() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_bo4e_documents_are_stored_and_a_misspelt_one_changes_nothing() {
-    let Some((url, _pg)) = crate::dispatch_integration::pg_container().await else {
-        return;
-    };
-    let pool = sqlx::PgPool::connect(&url).await.expect("connect");
+    let (pool, url, _pg) = crate::dispatch_integration::pg_container().await;
     let mut cfg = demo_config();
     cfg.database.url.clone_from(&url);
     let app = mako_service::build_for_test_on::<vertragd::Vertragd>(cfg, pool.clone())

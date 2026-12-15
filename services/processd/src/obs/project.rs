@@ -100,10 +100,14 @@ pub async fn project(state: &ObsState, event: &serde_json::Value) -> Result<Proj
     let data = &event["data"];
 
     // Extract fields — prefer forwarded CE extensions, fall back to data payload.
-    let pid = event["makopid"]
-        .as_u64()
-        .or_else(|| data["pid"].as_u64())
-        .unwrap_or(0) as u32;
+    let pid = match event.get("makopid").or_else(|| data.get("pid")) {
+        Some(value) => value
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or(ObsError::InvalidPid)?,
+        None => 0,
+    };
+    super::domain::database_pid(pid)?;
 
     let workflow_name = event["makoworkflow"]
         .as_str()
@@ -160,11 +164,10 @@ pub async fn project(state: &ObsState, event: &serde_json::Value) -> Result<Proj
     // arrival: that would silently extend a regulatory window.
     // PID 21029 also identifies the LF/NB informational copy and the mME
     // notice. Only an explicitly addressed iMS wMSB event starts this clock.
-    let blocking_order = pid == 17116
-        && matches!(
-            workflow_name.as_str(),
-            "gpke-sperrung-msb" | "geli-gas-sperrung-msb"
-        );
+    let blocking_order = matches!(
+        workflow_name.as_str(),
+        "gpke-sperrung-msb" | "geli-gas-sperrung-msb"
+    );
     let supplied = data
         .get("market_reference")
         .cloned()
@@ -189,15 +192,42 @@ pub async fn project(state: &ObsState, event: &serde_json::Value) -> Result<Proj
             mdm_role.as_deref(),
             data,
         ))
-    } else if blocking_order && data["answer_context"] == "owed" {
-        Some(AnswerContext::Owed)
+    } else if blocking_order {
+        use mako_service::market_reference::Direction;
+        let sector = if workflow_name == "gpke-sperrung-msb" {
+            "STROM"
+        } else {
+            "GAS"
+        };
+        match &supplied {
+            Some(r)
+                if pid == 17116
+                    && r.direction == Direction::Inbound
+                    && r.transaction.is_none()
+                    && r.pruefidentifikator.as_deref() == Some("17116")
+                    && r.sender.role == "NB"
+                    && r.receiver.role == "MSB"
+                    && data["partner_mp_id"] == r.sender.id
+                    && data["own_mp_id"] == r.receiver.id
+                    && mdm_role.as_deref() == Some("MSB")
+                    && data.get("own_role").is_none_or(|role| role == "MSB")
+                    && data["sparte"] == sector
+                    && data["answer_context"] == "owed" =>
+            {
+                Some(AnswerContext::Owed)
+            }
+            Some(_) => return Err(ObsError::ConflictingProjection(process_id)),
+            None => Some(AnswerContext::Unresolved),
+        }
+    } else if pid == 17116 {
+        Some(AnswerContext::Unresolved)
     } else {
         ersteinbau_answer_context(pid, &workflow_name, mdm_role.as_deref(), data)
     };
     if modell_2 && supplied.is_some() && answer_context == Some(AnswerContext::Unresolved) {
         return Err(ObsError::ConflictingProjection(process_id));
     }
-    let stored_context = existing.as_ref().and_then(|p| p.answer_context);
+    let stored_context = existing.as_ref().map(|p| p.answer_context);
     if let (Some(stored), Some(incoming)) = (stored_context, answer_context)
         && stored != AnswerContext::Unresolved
         && incoming != AnswerContext::Unresolved
@@ -248,6 +278,18 @@ pub async fn project(state: &ObsState, event: &serde_json::Value) -> Result<Proj
         &state.verbundene_lieferanten,
     );
 
+    // A follow-up may describe the answering side. It cannot change who owed the original.
+    let responsibility = stored_context
+        .filter(|c| *c != AnswerContext::Unresolved)
+        .or(answer_context)
+        .unwrap_or_else(|| {
+            use super::counterparty::{Schuldner, schuldner};
+            match schuldner(pid, mdm_role.as_deref(), None) {
+                Schuldner::Wir => AnswerContext::Owed,
+                Schuldner::Gegenseite(_) => AnswerContext::Expected,
+                Schuldner::OhneFrist | Schuldner::Unbestimmt => AnswerContext::Unresolved,
+            }
+        });
     let projection = ProcessProjection {
         market_reference: supplied.or_else(|| stored.cloned()),
         process_id,
@@ -258,10 +300,7 @@ pub async fn project(state: &ObsState, event: &serde_json::Value) -> Result<Proj
         malo_id,
         partner_mp_id,
         mdm_role,
-        answer_context: match answer_context {
-            Some(AnswerContext::Unresolved) => stored_context.or(answer_context),
-            context => context,
-        },
+        answer_context: responsibility,
         eingriff,
         deadline_at,
         deadline_source,

@@ -32,12 +32,12 @@ use billing::Rounding::HalfAwayFromZero;
 pub const SECT13B_EXEMPTION_REASON: &str =
     "Steuerschuldnerschaft des Leistungsempfängers (§13b UStG)";
 
-/// BT-121 VATEX code for the reverse-charge category.
+/// BT-121 for reverse charge (Peppol BIS Billing 3.0 P0107, XRechnung 3.0.2 §12.4.4, p. 73).
 pub const VATEX_REVERSE_CHARGE: &str = "VATEX-EU-AE";
 
 /// EN 16931 BR-O-10 exemption reason for category O.
 pub const OUT_OF_SCOPE_REASON: &str = "Nicht umsatzsteuerbar";
-/// BT-121 VATEX code for supplies outside the scope of VAT.
+/// BT-121 for category O (Peppol BIS Billing 3.0 P0105, XRechnung 3.0.2 §12.4.7, p. 76).
 pub const VATEX_OUT_OF_SCOPE: &str = "VATEX-EU-O";
 
 /// BT-97 reason on the document-level allowance a **Restrechnung** deducts each

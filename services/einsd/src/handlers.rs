@@ -765,6 +765,7 @@ pub fn veraeusserungsform_of(settlement_model: &str) -> Option<&'static str> {
         ("status" = Option<String>, Query, description = "Only plants in this status"),
         ("limit" = Option<i64>, Query, description = "At most this many plants"),
     ),
+    extensions(("x-mcp" = json!({"tool":"list_plants","level":"read","manual":true}))),
     responses(
         (status = 200, description = "The plants", body = Vec<crate::pg::AnlageRow>),
         (status = 403, description = "Cedar `read-anlage` refused", body = ApiError),
@@ -882,6 +883,7 @@ pub struct SettleTriggerRequest {
         ("month" = i16, Path, description = "Abrechnungsmonat, 1–12"),
     ),
     request_body = SettleTriggerRequest,
+    extensions(("x-mcp" = json!({"tool":"trigger_settle","level":"act-with-approval"}))),
     responses(
         (status = 200, description = "The settlement result", body = serde_json::Value),
         (status = 403, description = "Cedar `run-settlement` refused", body = ApiError),
@@ -987,6 +989,7 @@ pub struct MarktwertQuery {
         ("erzeugungsart" = String, Path, description = "`SOLAR`, `WIND_ONSHORE`, `WIND_OFFSHORE`, a Nr. 3.2 technology, or `DEFAULT`"),
     ),
     request_body = MarktwertBody,
+    extensions(("x-mcp" = json!({"tool":"import_marktwert","level":"act-with-approval"}))),
     responses(
         (status = 204, description = "Stored"),
         (status = 400, description = "An unknown `art`, or a month that does not fit the series", body = ApiError),
@@ -1054,6 +1057,7 @@ pub async fn put_marktwert(
         ("erzeugungsart" = String, Path, description = "`SOLAR`, `WIND_ONSHORE`, `WIND_OFFSHORE`, a Nr. 3.2 technology, or `DEFAULT`"),
         MarktwertQuery,
     ),
+    extensions(("x-mcp" = json!({"tool":"get_marktwert","level":"read","manual":true}))),
     responses(
         (status = 200, description = "The Marktwert", body = serde_json::Value),
         (status = 400, description = "An unknown `art`", body = ApiError),
@@ -1159,6 +1163,7 @@ fn marktwertserie_aus_pfad(art: &str) -> Option<eeg_billing::Marktwertserie> {
         ("month" = i16, Path, description = "Abrechnungsmonat, 1–12"),
     ),
     request_body = EpexPriceBody,
+    extensions(("x-mcp" = json!({"tool":"import_epex_monthly_price","level":"act-with-approval"}))),
     responses(
         (status = 204, description = "Stored"),
         (status = 403, description = "Cedar `write-marktdaten` refused", body = ApiError),
@@ -1271,6 +1276,7 @@ pub struct SpotPriceLoadBody {
         ("year" = i16, Path, description = "Abrechnungsjahr"),
         ("month" = i16, Path, description = "Abrechnungsmonat, 1–12"),
     ),
+    extensions(("x-mcp" = json!({"tool":"get_epex_monthly_price","level":"read","manual":true}))),
     responses(
         (status = 200, description = "The EPEX monthly average", body = serde_json::Value),
         (status = 403, description = "Cedar `read-marktdaten` refused", body = ApiError),
@@ -3246,6 +3252,7 @@ pub struct AwReduktionenQuery {
         ("tr_id" = String, Path, description = "TechnischeRessource ID of the plant"),
         AwReduktionenQuery,
     ),
+    extensions(("x-mcp" = json!({"tool":"get_aw_reduktionen","level":"read","manual":true}))),
     responses(
         (status = 200, description = "The §§ 53b–54 reductions in force on the day", body = serde_json::Value),
         (status = 400, description = "An `on` that does not parse", body = ApiError),

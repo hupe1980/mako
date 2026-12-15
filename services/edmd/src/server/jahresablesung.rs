@@ -58,6 +58,7 @@ pub struct JahresablesungCampaignRequest {
     path = "/api/v1/reading-orders/campaign",
     tag = "reading-orders",
     request_body(content = serde_json::Value, description = "A `JahresablesungCampaignRequest`"),
+    extensions(("x-mcp" = json!({"tool":"trigger_jahresablesung","level":"act-with-approval"}))),
     responses(
         (status = 201, description = "Created", body = serde_json::Value),
         (status = 400, description = "Malformed request", body = mako_service::ApiError),

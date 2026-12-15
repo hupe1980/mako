@@ -197,8 +197,7 @@ pub fn eic_type_char(value: &str) -> PyResult<String> {
 /// Complete a German balance-group EIC prefix (object type X or Y).
 #[pyfunction]
 pub fn bilanzkreis_from_prefix(prefix: &str) -> PyResult<String> {
-    EicCode::new_from_prefix(prefix)
-        .and_then(edi_energy::utilmd_codes::StromBilanzkreis::try_from)
+    rubo4e::identifiers::BilanzkreisId::from_prefix(prefix)
         .map(|code| code.as_ref().to_owned())
         .map_err(value_err)
 }
@@ -206,7 +205,7 @@ pub fn bilanzkreis_from_prefix(prefix: &str) -> PyResult<String> {
 /// Verify the object type and check character of a German balance-group EIC.
 #[pyfunction]
 pub fn bilanzkreis_is_valid(value: &str) -> bool {
-    edi_energy::utilmd_codes::StromBilanzkreis::new(value).is_ok()
+    rubo4e::identifiers::BilanzkreisId::new(value).is_ok()
 }
 
 /// Complete a metering grid area EIC prefix (object type Y).

@@ -386,6 +386,7 @@ pub async fn forget_ephemeral_catalog(pool: &PgPool, warehouse_uri: &str) -> any
 /// `warehouse_uri`'s scheme) is built by `meterstore` itself — edmd wires none of
 /// the Iceberg catalog stack directly. Returns `(reads, typ2, zsg, cold)`.
 pub async fn build_stores(
+    tenant: &str,
     database_url: &str,
     warehouse_uri: &str,
     tiering: TieringConfig,
@@ -426,7 +427,7 @@ pub async fn build_stores(
     use meterstore::config::TimeModel;
     // One registry for the three tables, as the model requires: they enrol the
     // same `(tenant, MaLo)` identifier, so one erasure must unlink all of them.
-    let registry = subject_registry(&database, erasure_keys)?;
+    let registry = subject_registry(&database, erasure_keys)?.with_namespace(tenant)?;
     let reads = table_builder(
         &cold,
         &hot,
@@ -469,6 +470,11 @@ pub async fn build_stores(
         .build()
         .await?;
     catalog.create_tables().await?; // hot + registry (cold already provisioned)
+
+    anyhow::ensure!(
+        registry.orphaned_suppressions().await?.is_empty(),
+        "Missing suppression keys for identity.tenant. Restore the original keys in privacy.retired_erasure_secrets alongside privacy.erasure_secret"
+    );
 
     // Clone the per-table handles out for the two repositories. `MeterStore` is a
     // cheap Arc-backed clone that shares the session the catalog built, so the

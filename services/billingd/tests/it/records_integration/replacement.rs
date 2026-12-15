@@ -96,6 +96,13 @@ async fn successive_readings_issue_one_cancellation_and_one_replacement_together
                 .json(&json!({"reason":"Revised meter reading","replacement":replacement}))
                 .send()
         };
+        let mut typo = reading(quantity);
+        typo["rechnungsnumer"] = json!("invalid");
+        let refusal = submit(typo).await.unwrap();
+        assert_eq!(refusal.status(), 422);
+        let error = refusal.json::<Value>().await.unwrap();
+        assert_eq!(error["code"], "invalid_request_body", "{error}");
+        assert!(error["detail"].as_str().unwrap().contains("rechnungsnumer"));
         let mut duplicate_number = reading(quantity);
         duplicate_number["rechnungsnummer"] = current["rechnungsnummer"].clone();
         let failed = submit(duplicate_number).await.unwrap();
@@ -185,6 +192,28 @@ async fn successive_readings_issue_one_cancellation_and_one_replacement_together
                 vec![1, 2, 2]
             }
         );
+        let linked: Vec<Value> = sqlx::query_scalar(
+            "SELECT c.envelope FROM event_outbox c JOIN event_outbox i
+             ON c.txid=i.txid AND c.envelope->>'causationid'=i.envelope->>'id'
+             WHERE c.ce_type='de.mako.billing.charge.rated'
+               AND i.ce_type='de.mako.billing.rechnung.erstellt'
+               AND c.envelope->>'correlationid'=$1 ORDER BY c.seq",
+        )
+        .bind(next["id"].as_str().unwrap())
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(linked.len(), deltas.len());
+        for (envelope, line) in linked.iter().zip(deltas) {
+            assert!(mako_service::cloudevent::accepts_handling(envelope));
+            assert_eq!(
+                envelope["dataschema"],
+                "urn:open-utility-stack:rated-charge:1"
+            );
+            assert_eq!(envelope["subject"], line["client_reference"]);
+            assert_eq!(envelope["partitionkey"], line["source_reference"]);
+            assert_eq!(&envelope["data"], line);
+        }
         let replay = submit(reading(quantity)).await.unwrap();
         assert_eq!(replay.status(), 409);
         let refused: Value = replay.json().await.unwrap();

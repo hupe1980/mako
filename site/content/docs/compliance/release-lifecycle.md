@@ -98,6 +98,10 @@ When all profile and code changes are merged and `just ci` is green:
      version number does not admit blocks publication.
    - Publishes the workspace’s public library crates to [crates.io](https://crates.io)
      with `cargo publish`, in dependency order, by Trusted Publishing.
+     `just check-publish-order` verifies the version-tag trigger, the
+     `crates-io` environment and a pinned authentication step for each
+     crate. Configure the trusted publisher on crates.io for
+     `hupe1980/mako`, workflow `release.yml`, environment `crates-io`.
    - Builds and pushes multi-arch Docker images (`linux/amd64`, `linux/arm64`)
      for each service daemon to `ghcr.io/hupe1980/mako-<service>` (e.g.
      `ghcr.io/hupe1980/mako-makod`) with tags `X.Y.Z`, `X.Y`, and `latest`,

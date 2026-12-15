@@ -254,6 +254,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "update_abschlag",
+          "level": "act-with-approval"
         }
       }
     },
@@ -263,7 +267,7 @@
           "accounts"
         ],
         "summary": "`POST /api/v1/accounts/{malo_id}/anonymize`",
-        "description": "Pseudonymize all PII for an account while preserving financial records.\n\n## What is anonymized\n\n- `accounts.iban` → `\"ANONYMIZED\"`\n- `accounts.mandatsref` → `NULL`\n- `accounts.zahlungsinformation` → `NULL`\n- `accounts.vorauszahlung` → `NULL`\n- `sepa_mandates.iban` → `\"ANONYMIZED\"`\n- `sepa_mandates.kontoinhaber` → `\"ANONYMIZED\"`\n- `sepa_mandates.bic` → `NULL`\n\n## What is preserved\n\nAll `ledger_entries` (amounts, dates, types, references) are kept intact.\n`malo_id` is retained (location pseudonym, not personal data per BDEW).\nFinancial records are exempt from GDPR Art. 17 erasure under Art. 17(3)(b)\nand the § 257 Abs. 4 HGB / § 147 Abs. 3 AO retention periods.\n\n## Audit trail\n\nAn immutable record is written to `anonymization_log` for GDPR Art. 5(2)\naccountability.\n\n## Error responses\n\n- `404` — account not found\n- `409` — already anonymized\n- `422` — missing `requested_by` or `legal_basis`",
+        "description": "Remove live payment details, customer links and addresses. The audit records\nthe authenticated operator. The ledger and payout evidence remain available.",
         "operationId": "accountingd.post_anonymize",
         "parameters": [
           {
@@ -381,6 +385,11 @@
           "404": {
             "description": "`account_not_found`"
           }
+        },
+        "x-mcp": {
+          "tool": "get_balance",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -442,6 +451,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "post_manual_booking",
+          "level": "act-with-approval"
         }
       }
     },
@@ -817,6 +830,11 @@
           "404": {
             "description": "`account_not_found`"
           }
+        },
+        "x-mcp": {
+          "tool": "list_ledger",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -1238,6 +1256,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_vorauszahlung",
+          "level": "read",
+          "manual": true
         }
       },
       "put": {
@@ -1779,6 +1802,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_credit_payouts",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -1898,6 +1926,11 @@
           "403": {
             "description": "Cedar `read-books` refused"
           }
+        },
+        "x-mcp": {
+          "tool": "list_dunning",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -2387,6 +2420,70 @@
         }
       }
     },
+    "/svc/accountingd/api/v1/dunning/{id}/notices/{notice_id}/approval": {
+      "put": {
+        "tags": [
+          "dunning"
+        ],
+        "summary": "Approve one delivered announcement. The worker rechecks the decision before dispatch.",
+        "operationId": "accountingd.approve_suspension",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "notice_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/accountingd.SuspensionApproval"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Review recorded"
+          },
+          "403": {
+            "description": "Named supplier reviewer required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/accountingd.ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Announcement or debt no longer matches",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/accountingd.ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/svc/accountingd/api/v1/dunning/{id}/notices/{notice_id}/delivery": {
       "put": {
         "tags": [
@@ -2495,6 +2592,59 @@
           },
           "404": {
             "description": "No such dunning case",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/accountingd.ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/svc/accountingd/api/v1/dunning/{id}/supplier-execution": {
+      "get": {
+        "tags": [
+          "dunning"
+        ],
+        "summary": "Read the sector evidence without issuing a market command.",
+        "operationId": "accountingd.get",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Dunning case UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Case-owned market orders and NB execution times in Unix seconds",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/accountingd.Evidence"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No commissioned order",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/accountingd.ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Inconsistent order evidence",
             "content": {
               "application/json": {
                 "schema": {
@@ -2721,6 +2871,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_eeg_payouts",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -3304,6 +3459,11 @@
           "422": {
             "description": "`invalid_min_balance`"
           }
+        },
+        "x-mcp": {
+          "tool": "list_overdue",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -3441,6 +3601,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "import_payments",
+          "level": "act-with-approval"
         }
       }
     },
@@ -3632,6 +3796,11 @@
           "422": {
             "description": "A body that is not a payment to match"
           }
+        },
+        "x-mcp": {
+          "tool": "suggest_payment_match",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -3675,6 +3844,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_unmatched_payments",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -5150,6 +5324,52 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_billing_records",
+          "level": "read",
+          "manual": true
+        }
+      }
+    },
+    "/svc/billingd/api/v1/billing/charges/match": {
+      "post": {
+        "tags": [
+          "records"
+        ],
+        "summary": "Check the entire set in one snapshot without disclosing invoice contents.",
+        "operationId": "billingd.match_charges",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/billingd.ChargeMatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Every charge matches issued evidence at this supply point",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cedar read-billing refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/billingd.Problem"
+                }
+              }
+            }
+          }
         }
       }
     },
@@ -5199,6 +5419,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "The stored evidence digest does not match the charge",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/billingd.Problem"
+                }
+              }
+            }
           }
         }
       }
@@ -5232,6 +5462,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "summarize_billing_deadlines",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -5412,6 +5647,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_review_queue",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -5646,6 +5886,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_unbilled_periods",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -5785,6 +6030,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_billing_record",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -6497,6 +6747,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_xrechnung",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -7396,6 +7651,16 @@
           "202": {
             "description": "Accepted — settled, or recorded as not this aggregator's to settle"
           },
+          "400": {
+            "description": "Invalid event or dispatch identity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/billingd.Problem"
+                }
+              }
+            }
+          },
           "401": {
             "description": "The signature does not verify",
             "content": {
@@ -7406,8 +7671,18 @@
               }
             }
           },
+          "409": {
+            "description": "Delivery identifies different dispatch data",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/billingd.Problem"
+                }
+              }
+            }
+          },
           "422": {
-            "description": "Dispatch power or the execution window is missing or invalid",
+            "description": "Event handling metadata, dispatch power or the execution window is missing or invalid",
             "content": {
               "application/json": {
                 "schema": {
@@ -7797,6 +8072,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_billing_period",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -8100,6 +8380,11 @@
           "400": {
             "description": "invalid_instant"
           }
+        },
+        "x-mcp": {
+          "tool": "get_correction_history",
+          "level": "read",
+          "manual": true
         }
       },
       "post": {
@@ -8243,6 +8528,11 @@
           "422": {
             "description": "zeitraum_zu_lang, sparte_unklar"
           }
+        },
+        "x-mcp": {
+          "tool": "get_coverage",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -8740,6 +9030,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_annual_forecast",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -8817,6 +9112,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_gas_quality",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -8825,6 +9125,7 @@
         "tags": [
           "gdpr"
         ],
+        "summary": "Erase the tenant's MaLo mappings and record the authenticated operator.\nRetry after a registry failure to finish unlinking the readings.",
         "operationId": "edmd.post_gdpr_erasure",
         "parameters": [
           {
@@ -8838,10 +9139,12 @@
           }
         ],
         "requestBody": {
-          "description": "A `GdprErasureRequest`",
+          "description": "Erasure reason. The operator is the authenticated subject.",
           "content": {
             "application/json": {
-              "schema": {}
+              "schema": {
+                "$ref": "#/components/schemas/edmd.GdprErasureRequest"
+              }
             }
           },
           "required": true
@@ -8886,7 +9189,7 @@
             }
           },
           "422": {
-            "description": "Refused on its content",
+            "description": "Invalid erasure request",
             "content": {
               "application/json": {
                 "schema": {
@@ -9126,6 +9429,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_imbalance",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -9800,6 +10108,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "trigger_substitution",
+          "level": "act-with-approval"
         }
       }
     },
@@ -9955,6 +10267,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_quality_assessments",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -10090,6 +10407,11 @@
           "404": {
             "description": "no_data: nothing stored in the window"
           }
+        },
+        "x-mcp": {
+          "tool": "get_quality_warnings",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -10260,6 +10582,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_reading_orders",
+          "level": "read",
+          "manual": true
         }
       },
       "post": {
@@ -10415,6 +10742,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "trigger_jahresablesung",
+          "level": "act-with-approval"
         }
       }
     },
@@ -10899,8 +11230,8 @@
         "tags": [
           "sharing"
         ],
-        "summary": "`GET /api/v1/sharing/participants/{malo_id}/allocation?from=RFC3339&to=RFC3339`",
-        "description": "One participant's allocation, found by the Marktlokation its consumption is\nfiled under: the community is the `COMMUNITY_SHARE` rule whose tenant\nMesslokation that MaLo sources, and the figure is the participant's sum of\ncapped interval shares from [`community_allocation`] — the quantity a\n§ 42c invoice credits.\n\n`404` when no community names the MaLo, and `422` when two do: one invoice\ncredits one community's allocation, and picking either would credit the\nwrong one.",
+        "summary": "Get a participant's quarter-hour allocation for billing.",
+        "description": "Supply the plant MeLo as `community_id` when the MaLo belongs to several communities.",
         "operationId": "edmd.get_participant_allocation",
         "parameters": [
           {
@@ -10942,10 +11273,12 @@
         ],
         "responses": {
           "200": {
-            "description": "OK",
+            "description": "Participant credit and community totals",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/edmd.ParticipantAllocation"
+                }
               }
             }
           },
@@ -11590,6 +11923,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_summenzeitreihe",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -11786,6 +12124,11 @@
           "422": {
             "description": "zeitraum_zu_lang"
           }
+        },
+        "x-mcp": {
+          "tool": "get_timeseries",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -13125,6 +13468,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_plants",
+          "level": "read",
+          "manual": true
         }
       },
       "post": {
@@ -13269,6 +13617,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_expiring",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -13299,6 +13652,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_plants_without_mastr",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -13361,6 +13719,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_unsettled_plants",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -13412,6 +13775,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_plant",
+          "level": "read",
+          "manual": true
         }
       },
       "put": {
@@ -13567,6 +13935,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_aw_reduktionen",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -14388,6 +14761,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "trigger_settle",
+          "level": "act-with-approval"
         }
       }
     },
@@ -14469,6 +14846,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_settlements",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -14651,6 +15033,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "explain_settlement",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -15301,6 +15688,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_epex_monthly_price",
+          "level": "read",
+          "manual": true
         }
       },
       "put": {
@@ -15365,6 +15757,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "import_epex_monthly_price",
+          "level": "act-with-approval"
         }
       }
     },
@@ -15546,6 +15942,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_marktwert",
+          "level": "read",
+          "manual": true
         }
       },
       "put": {
@@ -15629,6 +16030,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "import_marktwert",
+          "level": "act-with-approval"
         }
       }
     },
@@ -15775,6 +16180,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_disputes",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -15916,6 +16326,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_overdue_remadv",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -16057,6 +16472,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_receipt",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -16970,6 +17390,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_zahlungsstatus",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -17043,7 +17468,12 @@
           {
             "makod.bearer_token": []
           }
-        ]
+        ],
+        "x-mcp": {
+          "tool": "get_malo",
+          "level": "read",
+          "manual": true
+        }
       },
       "put": {
         "tags": [
@@ -17174,7 +17604,12 @@
           {
             "makod.bearer_token": []
           }
-        ]
+        ],
+        "x-mcp": {
+          "tool": "list_partners",
+          "level": "read",
+          "manual": true
+        }
       }
     },
     "/svc/makod/admin/partners/import": {
@@ -17266,7 +17701,12 @@
           {
             "makod.bearer_token": []
           }
-        ]
+        ],
+        "x-mcp": {
+          "tool": "get_partner",
+          "level": "read",
+          "manual": true
+        }
       },
       "put": {
         "tags": [
@@ -17423,7 +17863,11 @@
           {
             "makod.bearer_token": []
           }
-        ]
+        ],
+        "x-mcp": {
+          "tool": "submit_command",
+          "level": "act-with-approval"
+        }
       }
     },
     "/svc/makod/api/v1/dev/clock": {
@@ -17587,7 +18031,12 @@
           {
             "makod.bearer_token": []
           }
-        ]
+        ],
+        "x-mcp": {
+          "tool": "get_format_impact",
+          "level": "read",
+          "manual": true
+        }
       }
     },
     "/svc/makod/api/v1/invoic/{process_id}/rechnung": {
@@ -17760,7 +18209,12 @@
           {
             "makod.bearer_token": []
           }
-        ]
+        ],
+        "x-mcp": {
+          "tool": "get_policy",
+          "level": "read",
+          "manual": true
+        }
       }
     },
     "/svc/makod/api/v1/probe/{command}": {
@@ -17867,6 +18321,48 @@
           },
           "500": {
             "description": "Receipt evidence unavailable"
+          }
+        },
+        "security": [
+          {
+            "makod.bearer_token": []
+          }
+        ]
+      }
+    },
+    "/svc/makod/api/v1/processes/{process_id}/supplier-execution": {
+      "get": {
+        "tags": [
+          "commands"
+        ],
+        "operationId": "makod.get_execution",
+        "parameters": [
+          {
+            "name": "process_id",
+            "in": "path",
+            "description": "Supplier order process UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Unix seconds. Only a successful NB report sets executed_at",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/makod.SupplierExecution"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ReadProcess denied"
+          },
+          "404": {
+            "description": "Unknown LF order"
           }
         },
         "security": [
@@ -18234,6 +18730,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_correlation",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -18308,6 +18809,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_nb_energiemix",
+          "level": "read",
+          "manual": true
         }
       },
       "put": {
@@ -19791,6 +20297,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_malo",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -19826,6 +20337,11 @@
           "404": {
             "description": "Not found"
           }
+        },
+        "x-mcp": {
+          "tool": "get_malo",
+          "level": "read",
+          "manual": true
         }
       },
       "put": {
@@ -20268,6 +20784,11 @@
           "422": {
             "description": "`invalid_malo_id` or an invalid `stichtag`"
           }
+        },
+        "x-mcp": {
+          "tool": "get_lokationsbuendel",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -20445,6 +20966,11 @@
           "422": {
             "description": "Invalid identifier or instant"
           }
+        },
+        "x-mcp": {
+          "tool": "get_paket_id_at",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -20769,6 +21295,11 @@
           "404": {
             "description": "Not found"
           }
+        },
+        "x-mcp": {
+          "tool": "get_melo",
+          "level": "read",
+          "manual": true
         }
       },
       "put": {
@@ -20915,6 +21446,11 @@
           "404": {
             "description": "MeLo not found or no Standorteigenschaften"
           }
+        },
+        "x-mcp": {
+          "tool": "get_melo_standorteigenschaften",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -21998,6 +22534,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_nb_contract",
+          "level": "read",
+          "manual": true
         }
       },
       "put": {
@@ -22612,6 +23153,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_partners",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -22672,6 +23218,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_partner",
+          "level": "read",
+          "manual": true
         }
       },
       "put": {
@@ -23402,6 +23953,11 @@
           "404": {
             "description": "No price sheet found for this NB on the given date"
           }
+        },
+        "x-mcp": {
+          "tool": "get_preisblatt",
+          "level": "read",
+          "manual": true
         }
       },
       "put": {
@@ -23589,6 +24145,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_referenzreihen",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -23984,6 +24545,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_steuerbare_ressource",
+          "level": "read",
+          "manual": true
         }
       },
       "put": {
@@ -24056,7 +24622,7 @@
           "device"
         ],
         "summary": "`GET /api/v1/steuerbare-ressourcen/{sr_id}/konfigurationsprodukte`",
-        "description": "Returns the contracted iMS control products (`Vec<Konfigurationsprodukt>`)\nfor the given `SteuerbareRessource`.\n\nUsed by `makod` before dispatching `wim.steuerungsauftrag.bestaetigen`:\nthe MSB MUST only confirm a Steuerungsauftrag for products that are actually\nunder contract.  An uncontracted `produktcode` → reject with ablehnen.\n\nReturns `200 []` when the SteuerbareRessource exists but has no products\nconfigured (MSB should reject — no products = no contract).\nReturns `404` when the SteuerbareRessource is unknown.\n\n## Typed response\n\nEach element is deserialized from JSONB and re-serialized as a canonical\n`rubo4e::current::Konfigurationsprodukt`.  Stored JSONB that no longer\nmatches the schema (e.g. from a legacy manual write) is silently filtered\nout and reported in the `schema_drift` counter.",
+        "description": "Return the resource’s contracted products. A nonzero `schema_drift` means\nthe list is incomplete and cannot establish eligibility.",
         "operationId": "marktd.get_konfigurationsprodukte",
         "parameters": [
           {
@@ -24258,6 +24824,11 @@
           "404": {
             "description": "Not found"
           }
+        },
+        "x-mcp": {
+          "tool": "get_technische_ressource",
+          "level": "read",
+          "manual": true
         }
       },
       "put": {
@@ -24564,6 +25135,11 @@
           "422": {
             "description": "`invalid_malo_id` or an invalid `at`"
           }
+        },
+        "x-mcp": {
+          "tool": "get_versorgung_at",
+          "level": "read",
+          "manual": true
         }
       },
       "put": {
@@ -24692,6 +25268,11 @@
           "422": {
             "description": "`invalid_malo_id`"
           }
+        },
+        "x-mcp": {
+          "tool": "get_versorgungsstatus_history",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -26307,6 +26888,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_drafts",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -26416,6 +27002,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_draft",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -26596,7 +27187,9 @@
           "description": "`MarkDisputedRequest`: the REMADV 33002/33003/33004 and its codes",
           "content": {
             "application/json": {
-              "schema": {}
+              "schema": {
+                "$ref": "#/components/schemas/netzbilanzd.MarkDisputedRequest"
+              }
             }
           },
           "required": true
@@ -26657,7 +27250,9 @@
           "description": "`MarkPaidRequest`: the REMADV 33001 reference",
           "content": {
             "application/json": {
-              "schema": {}
+              "schema": {
+                "$ref": "#/components/schemas/netzbilanzd.MarkPaidRequest"
+              }
             }
           },
           "required": true
@@ -27212,6 +27807,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_billing_summary",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -27500,6 +28100,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_korrekturbedarf",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -29021,11 +29626,10 @@
         "tags": [
           "webhooks-inbound"
         ],
-        "summary": "`POST /api/v1/webhooks/remadv`",
-        "description": "Closes the payment lifecycle from `makod` or an ERP bridge without operator\nintervention.\n\n# Errors\n\n- `401` when the HMAC signature does not verify.\n- `400` on a malformed body or a `data.draft_id` that is not a UUID.\n- `404` when the referenced draft is not in a state the event applies to.",
+        "summary": "Apply a signed ERP remittance to the named invoice. The issuer’s draft ID\nand invoice number must agree. An invoicd receipt describes the other side.",
         "operationId": "netzbilanzd.post_remadv_webhook",
         "requestBody": {
-          "description": "A REMADV CloudEvent, signed with the inbound secret (Standard Webhooks)",
+          "description": "Signed CloudEvent remadv with dataschema urn:mako:netzbilanzd:remadv:1 and RemadvData in data",
           "content": {
             "application/json": {
               "schema": {}
@@ -29035,10 +29639,40 @@
         },
         "responses": {
           "204": {
-            "description": "Applied"
+            "description": "Applied or identical retry"
+          },
+          "400": {
+            "description": "Malformed event",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/netzbilanzd.ApiError"
+                }
+              }
+            }
           },
           "401": {
             "description": "The signature does not verify",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/netzbilanzd.ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No matching invoice in the required state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/netzbilanzd.ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "An event identity was reused with different content",
             "content": {
               "application/json": {
                 "schema": {
@@ -30960,6 +31594,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_counterparties",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -31046,6 +31685,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_counterparty_record",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -31074,6 +31718,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_decisions",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -31387,6 +32036,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_klaerfaelle",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -31437,6 +32091,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_klaerfall",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -31507,6 +32166,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "assign_klaerfall",
+          "level": "act-with-approval"
         }
       }
     },
@@ -31596,6 +32259,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "dispatch_klaerfall",
+          "level": "act-with-approval"
         }
       }
     },
@@ -31676,6 +32343,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "resolve_klaerfall",
+          "level": "act-with-approval"
         }
       }
     },
@@ -32011,6 +32682,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_pending_approvals",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -32116,6 +32792,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "approve_queue_entry",
+          "level": "act-with-approval"
         }
       }
     },
@@ -32125,7 +32805,7 @@
           "queue"
         ],
         "summary": "Reject an approval-queue entry: claim it, then dispatch its refusal.",
-        "description": "The refusal's Antwortcode is the operator's, stated in the body like an\nescalated approval; what the refusal is addressed by (the `tx_id` of a\nSteuerungsauftrag, the MaLo of the row) comes from the entry.",
+        "description": "The operator supplies the refusal code. The entry fixes the addressed order.",
         "operationId": "processd.reject_queue_entry",
         "parameters": [
           {
@@ -32218,6 +32898,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "reject_queue_entry",
+          "level": "act-with-approval"
         }
       }
     },
@@ -32362,6 +33046,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_sperr_orders",
+          "level": "read",
+          "manual": true
         }
       },
       "post": {
@@ -32446,6 +33135,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_sperr_stats",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -32497,6 +33191,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_sperr_order",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -32988,6 +33687,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_switch_briefing",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -36721,6 +37425,43 @@
         }
       }
     },
+    "/svc/vertragd/api/v1/konto/suspensions/reconcile": {
+      "post": {
+        "tags": [
+          "vertraege"
+        ],
+        "summary": "Associate an existing dunning case and refresh the original order and its lifts.",
+        "operationId": "vertragd.reconcile",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/vertragd.Link"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Verified execution times in Unix seconds, null while outstanding",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/vertragd.Reconciliation"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated suspension operator required"
+          },
+          "409": {
+            "description": "The case or evidence does not match the reviewed item"
+          }
+        }
+      }
+    },
     "/svc/vertragd/api/v1/kunden": {
       "get": {
         "tags": [
@@ -36786,6 +37527,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_alle_kunden",
+          "level": "read",
+          "manual": true
         }
       },
       "post": {
@@ -36964,6 +37710,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_kunde_by_sub",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -37025,6 +37776,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_kunde",
+          "level": "read",
+          "manual": true
         }
       },
       "put": {
@@ -37658,6 +38414,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_customer_portfolio",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -38007,6 +38768,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_zahlungsinformation",
+          "level": "read",
+          "manual": true
         }
       },
       "put": {
@@ -38320,6 +39086,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_malo_produkt",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -38972,6 +39743,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_rahmenvertrag",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -41058,17 +41834,12 @@
       "accountingd.AnonymizeRequest": {
         "type": "object",
         "required": [
-          "requested_by",
           "legal_basis"
         ],
         "properties": {
           "legal_basis": {
             "type": "string",
             "description": "Legal basis for erasure (e.g. `\"GDPR Art. 17 - customer request #42\"`)."
-          },
-          "requested_by": {
-            "type": "string",
-            "description": "Operator identity for the GDPR Art. 5(2) audit log."
           }
         },
         "additionalProperties": false
@@ -41655,6 +42426,87 @@
             "type": "integer",
             "format": "int32",
             "description": "Mahnstufe, 1–3 (the `dunning_cases.stufe` range)."
+          }
+        }
+      },
+      "accountingd.Evidence": {
+        "type": "object",
+        "required": [
+          "suspension"
+        ],
+        "properties": {
+          "restoration": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/accountingd.Execution"
+              }
+            ]
+          },
+          "suspension": {
+            "$ref": "#/components/schemas/accountingd.Execution"
+          }
+        }
+      },
+      "accountingd.Execution": {
+        "type": "object",
+        "required": [
+          "tenant",
+          "process_id",
+          "order_id",
+          "malo_id",
+          "lf_mp_id",
+          "pid",
+          "issued_at"
+        ],
+        "properties": {
+          "earliest_start": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "executed_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "issued_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "lf_mp_id": {
+            "type": "string"
+          },
+          "malo_id": {
+            "type": "string"
+          },
+          "order_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "pid": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "process_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "tenant": {
+            "type": "string"
+          },
+          "unfulfilled": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -42358,6 +43210,33 @@
           "cancelled"
         ]
       },
+      "accountingd.SuspensionApproval": {
+        "type": "object",
+        "description": "The facts the reviewer sees on the announced interruption.",
+        "required": [
+          "malo_id",
+          "lf_mp_id",
+          "amount_due_ct",
+          "geplantes_sperrdatum"
+        ],
+        "properties": {
+          "amount_due_ct": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "geplantes_sperrdatum": {
+            "type": "string",
+            "format": "date"
+          },
+          "lf_mp_id": {
+            "type": "string"
+          },
+          "malo_id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "accountingd.UeberfaelligeKonten": {
         "type": "object",
         "description": "The accounts with an open balance (`list_overdue`,\n`GET /api/v1/offene-posten`).",
@@ -42837,6 +43716,61 @@
         },
         "additionalProperties": true
       },
+      "billingd.ChargeMatch": {
+        "type": "object",
+        "required": [
+          "tenant",
+          "malo_id",
+          "contract",
+          "charges"
+        ],
+        "properties": {
+          "charges": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/billingd.ChargeProof"
+            }
+          },
+          "contract": {
+            "type": "string"
+          },
+          "malo_id": {
+            "type": "string"
+          },
+          "tenant": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "billingd.ChargeProof": {
+        "type": "object",
+        "required": [
+          "charge",
+          "evidence"
+        ],
+        "properties": {
+          "charge": {
+            "type": "string"
+          },
+          "corrects": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "evidence": {
+            "type": "string"
+          },
+          "kind": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
       "billingd.CorrectionRequest": {
         "type": "object",
         "description": "Request body for `POST /api/v1/billing/{id}/correction`.",
@@ -42933,6 +43867,7 @@
         "required": [
           "id",
           "endpoint_id",
+          "event_source",
           "event_id",
           "event_type",
           "status",
@@ -42958,6 +43893,10 @@
           "event_id": {
             "type": "string",
             "description": "The CloudEvent `id`, sent as `webhook-id`."
+          },
+          "event_source": {
+            "type": "string",
+            "description": "The CloudEvent source that scopes the event ID."
           },
           "event_type": {
             "type": "string",
@@ -43317,6 +44256,7 @@
               "required": [
                 "id",
                 "endpoint_id",
+                "event_source",
                 "event_id",
                 "event_type",
                 "status",
@@ -43342,6 +44282,10 @@
                 "event_id": {
                   "type": "string",
                   "description": "The CloudEvent `id`, sent as `webhook-id`."
+                },
+                "event_source": {
+                  "type": "string",
+                  "description": "The CloudEvent source that scopes the event ID."
                 },
                 "event_type": {
                   "type": "string",
@@ -44087,6 +45031,36 @@
           }
         }
       },
+      "edmd.AllocationTrace": {
+        "type": "object",
+        "required": [
+          "from",
+          "step_minutes",
+          "unit",
+          "values"
+        ],
+        "properties": {
+          "from": {
+            "type": "string",
+            "description": "First quarter in UTC."
+          },
+          "step_minutes": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "unit": {
+            "type": "string"
+          },
+          "values": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "One allocated quantity per quarter in chronological order."
+          }
+        }
+      },
       "edmd.ApiError": {
         "type": "object",
         "description": "The problem body every refusal answers with. Branch on `code`; `detail` is for the developer.",
@@ -44125,6 +45099,7 @@
         "required": [
           "id",
           "endpoint_id",
+          "event_source",
           "event_id",
           "event_type",
           "status",
@@ -44150,6 +45125,10 @@
           "event_id": {
             "type": "string",
             "description": "The CloudEvent `id`, sent as `webhook-id`."
+          },
+          "event_source": {
+            "type": "string",
+            "description": "The CloudEvent source that scopes the event ID."
           },
           "event_type": {
             "type": "string",
@@ -44421,6 +45400,20 @@
         },
         "additionalProperties": false
       },
+      "edmd.GdprErasureRequest": {
+        "type": "object",
+        "description": "The operator comes from the authenticated request.",
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "reason": {
+            "type": "string",
+            "description": "Human-readable reason for erasure (required for the audit trail)."
+          }
+        },
+        "additionalProperties": false
+      },
       "edmd.Korrektur": {
         "type": "object",
         "description": "One retroactive correction of a stored interval (§ 147 Abs. 1 AO /\n§ 146 Abs. 4 AO, GoBD).",
@@ -44652,6 +45645,7 @@
               "required": [
                 "id",
                 "endpoint_id",
+                "event_source",
                 "event_id",
                 "event_type",
                 "status",
@@ -44677,6 +45671,10 @@
                 "event_id": {
                   "type": "string",
                   "description": "The CloudEvent `id`, sent as `webhook-id`."
+                },
+                "event_source": {
+                  "type": "string",
+                  "description": "The CloudEvent source that scopes the event ID."
                 },
                 "event_type": {
                   "type": "string",
@@ -44908,6 +45906,81 @@
                 "description": "How many rows the whole list holds, where the list counts them."
               }
             ]
+          }
+        }
+      },
+      "edmd.ParticipantAllocation": {
+        "type": "object",
+        "description": "A participant's capped credits and the balances that bound them, in decimal kWh.",
+        "required": [
+          "malo_id",
+          "community_id",
+          "tenant_melo_id",
+          "key",
+          "from",
+          "to",
+          "interval_count",
+          "allocated_kwh",
+          "consumption_kwh",
+          "net_grid_draw_kwh",
+          "total_production_kwh",
+          "total_pool_kwh",
+          "total_allocated_kwh",
+          "unallocated_kwh",
+          "trace"
+        ],
+        "properties": {
+          "allocated_kwh": {
+            "type": "string"
+          },
+          "community_id": {
+            "type": "string"
+          },
+          "consumption_kwh": {
+            "type": "string",
+            "description": "Participant demand after clamping each quarter at zero."
+          },
+          "from": {
+            "type": "string",
+            "description": "Inclusive RFC 3339 instant."
+          },
+          "interval_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "key": {},
+          "malo_id": {
+            "type": "string"
+          },
+          "net_grid_draw_kwh": {
+            "type": "string",
+            "description": "Demand left after the credit."
+          },
+          "tenant_melo_id": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string",
+            "description": "Exclusive RFC 3339 instant."
+          },
+          "total_allocated_kwh": {
+            "type": "string",
+            "description": "Credits across all participants."
+          },
+          "total_pool_kwh": {
+            "type": "string",
+            "description": "Generation clamped at zero per plant and quarter."
+          },
+          "total_production_kwh": {
+            "type": "string",
+            "description": "Signed generation across all contracted plants."
+          },
+          "trace": {
+            "$ref": "#/components/schemas/edmd.AllocationTrace"
+          },
+          "unallocated_kwh": {
+            "type": "string",
+            "description": "Community pool left after all credits."
           }
         }
       },
@@ -46761,6 +47834,7 @@
         "required": [
           "id",
           "endpoint_id",
+          "event_source",
           "event_id",
           "event_type",
           "status",
@@ -46786,6 +47860,10 @@
           "event_id": {
             "type": "string",
             "description": "The CloudEvent `id`, sent as `webhook-id`."
+          },
+          "event_source": {
+            "type": "string",
+            "description": "The CloudEvent source that scopes the event ID."
           },
           "event_type": {
             "type": "string",
@@ -47067,6 +48145,7 @@
               "required": [
                 "id",
                 "endpoint_id",
+                "event_source",
                 "event_id",
                 "event_type",
                 "status",
@@ -47092,6 +48171,10 @@
                 "event_id": {
                   "type": "string",
                   "description": "The CloudEvent `id`, sent as `webhook-id`."
+                },
+                "event_source": {
+                  "type": "string",
+                  "description": "The CloudEvent source that scopes the event ID."
                 },
                 "event_type": {
                   "type": "string",
@@ -48491,6 +49574,66 @@
           "pruefung"
         ]
       },
+      "makod.SupplierExecution": {
+        "type": "object",
+        "required": [
+          "tenant",
+          "process_id",
+          "order_id",
+          "malo_id",
+          "lf_mp_id",
+          "pid",
+          "issued_at"
+        ],
+        "properties": {
+          "earliest_start": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "executed_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "issued_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "lf_mp_id": {
+            "type": "string"
+          },
+          "malo_id": {
+            "type": "string"
+          },
+          "order_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "pid": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "process_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "tenant": {
+            "type": "string"
+          },
+          "unfulfilled": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "makod.TenantStats": {
         "type": "object",
         "required": [
@@ -48744,6 +49887,7 @@
         "required": [
           "id",
           "endpoint_id",
+          "event_source",
           "event_id",
           "event_type",
           "status",
@@ -48769,6 +49913,10 @@
           "event_id": {
             "type": "string",
             "description": "The CloudEvent `id`, sent as `webhook-id`."
+          },
+          "event_source": {
+            "type": "string",
+            "description": "The CloudEvent source that scopes the event ID."
           },
           "event_type": {
             "type": "string",
@@ -49913,6 +51061,7 @@
               "required": [
                 "id",
                 "endpoint_id",
+                "event_source",
                 "event_id",
                 "event_type",
                 "status",
@@ -49938,6 +51087,10 @@
                 "event_id": {
                   "type": "string",
                   "description": "The CloudEvent `id`, sent as `webhook-id`."
+                },
+                "event_source": {
+                  "type": "string",
+                  "description": "The CloudEvent source that scopes the event ID."
                 },
                 "event_type": {
                   "type": "string",
@@ -51576,6 +52729,7 @@
         "required": [
           "id",
           "endpoint_id",
+          "event_source",
           "event_id",
           "event_type",
           "status",
@@ -51601,6 +52755,10 @@
           "event_id": {
             "type": "string",
             "description": "The CloudEvent `id`, sent as `webhook-id`."
+          },
+          "event_source": {
+            "type": "string",
+            "description": "The CloudEvent source that scopes the event ID."
           },
           "event_type": {
             "type": "string",
@@ -51966,6 +53124,39 @@
         },
         "additionalProperties": false
       },
+      "netzbilanzd.MarkDisputedRequest": {
+        "type": "object",
+        "description": "Request body for `mark-disputed`.",
+        "required": [
+          "erc_code",
+          "reason"
+        ],
+        "properties": {
+          "erc_code": {
+            "type": "string",
+            "description": "The EDIFACT ERC code from the REMADV Abweisung."
+          },
+          "reason": {
+            "type": "string",
+            "description": "The counterparty's stated reason."
+          }
+        },
+        "additionalProperties": false
+      },
+      "netzbilanzd.MarkPaidRequest": {
+        "type": "object",
+        "description": "Request body for `mark-paid`.",
+        "required": [
+          "remadv_ref"
+        ],
+        "properties": {
+          "remadv_ref": {
+            "type": "string",
+            "description": "The reference carried on the REMADV 33001."
+          }
+        },
+        "additionalProperties": false
+      },
       "netzbilanzd.Message": {
         "type": "object",
         "description": "Versioned market document header.",
@@ -52042,6 +53233,7 @@
               "required": [
                 "id",
                 "endpoint_id",
+                "event_source",
                 "event_id",
                 "event_type",
                 "status",
@@ -52067,6 +53259,10 @@
                 "event_id": {
                   "type": "string",
                   "description": "The CloudEvent `id`, sent as `webhook-id`."
+                },
+                "event_source": {
+                  "type": "string",
+                  "description": "The CloudEvent source that scopes the event ID."
                 },
                 "event_type": {
                   "type": "string",
@@ -52388,6 +53584,54 @@
             "format": "uuid"
           }
         }
+      },
+      "netzbilanzd.RemadvData": {
+        "type": "object",
+        "description": "ERP evidence for one issued invoice.",
+        "required": [
+          "draft_id",
+          "invoice_ref",
+          "decision"
+        ],
+        "properties": {
+          "decision": {
+            "$ref": "#/components/schemas/netzbilanzd.RemadvDecision"
+          },
+          "draft_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "invoice_ref": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "netzbilanzd.RemadvDecision": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "paid"
+            ],
+            "properties": {
+              "paid": {
+                "$ref": "#/components/schemas/netzbilanzd.MarkPaidRequest"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "disputed"
+            ],
+            "properties": {
+              "disputed": {
+                "$ref": "#/components/schemas/netzbilanzd.MarkDisputedRequest"
+              }
+            }
+          }
+        ]
       },
       "netzbilanzd.ReplayWindow": {
         "type": "object",
@@ -53268,6 +54512,7 @@
         "required": [
           "id",
           "endpoint_id",
+          "event_source",
           "event_id",
           "event_type",
           "status",
@@ -53293,6 +54538,10 @@
           "event_id": {
             "type": "string",
             "description": "The CloudEvent `id`, sent as `webhook-id`."
+          },
+          "event_source": {
+            "type": "string",
+            "description": "The CloudEvent source that scopes the event ID."
           },
           "event_type": {
             "type": "string",
@@ -54037,6 +55286,7 @@
               "required": [
                 "id",
                 "endpoint_id",
+                "event_source",
                 "event_id",
                 "event_type",
                 "status",
@@ -54062,6 +55312,10 @@
                 "event_id": {
                   "type": "string",
                   "description": "The CloudEvent `id`, sent as `webhook-id`."
+                },
+                "event_source": {
+                  "type": "string",
+                  "description": "The CloudEvent source that scopes the event ID."
                 },
                 "event_type": {
                   "type": "string",
@@ -54650,6 +55904,7 @@
         "required": [
           "id",
           "endpoint_id",
+          "event_source",
           "event_id",
           "event_type",
           "status",
@@ -54675,6 +55930,10 @@
           "event_id": {
             "type": "string",
             "description": "The CloudEvent `id`, sent as `webhook-id`."
+          },
+          "event_source": {
+            "type": "string",
+            "description": "The CloudEvent source that scopes the event ID."
           },
           "event_type": {
             "type": "string",
@@ -55003,6 +56262,7 @@
               "required": [
                 "id",
                 "endpoint_id",
+                "event_source",
                 "event_id",
                 "event_type",
                 "status",
@@ -55028,6 +56288,10 @@
                 "event_id": {
                   "type": "string",
                   "description": "The CloudEvent `id`, sent as `webhook-id`."
+                },
+                "event_source": {
+                  "type": "string",
+                  "description": "The CloudEvent source that scopes the event ID."
                 },
                 "event_type": {
                   "type": "string",
@@ -55827,6 +57091,7 @@
         "required": [
           "id",
           "endpoint_id",
+          "event_source",
           "event_id",
           "event_type",
           "status",
@@ -55852,6 +57117,10 @@
           "event_id": {
             "type": "string",
             "description": "The CloudEvent `id`, sent as `webhook-id`."
+          },
+          "event_source": {
+            "type": "string",
+            "description": "The CloudEvent source that scopes the event ID."
           },
           "event_type": {
             "type": "string",
@@ -56232,6 +57501,39 @@
           "ENDE_ERSATZVERSORGUNG"
         ]
       },
+      "vertragd.Link": {
+        "type": "object",
+        "required": [
+          "client_reference",
+          "item",
+          "account",
+          "binding_id",
+          "evidence_digest",
+          "case_id"
+        ],
+        "properties": {
+          "account": {
+            "type": "string"
+          },
+          "binding_id": {
+            "type": "string"
+          },
+          "case_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "client_reference": {
+            "type": "string"
+          },
+          "evidence_digest": {
+            "type": "string"
+          },
+          "item": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "vertragd.Owner": {
         "type": "string",
         "description": "Who owns an endpoint.",
@@ -56255,6 +57557,7 @@
               "required": [
                 "id",
                 "endpoint_id",
+                "event_source",
                 "event_id",
                 "event_type",
                 "status",
@@ -56280,6 +57583,10 @@
                 "event_id": {
                   "type": "string",
                   "description": "The CloudEvent `id`, sent as `webhook-id`."
+                },
+                "event_source": {
+                  "type": "string",
+                  "description": "The CloudEvent source that scopes the event ID."
                 },
                 "event_type": {
                   "type": "string",
@@ -56557,6 +57864,38 @@
           }
         },
         "additionalProperties": false
+      },
+      "vertragd.Reconciliation": {
+        "type": "object",
+        "required": [
+          "case_id"
+        ],
+        "properties": {
+          "case_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "restored_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "suspended_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "unfulfilled": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
       },
       "vertragd.ReplayWindow": {
         "type": "object",

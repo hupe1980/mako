@@ -198,7 +198,7 @@ fn fixture(pid: u32) -> Option<String> {
         ];
         if pid == 15003 {
             line.extend([
-                segment("PIA", &[&["Z02"], &["9991000012300002", "Z09"]]),
+                segment("PIA", &[&["Z02"], &["9991000003056-02", "Z09"]]),
                 segment("PIA", &[&["5"], &["1-1:1.29.0", "SRW"]]),
                 segment("PRI", &[&["CAL", "0.35", "", "Z03", "1", "DAY"]]),
             ]);

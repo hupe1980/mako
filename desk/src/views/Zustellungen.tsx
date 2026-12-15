@@ -20,6 +20,7 @@ import {
 } from "../data/zustellung";
 import { Button } from "../design/Button";
 import { Icon } from "../design/Icon";
+import { Angabe, AngabenListe } from "../design/ListDetail";
 import { Page } from "../design/Page";
 import { Notice, Panel } from "../design/Panel";
 import type { Instant } from "../format/brands";
@@ -150,12 +151,26 @@ function Lieferungen({ dienst, e }: { dienst: ZustellDienst; e: Endpunkt }) {
         {q.data?.items.map((z) => (
           <li
             key={z.id}
-            className="grid grid-cols-[9rem_minmax(0,1fr)_auto_auto_auto] items-center gap-3 border-b border-separator py-2 text-body last:border-b-0"
+            className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 md:grid-cols-[9rem_minmax(0,1fr)_auto_auto_auto] border-b border-separator py-2 text-body last:border-b-0"
           >
             <span className="text-caption text-text-2 tabular-nums">
               {formatInstant(z.created_at as Instant)}
             </span>
-            <span className="min-w-0 truncate font-mono text-callout">{z.event_type}</span>
+            <details className="col-span-full row-start-1 min-w-0 md:col-span-1 md:col-start-2">
+              <summary className="focus-ring cursor-pointer rounded-[6px] font-mono text-callout break-all text-accent">
+                {z.event_type}
+              </summary>
+              <div className="py-2">
+                <AngabenListe>
+                  <Angabe name={k.quelle}>
+                    <code className="break-all">{z.event_source}</code>
+                  </Angabe>
+                  <Angabe name={k.ereignisId}>
+                    <code className="break-all">{z.event_id}</code>
+                  </Angabe>
+                </AngabenListe>
+              </div>
+            </details>
             <span
               className={`rounded-full px-2 text-caption font-semibold ${
                 z.status === "delivered"

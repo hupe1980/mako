@@ -680,16 +680,30 @@ async fn erasure_preserves_only_unavailable_dates_and_retires_a_key_naming_the_s
                  SELECT virtual_malo_id, rule_type, rule_json, sparte, valid_from, 'unrelated-tenant'
                  FROM virtual_meter_configs WHERE tenant='stadtwerke-musterstadt'")
         .execute(&pool).await.unwrap();
-    let erase = || {
+    let request = |malo: &str, body: serde_json::Value| {
         call(
             app.clone(),
-            json_request(
-                "DELETE",
-                &format!("/api/v1/gdpr/erasure/{ERASED}"),
-                &json!({"reason":"integration","authorized_by":"operator"}),
-            ),
+            json_request("DELETE", &format!("/api/v1/gdpr/erasure/{malo}"), &body),
         )
     };
+    let erase = || request(ERASED, json!({"reason":"integration"}));
+    let forged = request(
+        ERASED,
+        json!({"reason":"integration","authorized_by":"someone-else"}),
+    )
+    .await;
+    assert_eq!(forged.0, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        request("51238696782", json!({"reason":"integration"}))
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM gdpr_deletions")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
     sqlx::query("ALTER TABLE virtual_meter_configs ADD CONSTRAINT fixture_keep_dates_empty CHECK (sharing_unavailable = '{}'::datemultirange)")
         .execute(&pool).await.unwrap();
     assert_eq!(erase().await.0, StatusCode::INTERNAL_SERVER_ERROR);
@@ -707,6 +721,10 @@ async fn erasure_preserves_only_unavailable_dates_and_retires_a_key_naming_the_s
     let (status, report) = erase().await;
     assert_eq!(status, StatusCode::OK, "{report}");
     assert_eq!(erase().await.0, StatusCode::OK, "replay keeps the guard");
+    let actor: String = sqlx::query_scalar(
+        "SELECT authorized_by FROM gdpr_deletions WHERE tenant='stadtwerke-musterstadt' AND malo_id=$1"
+    ).bind(ERASED).fetch_one(&pool).await.unwrap();
+    assert_eq!(actor, "dev-admin");
     let survivor_count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM virtual_meter_configs WHERE tenant='stadtwerke-musterstadt'",
     )

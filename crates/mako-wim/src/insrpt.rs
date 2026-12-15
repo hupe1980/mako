@@ -147,10 +147,10 @@ pub fn antwort_werktage(sparte: Sparte, messtechnik: Messtechnik) -> u32 {
 /// Strom branches three ways on Messtechnik **and Spannungsebene** — the one
 /// WiM window whose branch is the voltage level. Gas states a flat 7 WT.
 #[must_use]
-pub fn ergebnis_werktage(sparte: Sparte, messtechnik: Messtechnik) -> u32 {
+pub fn ergebnis_werktage(sparte: Sparte, messtechnik: Option<Messtechnik>) -> Option<u32> {
     match sparte {
-        Sparte::Strom => messtechnik.ergebnisbericht_werktage(),
-        Sparte::Gas => mako_fristen::antwort::ERGEBNISBERICHT_GAS_WERKTAGE,
+        Sparte::Strom => messtechnik.map(Messtechnik::ergebnisbericht_werktage),
+        Sparte::Gas => Some(mako_fristen::antwort::ERGEBNISBERICHT_GAS_WERKTAGE),
     }
 }
 
@@ -562,9 +562,8 @@ pub enum StoerungsmeldungCommand {
         report: ReviewedInspection,
         /// Arrival instant used to open the result window.
         sent_at: OffsetDateTime,
-        /// Meter technology used to size that window.
-        #[cfg_attr(feature = "testing", serde(with = "MeterTechnology"))]
-        messtechnik: Messtechnik,
+        /// Required for the Strom result window. Gas and refusals need no meter classification.
+        messtechnik: Option<Messtechnik>,
     },
     /// Issue the reviewed 23008 result after confirmation.
     #[cfg_attr(feature = "testing", serde(skip))]
@@ -875,7 +874,9 @@ impl Workflow for WimInsrptWorkflow {
                     let mut deadlines = vec![window(
                         ERGEBNIS_WINDOW_LABEL,
                         sent_at,
-                        ergebnis_werktage(data.sparte, messtechnik),
+                        ergebnis_werktage(data.sparte, messtechnik).ok_or_else(|| {
+                            WorkflowError::rejected("a Strom confirmation requires messtechnik")
+                        })?,
                     )];
                     // Strom forwards the Störung to every affected Marktlokation
                     // within einem Werktag; Gas publishes no such step.
@@ -1169,7 +1170,7 @@ mod tests {
         let antwort = |p: u32| StoerungsmeldungCommand::DispatchAntwort {
             report: reviewed(p, "INS-2", "INS-1"),
             sent_at: now(),
-            messtechnik: Messtechnik::KmeOhneRlm,
+            messtechnik: Some(Messtechnik::KmeOhneRlm),
         };
 
         let (bestaetigt, out) = run(empfangen.clone(), antwort(23_004));
@@ -1256,7 +1257,7 @@ mod tests {
             StoerungsmeldungCommand::DispatchAntwort {
                 report: reviewed(23_004, "INS-2", "INS-1"),
                 sent_at: now(),
-                messtechnik: Messtechnik::KmeOhneRlm,
+                messtechnik: Some(Messtechnik::KmeOhneRlm),
             },
         );
         assert!(
@@ -1311,7 +1312,7 @@ mod tests {
             StoerungsmeldungCommand::DispatchAntwort {
                 report: reviewed(23_004, "INS-2", "INS-1"),
                 sent_at: now(),
-                messtechnik: Messtechnik::KmeOhneRlm,
+                messtechnik: None,
             },
         );
         assert!(
@@ -1353,17 +1354,22 @@ mod tests {
             Messtechnik::RlmOderImsMsHs,
         ] {
             assert_eq!(antwort_werktage(Sparte::Gas, mt), 3);
-            assert_eq!(ergebnis_werktage(Sparte::Gas, mt), 7);
+            assert_eq!(ergebnis_werktage(Sparte::Gas, Some(mt)), Some(7));
         }
         assert_eq!(antwort_werktage(Sparte::Strom, Messtechnik::KmeOhneRlm), 3);
         assert_eq!(
             antwort_werktage(Sparte::Strom, Messtechnik::RlmOderImsMsHs),
             1
         );
-        assert_eq!(
-            ergebnis_werktage(Sparte::Strom, Messtechnik::RlmOderImsMsHs),
-            2
-        );
+        assert_eq!(ergebnis_werktage(Sparte::Strom, None), None);
+        assert_eq!(ergebnis_werktage(Sparte::Gas, None), Some(7));
+        for (meter, days) in [
+            (Messtechnik::KmeOhneRlm, 7),
+            (Messtechnik::RlmOderImsNs, 4),
+            (Messtechnik::RlmOderImsMsHs, 2),
+        ] {
+            assert_eq!(ergebnis_werktage(Sparte::Strom, Some(meter)), Some(days));
+        }
     }
 }
 

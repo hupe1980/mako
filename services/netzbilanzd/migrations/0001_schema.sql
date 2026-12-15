@@ -629,3 +629,12 @@ CREATE TABLE hydrogen_balances (
     PRIMARY KEY (tenant, id),
     UNIQUE (tenant, sender, recipient, cluster, account, as_of)
 );
+
+-- The signed payload may contain private dispute details. A digest suffices for retries.
+CREATE TABLE remadv_deliveries (
+    tenant   TEXT NOT NULL,
+    source   TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    digest   BYTEA NOT NULL CHECK (octet_length(digest) = 32),
+    PRIMARY KEY (tenant, source, event_id)
+);

@@ -2385,6 +2385,7 @@ mod tests {
         }
     }
 
+    /// umbrella-handoff/SR-217. Case and memory IDs can coincide across tenants.
     #[tokio::test]
     async fn erasing_a_case_destroys_its_wrapping_key() {
         let tenant = TenantId::new("9900357000004").expect("tenant");
@@ -2392,13 +2393,36 @@ mod tests {
         let keyring = Arc::new(agentplane::testkit::MemoryKeyRing::new());
         let scope = agentplane::keyring::scope(&tenant, &case.to_string());
         let (_data_key, wrapped) = keyring.data_key(&scope).await.expect("data key");
+        let other = TenantId::new("other-operator").unwrap();
+        let other_scope = agentplane::keyring::scope(&other, &case.to_string());
+        let (_, other_wrapped) = keyring.data_key(&other_scope).await.unwrap();
+        let store = agentplane::store::RedbStore::open_in_memory().unwrap();
+        let local = Stores::redb(store.clone(), &tenant);
+        let remote = Stores::redb(store, &other);
+        let item = agentplane::memory::MemoryItem {
+            id: "shared-id".into(),
+            subject: "shared-subject".into(),
+            purpose: "support".into(),
+            content: serde_json::json!({"note": "sample"}),
+            provenance: vec![],
+            sensitivity: agentplane::core::Sensitivity::Internal,
+            trust: agentplane::core::Trust::Trusted,
+            written_by: "operator".into(),
+            version: 0,
+            created_at: time::OffsetDateTime::now_utc(),
+            expires_at: None,
+            access_retention_seconds: None,
+            superseded_at: None,
+            derived_from: vec![],
+        };
+        for memory in [&local.memory, &remote.memory] {
+            memory.remember(&item).await.unwrap();
+        }
+        let local_memory = Arc::clone(&local.memory);
         let policy =
             crate::plane::policy::engine(crate::plane::policy::DEFAULT_POLICY).expect("policy");
         let plane = Plane::new(
-            Stores::redb(
-                agentplane::store::RedbStore::open_in_memory().expect("store"),
-                &tenant,
-            ),
+            local,
             PlaneConfig {
                 owner: "erasure-test",
                 tenant: &tenant,
@@ -2416,10 +2440,32 @@ mod tests {
         )
         .expect("plane");
 
-        plane
-            .erase(Some(case), None, "GDPR Art. 17 request")
+        let forgotten = plane
+            .erase(Some(case), Some(&item.subject), "subject request")
             .await
             .expect("erasure");
+        assert_eq!(forgotten, 1);
+        assert!(
+            local_memory
+                .current(&item.id, None)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            remote
+                .memory
+                .current(&item.id, None)
+                .await
+                .unwrap()
+                .unwrap()
+                .content,
+            item.content
+        );
+        keyring
+            .open(&other_wrapped)
+            .await
+            .expect("the other tenant keeps its case key");
         assert!(
             keyring.open(&wrapped).await.is_err(),
             "the case key still opens after erasure"

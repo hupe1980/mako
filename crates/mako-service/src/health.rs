@@ -59,6 +59,16 @@ where
         )
 }
 
+pub(crate) fn operations_routes<F, Fut>(ready_fn: F) -> Router
+where
+    F: Fn() -> Fut + Clone + Send + Sync + 'static,
+    Fut: Future<Output = bool> + Send,
+{
+    Router::new()
+        .route("/livez", get(live))
+        .route("/readyz", get(move || ready_handler(ready_fn.clone())))
+}
+
 async fn live() -> impl IntoResponse {
     StatusCode::OK
 }

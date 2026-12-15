@@ -1,6 +1,11 @@
 [
   {
     "name": "get_annual_forecast",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -36,6 +41,11 @@
   },
   {
     "name": "get_billing_period",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -77,6 +87,11 @@
   },
   {
     "name": "get_correction_history",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -247,6 +262,11 @@
   },
   {
     "name": "get_coverage",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -376,6 +396,11 @@
   },
   {
     "name": "get_device_history",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -405,6 +430,11 @@
   },
   {
     "name": "get_gas_quality",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -426,6 +456,11 @@
   },
   {
     "name": "get_imbalance",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -478,6 +513,11 @@
   },
   {
     "name": "get_policy",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -490,6 +530,11 @@
   },
   {
     "name": "get_quality_assessments",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -525,6 +570,11 @@
   },
   {
     "name": "get_quality_warnings",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -664,6 +714,11 @@
   },
   {
     "name": "get_summenzeitreihe",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -699,6 +754,11 @@
   },
   {
     "name": "get_timeseries",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -823,6 +883,11 @@
   },
   {
     "name": "list_overdue_reading_orders",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -950,6 +1015,11 @@
   },
   {
     "name": "list_reading_orders",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -993,6 +1063,11 @@
   },
   {
     "name": "list_webhook_deliveries",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true
     },
@@ -1044,6 +1119,7 @@
             "required": [
               "id",
               "endpoint_id",
+              "event_source",
               "event_id",
               "event_type",
               "status",
@@ -1069,6 +1145,10 @@
               "event_id": {
                 "type": "string",
                 "description": "The CloudEvent `id`, sent as `webhook-id`."
+              },
+              "event_source": {
+                "type": "string",
+                "description": "The CloudEvent source that scopes the event ID."
               },
               "event_type": {
                 "type": "string",
@@ -1178,6 +1258,11 @@
   },
   {
     "name": "list_webhook_endpoints",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true
     },
@@ -1356,7 +1441,13 @@
   },
   {
     "name": "trigger_jahresablesung",
+    "_meta": {
+      "x-mcp": {
+        "level": "act-with-approval"
+      }
+    },
     "annotations": {
+      "readOnlyHint": false,
       "destructiveHint": true,
       "idempotentHint": true,
       "openWorldHint": false
@@ -1401,7 +1492,13 @@
   },
   {
     "name": "trigger_substitution",
+    "_meta": {
+      "x-mcp": {
+        "level": "act-with-approval"
+      }
+    },
     "annotations": {
+      "readOnlyHint": false,
       "destructiveHint": true,
       "idempotentHint": true,
       "openWorldHint": false
@@ -1479,6 +1576,11 @@
   },
   {
     "name": "validate_timeseries",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false

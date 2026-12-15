@@ -129,42 +129,18 @@ pub async fn webhook(
     headers: HeaderMap,
     body: Bytes,
 ) -> impl IntoResponse {
-    // ── Inbound Standard Webhooks verification ───────────────────────────
-    //
-    // The shared verifier, not a hand-rolled header read: it also refuses a
-    // stale `webhook-timestamp`, which is the half of the check a local copy
-    // omits.
-    //
-    // The returned `webhook-id` is deliberately dropped: it *is* the CloudEvent
-    // id, and this plane admits on the CloudEvents `(source, id)` pair, so
-    // deduplicating on the transport header too would be the same check under a
-    // narrower identity.
-    //
-    // The refusal is matched rather than mapped straight to a status, because
-    // "the signature did not match" and "this arrived forty minutes ago" are
-    // different operational problems behind the same 401. Nothing warns about a
-    // missing secret here: the daemon says that once at startup, and a line per
-    // request trains operators to skip it.
-    let secret = state
-        .secrets
-        .inbound_hmac_secret
-        .as_ref()
-        .map(|s| s.expose_secret());
-    match mako_service::webhook::verify_configured_request(secret, &headers, &body) {
-        Ok(_deduplicated_on_the_cloudevent_pair_instead) => {}
-        Err(err) => {
-            tracing::warn!(%err, "agentd: inbound webhook refused");
-            return StatusCode::from(err).into_response();
-        }
-    }
-
-    // ── Parse CloudEvent ─────────────────────────────────────────────────
-    let event: Value = match serde_json::from_slice(&body) {
-        Ok(v) => v,
-        Err(e) => {
-            tracing::warn!(error = %e, "agentd: malformed CloudEvent body");
-            return ApiError::bad_request("body is not a JSON CloudEvent").into_response();
-        }
+    let event = match mako_service::webhook::verify_cloud_event(
+        &state.cfg.tenant,
+        state
+            .secrets
+            .inbound_hmac_secret
+            .as_ref()
+            .map(|s| s.expose_secret()),
+        &headers,
+        &body,
+    ) {
+        Ok(event) => event,
+        Err(err) => return err.into_response(),
     };
 
     // Identity first, and refused rather than defaulted — see `identify`.
@@ -185,18 +161,6 @@ pub async fn webhook(
         event_type.to_owned(),
     );
     let data = event["data"].clone();
-
-    // Tenant binding: a CloudEvent carrying a `tenantid` extension for a
-    // different operator must not start a run under our tenant.
-    if let Some(ev_tenant) = event["tenantid"].as_str()
-        && ev_tenant != state.cfg.tenant
-    {
-        tracing::warn!(event_id, ev_tenant, "agentd: tenant mismatch — rejected");
-        return ApiError::forbidden(format!(
-            "CloudEvent tenantid {ev_tenant} is not this daemon's tenant"
-        ))
-        .into_response();
-    }
 
     // There is deliberately no duplicate check here: deduplication happens where
     // the run is admitted, so it holds across instances and across a restart

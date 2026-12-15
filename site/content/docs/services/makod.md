@@ -86,7 +86,8 @@ The conservative policy grants `ManageDevClock` to `erp-operator`.
 | Port | Flag | Serves |
 |---|---|---|
 | `:4080` | `--as4-addr` | AS4/ebMS3 inbound (EDIFACT + Redispatch XML) |
-| `:8080` | `--http-addr` | REST API (`POST /edifact`, `/api/v1/commands`, admin), `/mcp`, `/metrics`, OpenAPI |
+| `:8080` | `--http-addr` | REST API (`POST /edifact`, `/api/v1/commands`, admin), `/mcp`, OpenAPI |
+| Loopback, dynamic | `MAKO_OPERATIONS_ADDR` | With HTTP enabled, `/livez`, `/readyz`, `/metrics` |
 | `:8090` | `--api-webdienste-addr` | API-Webdienste Strom (iMS REST/JSON) |
 
 Each port is optional and enabled independently. `/health`, `/health/live` and
@@ -1268,6 +1269,15 @@ For a Gas Stammdatenänderung, answer the `process_id` of the received UTILMD. T
 
 For a 55043 or 44043 confirmation, check the original transaction in `RFF+TN`, the addressed parties and MeLo, and the confirmed start in `DTM+76`. For 21011 or 21012, check the report’s document and transaction references. A location-only status can advance a process only when its parties and state identify a single eligible report. [UTILMD AHB Strom 2.2, pp. 677–681](https://www.bdew-mako.de/api/downloadFile/12279#page=677)
 
+#### Supplier order execution
+
+With `ReadProcess` for the LF workflow, read
+`GET /api/v1/processes/{process_id}/supplier-execution`. Match the
+original order UUID, supplier, MaLo and PID. An ORDRSP confirmation
+leaves `executed_at` null. Only the addressed NB’s successful IFTSTA
+sets the execution time. `unfulfilled` distinguishes a refusal, failure
+and confirmed cancellation. See IFTSTA AHB 2.1, ch. 7.2, pp. 46–47.
+
 ## Command registry
 
 `mako_markt::commands` holds a constant per command another service posts;
@@ -1431,8 +1441,8 @@ and UTILMD AHB Gas 1.2 (6 August 2026), chapter 5.8, p. 72.
 | `wim.zuordnung.ablehnen` | `NB` | WiM | 21011 | NB records the MSB-Scheitermeldung; the MSBA stays assigned |
 | `wim.billing-offer.elect` | `MSB` | WiM | 15002 | Elect billing via the newly assigned LF. Supply the received 17134 process ID (`assignment_id`) and an `eligibility_reference` identifying the checked metering and contract terms. The three-Werktag window starts at the assignment receipt. |
 | `wim.billing-offer.issue` | `MSB` | WiM | 15002 | Issue the elected offer. Supply the same `assignment_id` and the QUOTES `message` (UNH through UNT). The parties, MaLo and active format must match the assignment. |
-| `wim.preisanfrage.anfrage-ablehnen` | `MSB` | WiM | 21033 | Submit the reviewed IFTSTA in `nachricht` for 35002, 35004 or 35005. Makod checks the requester’s role from the original |
-| `wim.preisanfrage.angebot-senden` | `MSB` | WiM | 15001/15002/15004/15005 | Send the complete QUOTES in `nachricht` for the received request (`process_id`, `location_id`). Makod checks its PID, parties, delivery point and original REQOTE number |
+| `wim.preisanfrage.anfrage-ablehnen` | `MSB` | WiM | 21033 | Submit the reviewed IFTSTA in `nachricht` for 35002, 35004 or 35005. Select the original REQOTE by `market_reference` when needed |
+| `wim.preisanfrage.angebot-senden` | `MSB` | WiM | 15001/15002/15004/15005 | Send the complete QUOTES in `nachricht` with `location_id`. Add the original REQOTE `market_reference` when several requests are open |
 | `wim.preisanfrage.anfragen` | `NMSB`, `MSB`, `LF` or `NB` | WiM | 35001/35002/35004/35005 | Send an addressed REQOTE. A requested offer matches the original BGM in header RFF+AAV and both parties. The answer window is 4 WT for 35001 and 5 WT for 35002/35005. For 35004 there is no quantified market window |
 | `wim.ersteinbau.vorabinformation-senden` | `MSB` | WiM | 21029 | gMSB announces the Ersteinbau eines iMS to the wMSB; normally due 3 Monate und 3 WT before the Umstellungszeitpunkt (WiM Teil 1 Kap. 3.5.2 Nr. 1). The sender sees the expected reply. Receipt at the addressed wMSB starts its three-Werktag clock. |
 | `wim.ersteinbau.marktpartner-informieren` | `MSB` | WiM | 21029 | After A02, A03 or A04, queue the new-start notices to the NB and confirmed LF recipients for one linked MaLo. Supply `melo_id`, the original outgoing `market_reference` when several notices are eligible and `preisreferenz` with either `artikel_id` or `preisschluesselstamm`. |
@@ -1445,7 +1455,7 @@ and UTILMD AHB Gas 1.2 (6 August 2026), chapter 5.8, p. 72.
 | `wim.geraeteuebernahme.bestellen` | `MSB` · `NMSB` | WiM | 17001 | MSBN orders the offered devices. Only the addressed MSBA’s 19001/19002 naming the order in `SG1 RFF+ON` resumes it |
 | `wim.stoerung.melden` | `LF` · `NB` · `MSB` | WiM | 23001 | Open an addressed Störungsmeldung. |
 | `wim.stoerung.informieren` | `MSB` | WiM | 23005 · 23009 · 23011 · 23012 | Send the reviewed information document for the inspection. |
-| `wim.stoerung.bestaetigen` | `MSB` | WiM | 23004 | MSB confirms an inbound Störungsmeldung; opens the Ergebnisfrist |
+| `wim.stoerung.bestaetigen` | `MSB` | WiM | 23004 | Confirm with `nachricht`. For Strom, supply `messtechnik` from the meter registry to set the Ergebnisfrist |
 | `wim.stoerung.ablehnen` | `MSB` | WiM | 23003 | MSB rejects the Störungsmeldung; the Use-Case ends |
 | `wim.stoerung.ergebnis-melden` | `MSB` | WiM | 23008 | MSB sends the Ergebnisbericht and closes the Use-Case |
 | `wim.rechnung.annehmen` | `LF`, `NB`, `GNB`, `MSB`, `NMSB`, `ESA` | WiM | 31009 · 31003 · 31004 | The payer accepts the invoice (REMADV) |
@@ -1468,6 +1478,10 @@ and UTILMD AHB Gas 1.2 (6 August 2026), chapter 5.8, p. 72.
 | `geli.beendigung-zuordnung.bestaetigen` | `LFG` | GeLi Gas | 44011 | LFA confirms the Abmeldungsanfrage |
 | `geli.kuendigung.bestaetigen` | `LFG` | GeLi Gas | 44017 | LFA confirms the Kündigung (`G_0006`) |
 | `geli.eog.bestaetigen` | `LFG` | GeLi Gas | 44014 | E/G confirms the EoG Zuordnung |
+
+If a request returns `409 reading_order_mismatch`, check the requester and
+document number. Select the intended PID from `orders_pids` and retry with
+that numeric `orders_pid`. The open deadlines stay in place.
 
 Inbound INVOIC requires a readable Fälligkeitsdatum in `SG8 DTM+265` (INVOIC AHB 1.0b, Kap. 3.1, pp. 16, 32, 39, 45, 53). For PID 31009, configure the payer’s MP-ID and role. The NB and ESA answer by the fourth Werktag before the Berlin date of the Zahlungsziel. The LF answers by the Zahlungsziel itself (WiM Strom Teil 1, Kap. 6.2 p. 88 and Kap. 3.6.3.8.2 p. 78; Teil 2, Kap. 4.5.2 p. 78).
 
@@ -1507,13 +1521,19 @@ For an incoming 21029 with `STS+Z19+Z17`, read the addressed MP-ID from `NAD+MR`
 
 For `wim.ersteinbau.beantworten`, copy the gMSB from `NAD+MS`, the document number from `BGM` DE 1004 and the transaction number from `CNI` DE 1490. Keep these references with the Messlokation when several notices concern the same meter. An exact redelivery keeps the same Vorgang and deadline. The reply carries the original references in `RFF+ACW` and `RFF+ADY`. The command envelope’s `marktrolle` selects the configured MSB, NMSB or AMSB party addressed by `NAD+MR`. Use the same identifiers when reporting the failure of a wMSB Eigenausbau. [WiM Strom Teil 1, Kap. 3.5.2, steps 1–4, pp. 61–64](https://www.bundesnetzagentur.de/DE/Beschlusskammern/1_GZ/BK6-GZ/2024/BK6-24-174/Beschluss/BK6-24-174_WiM_Teil1_Lesefassung_korr.pdf?__blob=publicationFile&v=4#page=61) · [IFTSTA AHB 2.1, Kap. 6.7, pp. 32–35](https://www.bdew-mako.de/api/downloadFile/12163#page=32)
 
+For a `market_reference`, copy the original document, sender and receiver with their roles, direction and Prüfidentifikator. Omit `transaction` for REQOTE, QUOTES, ORDERS and ORDRSP. For other messages, use the original CNI or IDE. A delivery’s UNH number cannot identify a transaction across retries.
+
+For a Strom confirmation (`wim.stoerung.bestaetigen`), set `messtechnik` to `kme-ohne-rlm`, `rlm-oder-ims-ns` or `rlm-oder-ims-ms-hs` using the [meter and voltage classification](@/docs/reference/processes.md#insrpt-storungsmeldungen-wim-strom). Missing or unknown values leave the report open. Gas confirmations and refusals need no meter classification.
+
+For a WiM offer or refusal, `409 market_reference_ambiguous` lists the open REQOTEs addressed to your MSB in `open_references`. Copy the intended entry to `market_reference`. If you also supply `process_id`, both must select the same request. The original request must establish the requester’s role. A role supplied with the reply cannot fill a gap in the original.
+
 An inbound reply matching multiple indexed processes is recorded as `ambiguous_market_reference`. Resolve it from the original transaction in the dead-letter queue.
 
 For Redispatch 21037/21038, open **Dead Letters** to review a missing MSCONS
 reference or an inconsistent status. **Details** shows the service diagnostic.
 [Redispatch assessment rules](@/docs/reference/redispatch.md)
 
-A MeLo alone selects the sole eligible notice for the addressed party. When several are open, HTTP 409 `market_reference_ambiguous` lists their `open_references`. Copy one into `market_reference`. A wMSB that waives its own installation sends the following command to `POST /api/v1/commands`. Use the references and party from your incoming message.
+Omit `market_reference` only when the MeLo identifies one eligible notice for the addressed party. An explicit `null` is invalid. When several are open, HTTP 409 `market_reference_ambiguous` lists their `open_references`. Copy one into `market_reference`. A wMSB that waives its own installation sends the following command to `POST /api/v1/commands`. Use the references and party from your incoming message.
 
 ```json
 {
@@ -1624,8 +1644,8 @@ Only fields the ERP owns; MP-IDs are resolved by the engine.
 | `gpke.datenabruf.anfordern` | `msb_mp_id`, `lokation_id`, `grund` (`Z46`/`Z47`/`Z49`), `wertzeitpunkt` (`YYYY-MM-DD`), `dokumentennummer` (optional, an..35) |
 | `wim.rechnungsabwicklung.beenden` | `malo_id`, `counterparty_mp_id`, `ausfuehrungsdatum` (`DTM+203`), `grund` (`Z61`/`Z62`/`Z63`, Muss from the MSB, none from the LF). The command envelope’s `marktrolle` selects the issuing party |
 | `wim.technik-aenderung.bestellen` | `besteller` (`NB`/`LF`), `msb_mp_id`, `melo_id`, `ausfuehrungsdatum` (`YYYY-MM-DD`), `produkte` (Codeliste der Konfigurationen Kap. 7, Ebene Messlokation; an LF only Einbau iMS / kME), `marktlokation` and `msb_marktlokation` (with „weitere Energieflussrichtung"), `dokumentennummer` (optional, an..35) |
-| `gpke.datenabruf.ablehnen` | `anfragender_mp_id`, `dokumentennummer`, `codeliste` (the tree), `antwortcode`, `ansprechpartner` (on a 19114) |
-| `gpke.datenabruf.werte-senden` | `anfragender_mp_id`, `dokumentennummer`, and either `werte` (each `quantity_kwh`, `dtm_from`, `dtm_to`, `obis_code`, optional `ersatzwert`) or `zaehlerstaende` (each `obis_code`, `quantity`, `gueltig`, optional `ablesedatum`; on an `ersatzwert` its `ersatzwert_verfahren` and `ersatzwert_grund`) with exactly one of `geraetenummer` (`RFF+MG`) or `konfigurations_id` (`RFF+AGK`, iMS) |
+| `gpke.datenabruf.ablehnen` | `anfragender_mp_id`, `dokumentennummer`, `orders_pid` (number, required for ambiguous requests), `codeliste` (the tree), `antwortcode`, `ansprechpartner` (on a 19114) |
+| `gpke.datenabruf.werte-senden` | `anfragender_mp_id`, `dokumentennummer`, `orders_pid` (number, required for ambiguous requests), and either `werte` (each `quantity_kwh`, `dtm_from`, `dtm_to`, `obis_code`, optional `ersatzwert`) or `zaehlerstaende` (each `obis_code`, `quantity`, `gueltig`, optional `ablesedatum`; on an `ersatzwert` its `ersatzwert_verfahren` and `ersatzwert_grund`) with exactly one of `geraetenummer` (`RFF+MG`) or `konfigurations_id` (`RFF+AGK`, iMS) |
 | `gpke.configuration.order` | `message` (one current ORDERS from UNH to UNT, with the configured issuing MP-ID in NAD+MS) |
 | `gpke.konfiguration.beantworten` | `absender_mp_id`, `dokumentennummer`, `codeliste` (a tree of the ORDRSP column), `antwortcode`, `freitext` (where the code names the problem), `planned_correction_at` (RFC 3339 with minute precision, required for 19130 A06) |
 | `gabi.allokationsliste.abonnieren` | `nb_mp_id`, `document` (unique order number), `month` (`YYYY-MM`) |
@@ -1672,8 +1692,10 @@ MaLo-Ident `energyDirection` (`ZW4` verbrauchende, `ZW3` erzeugende); a Tranche
 (`ZW5`) or a ruhende Marktlokation (`ZAP`) is named by the caller (UTILMD AHB
 Strom 2.2 Kap. 5.3/5.4).
 
-² WiM Gerätewechsel is keyed by `melo_id`; NB and MSB MP-IDs come from the MeLo
-cache entry.
+² For WiM Gerätewechsel, use `melo_id` and the original `market_reference` for both
+the APERAK and the business decision. If several requests are open, select the
+matching BGM document, IDE transaction and parties from `open_references`.
+A supplied `process_id` must identify the same request.
 
 ³ The Anmeldung EoG takes only the command's facts; makod reads the
 Marktlokation's Stammdaten from marktd for the Zuordnungsbeginn
@@ -2058,6 +2080,8 @@ belongs to.
 
 #### Consent gate
 
+The MSB resolves 17007 to one offer and uses that process for both the consent check and the order. A missing or ambiguous reference, an empty offer location or a local read error stops the order.
+
 With `--marktd-url` set, an inbound 35003 or 17007 is checked against marktd
 (`GET /api/v1/esa/consent-check`, `perspective=msb_inbound`) before the workflow
 runs:
@@ -2139,6 +2163,18 @@ never a billing path.
 | `wim.wertebestellung.bestellung-beantworten` | ORDRSP 19011 / 19012 | `E_0256` |
 | `wim.wertebestellung.stornierung-beantworten` | ORDRSP 19013 / 19014 | `E_0257` |
 | `wim.wertebestellung.abbestellung-beantworten` | ORDRSP 19011 / 19012 | `E_0254` |
+
+Rehearse an offer with `POST /api/v1/probe/wim.wertebestellung.anbieten`.
+Set `bindungsfrist_tage` to a positive whole number of days (default 14).
+The ordering window starts at the minute in DTM+137. If supplied,
+`fruehester_start` must be an RFC 3339 timestamp.
+
+Use one price per type. The Artikel-ID combines the requested Messprodukt
+with `-01` for setup, `-02` for operation or `-03` for transactions
+(Codeliste der Artikelnummern und Artikel-ID 5.6, ch. 3.4, pp. 49–50).
+For example, the operating price for `9991000003056` is a `preise` entry
+such as `{"artikel_id":"9991000003056-02","betrag":"0.004500"}`.
+A price for another product stops the offer.
 
 Copy `process_id`, `esa_mp_id`, `request_document`, location and `messprodukt`
 from the current notification when answering. The document is the BGM number of
@@ -2796,6 +2832,11 @@ output.
 
 ### Prometheus (`GET /metrics`, Cedar `ReadMetrics`)
 
+When HTTP is enabled, `MAKO_OPERATIONS_ADDR` selects a separate listener
+for `/livez`, `/readyz` and `/metrics` (Cedar `ReadMetrics` for the scrape).
+The default logs a dynamically assigned loopback address. Set a fixed private
+address for your scraper.
+
 | Counter | Labels | Alert condition |
 |---|---|---|
 | `makod_process_initiated_total` | `family` | Baseline |
@@ -2910,6 +2951,12 @@ curl -s http://localhost:8080/admin/partners \
 ## Outbox Auto-Integrations
 
 ### WiM Steuerungsauftrag — VPP dispatch billing
+
+Both answers select one original `tx_id`. When several processes share the ID,
+include the matching `process_id`. A coded SR order also needs a complete list
+of contracted products from marktd before a positive answer. An unavailable
+list or a missing product leaves the order open. Use
+`wim.steuerungsauftrag.ablehnen` for an explicit negative decision.
 
 `wim.steuerungsauftrag.bestaetigen` takes the original `tx_id` and the MSB execution record’s `reference_id`. Confirming a Control Measures Konfiguration enqueues a `DispatchConfirmed` outbox message, delivered as
 `de.mako.vpp.dispatch.confirmed`:

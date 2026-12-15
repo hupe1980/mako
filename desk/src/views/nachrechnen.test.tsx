@@ -207,6 +207,18 @@ describe("Nachrechnen", () => {
     expect(screen.getByRole("button", { name: "Link kopieren" })).toBeTruthy();
   });
 
+  it("distinguishes a changed rating trace from a calculation error", async () => {
+    localStorage.setItem("mako-desk.rolle", "lieferant");
+    billingd({ matches: false, rating_evidence_holds: false }, [
+      zeile(1, "998.40", "998.40", true),
+    ]);
+    await open("/rechnung/b-1");
+    const verdict = await screen.findByRole("region", { name: "Weicht ab" });
+    expect(verdict.textContent).toContain("Abrechnungsnachweis weicht ab");
+    expect(verdict.textContent).toContain("stimmt auf den Cent");
+    expect(verdict.textContent).not.toContain("Eine Summe rechnet sich nicht");
+  });
+
   it("says „Weicht ab“ and names the line that does not recompute", async () => {
     localStorage.setItem("mako-desk.rolle", "lieferant");
     billingd({ matches: false, arithmetic_matches: false, mismatched_positions: [2] }, [

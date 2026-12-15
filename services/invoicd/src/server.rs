@@ -384,6 +384,7 @@ async fn list_receipts(
     get,
     path = "/api/v1/disputes",
     tag = "receipts",
+    extensions(("x-mcp" = json!({"tool":"list_disputes","level":"read","manual":true}))),
     responses(
         (status = 200, description = "Receipts whose outcome is Dispute, newest first", body = Vec<ReceiptSummary>),
         (status = 403, description = "Cedar `read-disputes` refused", body = ApiError),
@@ -417,6 +418,7 @@ async fn list_disputes(
     params(
         ("id" = uuid::Uuid, Path, description = "The receipt"),
     ),
+    extensions(("x-mcp" = json!({"tool":"get_receipt","level":"read","manual":true}))),
     responses(
         (status = 200, description = "The receipt", body = ReceiptSummary),
         (status = 403, description = "Cedar `read-receipt` refused", body = ApiError),
@@ -494,6 +496,7 @@ async fn get_rechnung(
     get,
     path = "/api/v1/overdue-remadv",
     tag = "receipts",
+    extensions(("x-mcp" = json!({"tool":"list_overdue_remadv","level":"read","manual":true}))),
     responses(
         (status = 200, description = "`count` and `items`: receipts within three days of their Zahlungsziel whose answer never went out", body = serde_json::Value),
         (status = 403, description = "Cedar `read-overdue-remadv` refused", body = ApiError),
@@ -535,6 +538,7 @@ async fn list_overdue_remadv(
     params(
         ("malo_id" = String, Path, description = "11-digit Marktlokations-ID"),
     ),
+    extensions(("x-mcp" = json!({"tool":"get_zahlungsstatus","level":"read","manual":true}))),
     responses(
         (status = 200, description = "The payment lifecycle of the Marktlokation\'s receipts, with counts per status", body = serde_json::Value),
         (status = 403, description = "Cedar `read-receipt` refused", body = ApiError),

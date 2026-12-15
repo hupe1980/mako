@@ -166,10 +166,12 @@ async fn webhook_at(
     data: serde_json::Value,
     received: &str,
 ) -> axum::http::StatusCode {
+    let id = Uuid::new_v4().to_string();
     let body = serde_json::to_vec(&serde_json::json!({
         "specversion": "1.0",
-        "id": Uuid::new_v4(),
+        "id": id,
         "source": "/marktd/test",
+        "dataclassification": "confidential", "dataregulation": "GDPR", "datacategory": "standard",
         "type": mako_events::mako::PROCESS_INITIATED,
         "subject": process_id,
         "time": received,
@@ -179,7 +181,7 @@ async fn webhook_at(
     let mut headers = axum::http::HeaderMap::new();
     for (name, value) in mako_service::webhook::configured_headers(
         SIGNING_KEY,
-        &Uuid::new_v4().to_string(),
+        &id,
         time::OffsetDateTime::now_utc().unix_timestamp(),
         &body,
     )

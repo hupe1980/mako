@@ -457,6 +457,21 @@ async fn supplier_sperrung_writes_each_timing_and_requires_a_dated_success_repor
         let store = SlateDbStore::open_in_memory().await.unwrap();
         let mut state = super::erp_response_dispatch::state_over(store.clone(), &["LF"]);
         seed_supplier_location(&mut state, nb, malo).await;
+        use makod::cedar_authz::{CedarAuthorizer, DefaultPolicy, NamedKey};
+        state.cedar = Arc::new(
+            CedarAuthorizer::new(
+                vec![NamedKey {
+                    name: "accountingd".into(),
+                    token: secrecy::SecretString::new("evidence-reader".into()),
+                }],
+                None,
+                None,
+                None,
+                DefaultPolicy::PermitAll,
+            )
+            .unwrap(),
+        );
+        let state = Arc::new(state);
         let mut body = json!({"malo_id":malo,"contact":{"name":"Supply desk","channels":[{"qualifier":"EM","address":"supply@example.org"}]}});
         body[field] = json!(value);
         let DispatchOutcome::Spawned { process_id } =
@@ -481,9 +496,37 @@ async fn supplier_sperrung_writes_each_timing_and_requires_a_dated_success_repor
             wire.contains(segment) && wire.contains("supply@example.org:EM"),
             "{wire}"
         );
-        if field != "court_appointment" {
-            continue;
-        }
+        let read = async |credential: &str| {
+            use tower::ServiceExt as _;
+            let router: axum::Router = makod::commands_api::routes(state.clone()).into();
+            let response = router
+                .oneshot(
+                    axum::http::Request::get(format!(
+                        "/api/v1/processes/{process_id}/supplier-execution"
+                    ))
+                    .header("authorization", format!("Bearer {credential}"))
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 8192)
+                .await
+                .unwrap();
+            (
+                status,
+                serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+            )
+        };
+        assert_eq!(read("foreign").await.0, 401);
+        let (code, pending) = read("evidence-reader").await;
+        assert_eq!(code, 200, "{pending}");
+        assert_eq!(pending["process_id"], json!(process_id));
+        assert_eq!(pending["malo_id"], malo);
+        assert!(pending["executed_at"].is_null());
+        let restore = field == "restoration_hours";
+        assert_eq!(pending["pid"], if restore { 17117 } else { 17115 });
         let dispatcher = EdifactIngestDispatcher::new(
             state.store.clone(),
             store.as_snapshot_store(),
@@ -499,8 +542,11 @@ async fn supplier_sperrung_writes_each_timing_and_requires_a_dated_success_repor
             .document_date(&wire_time)
             .vorgangsnummer("1")
             .meldepunkt(malo)
-            .status("Z37", "Z14")
-            .pruefschritt("A07", "E_0472")
+            .status(if restore { "Z38" } else { "Z37" }, "Z14")
+            .pruefschritt(
+                if restore { "A01" } else { "A07" },
+                if restore { "E_0499" } else { "E_0472" },
+            )
             .pruefidentifikator(21039);
         let invalid = success.clone().build().unwrap();
         let invalid = edi_energy::parse(&invalid.serialize().unwrap()).unwrap();
@@ -538,6 +584,12 @@ async fn supplier_sperrung_writes_each_timing_and_requires_a_dated_success_repor
         assert!(
             matches!(dispatcher.dispatch(&proof,"gpke-sperrung-lf",21039,at).await.unwrap(),IngestOutcome::Dispatched{process_id:id,..} if id==process_id)
         );
+        let (_, reported) = read("evidence-reader").await;
+        assert_eq!(reported["order_id"], pending["order_id"]);
+        assert_eq!(reported["executed_at"], at.unix_timestamp());
+        if restore {
+            continue;
+        }
         let exact = json!({"malo_id":malo,"lf_mp_id":OWN_MP,"process_id":process_id});
         assert!(matches!(
             dispatch_command(&state, Akteur::System, "gpke.sperrung.stornieren", &exact).await,

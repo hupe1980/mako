@@ -1,44 +1,12 @@
-//! Guard: every SQL literal a service runs parses against that service's own
-//! schema.
+//! Prepare SQL literals against each service's migrations in an isolated database.
+//! Report schema errors independent of bound parameter types. sqlx supplies
+//! types at runtime, so PostgreSQL may legitimately need more type information.
 //!
-//! mako uses `sqlx::query` / `query_as`, which prepare at run time. Nothing in
-//! the build or the test suite sees the SQL, so a statement Postgres will not
-//! accept compiles, ships, and fails on the first request that reaches it. Two
-//! did:
+//! Only `format!` expands constants. Report the location of each unresolved
+//! capture so reviewers can identify gaps in static coverage.
 //!
-//! - `marktd`'s `GET /melos/{id}/sharing-eligibility` scoped `melo` by
-//!   `m.tenant`, and `melo` — a market-wide identity table — has no `tenant`
-//!   column. Cedar admitted the caller, the handler ran, and the answer was a
-//!   500 with a Postgres message in the body.
-//! - `accountingd`'s `eeg_payout_orders` INSERT named nineteen columns against
-//!   eighteen placeholders, so every automatic pain.001 credit transfer for an
-//!   EEG feed-in payment failed at the database and became one
-//!   `tracing::warn!` in a path whose caller returns `()`.
-//!
-//! This asks the only thing that knows. One throwaway `postgres:17-alpine`, one
-//! database per service, that service's migrations applied, and every SQL
-//! literal in its sources handed to `PREPARE`.
-//!
-//! **What it reports.** Only the errors that are a defect whatever the caller
-//! binds — a column or table the schema does not have, and an argument list
-//! that does not match its target. Postgres' own „could not determine data type
-//! of parameter" is not one: `$1` in a bare comparison is genuinely ambiguous
-//! until sqlx binds a Rust type to it, and marktd's `preisblatt` `->` queries
-//! reach it legitimately.
-//!
-//! A statement assembled with `format!` is checked too. What it interpolates is
-//! always a constant the crate holds — a column list, a terminal-state set — so
-//! those are read out of the sources and substituted. A placeholder naming
-//! anything else is a runtime value; that call site is counted as unresolved
-//! and never guessed at, so the gap is a number rather than an assumption.
-//!
-//! **Where the server comes from.** `MAKO_CHECK_SQL_URL` names one that is
-//! already running and the check connects to it; otherwise it starts a
-//! throwaway container and removes it afterwards. Neither available is a
-//! refusal, never a green — a gate that reports success from a skip is not a
-//! gate. `just test-db` takes the container path locally; CI takes the URL,
-//! because a hosted runner has `services: postgres` and `psql` but no daemon a
-//! job can reliably `docker exec` into.
+//! Use `MAKO_CHECK_SQL_URL` or a disposable PostgreSQL container. The guard
+//! fails if neither is available.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -54,7 +22,6 @@ const BROKEN: &[&str] = &[
 
 /// The container this runs against.
 const IMAGE: &str = "postgres:17-alpine";
-const CONTAINER: &str = "mako-check-sql";
 
 /// One SQL literal and where it is written.
 struct Statement {
@@ -121,6 +88,13 @@ pub fn run(workspace_root: &Path) -> bool {
         }
     }
 
+    if totals.1 > 0 {
+        eprintln!(
+            "check-sql: {} unresolved SQL captures. Bind runtime values as parameters.",
+            totals.1
+        );
+        return false;
+    }
     if failed {
         eprintln!(
             "\ncheck-sql: a statement names something its schema does not have, or an \
@@ -275,13 +249,9 @@ fn collect(dir: &Path, workspace_root: &Path) -> (Vec<Statement>, usize) {
         let mut consts = unambiguous.clone();
         consts.extend(file_consts(src));
         for (at, fragment) in call_sites(src) {
-            let mut consts = consts.clone();
-            for (capture, name) in &fragment.bindings {
-                if let Some(value) = consts.get(name).cloned() {
-                    consts.insert(capture.clone(), value);
-                }
-            }
-            let Some(sql) = resolve(&fragment.text, &consts) else {
+            let line = src[..at].matches('\n').count() + 1;
+            let Some(sql) = resolve(fragment, &consts) else {
+                eprintln!("  {rel}:{line}: unresolved SQL interpolation");
                 unresolved += 1;
                 continue;
             };
@@ -290,7 +260,7 @@ fn collect(dir: &Path, workspace_root: &Path) -> (Vec<Statement>, usize) {
             }
             out.push(Statement {
                 file: rel.clone(),
-                line: src[..at].matches('\n').count() + 1,
+                line,
                 sql,
             });
         }
@@ -330,18 +300,26 @@ fn file_consts(src: &str) -> BTreeMap<String, String> {
 ///
 /// `None` when a placeholder names something this cannot resolve — a runtime
 /// value rather than a constant. Those are counted, never guessed at.
-fn resolve(sql: &str, consts: &BTreeMap<String, String>) -> Option<String> {
-    if !sql.contains('{') {
-        return Some(sql.to_owned());
-    }
+fn resolve(fragment: Fragment, consts: &BTreeMap<String, String>) -> Option<String> {
+    let sql = fragment.text;
+    // In a plain literal braces belong to PostgreSQL, including JSON paths.
+    let Some(bindings) = fragment.bindings else {
+        return Some(sql);
+    };
     let mut out = String::with_capacity(sql.len());
-    let mut rest = sql;
-    while let Some(open) = rest.find('{') {
+    let mut rest = sql.as_str();
+    while let Some(open) = rest.find(['{', '}']) {
         out.push_str(&rest[..open]);
-        let close = rest[open..].find('}')? + open;
-        let name = &rest[open + 1..close];
-        out.push_str(consts.get(name)?);
-        rest = &rest[close + 1..];
+        rest = &rest[open..];
+        if rest.starts_with("{{") || rest.starts_with("}}") {
+            out.push_str(&rest[..1]);
+            rest = &rest[2..];
+            continue;
+        }
+        let capture = rest.strip_prefix('{')?;
+        let (name, tail) = capture.split_once('}')?;
+        out.push_str(consts.get(bindings.get(name).map_or(name, String::as_str))?);
+        rest = tail;
     }
     out.push_str(rest);
     Some(out)
@@ -372,7 +350,7 @@ fn starts_a_statement(sql: &str) -> bool {
 struct Fragment {
     text: String,
     /// Capture name → the last path segment of what it is bound to.
-    bindings: BTreeMap<String, String>,
+    bindings: Option<BTreeMap<String, String>>,
 }
 
 /// The `name = path::CONST` arguments following a `format!` literal.
@@ -382,19 +360,20 @@ struct Fragment {
 /// `TERMINAL_STATE_SQL` resolve alike.
 fn bindings(after_literal: &str) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
-    // Everything to the end of the `format!` call, which is where the argument
-    // list is. A literal cannot contain an unbalanced `)`, so counting from the
-    // start of the arguments is enough.
-    for line in after_literal.lines().take(24) {
-        let line = line.trim().trim_end_matches(',');
-        let Some((name, value)) = line.split_once(" = ") else {
+    // Limit captures to the current macro so a later query cannot supply them.
+    let arguments = after_literal
+        .split([')', ']', '}'])
+        .next()
+        .unwrap_or_default();
+    for argument in arguments.split(',') {
+        let Some((name, value)) = argument.split_once('=') else {
             continue;
         };
         let name = name.trim();
         if name.is_empty() || !name.chars().all(|c| c.is_ascii_lowercase() || c == '_') {
             continue;
         }
-        let value = value.trim().trim_end_matches([',', ')']);
+        let value = value.trim();
         if let Some(last) = value.rsplit("::").next()
             && last.chars().all(|c| c.is_ascii_uppercase() || c == '_')
             && !last.is_empty()
@@ -447,12 +426,12 @@ fn call_sites(src: &str) -> Vec<(usize, Fragment)> {
                 while src[j..].starts_with(char::is_whitespace) {
                     j += 1;
                 }
-                if let Some(body) = read_literal(&src[j..]) {
+                if let Some((body, len)) = literal_with_len(&src[j..]) {
                     out.push((
                         j,
                         Fragment {
                             text: body,
-                            bindings: bindings(&src[j..]),
+                            bindings: Some(bindings(&src[j + len..])),
                         },
                     ));
                 }
@@ -461,7 +440,7 @@ fn call_sites(src: &str) -> Vec<(usize, Fragment)> {
                     i,
                     Fragment {
                         text: body,
-                        bindings: BTreeMap::new(),
+                        bindings: None,
                     },
                 ));
             }
@@ -474,6 +453,10 @@ fn call_sites(src: &str) -> Vec<(usize, Fragment)> {
 
 /// A Rust string literal at the start of `s`: `r"…"`, `r#"…"#`, or `"…"`.
 fn read_literal(s: &str) -> Option<String> {
+    literal_with_len(s).map(|(body, _)| body)
+}
+
+fn literal_with_len(s: &str) -> Option<(String, usize)> {
     let bytes = s.as_bytes();
     if bytes.first() == Some(&b'r') {
         let hashes = s[1..].bytes().take_while(|b| *b == b'#').count();
@@ -483,7 +466,7 @@ fn read_literal(s: &str) -> Option<String> {
         let open = 1 + hashes + 1;
         let close = format!("\"{}", "#".repeat(hashes));
         let end = s[open..].find(&close)? + open;
-        return Some(s[open..end].to_owned());
+        return Some((s[open..end].to_owned(), end + close.len()));
     }
     if bytes.first() == Some(&b'"') {
         let mut i = 1;
@@ -500,10 +483,11 @@ fn read_literal(s: &str) -> Option<String> {
                     }
                     i += 2;
                 }
-                b'"' => return Some(body),
-                b => {
-                    body.push(b as char);
-                    i += 1;
+                b'"' => return Some((body, i + 1)),
+                _ => {
+                    let ch = s[i..].chars().next()?;
+                    body.push(ch);
+                    i += ch.len_utf8();
                 }
             }
         }
@@ -559,7 +543,7 @@ const URL_ENV: &str = "MAKO_CHECK_SQL_URL";
 /// else's database is not this guard's business.
 enum Postgres {
     /// A throwaway container, removed when this value is dropped.
-    Container,
+    Container(String),
     /// A server reachable at this URL, started and owned elsewhere.
     Url(String),
 }
@@ -598,12 +582,12 @@ impl Postgres {
     /// interleaving that says which statement failed.
     fn psql(&self) -> Command {
         match self {
-            Self::Container => {
+            Self::Container(id) => {
                 let mut c = Command::new("docker");
                 c.args([
                     "exec",
                     "-i",
-                    CONTAINER,
+                    id,
                     "sh",
                     "-c",
                     "psql -U postgres -q -f - 2>&1",
@@ -624,31 +608,28 @@ impl Postgres {
     }
 
     fn start() -> Option<Self> {
-        let _ = Command::new("docker")
-            .args(["rm", "-f", CONTAINER])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
         let started = Command::new("docker")
             .args([
                 "run",
                 "-d",
-                "--name",
-                CONTAINER,
+                "--rm",
                 "-e",
                 "POSTGRES_PASSWORD=check-sql",
                 IMAGE,
             ])
-            .stdout(std::process::Stdio::null())
-            .status();
-        if !started.is_ok_and(|s| s.success()) {
+            .stderr(std::process::Stdio::inherit())
+            .output()
+            .ok()?;
+        if !started.status.success() {
             eprintln!("check-sql: could not start {IMAGE}");
             return None;
         }
-        let guard = Self::Container;
+        let id = String::from_utf8(started.stdout).ok()?;
+        let id = id.trim();
+        let guard = Self::Container(id.to_owned());
         for _ in 0..60 {
             let ready = Command::new("docker")
-                .args(["exec", CONTAINER, "pg_isready", "-U", "postgres"])
+                .args(["exec", id, "pg_isready", "-U", "postgres"])
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .status();
@@ -752,12 +733,34 @@ impl Drop for Postgres {
     fn drop(&mut self) {
         // Only a container this process started. A `Url` server belongs to
         // whoever started it.
-        if matches!(self, Self::Container) {
+        if let Self::Container(id) = self {
             let _ = Command::new("docker")
-                .args(["rm", "-f", CONTAINER])
+                .args(["stop", id])
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .status();
         }
     }
+}
+
+#[test]
+fn postgres_braces_are_only_captures_in_format_macros() {
+    let src = r#"
+        sqlx::query("SELECT '{}'::jsonb, '{path}'");
+        sqlx::query(&format!("SELECT {path}, '{{}}'", path = schema::COLS));
+        sqlx::query(&format!("SELECT {unknown}"));
+    "#;
+    let constants = BTreeMap::from([("COLS".to_owned(), "id".to_owned())]);
+    let results: Vec<_> = call_sites(src)
+        .into_iter()
+        .map(|(_, f)| resolve(f, &constants))
+        .collect();
+    assert_eq!(
+        results,
+        [
+            Some("SELECT '{}'::jsonb, '{path}'".into()),
+            Some("SELECT id, '{}'".into()),
+            None
+        ]
+    );
 }

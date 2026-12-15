@@ -206,6 +206,11 @@ async fn a_blocking_answer_selects_one_open_addressed_order() {
             ..
         })
     ));
+    assert!(matches!(
+        send(answer(Some(serde_json::Value::Null))).await,
+        Err(DispatchError::InvalidPayload(_))
+    ));
+    assert_eq!(outbox(&state, "ORDRSP").await.len(), 1);
     send(answer(None)).await.unwrap();
     assert_eq!(outbox(&state, "ORDRSP").await.len(), 2);
 }
@@ -737,6 +742,17 @@ async fn an_ordrsp_and_an_orders_with_a_profile_defect_are_refused_at_the_door()
 // ── Datenabruf Ablehnungen (19102 / 19007 / 19114) ───────────────────────────
 
 async fn seed_werte_anfrage(state: &CommandsApiState, pid: u32, bgm: &str, leistung: &str) {
+    seed_reading_order(state, pid, bgm, leistung, &format!("DOK{pid}"), MSB_MP_ID).await;
+}
+
+async fn seed_reading_order(
+    state: &CommandsApiState,
+    pid: u32,
+    bgm: &str,
+    leistung: &str,
+    document: &str,
+    receiver: &str,
+) {
     use mako_gpke::datenabruf_msb::{
         DatenabrufMsbCommand, GpkeDatenabrufMsbWorkflow, WORKFLOW_NAME, WerteAnfrage, anfrage_key,
     };
@@ -747,19 +763,57 @@ async fn seed_werte_anfrage(state: &CommandsApiState, pid: u32, bgm: &str, leist
             pid: Pruefidentifikator::new(pid).expect("pid"),
             anfrage: WerteAnfrage {
                 anfragender: MarktpartnerCode::new(NB_MP_ID),
-                empfaenger: MarktpartnerCode::new(MSB_MP_ID),
+                empfaenger: MarktpartnerCode::new(receiver),
                 bgm: bgm.to_owned(),
                 leistung: Some(leistung.to_owned()),
-                dokumentennummer: format!("DOK{pid}"),
+                dokumentennummer: document.to_owned(),
                 lokation_id: MELO_ID.to_owned(),
                 message_ref: MessageRef::new("UNH-W"),
             },
             validation_passed: true,
             validation_errors: vec![],
         },
-        &anfrage_key(NB_MP_ID, &format!("DOK{pid}")),
+        &anfrage_key(NB_MP_ID, document),
     )
     .await;
+}
+
+#[tokio::test]
+async fn reading_answers_select_only_the_addressed_msbs_open_pid() {
+    let state = state_for(MSB_MP_ID, &["MSB"]).await;
+    seed_reading_order(&state, 17_004, "7", "Z13", "SHARED", MSB_MP_ID).await;
+    seed_reading_order(&state, 17_102, "7", "Z12", "SHARED", MSB_MP_ID).await;
+    seed_reading_order(&state, 17_113, "Z34", "Z11", "SHARED", NB_MP_ID).await;
+    let reject = async |body| {
+        dispatch_command(
+            &state,
+            mako_engine::envelope::Akteur::System,
+            mako_markt::commands::GPKE_DATENABRUF_ABLEHNEN,
+            &body,
+        )
+        .await
+    };
+    let mut body = serde_json::json!({"anfragender_mp_id":NB_MP_ID, "dokumentennummer":"SHARED","codeliste":"E_0219","antwortcode":"Z19"});
+    for request in [body.clone(), {
+        let mut other = body.clone();
+        other["orders_pid"] = 17_113.into();
+        other
+    }] {
+        assert!(
+            matches!(reject(request).await,Err(DispatchError::ReadingOrderMismatch { pids }) if pids == [17_004,17_102])
+        );
+    }
+    assert!(outbox(&state, "ORDRSP").await.is_empty());
+    body["orders_pid"] = 17_004.into();
+    reject(body.clone()).await.unwrap();
+    assert!(
+        matches!(reject(body.clone()).await,Err(DispatchError::ReadingOrderMismatch { pids }) if pids == [17_102])
+    );
+    body["orders_pid"] = 17_102.into();
+    body["codeliste"] = "E_0442".into();
+    body["antwortcode"] = "A04".into();
+    reject(body).await.unwrap();
+    assert_eq!(outbox(&state, "ORDRSP").await.len(), 2);
 }
 
 /// Each Ablehnung leaves its ORDRSP — 19007 under `S_0073` to a NB, 19114 with
@@ -2248,4 +2302,72 @@ async fn reading_complaint_interval_deliveries_match_the_requested_point_and_reg
             "{pid}: {correct:?}: {correction}"
         );
     }
+}
+
+#[tokio::test]
+async fn control_answers_require_one_addressed_process_and_positive_execution_evidence() {
+    use mako_engine::types::MarktpartnerCode;
+    use mako_wim::steuerungsauftrag::{LocationId, WORKFLOW_NAME};
+    use serde_json::json;
+    let state = state_for(MSB_MP_ID, &["MSB"]).await;
+    let tx = "control-ref";
+    for sender in [NB_MP_ID, LF_MP_ID] {
+        seed::<WimSteuerungsauftragWorkflow>(
+            &state,
+            WORKFLOW_NAME,
+            SteuerungsauftragCommand::ReceiveInitialZustand {
+                tx_id: tx.to_owned(),
+                sender_mp_id: MarktpartnerCode::new(sender),
+                location_id: LocationId::Nelo(
+                    mako_markt::domain::NeloId::try_from("E0000000001").unwrap(),
+                ),
+                execution_time_from: "2026-10-12T06:00:00Z".into(),
+            },
+            tx,
+        )
+        .await;
+    }
+    let candidates = state
+        .store
+        .as_process_registry()
+        .lookup_correlated(state.tenant_id, tx)
+        .await
+        .unwrap();
+    let [one, _] = candidates.as_slice() else {
+        panic!("two controls must share the transaction ID");
+    };
+    let id = one.process_id;
+    for positive in [false, true] {
+        assert!(matches!(
+            dispatch_steuerungsauftrag_endantwort(
+                &state,
+                &json!({"tx_id":tx,"reference_id":"executed"}),
+                positive
+            )
+            .await,
+            Err(DispatchError::AmbiguousProcess { count: 2, .. })
+        ));
+        assert!(matches!(
+            dispatch_steuerungsauftrag_endantwort(
+                &state,
+                &json!({"tx_id":"other","process_id":id,"reference_id":"executed"}),
+                positive
+            )
+            .await,
+            Err(DispatchError::ProcessNotFound { .. })
+        ));
+    }
+    let mut body = json!({"tx_id":tx,"process_id":id});
+    assert!(matches!(
+        dispatch_steuerungsauftrag_endantwort(&state, &body, true).await,
+        Err(DispatchError::InvalidPayload(_))
+    ));
+    body["reference_id"] = json!("msb-42");
+    let answer = als(
+        mako_engine::envelope::Akteur::System,
+        dispatch_steuerungsauftrag_endantwort(&state, &body, true),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(answer, DispatchOutcome::Dispatched { process_id } if process_id == id));
 }

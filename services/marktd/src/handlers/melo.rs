@@ -262,6 +262,7 @@ pub async fn put_melo(
     path = "/api/v1/melos/{id}",
     tag = "melo",
     params(("id" = String, Path, description = "MeLo-ID")),
+    extensions(("x-mcp" = json!({"tool":"get_melo","level":"read","manual":true}))),
     responses(
         (status = 200, description = "Found", body = MeloResponse),
         (status = 404, description = "Not found"),
@@ -340,6 +341,7 @@ pub async fn get_melo(
     path = "/api/v1/melos/{id}/standorteigenschaften",
     tag = "melo",
     params(("id" = String, Path, description = "MeLo-ID (DE + 31 chars)")),
+    extensions(("x-mcp" = json!({"tool":"get_melo_standorteigenschaften","level":"read","manual":true}))),
     responses(
         (status = 200, description = "Standorteigenschaften", body = Object),
         (status = 404, description = "MeLo not found or no Standorteigenschaften"),

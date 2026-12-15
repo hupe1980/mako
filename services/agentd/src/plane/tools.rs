@@ -17,6 +17,7 @@
 //! failure, not a run that discovers at its first tool call that nothing is
 //! listening.
 
+use agentplane::manifest::ToolGrant;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
@@ -41,18 +42,47 @@ use secrecy::ExposeSecret as _;
 /// role scoping exists to make impossible.
 #[must_use]
 pub fn servers_named_in_grants() -> BTreeSet<String> {
-    let mut servers = BTreeSet::new();
-    for (name, manifest) in super::manifests() {
-        if crate::builtin::find(name).is_none() {
-            continue;
-        }
-        for grant in &manifest.spec.tools {
-            if let Some(id) = agentplane::tools::ToolId::parse(&grant.reference) {
-                servers.insert(id.server);
-            }
-        }
-    }
-    servers
+    granted_tools().map(|(id, _)| id.server).collect()
+}
+
+fn granted_tools() -> impl Iterator<Item = (agentplane::tools::ToolId, &'static ToolGrant)> {
+    super::manifests()
+        .iter()
+        .filter(|(name, _)| crate::builtin::find(name).is_some())
+        .flat_map(|(_, manifest)| &manifest.spec.tools)
+        .filter_map(|grant| {
+            agentplane::tools::ToolId::parse(&grant.reference).map(|id| (id, grant))
+        })
+}
+
+/// Discovery may veto a reviewed grant. It cannot confer one.
+#[must_use = "tool drift must prevent startup"]
+fn verify_grant(
+    id: &agentplane::tools::ToolId,
+    grant: &ToolGrant,
+    tools: &[agentplane::tools::Discovered],
+) -> Result<()> {
+    let mut matches = tools.iter().filter(|t| t.id == *id);
+    let Some(tool) = matches.next() else {
+        anyhow::bail!("granted MCP tool {id} is missing from tools/list");
+    };
+    anyhow::ensure!(
+        matches.next().is_none(),
+        "duplicate MCP tool {id} in tools/list"
+    );
+    anyhow::ensure!(
+        mako_service::mcp_snapshot::valid_authority(
+            tool.advertised.read_only,
+            tool.authority_level.as_deref()
+        ) && tool.advertised.read_only == Some(!grant.mutates)
+            && (grant.mutates || tool.advertised.destructive != Some(true))
+            && grant
+                .reviewed_authority
+                .as_ref()
+                .is_none_or(|level| Some(level) == tool.authority_level.as_ref()),
+        "MCP tool {id} has missing or inconsistent authority for its reviewed grant"
+    );
+    Ok(())
 }
 
 /// Connect to every configured MCP server.
@@ -149,6 +179,10 @@ async fn connect_one(
         _ => tracing::info!(server = %name, version = %offered, "MCP transport connected"),
     }
 
+    let listed = client.discover().await.context("MCP tools/list")?;
+    for (id, grant) in granted_tools().filter(|(id, _)| id.server == name) {
+        verify_grant(&id, grant, &listed)?;
+    }
     Ok(Arc::new(client) as Arc<dyn ToolClient>)
 }
 
@@ -187,6 +221,55 @@ async fn open(name: &str, uri: &str, token: &str, http: &reqwest::Client) -> Res
 mod tests {
     use super::*;
 
+    #[test]
+    fn discovery_can_only_narrow_reviewed_grants() {
+        use agentplane::tools::{Advertised, Discovered, ToolId};
+        let id = ToolId::new("marktd", "get_malo");
+        let mut read_grant = ToolGrant::new("tool://marktd/get_malo");
+        read_grant.mutates = false;
+        let mut write_grant = ToolGrant::new("tool://marktd/get_malo");
+        write_grant.requires_approval = true;
+        let entry = |read_only, destructive, level: Option<&str>| {
+            Discovered::new_with_authority(
+                id.clone(),
+                Advertised {
+                    read_only,
+                    destructive,
+                    idempotent: None,
+                },
+                "",
+                serde_json::json!({}),
+                level.map(str::to_owned),
+            )
+        };
+        let read = entry(Some(true), None, Some("read"));
+        let write = entry(Some(false), Some(true), Some("act-with-approval"));
+        assert!(verify_grant(&id, &read_grant, std::slice::from_ref(&read)).is_ok());
+        assert!(verify_grant(&id, &write_grant, std::slice::from_ref(&read)).is_err());
+        assert!(verify_grant(&id, &write_grant, std::slice::from_ref(&write)).is_ok());
+        assert!(verify_grant(&id, &read_grant, &[write]).is_err());
+        assert!(verify_grant(&id, &read_grant, &[]).is_err());
+        assert!(verify_grant(&id, &read_grant, &[read.clone(), read.clone()]).is_err());
+        let mut pinned = read_grant.clone();
+        pinned.reviewed_authority = Some("read".into());
+        verify_grant(&id, &pinned, std::slice::from_ref(&read)).unwrap();
+        pinned.reviewed_authority = Some("act-with-approval".into());
+        assert!(verify_grant(&id, &pinned, &[read]).is_err());
+        for tool in [
+            entry(None, None, Some("read")),
+            entry(Some(false), None, Some("read")),
+            entry(Some(true), Some(true), Some("read")),
+            entry(Some(true), None, None),
+            entry(Some(true), None, Some("propose")),
+            entry(Some(true), None, Some("act-with-approval")),
+            entry(Some(false), None, Some("act")),
+        ] {
+            for grant in [&read_grant, &write_grant] {
+                assert!(verify_grant(&id, grant, std::slice::from_ref(&tool)).is_err());
+            }
+        }
+    }
+
     /// The client offers 2026-07-28 and speaks exactly it and 2025-11-25.
     ///
     /// The set every mako MCP server's declared revisions are held to. A
@@ -211,10 +294,29 @@ mod tests {
     /// agentd's client settles on 2026-07-28 with a server built the way every
     /// mako server is (`mako_service::mcp`), so no connection negotiates down.
     #[tokio::test]
-    async fn the_client_settles_on_2026_07_28_with_a_mako_server() {
+    async fn the_client_detects_level_only_drift_on_2026_07_28() {
         #[derive(Clone)]
-        struct Server;
+        struct Server(Arc<std::sync::atomic::AtomicBool>);
         impl rmcp::ServerHandler for Server {
+            async fn list_tools(
+                &self,
+                _: Option<rmcp::model::PaginatedRequestParams>,
+                _: rmcp::service::RequestContext<rmcp::RoleServer>,
+            ) -> Result<rmcp::model::ListToolsResult, rmcp::ErrorData> {
+                let level = if self.0.load(std::sync::atomic::Ordering::SeqCst) {
+                    "act-with-approval"
+                } else {
+                    "read"
+                };
+                let tool = serde_json::from_value(serde_json::json!({
+                    "name":"lookup", "inputSchema":{"type":"object"},
+                    "annotations":{"readOnlyHint":true},
+                    "_meta":{"x-mcp":{"level":level}}
+                }))
+                .unwrap();
+                Ok(rmcp::model::ListToolsResult::with_all_items(vec![tool]))
+            }
+
             fn get_info(&self) -> rmcp::model::ServerConfig {
                 rmcp::model::ServerConfig::new(
                     rmcp::model::ServerCapabilities::builder()
@@ -228,10 +330,12 @@ mod tests {
                 mako_service::mcp::supported_revisions()
             }
         }
+        let drift = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let server = Server(drift.clone());
         let app = axum::Router::new().route_service(
             "/mcp",
             mako_service::mcp::service(
-                || Ok(Server),
+                move || Ok(server.clone()),
                 rmcp::transport::streamable_http_server::StreamableHttpServerConfig::default(),
             ),
         );
@@ -250,6 +354,19 @@ mod tests {
         .await
         .expect("the client connects");
         assert_eq!(client.negotiated_version().as_deref(), Some("2026-07-28"));
+        let id = agentplane::tools::ToolId::new("fixture", "lookup");
+        let before = client.discover().await.unwrap();
+        let mut read_grant = ToolGrant::new("tool://fixture/lookup");
+        read_grant.mutates = false;
+        verify_grant(&id, &read_grant, &before).unwrap();
+        drift.store(true, std::sync::atomic::Ordering::SeqCst);
+        let after = client.discover().await.unwrap();
+        assert_eq!(
+            after[0].authority_level.as_deref(),
+            Some("act-with-approval")
+        );
+        assert_ne!(before[0].digest, after[0].digest);
+        assert!(verify_grant(&id, &read_grant, &after).is_err());
     }
 
     /// The servers' declared revisions are the client's spoken ones.

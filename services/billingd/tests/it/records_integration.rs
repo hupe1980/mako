@@ -96,7 +96,16 @@ async fn a_charge_reference_is_unique_and_its_original_belongs_to_the_same_tenan
             result
         }
     };
-    let original = serde_json::json!({"client_reference":"charge"});
+    let seal = |mut line: serde_json::Value| {
+        line["tax_category"] = "S".into();
+        let doc = serde_json::json!({"profile":"de.mako.rating-evidence@1","content":line});
+        line["rating_evidence_digest"] = serde_json::json!(format!(
+            "sha256:{}",
+            billingd::nachrechnen::seal(&doc).unwrap()
+        ));
+        line
+    };
+    let original = seal(serde_json::json!({"client_reference":"charge"}));
     let (a, b) = tokio::join!(
         issue(TENANT, "first", original.clone()),
         issue(TENANT, "other", original.clone())
@@ -104,7 +113,7 @@ async fn a_charge_reference_is_unique_and_its_original_belongs_to_the_same_tenan
     let (winner, loser) = if a.is_ok() { (a, b) } else { (b, a) };
     assert_eq!(winner.unwrap().unwrap(), std::slice::from_ref(&original));
     assert_eq!(loser.unwrap_err().code(), "RATED_REFERENCE_ALREADY_ISSUED");
-    let delta = serde_json::json!({"client_reference":"delta","corrects":"charge"});
+    let delta = seal(serde_json::json!({"client_reference":"delta","corrects":"charge"}));
     assert_eq!(
         issue("other-tenant", "foreign", delta.clone())
             .await
@@ -112,13 +121,13 @@ async fn a_charge_reference_is_unique_and_its_original_belongs_to_the_same_tenan
             .code(),
         "RATED_ORIGINAL_INVALID"
     );
-    let self_ref = serde_json::json!({"client_reference":"self","corrects":"self"});
+    let self_ref = seal(serde_json::json!({"client_reference":"self","corrects":"self"}));
     assert_eq!(
         issue(TENANT, "self", self_ref).await.unwrap_err().code(),
         "RATED_ORIGINAL_INVALID"
     );
     issue(TENANT, "delta", delta.clone()).await.unwrap();
-    let indirect = serde_json::json!({"client_reference":"second-delta","corrects":"delta"});
+    let indirect = seal(serde_json::json!({"client_reference":"second-delta","corrects":"delta"}));
     assert_eq!(
         issue(TENANT, "indirect", indirect)
             .await
@@ -181,7 +190,7 @@ async fn rebilling_a_cancelled_charge_has_a_fresh_immutable_identity() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn sharing_evidence_is_private_until_issuance_and_scoped_to_its_tenant() {
-    use axum::{Extension, Router, routing::get};
+    use axum::Extension;
     use mako_service::{cedar::CedarEnforcer, oidc::OidcVerifier};
     use serde_json::{Value, json};
     use std::sync::Arc;
@@ -230,11 +239,15 @@ async fn sharing_evidence_is_private_until_issuance_and_scoped_to_its_tenant() {
     .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let app = Router::new()
-        .route(
-            "/api/v1/billing/charges/{reference}/evidence",
-            get(billingd::handlers::get_charge_evidence),
-        )
+    let subs = mako_service::subscriptions::Subscriptions::new(
+        pool.clone(),
+        "billingd",
+        TENANT,
+        Default::default(),
+    );
+    let app = billingd::openapi::api(&subs)
+        .split_for_parts()
+        .0
         .layer(Extension(Arc::new(
             CedarEnforcer::from_policy_str(include_str!("../../policies/billingd.cedar")).unwrap(),
         )))
@@ -247,10 +260,114 @@ async fn sharing_evidence_is_private_until_issuance_and_scoped_to_its_tenant() {
         line["client_reference"].as_str().unwrap()
     );
     assert_eq!(reqwest::get(&url).await.unwrap().status(), 404);
+    let client = reqwest::Client::new();
+    let matches = async |proof: &Value| {
+        let response = client
+            .post(format!("{base}/api/v1/billing/charges/match"))
+            .json(proof)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        response.json::<bool>().await.unwrap()
+    };
+    let proof = json!({"tenant":TENANT, "malo_id":MALO, "contract":line["source_reference"],
+        "charges":[{"charge":line["client_reference"], "evidence":line["rating_evidence_digest"]}]});
+    assert!(!matches(&proof).await);
+    // A changed quarter cannot be issued under the digest of the original evidence.
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query(
+        "UPDATE billing_records SET rated_charges=jsonb_set(rated_charges,
+        '{0,extensions,energy,quantity_trace,values,0}', to_jsonb('0'::text)) WHERE id=$1",
+    )
+    .bind(id)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let err = pg::mark_dispatched_tx(&mut tx, id).await.unwrap_err();
+    assert_eq!(err.code(), "RATING_EVIDENCE_MISMATCH");
+    tx.rollback().await.unwrap();
+    assert_eq!(reqwest::get(&url).await.unwrap().status(), 404);
     dispatch(&pool, id).await;
+    assert!(matches(&proof).await);
+    for (field, value) in [
+        ("/tenant", json!("another-tenant")),
+        ("/malo_id", json!("51238696012")),
+        ("/contract", json!("mako:vertrag/other")),
+        ("/charges", json!([])),
+        (
+            "/charges",
+            json!([proof["charges"][0], proof["charges"][0]]),
+        ),
+        ("/charges/0/charge", json!("other")),
+        ("/charges/0/evidence", json!("sha256:wrong")),
+    ] {
+        let mut bad = proof.clone();
+        *bad.pointer_mut(field).unwrap() = value;
+        assert!(!matches(&bad).await, "{field}");
+    }
+    let mut bad = proof.clone();
+    bad["charges"][0]["kind"] = "difference".into();
+    bad["charges"][0]["corrects"] = "wrong".into();
+    assert!(!matches(&bad).await);
+    // A correction must point back to the issued charge at the same supply point.
+    let mut delta = json!({"client_reference":"delta", "source_reference":line["source_reference"],
+        "tax_category":"S", "corrects":line["client_reference"]});
+    let evidence = json!({"profile":"de.mako.rating-evidence@1","content":delta});
+    delta["rating_evidence_digest"] = json!(format!(
+        "sha256:{}",
+        billingd::nachrechnen::seal(&evidence).unwrap()
+    ));
+    let corrected = pg::insert_billing_record(
+        &pool,
+        &pg::NewBillingRecord {
+            rated_charges: std::slice::from_ref(&delta),
+            ..draft(dec!(1), "CORRECTED", &delta)
+        },
+    )
+    .await
+    .unwrap();
+    dispatch(&pool, corrected).await;
+    let mut batch = proof.clone();
+    batch["charges"].as_array_mut().unwrap().push(
+        json!({"charge":"delta","evidence":delta["rating_evidence_digest"],
+        "kind":"difference", "corrects":line["client_reference"]}),
+    );
+    assert!(matches(&batch).await);
+    batch["charges"][1]["kind"] = "reversal".into();
+    assert!(!matches(&batch).await);
+    batch["charges"][1]["kind"] = "difference".into();
+    batch["charges"][1]["corrects"] = "other".into();
+    assert!(!matches(&batch).await);
+    // A complete Konto case can contain 10,000 claims. Even one correction per
+    // claim exceeds the default extractor limit. Missing charges must return false.
+    let mut full = proof.clone();
+    full["charges"] = Value::Array(
+        (0..10_000)
+            .map(|i| {
+                json!({
+                    "charge":format!("sha256:{i:064x}"),"kind":"difference",
+                    "evidence":delta["rating_evidence_digest"],"corrects":line["client_reference"]
+                })
+            })
+            .collect(),
+    );
+    assert!(!matches(&full).await);
     let response = reqwest::get(&url).await.unwrap();
     assert_eq!(response.status(), 200);
     assert_eq!(response.json::<Value>().await.unwrap(), document);
+    let mut stored = pg::fetch_billing_record(&pool, TENANT, id)
+        .await
+        .unwrap()
+        .unwrap();
+    let verified = billingd::nachrechnen::nachrechnen(&stored).unwrap().verdict;
+    assert_eq!(verified.rating_evidence_holds, Some(true));
+    stored.rated_charges[0]["extensions"]["energy"]["quantity_trace"]["values"][0] = json!("0");
+    let changed = billingd::nachrechnen::public_view(&stored).unwrap().verdict;
+    assert_eq!(changed.rating_evidence_holds, Some(false));
+    assert_eq!(changed.arithmetic_matches, verified.arithmetic_matches);
+    assert_eq!(changed.seal_holds, verified.seal_holds);
+    assert!(!changed.matches);
     server.abort();
 }
 
@@ -2757,3 +2874,88 @@ async fn the_lf_watch_checks_the_same_role_in_rest_and_mcp() {
 mod discovery;
 mod replacement;
 mod reseller_evidence;
+
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn vpp_delivery_binds_the_source_and_dispatch_atomically() {
+    use axum::{Extension, Router, routing::post};
+    use serde_json::json;
+    use std::sync::Arc;
+    let (pool, _database) = test_pool("vpp_delivery").await.expect("PostgreSQL");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    const KEY: &str = "the-configured-billing-webhook-key";
+    let mut deps = discovery::deps(&url);
+    Arc::get_mut(&mut Arc::get_mut(&mut deps).unwrap().cfg)
+        .unwrap()
+        .inbound_webhook_secret = Some(KEY.into());
+    let app = Router::new()
+        .route("/", post(billingd::handlers::post_vpp_webhook))
+        .layer(Extension(deps))
+        .layer(Extension(pool.clone()));
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client = reqwest::Client::new();
+    let signed = |event: &serde_json::Value, id: &str| {
+        let body = serde_json::to_vec(event).unwrap();
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let signature =
+            mako_service::webhook::sign_all(&["another-active-webhook-key", KEY], id, now, &body)
+                .unwrap();
+        client
+            .post(&url)
+            .header(mako_service::webhook::ID_HEADER, id)
+            .header(mako_service::webhook::TIMESTAMP_HEADER, now)
+            .header(mako_service::webhook::SIGNATURE_HEADER, signature)
+            .body(body)
+            .send()
+    };
+    let send = |event: &serde_json::Value| signed(event, event["id"].as_str().unwrap());
+    let mut event = serde_json::to_value(mako_service::CloudEvent::new(
+        mako_service::source("makod", TENANT),
+        mako_events::vpp::DISPATCH_CONFIRMED,
+        "dispatch",
+        json!({"location_type":"nelo"}),
+    ))
+    .unwrap();
+    let unsigned = client.post(&url).json(&event).send().await.unwrap();
+    assert_eq!(unsigned.status(), 401);
+    assert_eq!(
+        unsigned.json::<serde_json::Value>().await.unwrap()["code"],
+        "webhook_signature_invalid"
+    );
+    for key in ["dataclassification", "dataregulation", "datacategory"] {
+        let mut missing = event.clone();
+        missing.as_object_mut().unwrap().remove(key);
+        assert_eq!(send(&missing).await.unwrap().status(), 422);
+    }
+    event["dataclassification"] = "restricted".into();
+    event["datacategory"] = "sensitive".into();
+    assert_eq!(send(&event).await.unwrap().status(), 400);
+    event["data"]["tx_id"] = "one".into();
+    let mismatch = signed(&event, "other").await.unwrap();
+    assert_eq!(mismatch.status(), 400);
+    assert_eq!(
+        mismatch.json::<serde_json::Value>().await.unwrap()["code"],
+        "webhook_id_mismatch"
+    );
+    let receipts: i64 = sqlx::query_scalar("SELECT count(*) FROM vpp_deliveries")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(receipts, 0);
+    let (first, retry) = tokio::join!(send(&event), send(&event));
+    assert_eq!(first.unwrap().status(), 202);
+    assert_eq!(retry.unwrap().status(), 202);
+    event["data"]["tx_id"] = "two".into();
+    assert_eq!(send(&event).await.unwrap().status(), 409);
+    let count = || {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM vpp_dispatch_ledger").fetch_one(&pool)
+    };
+    assert_eq!(count().await.unwrap(), 1);
+    event["source"] = "urn:other".into();
+    assert_eq!(send(&event).await.unwrap().status(), 202);
+    assert_eq!(count().await.unwrap(), 2);
+    event["data"]["location_id"] = "changed".into();
+    assert_eq!(send(&event).await.unwrap().status(), 409);
+    server.abort();
+}

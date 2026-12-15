@@ -17,6 +17,7 @@ use vertragd::{
 
 fn ce(ce_type: &str, data: serde_json::Value) -> serde_json::Value {
     serde_json::json!({
+        "dataclassification":"confidential", "datacategory":"standard", "dataregulation":"GDPR",
         "specversion": "1.0",
         "id": "01J0000000000000000000",
         "type": ce_type,

@@ -18,7 +18,7 @@ use super::{make_kunde, test_pool, vertrag_input};
 #[tokio::test]
 #[ignore = "requires PostgreSQL"]
 async fn public_sites_bind_the_exact_account_and_resume_only_its_uncommissioned_item() {
-    let (pool, _db) = test_pool("konto_site_orders").await.expect("PostgreSQL");
+    let (pool, _db) = test_pool().await;
     let tenant = "stadtwerk";
     let customer = make_kunde(&pool, tenant).await;
     let mut input = vertrag_input("online-suspension");
@@ -54,6 +54,7 @@ async fn public_sites_bind_the_exact_account_and_resume_only_its_uncommissioned_
     let orders = Arc::clone(&page);
     let sites = Arc::clone(&bindings);
     let claim_contract = contract.clone();
+    let source = contract.clone();
     let api = Router::new()
         .route(
             "/v1/orders",
@@ -79,16 +80,17 @@ async fn public_sites_bind_the_exact_account_and_resume_only_its_uncommissioned_
                     if !checked(&headers) { return Err(StatusCode::UNAUTHORIZED); }
                     let claims: Vec<_> = (0..501).map(|i| json!({
                         "claim": format!("R-{i}#0"), "bill": format!("R-{i}"),
-                        "sources": [contract], "matched": true, "open": if i==0 { "-1.00" } else { "1.00" }, "due":"2026-09-10"
+                        "posting":0, "trace":"traced", "withheld":0,
+                        "charges":[{"charge":format!("charge-{i}"),"evidence":format!("sha256:{i:064x}")}], "open": if i==0 { "-1.00" } else { "1.00" }, "due":"2026-09-10"
                     })).collect();
                     let mut snapshot = json!({
                         "client_reference": reference, "account": "unpaid", "contract": contract,
                         "evidence": format!("sha256:{}", "1".repeat(64)), "decided_on": "2026-10-01",
-                        "total": 501, "claims": claims
+                        "total": 501, "trace":"traced", "claims": claims
                     });
                     match reference.as_str() {
                         "incomplete" => { snapshot["claims"].as_array_mut().unwrap().pop(); }
-                        "foreign-claim" => snapshot["claims"][500]["sources"] = json!(["mako:vertrag/other"]),
+                        "foreign-claim" => snapshot["claims"][500]["withheld"] = json!(1),
                         "duplicate" => snapshot["claims"][500]["claim"] = snapshot["claims"][0]["claim"].clone(),
                         "wrong-bill" => snapshot["claims"][500]["bill"] = json!("other"),
                         "contract-as-posting" => snapshot["claims"][500]["claim"] = json!(format!("R-500#{contract}")),
@@ -104,8 +106,8 @@ async fn public_sites_bind_the_exact_account_and_resume_only_its_uncommissioned_
                         "untyped-date" => snapshot["claims"][500]["due"] = json!([]),
                         "untyped-bill" => snapshot["claims"][500]["bill"] = json!(false),
                         "untyped-posting" => snapshot["claims"][500]["claim"] = json!(42),
-                        "unmatched" => snapshot["claims"][500]["matched"] = json!(false),
-                        "no-source" => snapshot["claims"][500]["sources"] = json!([]),
+                        "unmatched" => snapshot["claims"][500]["trace"] = json!("untraced"),
+                        "no-source" => snapshot["claims"][500]["charges"] = json!([]),
                         "inconsistent-posting" => snapshot["claims"][500]["claim"] = json!("S-500#0"),
                         "bad-separator" => snapshot["claims"][500]["claim"] = json!("R-500#1#0"),
                         "alias-amount" => snapshot["claims"][500]["open"] = json!("1_0.00"),
@@ -114,7 +116,25 @@ async fn public_sites_bind_the_exact_account_and_resume_only_its_uncommissioned_
                             snapshot["claims"][500]["claim"] = json!("R-0#1");
                             snapshot["claims"][500]["bill"] = json!("R-0");
                         }
-                        "duplicate-source" => snapshot["claims"][500]["sources"] = json!([contract, contract]),
+                        "duplicate-source" => snapshot["claims"][500]["charges"] = snapshot["claims"][0]["charges"].clone(),
+                        "partial" => snapshot["trace"] = json!("incomplete"),
+                        "claim-incomplete" => snapshot["claims"][500]["trace"] = json!("incomplete"),
+                        "wrong-index" => snapshot["claims"][500]["posting"] = json!(1),
+                        "wrong-amount-type" => snapshot["claims"][500]["posting"] = json!("0"),
+                        "no-charge-digest" => snapshot["claims"][500]["charges"][0]["evidence"] = json!("bad"),
+                        "bad-correction" => snapshot["claims"][500]["charges"][0]["kind"] = json!("difference"),
+                        "oversize" => {
+                            snapshot["claims"][500]["charges"] = Value::Array((0..32_000).map(|i|json!({
+                                "charge":format!("sha256:{i:064x}"),
+                                "evidence":format!("sha256:{i:064x}"),
+                                "kind":"difference", "corrects":format!("sha256:{:064x}", i+1)
+                            })).collect());
+                        }
+                        "wrong-local" => snapshot["claims"][500]["charges"][0]["charge"] = json!("other"),
+                        "matched-local" | "negative-report" => {
+                            snapshot["claims"][500]["charges"][0]["corrects"] = json!("charge-0");
+                            snapshot["claims"][500]["charges"][0]["kind"] = json!("difference");
+                        }
                         "wrong-order" => snapshot["client_reference"] = json!("another-order"),
                         "wrong-account" => snapshot["account"] = json!("another-account"),
                         "wrong-digest" => snapshot["evidence"] = json!(format!("sha256:{}", "2".repeat(64))),
@@ -142,6 +162,41 @@ async fn public_sites_bind_the_exact_account_and_resume_only_its_uncommissioned_
                 },
             ),
         );
+    let api = api.route(
+        "/api/v1/billing/charges/match",
+        axum::routing::post(
+            move |headers: HeaderMap, Json(body): Json<Value>| async move {
+                if headers["authorization"] != "Bearer only-billing" {
+                    return Err(StatusCode::UNAUTHORIZED);
+                }
+                let charge = &body["charges"][500];
+                Ok(Json(
+                    body["tenant"] == tenant
+                        && body["contract"] == source
+                        && body["malo_id"] == "51238696012"
+                        && body["charges"].as_array().unwrap().len() == 501
+                        && charge["charge"] == "charge-500"
+                        && charge["corrects"] == "charge-0"
+                        && charge["kind"] == "difference"
+                        && charge["evidence"] == format!("sha256:{:064x}", 500),
+                ))
+            },
+        ),
+    );
+    let sector = Arc::new(Mutex::new(Value::Null));
+    let proof = sector.clone();
+    let api = api.route(
+        "/api/v1/dunning/{id}/supplier-execution",
+        get(move |headers: HeaderMap| {
+            let doc = proof.lock().unwrap().clone();
+            async move {
+                if headers["authorization"] != "Bearer sector-reader" {
+                    return Err(StatusCode::UNAUTHORIZED);
+                }
+                Ok(Json(doc))
+            }
+        }),
+    );
     let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", socket.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(socket, api).await.unwrap() });
@@ -154,6 +209,7 @@ async fn public_sites_bind_the_exact_account_and_resume_only_its_uncommissioned_
         )
     };
     let up = client("only-this-creditor");
+    let billing = client("only-billing");
     let order = |r: &str, items: Vec<Value>| json!({"profile":"order@1","client_reference":r,"creditor":tenant,"account":"unpaid","items":items});
     let mut first = json!({"id":"first","action":"suspend","product":{"id":product},"site":{"component":a,"contract":contract},
         "suspension":{"earliest":{"date":"2026-10-01","zone":"Europe/Berlin"},"decided_on":"2026-10-01","reviewer":"person-1","evidence_digest":format!("sha256:{}","1".repeat(64))}});
@@ -178,11 +234,19 @@ async fn public_sites_bind_the_exact_account_and_resume_only_its_uncommissioned_
         original.pointer_mut(path).unwrap()["additional_detail"] = json!("ignored");
     }
     publish(original.clone());
-    assert!(konto::pull(&pool, tenant, &client("other")).await.is_err());
-    assert!(konto::pull(&pool, "other-creditor", &up).await.is_err());
+    assert!(
+        konto::pull(&pool, tenant, &client("other"), &billing)
+            .await
+            .is_err()
+    );
+    assert!(
+        konto::pull(&pool, "other-creditor", &up, &billing)
+            .await
+            .is_err()
+    );
     let (one, two) = tokio::join!(
-        konto::pull(&pool, tenant, &up),
-        konto::pull(&pool, tenant, &up)
+        konto::pull(&pool, tenant, &up, &billing),
+        konto::pull(&pool, tenant, &up, &billing)
     );
     one.unwrap();
     two.unwrap();
@@ -236,12 +300,12 @@ async fn public_sites_bind_the_exact_account_and_resume_only_its_uncommissioned_
             .bind(mako_events::vertrag::SUSPENSION_ORDER_CHANGED)
             .fetch_one(&pool)
     };
-    konto::pull(&pool, tenant, &up).await.unwrap();
+    konto::pull(&pool, tenant, &up, &billing).await.unwrap();
     assert_eq!(event_count().await.unwrap(), 1);
     let mut tampered = original;
     tampered["additional_detail"] = json!("changed on replay");
     publish(tampered);
-    assert!(konto::pull(&pool, tenant, &up).await.is_err());
+    assert!(konto::pull(&pool, tenant, &up, &billing).await.is_err());
     assert_eq!(event_count().await.unwrap(), 1);
 
     let mut resume =
@@ -250,13 +314,13 @@ async fn public_sites_bind_the_exact_account_and_resume_only_its_uncommissioned_
     private["extensions"] =
         json!({"de.konto":{"lifts":{"client_reference":"konto:suspend/1","item":"first"}}});
     publish(order("untargeted", vec![private]));
-    konto::pull(&pool, tenant, &up).await.unwrap();
+    konto::pull(&pool, tenant, &up, &billing).await.unwrap();
     publish(order("konto:suspend/concurrent", vec![first.clone()]));
-    konto::pull(&pool, tenant, &up).await.unwrap();
+    konto::pull(&pool, tenant, &up, &billing).await.unwrap();
     let original_binding = bindings.lock().unwrap().remove(&a.to_string()).unwrap();
     resume["lifts"] = json!({"client_reference":"konto:suspend/1","item":"first"});
     publish(order("konto:resume/1", vec![resume.clone()]));
-    konto::pull(&pool, tenant, &up).await.unwrap();
+    konto::pull(&pool, tenant, &up, &billing).await.unwrap();
     assert_eq!(event_count().await.unwrap(), 5);
     let read = |r: &'static str| {
         sqlx::query_scalar::<_,String>("SELECT state FROM konto_order_items WHERE reference=$1 AND item_id IN ('first','lift')").bind(r).fetch_one(&pool)
@@ -277,6 +341,128 @@ async fn public_sites_bind_the_exact_account_and_resume_only_its_uncommissioned_
         .lock()
         .unwrap()
         .insert(a.to_string(), original_binding);
+    for (reference, expected) in [
+        ("matched-local", "commissioning_required"),
+        ("wrong-local", "local_claim_match_required"),
+        ("oversize", "local_claim_match_required"),
+    ] {
+        publish(order(reference, vec![first.clone()]));
+        if reference == "oversize" {
+            // The producer credential cannot call billingd. A local size refusal
+            // must still record a hold without contacting the billing service.
+            konto::pull(&pool, tenant, &up, &up).await.unwrap();
+        } else {
+            assert!(konto::pull(&pool, tenant, &up, &up).await.is_err());
+            konto::pull(&pool, tenant, &up, &billing).await.unwrap();
+        }
+        let held: (String, String) = sqlx::query_as(
+            "SELECT state,reason FROM konto_order_items WHERE tenant=$1 AND reference=$2",
+        )
+        .bind(tenant)
+        .bind(reference)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(held, ("held".into(), expected.into()));
+    }
+    use konto::reconciliation::{Link, link_case};
+    let reader = client("sector-reader");
+    let case = uuid::Uuid::new_v4();
+    let process = uuid::Uuid::new_v4();
+    let lf = "9900357000004";
+    let link = json!({"case_id":case,"client_reference":"matched-local","account":"unpaid","item":"first",
+        "binding_id":format!("binding-{a}"),"evidence_digest":first["suspension"]["evidence_digest"]});
+    let mut forged = link.clone();
+    forged["executed_at"] = json!(1);
+    assert!(serde_json::from_value::<Link>(forged).is_err());
+    let reconcile = async |doc: &Value| {
+        let request: Link = serde_json::from_value(doc.clone()).unwrap();
+        link_case(&pool, tenant, lf, "operator", &request, &reader).await
+    };
+    let day = mako_fristen::berlin_midnight(time::macros::date!(2026 - 10 - 01)).unix_timestamp();
+    let issued = json!({"tenant":tenant,"order_id":case,"process_id":process,"malo_id":"51238696012","lf_mp_id":lf,
+        "pid":17115,"issued_at":day,"earliest_start":day+60,"executed_at":null});
+    *sector.lock().unwrap() = json!({"suspension":issued});
+    let initial = event_count().await.unwrap();
+    for (field, wrong) in [
+        ("client_reference", "wrong-local"),
+        ("binding_id", "other"),
+        ("account", "paid"),
+        ("item", "other"),
+        ("evidence_digest", "bad"),
+    ] {
+        let mut bad = link.clone();
+        bad[field] = wrong.into();
+        assert!(reconcile(&bad).await.is_err(), "{field}");
+    }
+    for (key, value) in [
+        ("tenant", json!("other")),
+        ("pid", json!(17117)),
+        ("order_id", json!(process)),
+        ("lf_mp_id", json!("9900257000001")),
+        ("malo_id", json!("51238696020")),
+        ("issued_at", json!(day - 60)),
+        ("earliest_start", json!(day - 1)),
+        ("executed_at", json!(day + 59)),
+    ] {
+        let mut bad = issued.clone();
+        bad[key] = value;
+        *sector.lock().unwrap() = json!({"suspension":bad});
+        assert!(reconcile(&link).await.is_err(), "{key}");
+    }
+    assert_eq!(event_count().await.unwrap(), initial);
+    *sector.lock().unwrap() = json!({"suspension":issued});
+    let (left, right) = tokio::join!(reconcile(&link), reconcile(&link));
+    left.unwrap();
+    right.unwrap();
+    assert_eq!(event_count().await.unwrap(), initial + 1);
+    assert_eq!(read("matched-local").await.unwrap(), "held");
+    let mut targeted = resume.clone();
+    targeted["lifts"] = json!({"client_reference":"matched-local","item":"first"});
+    publish(order("lift-commissioned", vec![targeted]));
+    konto::pull(&pool, tenant, &up, &billing).await.unwrap();
+    assert_eq!(read("lift-commissioned").await.unwrap(), "held");
+    assert_eq!(read("matched-local").await.unwrap(), "held");
+    sector.lock().unwrap()["suspension"]["executed_at"] = json!(day + 80);
+    reconcile(&link).await.unwrap();
+    assert_eq!(read("matched-local").await.unwrap(), "completed");
+    assert_eq!(read("lift-commissioned").await.unwrap(), "held");
+    sector.lock().unwrap()["suspension"]["executed_at"] = Value::Null;
+    assert!(reconcile(&link).await.is_err());
+    sector.lock().unwrap()["suspension"]["executed_at"] = json!(day + 80);
+    sector.lock().unwrap()["restoration"] = json!({"tenant":tenant,"malo_id":"51238696012","lf_mp_id":lf,"pid":17117,
+        "issued_at":day+90,"order_id":uuid::Uuid::new_v4(),"process_id":uuid::Uuid::new_v4(),"executed_at":null});
+    reconcile(&link).await.unwrap();
+    assert_eq!(read("lift-commissioned").await.unwrap(), "held");
+    sector.lock().unwrap()["restoration"]["executed_at"] = json!(day + 120);
+    reconcile(&link).await.unwrap();
+    reconcile(&link).await.unwrap();
+    assert_eq!(read("lift-commissioned").await.unwrap(), "completed");
+    assert_eq!(event_count().await.unwrap(), initial + 4);
+    let states:Vec<String>=sqlx::query_scalar("SELECT envelope->'data'->>'state' FROM event_outbox WHERE ce_type=$1
+        AND envelope->'data'->>'client_reference' IN ('matched-local','lift-commissioned') ORDER BY seq")
+        .bind(mako_events::vertrag::SUSPENSION_ORDER_CHANGED).fetch_all(&pool).await.unwrap();
+    assert_eq!(states, ["held", "held", "held", "completed", "completed"]);
+    publish(order("negative-report", vec![first.clone()]));
+    konto::pull(&pool, tenant, &up, &billing).await.unwrap();
+    let mut negative = link.clone();
+    negative["client_reference"] = "negative-report".into();
+    assert!(
+        reconcile(&negative).await.is_err(),
+        "a case cannot settle two items"
+    );
+    let other_case = uuid::Uuid::new_v4();
+    negative["case_id"] = json!(other_case);
+    let mut failed = issued.clone();
+    failed["order_id"] = json!(other_case);
+    failed["process_id"] = json!(uuid::Uuid::new_v4());
+    failed["unfulfilled"] = "failed".into();
+    *sector.lock().unwrap() = json!({"suspension":failed});
+    let result = serde_json::to_value(reconcile(&negative).await.unwrap()).unwrap();
+    assert!(result["suspended_at"].is_null());
+    assert_eq!(read("negative-report").await.unwrap(), "failed");
+    sector.lock().unwrap()["suspension"]["unfulfilled"] = Value::Null;
+    assert!(reconcile(&negative).await.is_err());
     for reference in [
         "incomplete",
         "foreign-claim",
@@ -303,13 +489,19 @@ async fn public_sites_bind_the_exact_account_and_resume_only_its_uncommissioned_
         "overflow-amount",
         "repeated-bill",
         "duplicate-source",
+        "partial",
+        "claim-incomplete",
+        "wrong-index",
+        "wrong-amount-type",
+        "no-charge-digest",
+        "bad-correction",
         "wrong-order",
         "wrong-account",
         "wrong-digest",
         "wrong-date",
     ] {
         publish(order(reference, vec![first.clone()]));
-        konto::pull(&pool, tenant, &up).await.unwrap();
+        konto::pull(&pool, tenant, &up, &billing).await.unwrap();
         let held: (String, String) = sqlx::query_as(
             "SELECT state,reason FROM konto_order_items WHERE tenant=$1 AND reference=$2",
         )
@@ -328,16 +520,16 @@ async fn public_sites_bind_the_exact_account_and_resume_only_its_uncommissioned_
     bindings.lock().unwrap().insert(a.to_string(),json!({"site":{"id":"rebound","engine":"mako","component":a,"contract":format!("mako:vertrag/{product}"),"product":product,"account":"unpaid","extensions":{"energy":{"marktlokation":"51238696012"}},"active":true,"purpose":"supply"}}));
     bindings.lock().unwrap().get_mut(&a.to_string()).unwrap()["site"]["purpose"] = json!("feed-in");
     publish(order("konto:suspend/generator", vec![first.clone()]));
-    konto::pull(&pool, tenant, &up).await.unwrap();
+    konto::pull(&pool, tenant, &up, &billing).await.unwrap();
     assert_eq!(read("konto:suspend/generator").await.unwrap(), "rejected");
     bindings.lock().unwrap().get_mut(&a.to_string()).unwrap()["site"]["purpose"] = json!("supply");
     first["site"].as_object_mut().unwrap().remove("contract");
     publish(order("konto:suspend/2", vec![first.clone()]));
-    konto::pull(&pool, tenant, &up).await.unwrap();
+    konto::pull(&pool, tenant, &up, &billing).await.unwrap();
     resume["lifts"]["item"] = json!("unknown");
     resume["site"]["contract"] = json!(format!("mako:vertrag/{product}"));
     publish(order("konto:resume/late", vec![resume]));
-    konto::pull(&pool, tenant, &up).await.unwrap();
+    konto::pull(&pool, tenant, &up, &billing).await.unwrap();
     assert_eq!(read("konto:resume/late").await.unwrap(), "held");
     assert_eq!(read("konto:suspend/2").await.unwrap(), "held");
     bindings.lock().unwrap().remove(&b.to_string());
@@ -348,7 +540,7 @@ async fn public_sites_bind_the_exact_account_and_resume_only_its_uncommissioned_
     waiting["account"] = json!("paid");
     waiting["extensions"] = json!({"de.example":{"routing":"optional"}});
     publish(waiting);
-    konto::pull(&pool, tenant, &up).await.unwrap();
+    konto::pull(&pool, tenant, &up, &billing).await.unwrap();
     let pending = || {
         sqlx::query_as::<_,(String,Option<String>,String)>(
         "SELECT state,binding_id,component FROM konto_order_items WHERE tenant=$1 AND reference='suspend-binding-absent'",
@@ -360,7 +552,7 @@ async fn public_sites_bind_the_exact_account_and_resume_only_its_uncommissioned_
     );
     let lift_b = json!({"id":"lift","action":"resume","lifts":{"client_reference":"suspend-binding-absent","item":"waiting"},"product":{"id":product},"site":{"component":b,"contract":contract}});
     publish(order("miss-other-debtor", vec![lift_b.clone()]));
-    konto::pull(&pool, tenant, &up).await.unwrap();
+    konto::pull(&pool, tenant, &up, &billing).await.unwrap();
     assert_eq!(read("miss-other-debtor").await.unwrap(), "held");
     assert_eq!(pending().await.unwrap().0, "held");
     let mut alias = lift_b;
@@ -368,7 +560,7 @@ async fn public_sites_bind_the_exact_account_and_resume_only_its_uncommissioned_
     let mut paid_lift = order("paid-withdrawal", vec![alias]);
     paid_lift["account"] = json!("paid");
     publish(paid_lift);
-    konto::pull(&pool, tenant, &up).await.unwrap();
+    konto::pull(&pool, tenant, &up, &billing).await.unwrap();
     assert_eq!(read("paid-withdrawal").await.unwrap(), "completed");
     assert_eq!(
         pending().await.unwrap(),
@@ -391,7 +583,7 @@ async fn public_sites_bind_the_exact_account_and_resume_only_its_uncommissioned_
         bindings.lock().unwrap().get_mut(&a.to_string()).unwrap()["site"]["extensions"] =
             extensions;
         publish(order(reference, vec![claimed_site.clone()]));
-        konto::pull(&pool, tenant, &up).await.unwrap();
+        konto::pull(&pool, tenant, &up, &billing).await.unwrap();
         let decision: (String, String, Option<String>) = sqlx::query_as(
             "SELECT state,reason,binding_id FROM konto_order_items WHERE tenant=$1 AND reference=$2",
         )
@@ -411,19 +603,20 @@ async fn public_sites_bind_the_exact_account_and_resume_only_its_uncommissioned_
     bindings.lock().unwrap().get_mut(&a.to_string()).unwrap()["site"]["extensions"] =
         json!({"energy":{"marktlokation":"unknown"}});
     publish(order("invalid-local-malo", vec![claimed_site]));
-    konto::pull(&pool, tenant, &up).await.unwrap();
+    konto::pull(&pool, tenant, &up, &billing).await.unwrap();
     assert_eq!(read("invalid-local-malo").await.unwrap(), "rejected");
     let invalid = json!({"id":"invalid-resume","action":"resume","product":{"id":product},"site":{"component":a},"lifts":{"client_reference":"konto:suspend/1","item":""}});
     let mut invalid_suspend = first;
     invalid_suspend["id"] = json!("invalid-suspend");
     invalid_suspend["lifts"] = json!({"client_reference":"konto:suspend/1","item":"first"});
     publish(order("invalid-targets", vec![invalid, invalid_suspend]));
-    konto::pull(&pool, tenant, &up).await.unwrap();
+    konto::pull(&pool, tenant, &up, &billing).await.unwrap();
     let rejected: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM konto_order_items WHERE tenant=$1 AND reference='invalid-targets' AND state='rejected' AND reason='order.invalid'")
         .bind(tenant).fetch_one(&pool).await.unwrap();
     assert_eq!(rejected, 2);
     let count = event_count().await.unwrap();
-    konto::pull(&pool, tenant, &up).await.unwrap();
+    konto::pull(&pool, tenant, &up, &billing).await.unwrap();
     assert_eq!(event_count().await.unwrap(), count);
+    crate::capture_sales_events(&pool).await;
     server.abort();
 }

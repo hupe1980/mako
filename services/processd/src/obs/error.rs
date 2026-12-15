@@ -5,6 +5,13 @@ use thiserror::Error;
 /// Error type for [`crate::obs::repository::ProcessProjectionRepository`] operations.
 #[derive(Debug, Error)]
 pub enum ObsError {
+    #[error("PID must be an integer between 0 and 2147483647")]
+    InvalidPid,
+    #[error(
+        "document and transaction must contain 1–35 characters and transaction requires document"
+    )]
+    InvalidReferenceFilter,
+
     #[error("the event requires an RFC 3339 occurrence time")]
     InvalidEventTime,
 

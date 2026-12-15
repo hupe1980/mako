@@ -17,31 +17,7 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use time::macros::datetime;
 
-type PgContainer = testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>;
-
-async fn pg_pool() -> Option<(sqlx::PgPool, PgContainer)> {
-    use testcontainers::ImageExt;
-    use testcontainers::runners::AsyncRunner;
-    use testcontainers_modules::postgres::Postgres;
-
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .ok()?;
-    let port = container.get_host_port_ipv4(5432).await.ok()?;
-    let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(4)
-        .connect(&url)
-        .await
-        .ok()?;
-    processd::pg::MIGRATOR
-        .run(&pool)
-        .await
-        .expect("apply processd schema");
-    Some((pool, container))
-}
+use super::antwort::{announcement, pg_pool};
 
 const TENANT: &str = "9900357000004";
 
@@ -254,9 +230,7 @@ async fn snapshot(pool: &sqlx::PgPool) -> Vec<serde_json::Value> {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_truncated_projection_is_rebuilt_row_for_row() {
-    let Some((pool, _pg)) = pg_pool().await else {
-        return;
-    };
+    let (pool, _pg) = pg_pool().await;
     let obs = state(&pool);
     let log = replay_log();
 
@@ -299,9 +273,7 @@ async fn a_truncated_projection_is_rebuilt_row_for_row() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_rebuild_is_idempotent() {
-    let Some((pool, _pg)) = pg_pool().await else {
-        return;
-    };
+    let (pool, _pg) = pg_pool().await;
     let obs = state(&pool);
     let marktd = marktd_feed(replay_log()).await;
 
@@ -309,4 +281,47 @@ async fn a_rebuild_is_idempotent() {
     let once = snapshot(&pool).await;
     rebuild(&obs, &upstream(&marktd), 4).await.expect("second");
     assert_eq!(snapshot(&pool).await, once);
+}
+
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn rebuild_keeps_each_addressed_transaction_and_its_first_deadline() {
+    let (pool, _pg) = pg_pool().await;
+    let obs = state(&pool);
+    let at = datetime!(2026-11-02 09:00 UTC);
+    let mut log = Vec::new();
+    for (transaction, received) in [("1", at), ("2", at + time::Duration::days(1))] {
+        let process = uuid::Uuid::new_v4();
+        let mut envelope = announcement("MSB", false, process, received);
+        envelope["data"]["market_reference"] = serde_json::json!({
+            "document":"IFT-21029","transaction":transaction,
+            "sender":{"id":"9900000000003","role":"MSB"},
+            "receiver":{"id":"9900357000035","role":"MSB"},
+            "direction":"inbound","pruefidentifikator":"21029"
+        });
+        log.push(Logged { envelope });
+    }
+    for e in &log {
+        project(&obs, &e.envelope).await.unwrap();
+    }
+    let live = snapshot(&pool).await;
+    assert_eq!(live.len(), 2);
+    for row in &live {
+        let reference = &row["market_reference"];
+        assert_eq!(reference["document"], "IFT-21029");
+        assert_eq!(row["answer_context"], "owed");
+        assert!(row["deadline_at"].is_string());
+    }
+    assert_ne!(
+        live[0]["market_reference"]["transaction"],
+        live[1]["market_reference"]["transaction"]
+    );
+    assert_ne!(live[0]["deadline_at"], live[1]["deadline_at"]);
+    sqlx::query("TRUNCATE process_projections")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let feed = marktd_feed(log).await;
+    rebuild(&obs, &upstream(&feed), 1).await.unwrap();
+    assert_eq!(snapshot(&pool).await, live);
 }

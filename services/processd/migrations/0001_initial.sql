@@ -400,7 +400,7 @@ CREATE TABLE process_projections (
     -- not the counterparty's.
     mdm_role            TEXT,
     market_reference    JSONB CHECK (jsonb_typeof(market_reference) = 'object'),
-    answer_context      TEXT CHECK (answer_context IN ('owed','expected','informational','unresolved')),
+    answer_context      TEXT NOT NULL DEFAULT 'unresolved' CHECK (answer_context IN ('owed','expected','informational','unresolved')),
     -- The most human actor any event of the process named (CloudEvent
     -- `makoakteur`), ordered system < freigabe < freigabe-geaendert < person;
     -- the upsert never lowers it. NULL until an event names one.
@@ -438,14 +438,12 @@ CREATE TABLE process_projections (
     tenant              TEXT        NOT NULL,
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT pp_recipient_answer_context
-        CHECK (answer_context IS NULL OR pid = 21029 OR
-               (answer_context IN ('owed', 'expected', 'unresolved') AND
-                (pid, workflow_name) IN ((55238, 'emob-anmeldung'),
-                                         (55240, 'emob-zuordnungsende'),
-                                         (55242, 'emob-abmeldung'))) OR
-               (pid = 17116 AND answer_context = 'owed' AND
-                workflow_name IN ('gpke-sperrung-msb', 'geli-gas-sperrung-msb'))),
+        CHECK (answer_context <> 'informational' OR pid = 21029),
     CONSTRAINT pp_recipient_receipt_deadline
+        CHECK (pid <> 17116 OR deadline_at IS NULL
+               OR (workflow_name = 'gpke-sperrung-msb' AND answer_context = 'owed'
+                   AND market_reference IS NOT NULL)),
+    CONSTRAINT pp_addressed_answer_deadline
         CHECK (pid NOT IN (21029, 55238, 55240, 55242) OR deadline_at IS NULL
                OR answer_context IS NOT DISTINCT FROM 'owed'
                OR (pid = 21029 AND answer_context IS NOT DISTINCT FROM 'expected')),
@@ -493,6 +491,9 @@ CREATE INDEX pp_deadline_unalerted ON process_projections (deadline_at)
 -- on updated_at. A report grouped by updated_at moves rows between calendar
 -- years as later events touch them, so re-running last year's filing produces
 -- different numbers — which is the one property an annual filing must not have.
+CREATE INDEX pp_market_document ON process_projections
+    (tenant, (market_reference->>'document'), (market_reference->>'transaction'))
+    WHERE market_reference IS NOT NULL;
 CREATE INDEX pp_started      ON process_projections (tenant, started_at DESC);
 CREATE INDEX pp_pid_started  ON process_projections (tenant, pid, started_at);
 CREATE INDEX pp_completed_at ON process_projections (completed_at)

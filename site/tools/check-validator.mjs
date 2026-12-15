@@ -90,8 +90,12 @@ async function exercise(browser, lang, colorScheme) {
     const chip = page.locator(".ps-chip-btn").first();
     await chip.focus();
     await page.keyboard.press("Enter");
-    await share.click();
-    assert.match(page.url(), /#beispiel=/);
+    await page.waitForURL(/#beispiel=.+/);
+    const sampleUrl = page.url();
+    // Choosing the sample sets the same fragment as sharing it.
+    await page.evaluate(() => history.replaceState(null, "", location.pathname));
+    await share.press("Enter");
+    await page.waitForURL(sampleUrl);
     const sample = await editor.inputValue();
     await editor.fill(price.replace("LIN+1++", "LIN+2++"));
     await page.getByRole("heading", { name: ui.fix_format, exact: true }).waitFor();

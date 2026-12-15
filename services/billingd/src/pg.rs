@@ -523,6 +523,10 @@ pub async fn mark_dispatched_tx(
     let Some((tenant, sqlx::types::Json(mut charges))) = draft else {
         return Ok(None);
     };
+    // Check under the draft lock before reissue can replace a stale digest.
+    for charge in &charges {
+        crate::rating::verified_evidence(charge)?;
+    }
     let refs: Vec<_> = charges
         .iter()
         .filter(|line| line.get("corrects").is_none())

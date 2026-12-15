@@ -459,6 +459,7 @@ fn end_msb_answer(reason: &str, closure_includes_malo: Option<bool>) -> PendingO
     let received = WimDeviceChangeWorkflow::handle(
         &Default::default(),
         DeviceChangeCommand::ReceiveUtilmd {
+            document_number: "BGM-TEST-1".to_owned(),
             pid: pid(55051),
             sender: MarktpartnerCode::new(LF),
             receiver: MarktpartnerCode::new(NB),

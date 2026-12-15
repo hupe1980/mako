@@ -59,12 +59,7 @@ pub struct CommandsApiState {
     /// so operators can tune replay latency vs. write amplification without
     /// recompiling.
     pub snapshot_interval: u64,
-    /// Optional `marktd` client for the Konfigurationsprodukt guard.
-    ///
-    /// When set, `wim.steuerungsauftrag.bestaetigen` checks that the contracted
-    /// `produkt_code` (from the original ORDERS) is in the SR's
-    /// `konfigurationsprodukte` list before dispatching the positive ORDRSP.
-    /// When `None`, the guard is disabled (dev mode / deployments without marktd).
+    /// Required for a positive control answer carrying a Konfigurationsprodukt.
     pub marktd_client: Option<std::sync::Arc<mako_markt::marktd_client::MarktdClient>>,
 }
 
@@ -250,6 +245,8 @@ pub enum DispatchError {
     /// This should not occur under normal operation — it indicates a bug in
     /// the process-initiation path that registered the same MaLo twice.
     AmbiguousProcess { business_key: String, count: usize },
+    /// Open PIDs for the exact sender, document and answering MSB.
+    ReadingOrderMismatch { pids: Vec<u32> },
     /// Authorized open transactions at the addressed location.
     MarketReferenceMismatch {
         ambiguous: bool,

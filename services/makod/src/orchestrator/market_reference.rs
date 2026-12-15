@@ -186,9 +186,53 @@ pub(crate) fn announcement(
     }
 }
 
+pub(crate) fn device_change(
+    pid: u32,
+    sender: &str,
+    receiver: &str,
+    document: &str,
+    transaction: &str,
+) -> Option<MarketReference> {
+    let (from, to) = match pid {
+        55039 | 44039 => ("MSB", "MSB"),
+        55042 | 44042 | 55051 | 44051 => ("MSB", "NB"),
+        55168 | 44168 => ("NB", "MSB"),
+        _ => return None,
+    };
+    let mut reference = order(
+        Direction::Inbound,
+        (sender, from),
+        (receiver, to),
+        document,
+        pid,
+    );
+    reference.transaction = Some(transaction.to_owned());
+    reference.is_valid().then_some(reference)
+}
+
 pub(crate) fn received_order_event(
     event: &mako_engine::envelope::EventEnvelope,
 ) -> Option<MarketReference> {
+    if event.workflow_id.name.as_ref() == mako_wim::WORKFLOW_NAME {
+        let mako_wim::DeviceChangeEvent::Initiated {
+            document_number: Some(document),
+            vorgangsnummer: Some(transaction),
+            incoming_msb,
+            grid_operator,
+            pruefidentifikator,
+            ..
+        } = serde_json::from_value(event.payload.clone()).ok()?
+        else {
+            return None;
+        };
+        return device_change(
+            pruefidentifikator.as_u32(),
+            incoming_msb.as_str(),
+            grid_operator.as_str(),
+            &document,
+            &transaction,
+        );
+    }
     if event.workflow_id.name.as_ref() == mako_gabi_gas::MMMA_WORKFLOW_NAME {
         let mako_gabi_gas::mmma::MmmaEvent::AnforderungEingegangen { anforderung } =
             serde_json::from_value(event.payload.clone()).ok()?

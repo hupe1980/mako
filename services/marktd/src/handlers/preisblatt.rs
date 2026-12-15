@@ -117,6 +117,7 @@ pub struct PreisblattResponse {
         ("nb_mp_id" = String, Path, description = "NB GLN (13-digit BDEW/DVGW code)"),
         PreisblattQuery,
     ),
+    extensions(("x-mcp" = json!({"tool":"get_preisblatt","level":"read","manual":true}))),
     responses(
         (status = 200, description = "PreisblattNetznutzung JSON", body = PreisblattResponse),
         (status = 404, description = "No price sheet found for this NB on the given date"),

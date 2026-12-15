@@ -17,7 +17,7 @@ use time::format_description::well_known::Rfc3339;
 use time::macros::datetime;
 use uuid::Uuid;
 
-async fn pg_pool() -> Database {
+pub(super) async fn pg_pool() -> Database {
     let (pool, container) = postgres(4).await;
     processd::pg::MIGRATOR
         .run(&pool)
@@ -47,6 +47,7 @@ fn event(
         "specversion": "1.0",
         "id": Uuid::new_v4().to_string(),
         "source": "makod",
+        "dataclassification": "confidential", "dataregulation": "GDPR", "datacategory": "standard",
         "type": ce_type,
         "subject": process.to_string(),
         "time": at.format(&Rfc3339).expect("rfc3339"),
@@ -423,7 +424,12 @@ async fn mcp_read(
         .into()
 }
 
-fn announcement(own: &str, outgoing: bool, process: Uuid, at: OffsetDateTime) -> serde_json::Value {
+pub(super) fn announcement(
+    own: &str,
+    outgoing: bool,
+    process: Uuid,
+    at: OffsetDateTime,
+) -> serde_json::Value {
     use mako_engine::types::{MarktpartnerCode, MeLo, MessageRef, Pruefidentifikator};
     use mako_engine::workflow::Workflow as _;
     use mako_wim::{
@@ -860,7 +866,62 @@ async fn an_addressed_blocking_order_shows_its_own_answer_and_deadline() {
         ("geli-gas-sperrung-msb", "GAS", false),
     ] {
         let process = Uuid::new_v4();
-        let data = serde_json::json!({"market_reference":reference, "answer_context":"owed", "sparte":sector});
+        let data = serde_json::json!({"market_reference":reference, "answer_context":"owed", "sparte":sector,
+            "own_mp_id":reference["receiver"]["id"], "partner_mp_id":reference["sender"]["id"], "own_role":"MSB"});
+        let mut order = event(
+            mako_events::mako::PROCESS_INITIATED,
+            process,
+            17116,
+            at,
+            data.clone(),
+        );
+        order["marktrole"] = "MSB".into();
+        order["makoworkflow"] = workflow.into();
+        for invalid in [
+            serde_json::json!(u64::from(u32::MAX) + 1 + 17116),
+            (-1).into(),
+            "17116".into(),
+            serde_json::Value::Null,
+        ] {
+            let mut bad = order.clone();
+            bad["makopid"] = invalid;
+            assert!(matches!(
+                project(&obs, &bad).await,
+                Err(processd::obs::error::ObsError::InvalidPid)
+            ));
+        }
+        for (path, value) in [
+            ("/market_reference/direction", "outbound"),
+            ("/market_reference/pruefidentifikator", "17115"),
+            ("/market_reference/sender/role", "LF"),
+            ("/partner_mp_id", "9900357000028"),
+            ("/own_mp_id", "9900357000004"),
+            ("/answer_context", "expected"),
+            ("/sparte", if sector == "GAS" { "STROM" } else { "GAS" }),
+        ] {
+            let mut bad = order.clone();
+            *bad["data"].pointer_mut(path).unwrap() = value.into();
+            assert!(
+                matches!(
+                    project(&obs, &bad).await,
+                    Err(processd::obs::error::ObsError::ConflictingProjection(_))
+                ),
+                "{path}"
+            );
+        }
+        assert!(obs.repo.get(process, TENANT).await.unwrap().is_none());
+        let mut sparse = order;
+        sparse["data"]
+            .as_object_mut()
+            .unwrap()
+            .remove("market_reference");
+        project(&obs, &sparse).await.unwrap();
+        let pending = obs.repo.get(process, TENANT).await.unwrap().unwrap();
+        assert_eq!(
+            pending.answer_context,
+            processd::obs::domain::AnswerContext::Unresolved
+        );
+        assert!(pending.deadline_at.is_none());
         for (kind, time) in [
             (mako_events::mako::PROCESS_INITIATED, at),
             (
@@ -879,7 +940,7 @@ async fn an_addressed_blocking_order_shows_its_own_answer_and_deadline() {
             );
             assert_eq!(
                 stored.answer_context,
-                Some(processd::obs::domain::AnswerContext::Owed)
+                processd::obs::domain::AnswerContext::Owed
             );
             assert_eq!(
                 stored.deadline_at.map(|d| d.unix_timestamp_nanos() / 1_000),
@@ -1000,4 +1061,105 @@ async fn modell_2_views_identify_two_originals_on_one_location_and_the_party_owi
             }
         }
     }
+}
+
+/// A document can contain several transactions. Filters apply before the page limit.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn original_transaction_filters_are_exact_on_rest_and_mcp() {
+    use axum::{
+        body::{Body, to_bytes},
+        http::Request,
+    };
+    use mako_service::oidc::demo;
+    use serde_json::json;
+    use tower::ServiceExt as _;
+
+    let (pool, _pg) = pg_pool().await;
+    let cfg: processd::config::Config =
+        toml::from_str(include_str!("../../../../../deploy/demo/processd.toml")).unwrap();
+    let tenant = cfg.identity.tenant.clone();
+    let app = mako_service::build_for_test_on::<processd::Processd>(cfg, pool.clone())
+        .await
+        .unwrap();
+    let endpoint = mako_service::mcp::conformance::Endpoint::serve(app.clone(), "/mcp").await;
+    let token = demo::mint(demo::persona("admin").unwrap());
+    let mut obs = state(&pool);
+    let at = datetime!(2026-11-02 09:00 UTC);
+    let selected = Uuid::new_v4();
+    for (owner, doc, tx, id) in [
+        (tenant.as_str(), "IFT-21029", "01", selected),
+        (tenant.as_str(), "IFT-21029", "1", Uuid::new_v4()),
+        (tenant.as_str(), "IFT-Other", "01", Uuid::new_v4()),
+        ("another-operator", "IFT-21029", "01", Uuid::new_v4()),
+    ] {
+        obs.tenant = owner.to_owned();
+        let mut notice = announcement("MSB", false, id, at);
+        notice["data"]["market_reference"] = json!({
+            "document":doc,"transaction":tx,
+            "sender":{"id":"9900357000004","role":"MSB"},
+            "receiver":{"id":"9900357000028","role":"MSB"},
+            "direction":"inbound","pruefidentifikator":"21029"
+        });
+        project(&obs, &notice).await.unwrap();
+    }
+    let get = async |query: &str| {
+        let request = Request::get(format!("/obs/processes?{query}"))
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap();
+        app.clone().oneshot(request).await.unwrap()
+    };
+    for bad in [
+        "transaction=01",
+        "document=%20",
+        "document=ABC&transactoin=01",
+        "pid=4294967295",
+        "answer_context=unknown",
+    ] {
+        assert_eq!(get(bad).await.status(), 400, "{bad}");
+    }
+    let read = async |query: &str| {
+        let response = get(query).await;
+        assert_eq!(response.status(), 200);
+        serde_json::from_slice::<Vec<serde_json::Value>>(
+            &to_bytes(response.into_body(), 65536).await.unwrap(),
+        )
+        .unwrap()
+    };
+    assert_eq!(read("document=IFT-21029").await.len(), 2);
+    assert!(
+        read("document=IFT-21029&answer_context=expected")
+            .await
+            .is_empty()
+    );
+    let rows = read("document=IFT-21029&transaction=01&answer_context=owed&limit=1").await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["process_id"], selected.to_string());
+    let answer = mcp_read(
+        &endpoint,
+        &token,
+        "list_processes_by_family",
+        json!({
+            "family":"wim","document":"IFT-21029","transaction":"01","answer_context":"owed","limit":1
+        }),
+    )
+    .await;
+    let page = mcp_read(
+        &endpoint,
+        &token,
+        "list_processes_by_family",
+        json!({
+            "family":"wim","document":"IFT-21029","limit":1
+        }),
+    )
+    .await;
+    assert_eq!(page["count"], 1);
+    assert_eq!(page["saturated"], true);
+    assert_eq!(answer["saturated"], false);
+    assert_eq!(answer["count"], 1, "{answer}");
+    assert_eq!(
+        answer["processes"][0]["market_reference"],
+        rows[0]["market_reference"]
+    );
 }

@@ -179,7 +179,7 @@ pub struct ProcessRow {
     /// The Festlegung the deadline came from.
     pub deadline_source: Option<String>,
     /// Recipient-specific responsibility for the business answer.
-    pub answer_context: Option<crate::obs::domain::AnswerContext>,
+    pub answer_context: crate::obs::domain::AnswerContext,
     pub market_reference: Option<mako_service::market_reference::MarketReference>,
     /// When the recorded business answer occurred, RFC 3339.
     #[schemars(extend("format" = "date-time"))]
@@ -267,6 +267,15 @@ pub struct OpenProcessCount {
 /// The filter `list_open_processes` and `count_open_processes` share: one
 /// of the two lists named, `malos` capped.
 fn check_open_filter(pids: &[u32], malos: &[String]) -> Result<(), McpError> {
+    if pids
+        .iter()
+        .any(|pid| super::domain::database_pid(*pid).is_err())
+    {
+        return Err(McpError::invalid_params(
+            "PID exceeds the supported integer range",
+            None,
+        ));
+    }
     if pids.is_empty() && malos.is_empty() {
         return Err(McpError::invalid_params("name pids, malos or both", None));
     }
@@ -330,7 +339,13 @@ pub struct GetProcessStpRateParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ListByFamilyParams {
+    /// Exact original BGM document number.
+    pub document: Option<String>,
+    /// Original transaction within the given document.
+    pub transaction: Option<String>,
+    pub answer_context: Option<crate::obs::domain::AnswerContext>,
     /// Process family — one of the families the projection writes.
     #[schemars(schema_with = "family_schema")]
     pub family: String,
@@ -386,6 +401,7 @@ impl ProcessdMcpHandler {
                        that list, absent when the list is unknown. Quote `bedeutung`; never \
                        translate a code yourself. `erc_code` is the APERAK error code, not the \
                        answer's.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<ProcessProjectionView>()
     )]
@@ -432,6 +448,7 @@ impl ProcessdMcpHandler {
                        carries deadline_source, the Festlegung the deadline came from. \
                        `saturated` means at least the cap was waiting, never that the cap was \
                        all there was.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<OverdueProcesses>()
     )]
@@ -467,6 +484,7 @@ impl ProcessdMcpHandler {
                        (up to 200), the earliest business Frist \
                        first and those without one last, a page at a time (`nach` = the previous \
                        page's `weiter`). Each row carries deadline_source.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<OpenProcesses>()
     )]
@@ -525,6 +543,7 @@ impl ProcessdMcpHandler {
                        the given MaLos (up to 200): `offen` in total, `heute_faellig` whose Frist \
                        ends between now and the end of the Europe/Berlin day, and the earliest \
                        of those. Overdue ones are list_overdue_processes'.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<OpenProcessCount>()
     )]
@@ -574,6 +593,7 @@ impl ProcessdMcpHandler {
                        counts the supplier-change workflows' own Antwortfrist-lapse reports. \
                        Neither measures an APERAK delivery window. Rates are null when the \
                        bucket contains nothing measurable — never 0.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<KpiReportView>()
     )]
@@ -622,6 +642,7 @@ impl ProcessdMcpHandler {
                        third_party in percentage points; positive means the affiliate fared \
                        better. Null when either group is below the minimum sample — an \
                        unstatable gap, not a zero one. No regulatory threshold exists.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_parity_report(
@@ -632,7 +653,7 @@ impl ProcessdMcpHandler {
         use sqlx::Row;
 
         let days = i32::try_from(p.days.unwrap_or(90)).unwrap_or(90);
-        let rows = sqlx::query(mako_service::sql::dynamic(format!(
+        let rows = sqlx::query(
             r"SELECT initiator_is_affiliate,
                      COUNT(*) AS total,
                      COUNT(*) FILTER (WHERE state = 'completed') AS completed,
@@ -643,13 +664,13 @@ impl ProcessdMcpHandler {
                      ) AS frist_breached
               FROM process_projections
               WHERE tenant = $1
-                AND pid IN ({pids})
+                AND pid = ANY($3::bigint[])
                 AND started_at >= now() - make_interval(days => $2::int)
               GROUP BY initiator_is_affiliate",
-            pids = crate::obs::worker::parity_pids_sql(),
-        )))
+        )
         .bind(&self.state.tenant)
         .bind(days)
+        .bind(crate::obs::worker::parity_pids())
         .fetch_all(&self.state.pool)
         .await
         .map_err(|e| McpError::internal_error(e.to_string(), None))?;
@@ -704,6 +725,7 @@ impl ProcessdMcpHandler {
                        antwortfrist_abgelaufen processes are reported separately because neither has \
                        ended. Null when nothing ended in the window. No regulatory target \
                        exists — compare against your own operating goal.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<ProcessStpRate>()
     )]
@@ -767,14 +789,11 @@ impl ProcessdMcpHandler {
         .map_err(|e| McpError::internal_error(e.to_string(), None))
     }
 
-    /// List processes by workflow family.
-    ///
-    /// Useful for investigating a drop inside one family (e.g. "all rejected
-    /// GPKE processes this week").
     #[tool(
-        description = "List processes of one family, newest first, optionally filtered by state. \
-                       The `family` and `state` parameters enumerate the accepted values.",
-        annotations(read_only_hint = true, open_world_hint = false)
+        description = "List one family, newest first. Filter by state, answer_context, original document and transaction. A transaction requires its document.",
+        meta = mako_service::mcp::read_meta(),
+        annotations(read_only_hint = true, open_world_hint = false),
+        output_schema = rmcp::handler::server::tool::schema_for_output::<FamilyProcesses>()
     )]
     async fn list_processes_by_family(
         &self,
@@ -811,34 +830,53 @@ impl ProcessdMcpHandler {
             ));
         }
 
-        let limit = p.limit.unwrap_or(50).min(500);
+        let limit = p.limit.unwrap_or(50).clamp(1, 500);
         let repo = crate::obs::pg::PgProcessProjectionRepository::new(self.state.pool.clone());
+        let query = ObsQuery {
+            state,
+            family: Some(p.family.clone()),
+            tenant: Some(self.state.tenant.clone()),
+            document: p.document,
+            transaction: p.transaction,
+            answer_context: p.answer_context,
+            limit: limit + 1,
+            ..ObsQuery::default()
+        };
+        query
+            .validate()
+            .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
         let rows = repo
-            .query(&ObsQuery {
-                state,
-                family: Some(p.family.clone()),
-                tenant: Some(self.state.tenant.clone()),
-                limit,
-                ..ObsQuery::default()
-            })
+            .query(&query)
             .await
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-
-        let saturated = u32::try_from(rows.len()).unwrap_or(u32::MAX) >= limit;
-        let processes: Vec<ProcessProjectionView> =
-            rows.iter().map(ProcessProjectionView::from).collect();
-
-        ContentBlock::json(serde_json::json!({
-            "family": p.family,
-            "state_filter": p.state,
-            "count": processes.len(),
-            "saturated": saturated,
-            "limit": limit,
-            "processes": processes,
-        }))
-        .map(|b| CallToolResult::success(vec![b]))
-        .map_err(|e| McpError::internal_error(e.message, None))
+        let processes: Vec<_> = rows
+            .iter()
+            .take(limit as usize)
+            .map(ProcessProjectionView::from)
+            .collect();
+        serde_json::to_value(FamilyProcesses {
+            family: p.family,
+            state_filter: p.state,
+            count: processes.len(),
+            saturated: rows.len() > processes.len(),
+            limit,
+            processes,
+        })
+        .map(CallToolResult::structured)
+        .map_err(|e| McpError::internal_error(e.to_string(), None))
     }
+}
+
+/// A bounded search for original market transactions.
+#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+pub struct FamilyProcesses {
+    pub family: String,
+    pub state_filter: Option<String>,
+    pub count: usize,
+    /// Another matching row exists beyond the limit.
+    pub saturated: bool,
+    pub limit: u32,
+    pub processes: Vec<ProcessProjectionView>,
 }
 
 /// One projection, as every tool on this surface renders it.
@@ -863,7 +901,7 @@ pub struct ProcessProjectionView {
     /// The Festlegung the deadline came from.
     pub deadline_source: Option<String>,
     /// Recipient-specific responsibility for the business answer.
-    pub answer_context: Option<crate::obs::domain::AnswerContext>,
+    pub answer_context: crate::obs::domain::AnswerContext,
     pub market_reference: Option<mako_service::market_reference::MarketReference>,
     /// When the recorded business answer occurred, RFC 3339.
     #[schemars(extend("format" = "date-time"))]
@@ -1125,7 +1163,7 @@ pub(crate) fn instructions() -> String {
              - `get_parity_report(days)` — § 7a Abs. 5 EnWG affiliate vs third-party; \
              `gap_pp` is affiliate − third_party, positive means the affiliate fared better\n\
              - `get_process_stp_rate(days)` — completions over processes that ended\n\
-             - `list_processes_by_family(family, state, limit)`\n\
+             - `list_processes_by_family(family, state, document, transaction, answer_context, limit)`\n\
              \n\
              ## Prompts (2)\n\
              - `audit-kpi` — read a period's KPIs without confusing the two clocks\n\
@@ -1233,7 +1271,7 @@ mod schema_tests {
             malo_id: None,
             partner_mp_id: None,
             mdm_role: None,
-            answer_context: None,
+            answer_context: crate::obs::domain::AnswerContext::Unresolved,
             market_reference: None,
             eingriff: None,
             deadline_at: None,

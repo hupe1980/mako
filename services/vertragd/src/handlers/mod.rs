@@ -26,6 +26,7 @@ pub mod kunden;
 pub mod market;
 pub mod rahmenvertraege;
 pub mod stammdaten;
+pub mod suspensions;
 pub mod vertraege;
 
 use std::sync::Arc;
@@ -83,6 +84,7 @@ pub struct ApiDoc;
 pub fn api() -> OpenApiRouter {
     OpenApiRouter::with_openapi(<ApiDoc as utoipa::OpenApi>::openapi())
         // ── Kunden ───────────────────────────────────────────────────────────
+        .routes(routes!(suspensions::reconcile))
         .routes(routes!(kunden::list_kunden, kunden::create_kunde))
         .routes(routes!(kunden::get_kunde, kunden::update_kunde))
         .routes(routes!(kunden::get_kunde_by_sub))

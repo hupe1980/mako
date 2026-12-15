@@ -633,31 +633,84 @@ async fn received_esa_request(
     ))
 }
 
+fn validate_decision_fields(
+    payload: &serde_json::Value,
+    terms: &[&str],
+) -> Result<(), DispatchError> {
+    let invalid = |msg: &str| DispatchError::InvalidPayload(msg.to_owned());
+    let fields = payload
+        .as_object()
+        .ok_or_else(|| invalid("expected an ESA decision"))?;
+    let mut location = false;
+    for (key, value) in fields {
+        match key.as_str() {
+            "process_id" | "request_document" | "esa_mp_id" | "messprodukt" => {}
+            "malo_id" | "melo_id" | "lokations_id" if !location => location = true,
+            "malo_id" | "melo_id" | "lokations_id" => {
+                return Err(invalid("supply only one ESA location"));
+            }
+            "auto_stp" if value.is_boolean() => {}
+            "reason" if value.is_string() => {}
+            field if terms.contains(&field) => {}
+            _ => {
+                return Err(invalid(&format!(
+                    "unknown or invalid ESA decision field: {key}"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn offer_instant(
+    payload: &serde_json::Value,
+    key: &str,
+) -> Result<Option<time::OffsetDateTime>, DispatchError> {
+    payload
+        .get(key)
+        .map(|v| {
+            v.as_str()
+                .and_then(|s| {
+                    time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339)
+                        .ok()
+                })
+                .ok_or_else(|| {
+                    DispatchError::InvalidPayload(format!("{key} must be an RFC 3339 timestamp"))
+                })
+        })
+        .transpose()
+}
+
 /// Send QUOTES 15003 for the received request. Currency defaults to EUR and validity to 14 days.
 pub(super) async fn dispatch_wim_wertebestellung_anbieten(
     state: &CommandsApiState,
     payload: &serde_json::Value,
 ) -> Result<DispatchOutcome, DispatchError> {
+    validate_decision_fields(
+        payload,
+        &[
+            "bindungsfrist_tage",
+            "fruehester_start",
+            "contact",
+            "contact_comm",
+            "preise",
+            "obis",
+            "waehrung",
+            "currency",
+        ],
+    )?;
     let (identity, esa, msb) = received_esa_request(state, payload).await?;
-    // ÜT of the outbound QUOTES. The `DTM+273` Bindungsfrist is a **duration**
-    // measured from it, so it is pinned here — once — and handed to the pure
-    // workflow: a retried `handle` must render the same day count on the wire.
+    // DTM+273 is a duration from the send instant. Pin it before workflow replay.
     let gesendet_am = time::OffsetDateTime::now_utc();
-    let bindungsfrist = payload
-        .get("bindungsfrist")
-        .and_then(|v| v.as_str())
-        .and_then(|s| {
-            time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).ok()
-        })
-        .unwrap_or(gesendet_am + time::Duration::days(14));
-    // `DTM+469` — the earliest start the MSB offers. Defaults inside the
-    // workflow to the ESA's Wunschtermin when the MSB can meet it.
-    let fruehester_start = payload
-        .get("fruehester_start")
-        .and_then(|v| v.as_str())
-        .and_then(|s| {
-            time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).ok()
-        });
+    let bindungsfrist_tage = match payload.get("bindungsfrist_tage") {
+        None => std::num::NonZeroU32::new(14).expect("positive default"),
+        Some(days) => serde_json::from_value(days.clone()).map_err(|_| {
+            DispatchError::InvalidPayload(
+                "bindungsfrist_tage must be a positive whole number".into(),
+            )
+        })?,
+    };
+    let fruehester_start = offer_instant(payload, "fruehester_start")?;
     let angebot = parse_angebot(payload)?;
     let ansprechpartner = parse_ansprechpartner(payload)?;
     // The ESA's order echoes the offer's BGM in RFF+AAG.
@@ -678,7 +731,7 @@ pub(super) async fn dispatch_wim_wertebestellung_anbieten(
             ansprechpartner,
             document_number,
             message_ref: MessageRef::new(message_ref),
-            bindungsfrist,
+            bindungsfrist_tage,
             fruehester_start,
             angebot,
             gesendet_am,
@@ -699,51 +752,59 @@ fn parse_angebot(
 ) -> Result<Box<mako_wim::esa::Angebot>, DispatchError> {
     use mako_wim::esa::{Angebot, Preisposition, Preistyp};
 
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Price {
+        artikel_id: String,
+        betrag: String,
+        art: Option<String>,
+        einheit: Option<String>,
+    }
+    let invalid = |msg: &str| DispatchError::InvalidPayload(msg.to_owned());
     let obis_kennzahlen: Vec<String> = payload
         .get("obis")
-        .and_then(serde_json::Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|v| v.as_str().map(str::to_owned))
-        .collect();
-
-    let mut preise = Vec::new();
-    for entry in payload
-        .get("preise")
-        .and_then(serde_json::Value::as_array)
-        .into_iter()
-        .flatten()
+        .map(|v| serde_json::from_value(v.clone()))
+        .transpose()
+        .map_err(|e| invalid(&format!("obis: {e}")))?
+        .unwrap_or_default();
+    if obis_kennzahlen
+        .iter()
+        .any(|id| rubo4e::identifiers::ObisCode::new(id).is_err())
     {
-        let artikel_id = entry
-            .get("artikel_id")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| {
-                DispatchError::InvalidPayload(
-                    "preise[].artikel_id is required — SG27 PIA+Z02 is Muss inside the Positionsblock (QUOTES AHB 1.1a Kap. 4.3 condition [2042])"
-                        .to_owned(),
-                )
-            })?
-            .to_owned();
-        let betrag = entry
-            .get("betrag")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| {
-                DispatchError::InvalidPayload(
-                    "preise[].betrag is required — SG31 PRI DE 5118 is Muss".to_owned(),
-                )
-            })?
-            .to_owned();
+        return Err(invalid("obis requires valid OBIS codes"));
+    }
+    let currency = match (payload.get("waehrung"), payload.get("currency")) {
+        (None, None) => "EUR",
+        (Some(v), None) | (None, Some(v)) => v
+            .as_str()
+            .filter(|s| s.len() == 3 && s.bytes().all(|b| b.is_ascii_uppercase()))
+            .ok_or_else(|| invalid("waehrung requires a three-letter currency code"))?,
+        _ => return Err(invalid("supply only one currency")),
+    };
+    let entries: Vec<Price> = serde_json::from_value(payload["preise"].clone())
+        .map_err(|e| invalid(&format!("preise: {e}")))?;
+    let mut preise = Vec::new();
+    for Price {
+        artikel_id,
+        betrag,
+        art,
+        einheit,
+    } in entries
+    {
+        if betrag.contains('_') || rust_decimal::Decimal::from_str_exact(&betrag).is_err() {
+            return Err(invalid("preise[].betrag requires an exact decimal string"));
+        }
         let preistyp = Preistyp::from_article(&artikel_id).ok_or_else(|| {
             DispatchError::InvalidPayload(format!(
                 "Artikel-ID {artikel_id:?} requires a price suffix of 01, 02 or 03"
             ))
         })?;
-        if entry
-            .get("art")
-            .is_some_and(|code| code.as_str() != Some(preistyp.pri_code()))
-            || entry
-                .get("einheit")
-                .is_some_and(|unit| unit.as_str() != Some(preistyp.unit()))
+        if art
+            .as_deref()
+            .is_some_and(|code| code != preistyp.pri_code())
+            || einheit
+                .as_deref()
+                .is_some_and(|unit| unit != preistyp.unit())
         {
             return Err(DispatchError::InvalidPayload(format!(
                 "Artikel-ID {artikel_id:?} requires {} per {}",
@@ -767,14 +828,7 @@ fn parse_angebot(
     }
 
     Ok(Box::new(Angebot {
-        waehrung: Some(
-            payload
-                .get("waehrung")
-                .or_else(|| payload.get("currency"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("EUR")
-                .to_owned(),
-        ),
+        waehrung: Some(currency.to_owned()),
         preise,
         obis_kennzahlen,
         // `DTM+279` is stated on the wire by the renderer, not tracked here.
@@ -788,6 +842,7 @@ pub(super) async fn dispatch_wim_wertebestellung_anfrage_ablehnen(
     state: &CommandsApiState,
     payload: &serde_json::Value,
 ) -> Result<DispatchOutcome, DispatchError> {
+    validate_decision_fields(payload, &["antwort_code"])?;
     let (identity, _, _) = received_esa_request(state, payload).await?;
     let antwort_code = esa_antwort_code(payload, mako_pruefung::codes::EBD_ESA_ANFRAGE)?;
     dispatch_to_identity::<mako_wim::wertebestellung::WimWertebestellungWorkflow, _>(
@@ -877,6 +932,7 @@ pub(super) async fn dispatch_wim_wertebestellung_bestellung_beantworten(
     state: &CommandsApiState,
     payload: &serde_json::Value,
 ) -> Result<DispatchOutcome, DispatchError> {
+    validate_decision_fields(payload, &["antwort_code"])?;
     let (identity, _, request_document) = esa_answer_target(state, payload).await?;
     let antwort_code = esa_antwort_code(payload, mako_pruefung::codes::EBD_ESA_BESTELLUNG)?;
     let reason = esa_answer_reason(payload);
@@ -900,6 +956,7 @@ pub(super) async fn dispatch_wim_wertebestellung_stornierung_beantworten(
     state: &CommandsApiState,
     payload: &serde_json::Value,
 ) -> Result<DispatchOutcome, DispatchError> {
+    validate_decision_fields(payload, &["antwort_code"])?;
     let (identity, _, request_document) = esa_answer_target(state, payload).await?;
     let antwort_code = esa_antwort_code(payload, mako_pruefung::codes::EBD_ESA_STORNIERUNG)?;
     let reason = esa_answer_reason(payload);
@@ -927,6 +984,7 @@ pub(super) async fn dispatch_wim_wertebestellung_abbestellung_beantworten(
     state: &CommandsApiState,
     payload: &serde_json::Value,
 ) -> Result<DispatchOutcome, DispatchError> {
+    validate_decision_fields(payload, &["antwort_code"])?;
     let (identity, _, request_document) = esa_answer_target(state, payload).await?;
     let antwort_code = esa_antwort_code(payload, mako_pruefung::codes::EBD_ESA_BEENDIGUNG)?;
     let reason = esa_answer_reason(payload);

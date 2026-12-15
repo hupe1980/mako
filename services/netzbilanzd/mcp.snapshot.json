@@ -1,6 +1,11 @@
 [
   {
     "name": "get_billing_summary",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -31,6 +36,11 @@
   },
   {
     "name": "get_draft",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -52,6 +62,11 @@
   },
   {
     "name": "get_policy",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -64,6 +79,11 @@
   },
   {
     "name": "get_submission_run",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -85,6 +105,11 @@
   },
   {
     "name": "get_submission_status",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -107,6 +132,11 @@
   },
   {
     "name": "list_corrections",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -186,6 +216,11 @@
   },
   {
     "name": "list_disputed",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -265,6 +300,11 @@
   },
   {
     "name": "list_drafts",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -344,6 +384,11 @@
   },
   {
     "name": "list_failed_submissions",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -366,6 +411,11 @@
   },
   {
     "name": "list_korrekturbedarf",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -438,6 +488,11 @@
   },
   {
     "name": "list_kostenblatt_gaps",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -468,6 +523,11 @@
   },
   {
     "name": "list_pending_kostenblatt",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -498,6 +558,11 @@
   },
   {
     "name": "list_undispatched",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -520,6 +585,11 @@
   },
   {
     "name": "list_webhook_deliveries",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true
     },
@@ -571,6 +641,7 @@
             "required": [
               "id",
               "endpoint_id",
+              "event_source",
               "event_id",
               "event_type",
               "status",
@@ -596,6 +667,10 @@
               "event_id": {
                 "type": "string",
                 "description": "The CloudEvent `id`, sent as `webhook-id`."
+              },
+              "event_source": {
+                "type": "string",
+                "description": "The CloudEvent source that scopes the event ID."
               },
               "event_type": {
                 "type": "string",
@@ -705,6 +780,11 @@
   },
   {
     "name": "list_webhook_endpoints",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true
     },

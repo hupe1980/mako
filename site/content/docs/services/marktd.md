@@ -1,6 +1,6 @@
 +++
 title = "marktd Operator Guide"
-description = "Operator guide for marktd, the market data hub: Marktpartner, Marktlokationen, price sheets and the durable CloudEvents fan-out every other service reads."
+description = "Register market partners and locations in marktd, publish price sheets and route CloudEvents to the right tenant and market role."
 weight = 22
 +++
 `marktd` is the **market data hub** — the single source of truth for market
@@ -358,7 +358,7 @@ is a `422` naming the stage in `code`:
 | `GET/PUT` | `/api/v1/melos/{melo_id}/msb` | `read-melo-msb` / `write-melo-msb` | MSB on `?at=` (WiM Teil 2 UC 4.1.1); PUT `{ msb_mp_id, valid_from }` closes the open assignment, and may state `msb_rolle` (`GRUNDZUSTAENDIG`/`WETTBEWERBLICH`/`AUFFANG`), `grundlage` (`VERTRAG`/`WEITERVERPFLICHTUNG`) and `gmsb_mp_id` |
 | `GET` | `/api/v1/melos/{melo_id}/msb/history` | `read-melo-msb` | Dated MSB timeline |
 | `GET/PUT` | `/api/v1/malos/{malo_id}/bilanzierung` | `read-bilanzierung` / `write-bilanzierung` | BO4E `Bilanzierung` keyed on `(malo, bilanzierungsbeginn)`; GET at `?at=`. `422` without `bilanzierungsbeginn` or with an end at/before it |
-| `GET` | `/api/v1/malos/{malo_id}/bilanzierung/history` | `read-bilanzierung` | Full history |
+| `GET` | `/api/v1/malos/{malo_id}/bilanzierung/history` | `read-bilanzierung` | Full history by effective date |
 | `GET` | `/api/v1/melos/{melo_id}/sharing-eligibility` | `read-sharing-eligibility` | §42c EnWG metering capability: Zählerstandsgangmessung (§2 Satz 1 Nr. 27 MsbG) or viertelstündliche RLM, with `basis`, `required_action`, `reasons`, `evidence` |
 | `PUT` | `/api/v1/zaehler/{zaehler_id}` | `write-device` | Upsert a Zähler through the gate |
 | `GET` | `/api/v1/zaehler/{zaehler_id}/zaehlwerke` | `read-device` | `Zaehlwerk` registers (`[]` when none) |
@@ -378,6 +378,12 @@ is a `422` naming the stage in `code`:
 | `GET` | `/api/v1/events` | `read-events` | The outbox as a feed, in commit order |
 | `GET` | `/api/v1/correlations` · `/{id}` | `read-correlation` | Process correlations (`?malo_id=`, `?workflow=`); one by `process_id` or `erp_order_id` |
 | `POST` | `[webhook] inbound_path` | — | Signed CloudEvent from makod, logged before fan-out |
+
+**Which balance-group identifier should I send?** Store the Marktlokation first.
+For Strom, send an X- or Y-EIC with a valid check character. For Gas, send the
+nonblank Gas identifier. A missing MaLo or invalid group returns `422` and leaves
+the history unchanged. The registered function of a Y-EIC is external to the
+code (BDEW-AWH EIC-Vergabe V1.0, chapters 3.5.1 and 3.6.1, pp. 12–14).
 
 ### Notes on the endpoints
 
@@ -1203,10 +1209,8 @@ curl -s -X PUT "http://marktd:8180/api/v1/zaehler/Z001234567/geraete/SMGW-2026-0
 # → 204 No Content + de.mako.markt.geraet.konfiguration.updated
 ```
 
-The configuration is master data for the ERP and `agentd`'s
-`smgw-diagnostics-agent`; no service decides on it (`processd`'s §14a
-Steuerungsauftrag reads the SteuerbareRessource, `edmd`'s certificate expiry its
-own `SmgwSession`).
+The ERP and the SMGW diagnostics agent use this configuration. The certificate
+expiry check in `edmd` reads its own `SmgwSession`.
 
 ### TOU registers and Zaehlzeitdefinition
 
@@ -1287,8 +1291,10 @@ An SR-ID is `C[A-Z0-9]{9}[0-9]` (check digit by the ASCII procedure). The
 `{"konfigurationsprodukte": [...]}` — the list is required (`[]` clears it) —
 and each element crosses the BO4E gate as a `Konfigurationsprodukt` with a
 non-empty `produktcode`. A key the body or BO4E does not define, at any depth,
-is `422` (`bo4e.unknown_field` inside an element): `bandNummer` is one. A `PUT` emits `de.mako.markt.sr.konfigurationsprodukt.updated`;
-`processd` refuses a Steuerungsauftrag for an uncontracted `produktcode`.
+is `422` (`bo4e.unknown_field` inside an element): `bandNummer` is one. A `PUT` emits `de.mako.markt.sr.konfigurationsprodukt.updated`.
+For a coded Steuerungsauftrag, `makod` verifies the product against the
+addressed resource before accepting a positive execution report. A nonzero
+`schema_drift` on the read means the list is incomplete.
 
 ```bash
 curl -s -X PUT "http://marktd:8180/api/v1/steuerbare-ressourcen/C0000000011/konfigurationsprodukte" \
@@ -1452,7 +1458,7 @@ Source: `urn:mako:marktd:tenant:{tenant}`.
 | `de.mako.markt.partner.updated` | `mp_id` | Partner `PUT` | `makod`, ERP |
 | `de.mako.markt.nb-contract.updated` | `contract_id` | NB contract `PUT` | ERP |
 | `de.mako.markt.pricat.published` | `nb_mp_id` | Preisblatt `PUT` | `netzbilanzd`, `invoicd`, ERP |
-| `de.mako.markt.sr.konfigurationsprodukt.updated` | `sr_id` | Konfigurationsprodukte replaced | `processd`, ERP |
+| `de.mako.markt.sr.konfigurationsprodukt.updated` | `sr_id` | Konfigurationsprodukte replaced | ERP |
 | `de.mako.markt.geraet.konfiguration.updated` | `geraet_id` | Konfigurationen `PUT` (`geraet_id`, `zaehler_id`, `count`) | `agentd`, ERP |
 | `de.mako.markt.msb-rahmenvertrag.updated` | contract id | MSB-Rahmenvertrag upsert (`sparte` in `data`) | ERP |
 | `de.mako.markt.netzzugang.antrag.updated` | request id | §20b request upserted or advanced | `makod`, ERP |
@@ -1481,8 +1487,11 @@ uses market fields derived by marktd.
 | `dataschema` | Schema URI for a typed payload, preserved from the producer |
 | `traceparent` · `tracestate` | W3C Trace Context |
 
-For `wim-ersteinbau`, `marktrole` comes from the local party on that announcement. For other relayed events it follows `makoworkflow`. A name ending in `-lf` or
-containing `-lf-` → `LF`; `wim-` → `MSB`; `mabis-` → `BIKO`; otherwise `NB`.
+`marktrole` comes from `own_role` for `wim-ersteinbau` (MSB, LF or NB),
+`emob-zuordnungsende` (LF or NB), `emob-anmeldung` and `emob-abmeldung` (NB).
+A missing or invalid role leaves the extension unset.
+For other named workflows, `-lf` or `-lf-` selects LF, the `wim-` prefix or
+`-msb` suffix selects MSB, and `mabis-` selects BIKO. The default is NB.
 
 ```json
 {

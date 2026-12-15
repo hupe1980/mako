@@ -268,6 +268,7 @@ impl crate::mcp_server::ProcessdMcpHandler {
                        `command` and the `payload` it would be sent with, abgelehnt with \
                        `grund` (stable `code`, the refusal, the tree), or ohne_nachricht. \
                        Claims nothing, sends nothing.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<EntscheidungsProbe>()
     )]

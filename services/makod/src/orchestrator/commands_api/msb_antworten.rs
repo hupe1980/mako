@@ -20,6 +20,7 @@ use super::*;
 #[serde(deny_unknown_fields)]
 struct AnfrageSperrungAntwortBody {
     /// Address of the original ORDERS when several open requests share a MaLo.
+    #[serde(default, deserialize_with = "super::present_reference")]
     market_reference: Option<mako_service::market_reference::MarketReference>,
     /// The Marktlokation the Anfrage names — its `SG2 LOC+172`.
     malo_id: String,
@@ -385,10 +386,67 @@ pub(super) async fn dispatch_wim_execution(
 
 // ── Datenabruf (ORDERS 17102 / 17004 / 17113 → ORDRSP 19102 / 19007 / 19114) ──
 
+// A sender and BGM can address distinct orders at different MSBs or under different PIDs.
+async fn reading_order(
+    state: &CommandsApiState,
+    requester: &str,
+    document: &str,
+    orders_pid: Option<u32>,
+) -> Result<mako_engine::ids::ProcessIdentity, DispatchError> {
+    use mako_gpke::datenabruf_msb::{
+        DatenabrufMsbState, GpkeDatenabrufMsbWorkflow, WORKFLOW_NAME, anfrage_key,
+    };
+
+    let own = answering_strom_msb(state)?;
+    let requester = required(requester, "anfragender_mp_id")?;
+    let document = required(document, "dokumentennummer")?;
+    let key = anfrage_key(requester, document);
+    let mut candidates = Vec::new();
+    for identity in state
+        .store
+        .as_process_registry()
+        .lookup_correlated(state.tenant_id, &key)
+        .await?
+    {
+        if identity.workflow_id.name.as_ref() != WORKFLOW_NAME {
+            continue;
+        }
+        let process = mako_engine::process::Process::<GpkeDatenabrufMsbWorkflow, _>::from_identity(
+            state.store.clone(),
+            identity.clone(),
+        );
+        if let DatenabrufMsbState::Offen { pid, anfrage } = process.state().await?
+            && anfrage.empfaenger.as_str() == own
+            && anfrage.anfragender.as_str() == requester
+            && anfrage.dokumentennummer == document
+        {
+            candidates.push((pid.as_u32(), identity));
+        }
+    }
+    if candidates.is_empty() {
+        return Err(DispatchError::ProcessNotFound {
+            business_key: key,
+            workflow_name: WORKFLOW_NAME,
+        });
+    }
+    let mut matches = candidates
+        .iter()
+        .filter(|(pid, _)| orders_pid.is_none_or(|wanted| wanted == *pid));
+    if let Some((_, identity)) = matches.next()
+        && matches.next().is_none()
+    {
+        return Ok(identity.clone());
+    }
+    let mut pids: Vec<_> = candidates.into_iter().map(|(pid, _)| pid).collect();
+    pids.sort_unstable();
+    Err(DispatchError::ReadingOrderMismatch { pids })
+}
+
 /// Body of `gpke.datenabruf.ablehnen`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DatenabrufAblehnungBody {
+    orders_pid: Option<u32>,
     /// MP-ID of the Anfragender — the ORDERS' `NAD+MS`.
     anfragender_mp_id: String,
     /// The ORDERS' `BGM` DE 1004.
@@ -418,14 +476,15 @@ async fn dispatch_gpke_datenabruf_ablehnung(
     state: &CommandsApiState,
     payload: &serde_json::Value,
 ) -> Result<DispatchOutcome, DispatchError> {
-    use mako_gpke::datenabruf_msb::{
-        DatenabrufMsbCommand, GpkeDatenabrufMsbWorkflow, WORKFLOW_NAME, anfrage_key,
-    };
+    use mako_gpke::datenabruf_msb::{DatenabrufMsbCommand, GpkeDatenabrufMsbWorkflow};
     let body: DatenabrufAblehnungBody = parse_body(payload)?;
-    let key = anfrage_key(
-        required(&body.anfragender_mp_id, "anfragender_mp_id")?,
-        required(&body.dokumentennummer, "dokumentennummer")?,
-    );
+    let identity = reading_order(
+        state,
+        &body.anfragender_mp_id,
+        &body.dokumentennummer,
+        body.orders_pid,
+    )
+    .await?;
     let ansprechpartner = body
         .ansprechpartner
         .map(|a| serde_json::to_value(a).map_err(|e| DispatchError::InvalidPayload(e.to_string())))
@@ -436,10 +495,9 @@ async fn dispatch_gpke_datenabruf_ablehnung(
         ansprechpartner,
         message_ref: MessageRef::new(uuid::Uuid::new_v4().simple().to_string()),
     };
-    dispatch_to_process_in_version::<GpkeDatenabrufMsbWorkflow, _>(
+    dispatch_to_identity_in_version::<GpkeDatenabrufMsbWorkflow, _>(
         state,
-        &key,
-        WORKFLOW_NAME,
+        identity,
         move |current, fv| {
             use mako_engine::workflow::Workflow as _;
             let out = GpkeDatenabrufMsbWorkflow::handle(current, cmd.clone())
@@ -469,6 +527,7 @@ async fn dispatch_gpke_datenabruf_ablehnung(
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DatenabrufWerteBody {
+    orders_pid: Option<u32>,
     /// MP-ID of the Anfragender — the ORDERS' `NAD+MS`.
     anfragender_mp_id: String,
     /// The ORDERS' `BGM` DE 1004.
@@ -509,14 +568,15 @@ async fn dispatch_gpke_datenabruf_werte(
     state: &CommandsApiState,
     payload: &serde_json::Value,
 ) -> Result<DispatchOutcome, DispatchError> {
-    use mako_gpke::datenabruf_msb::{
-        DatenabrufMsbCommand, GpkeDatenabrufMsbWorkflow, WORKFLOW_NAME, anfrage_key,
-    };
+    use mako_gpke::datenabruf_msb::{DatenabrufMsbCommand, GpkeDatenabrufMsbWorkflow};
     let body: DatenabrufWerteBody = parse_body(payload)?;
-    let key = anfrage_key(
-        required(&body.anfragender_mp_id, "anfragender_mp_id")?,
-        required(&body.dokumentennummer, "dokumentennummer")?,
-    );
+    let identity = reading_order(
+        state,
+        &body.anfragender_mp_id,
+        &body.dokumentennummer,
+        body.orders_pid,
+    )
+    .await?;
     let message_ref = MessageRef::new(uuid::Uuid::new_v4().simple().to_string());
     let cmd = if body.zaehlerstaende.is_empty() {
         if body.geraetenummer.is_some() || body.konfigurations_id.is_some() {
@@ -544,7 +604,6 @@ async fn dispatch_gpke_datenabruf_werte(
         }
     };
     use mako_engine::workflow::Workflow as _;
-    let identity = find_identity(state, &key, WORKFLOW_NAME).await?;
     let current = mako_engine::process::Process::<GpkeDatenabrufMsbWorkflow, _>::from_identity(
         state.store.clone(),
         identity.clone(),
@@ -701,14 +760,7 @@ async fn issue_configuration_order(
     let key = issued_order_key(sender, receiver, number);
     let lock = crate::ingest_dispatcher::business_key_locks();
     let _guard = lock.acquire(&key).await;
-    if let Some(known) = state
-        .store
-        .as_process_registry()
-        .lookup_correlated(state.tenant_id, &key)
-        .await?
-        .into_iter()
-        .find(|id| id.workflow_id.name.as_ref() == WORKFLOW_NAME)
-    {
+    if let Some(known) = super::correlated_owner(state, &key, Some(WORKFLOW_NAME), None).await? {
         return Err(DispatchError::DuplicateProcess {
             process_id: known.process_id,
             malo_id: key,
@@ -923,13 +975,7 @@ async fn dispatch_gpke_datenabruf_anforderung(
     }
     let locks = crate::ingest_dispatcher::business_key_locks();
     let _guard = locks.acquire(&key).await;
-    if let Some(owner) = state
-        .store
-        .as_process_registry()
-        .lookup_correlated(state.tenant_id, &key)
-        .await?
-        .first()
-    {
+    if let Some(owner) = super::correlated_owner(state, &key, None, None).await? {
         return Err(DispatchError::DuplicateProcess {
             process_id: owner.process_id,
             malo_id: key,
@@ -1105,14 +1151,7 @@ async fn dispatch_wim_technik_aenderung_bestellung(
     let _guard = crate::ingest_dispatcher::business_key_locks()
         .acquire(&key)
         .await;
-    if let Some(original) = state
-        .store
-        .as_process_registry()
-        .lookup_correlated(state.tenant_id, &key)
-        .await?
-        .into_iter()
-        .find(|candidate| candidate.workflow_id.name.as_ref() == WORKFLOW_NAME)
-    {
+    if let Some(original) = super::correlated_owner(state, &key, Some(WORKFLOW_NAME), None).await? {
         return Err(DispatchError::DuplicateProcess {
             process_id: original.process_id,
             malo_id: nummer,
@@ -1443,13 +1482,7 @@ pub(super) fn cmd_reading_complaint<'a>(
         );
         let lock = crate::ingest_dispatcher::business_key_locks();
         let _guard = lock.acquire(&key).await;
-        if let Some(known) = state
-            .store
-            .as_process_registry()
-            .lookup_correlated(state.tenant_id, &key)
-            .await?
-            .first()
-        {
+        if let Some(known) = super::correlated_owner(state, &key, None, None).await? {
             return Err(DispatchError::DuplicateProcess {
                 process_id: known.process_id,
                 malo_id: key,

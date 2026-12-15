@@ -109,7 +109,7 @@ def snapshot(db):
             'destination_sha256',encode(sha256(convert_to(to_jsonb(w)::text,'UTF8')),'hex'),
             'body_sha256',encode(sha256(convert_to(e.envelope::text,'UTF8')),'hex'))
             FROM webhook_deliveries d JOIN webhook_endpoints w ON w.id=d.endpoint_id
-            JOIN event_outbox e ON e.event_id=d.event_id),
+            JOIN event_outbox e ON e.seq=d.event_seq AND e.event_id=d.event_id),
         'queue_counts',jsonb_build_array((SELECT count(*) FROM event_outbox),
             (SELECT count(*) FROM webhook_endpoints),(SELECT count(*) FROM webhook_deliveries)));
       """,

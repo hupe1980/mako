@@ -109,24 +109,65 @@ pub(crate) fn vpp_mwst_rate(
 /// oder Letztverbrauchern), transposing Art. 17 RL (EU) 2019/944 (demand response
 /// through aggregation). The remuneration itself is contractual; §41e governs the
 /// contract's form and the data the provider may demand.
-/// Record a dispatch this webhook deliberately does **not** settle.
-///
-/// The row is this endpoint's idempotency guard, so a write that failed cannot
-/// be answered `202 Accepted`: the peer would never resend, and the dispatch
-/// would be neither recorded nor billed. `500` keeps it in the sender's retry
-/// queue — the same reasoning the Aggregatorvertrag lookup already applies.
-async fn record_seen(
-    pool: &sqlx::PgPool,
-    tx_id: &str,
-    tenant: &str,
-    receipt: DispatchReceipt,
-) -> Result<(), axum::response::Response> {
-    match crate::pg::record_vpp_dispatch(pool, tx_id, tenant, receipt).await {
-        Ok(_) => Ok(()),
-        Err(e) => {
-            tracing::error!(tx_id, error = %e, "billingd: vpp_dispatch_ledger write FAILED");
-            Err(ApiError::internal(e).into_response())
+fn dispatch_identifier(value: &serde_json::Value) -> Option<&str> {
+    value
+        .as_str()
+        .filter(|s| !s.trim().is_empty() && s.len() <= 512)
+}
+
+struct Delivery<'a> {
+    tenant: &'a str,
+    source: &'a str,
+    id: &'a str,
+    tx_id: &'a str,
+    digest: String,
+}
+
+impl Delivery<'_> {
+    /// Bind the delivery to its dispatch in the transaction that records the outcome.
+    async fn bind(&self, tx: &mut sqlx::PgConnection) -> Result<(), ApiError> {
+        let inserted = sqlx::query(
+            "INSERT INTO vpp_deliveries (tenant, event_source, event_id, tx_id, data_digest)
+             VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING",
+        )
+        .bind(self.tenant)
+        .bind(self.source)
+        .bind(self.id)
+        .bind(self.tx_id)
+        .bind(&self.digest)
+        .execute(&mut *tx)
+        .await
+        .map_err(ApiError::internal)?;
+        if inserted.rows_affected() == 0 {
+            let same: bool = sqlx::query_scalar(
+                "SELECT tx_id = $4 AND data_digest = $5 FROM vpp_deliveries
+                 WHERE tenant = $1 AND event_source = $2 AND event_id = $3",
+            )
+            .bind(self.tenant)
+            .bind(self.source)
+            .bind(self.id)
+            .bind(self.tx_id)
+            .bind(&self.digest)
+            .fetch_one(tx)
+            .await
+            .map_err(ApiError::internal)?;
+            if !same {
+                return Err(ApiError::conflict(
+                    "delivery already identifies different dispatch data",
+                )
+                .with_code("dispatch_delivery_conflict"));
+            }
         }
+        Ok(())
+    }
+
+    async fn record(&self, pool: &sqlx::PgPool, receipt: DispatchReceipt) -> Result<(), ApiError> {
+        let mut tx = pool.begin().await.map_err(ApiError::internal)?;
+        crate::pg::record_vpp_dispatch(&mut *tx, self.tx_id, self.tenant, receipt)
+            .await
+            .map_err(ApiError::internal)?;
+        self.bind(&mut tx).await?;
+        tx.commit().await.map_err(ApiError::internal)
     }
 }
 
@@ -485,7 +526,9 @@ pub(crate) fn disposition(sender_mp_id: &str, aggregator_mp_id: &str) -> Disposi
     responses(
         (status = 202, description = "Accepted — settled, or recorded as not this aggregator's to settle"),
         (status = 401, description = "The signature does not verify", body = crate::openapi::Problem),
-        (status = 422, description = "Dispatch power or the execution window is missing or invalid", body = crate::openapi::Problem),
+        (status = 400, description = "Invalid event or dispatch identity", body = crate::openapi::Problem),
+        (status = 409, description = "Delivery identifies different dispatch data", body = crate::openapi::Problem),
+        (status = 422, description = "Event handling metadata, dispatch power or the execution window is missing or invalid", body = crate::openapi::Problem),
         (status = 500, description = "The dispatch ledger could not be read; retry", body = crate::openapi::Problem),
     )
 )]
@@ -501,14 +544,17 @@ pub async fn post_vpp_webhook(
     // A dispatch settles money, so a replay is a second Gutschrift. The shared
     // verifier refuses a stale `webhook-timestamp`; a bare signature compare
     // cannot.
-    if let Err(err) = mako_service::webhook::verify_configured_request(
+    let signed_id = match mako_service::webhook::verify_configured_request(
         cfg.inbound_webhook_secret.as_deref(),
         &headers,
         &body,
     ) {
-        tracing::warn!(%err, "billingd: vpp-dispatch webhook refused");
-        return StatusCode::from(err).into_response();
-    }
+        Ok(id) => id,
+        Err(err) => {
+            tracing::warn!(%err, "billingd: vpp-dispatch webhook refused");
+            return mako_service::ApiError::from(err).into_response();
+        }
+    };
     if cfg.inbound_webhook_secret.is_none() {
         tracing::warn!(
             "billingd: inbound_webhook_secret not set — accepting vpp-dispatch webhooks \
@@ -523,39 +569,46 @@ pub async fn post_vpp_webhook(
             return ApiError::bad_request(format!("invalid JSON: {e}")).into_response();
         }
     };
-    let data = event
-        .get("data")
-        .cloned()
-        .unwrap_or(serde_json::Value::Null);
-
-    // The idempotency key. Falling back to a literal `"unknown"` would be worse
-    // than having none: the first such event claims that key, and every later
-    // one — any portfolio, any day — is then seen as its duplicate and silently
-    // dropped. An event without an identifiable transaction cannot be settled
-    // exactly once, so it is refused.
-    let Some(tx_id) = data
-        .get("tx_id")
-        .and_then(|v| v.as_str())
-        .filter(|id| !id.trim().is_empty())
-        .or_else(|| {
-            event
-                .get("id")
-                .and_then(|v| v.as_str())
-                .filter(|id| !id.trim().is_empty())
-        })
-        .map(str::to_owned)
-    else {
-        tracing::warn!("billingd: vpp-dispatch webhook — event carries neither data.tx_id nor id");
-        return ApiError::bad_request(
-            "the event must carry data.tx_id (or a CloudEvent id) as its idempotency key",
-        )
-        .into_response();
+    if event["type"] != mako_events::vpp::DISPATCH_CONFIRMED
+        || !mako_service::cloudevent::accepts_handling(&event)
+    {
+        return ApiError::unprocessable("expected a classified VPP dispatch confirmation")
+            .with_code("event_handling_invalid")
+            .into_response();
+    }
+    let data = &event["data"];
+    let (Some("1.0"), Some(source), Some(id), Some(tx_id)) = (
+        event["specversion"].as_str(),
+        dispatch_identifier(&event["source"]),
+        dispatch_identifier(&event["id"]),
+        dispatch_identifier(&data["tx_id"]),
+    ) else {
+        return ApiError::bad_request("expected CloudEvents 1.0 source, id and data.tx_id")
+            .with_code("invalid_dispatch_identity")
+            .into_response();
+    };
+    if let Err(err) = mako_service::webhook::require_event_id(signed_id.as_ref(), id)
+        .and_then(|()| mako_service::webhook::require_event_tenant(&cfg.tenant, &event))
+    {
+        return err.into_response();
+    }
+    let delivery = Delivery {
+        tenant: &cfg.tenant,
+        source,
+        id,
+        tx_id,
+        digest: match crate::nachrechnen::seal(data) {
+            Ok(value) => value,
+            Err(error) => return ApiError::internal(error).into_response(),
+        },
     };
 
     // ── 3. Idempotency check ───────────────────────────────────────────────────
-    match crate::pg::is_vpp_dispatch_processed(&pool, &tx_id, &cfg.tenant).await {
+    match crate::pg::is_vpp_dispatch_processed(&pool, tx_id, &cfg.tenant).await {
         Ok(true) => {
-            tracing::debug!(tx_id, "billingd: vpp-dispatch already processed — skipping");
+            if let Err(e) = delivery.record(&pool, DispatchReceipt::Excluded).await {
+                return e.into_response();
+            }
             return StatusCode::ACCEPTED.into_response();
         }
         Ok(false) => {}
@@ -596,8 +649,8 @@ pub async fn post_vpp_webhook(
             location_type,
             "billingd: vpp-dispatch webhook — skipping non-SR location"
         );
-        if let Err(e) = record_seen(&pool, &tx_id, &cfg.tenant, DispatchReceipt::Excluded).await {
-            return e;
+        if let Err(e) = delivery.record(&pool, DispatchReceipt::Excluded).await {
+            return e.into_response();
         }
         return StatusCode::ACCEPTED.into_response();
     }
@@ -626,9 +679,8 @@ pub async fn post_vpp_webhook(
                 sr_id = %location_id,
                 "billingd: vpp-dispatch — no Aggregatorvertrag in force; cannot auto-bill"
             );
-            if let Err(e) = record_seen(&pool, &tx_id, &cfg.tenant, DispatchReceipt::Excluded).await
-            {
-                return e;
+            if let Err(e) = delivery.record(&pool, DispatchReceipt::Excluded).await {
+                return e.into_response();
             }
             return StatusCode::ACCEPTED.into_response();
         }
@@ -670,8 +722,8 @@ pub async fn post_vpp_webhook(
             "billingd: vpp-dispatch — sender is not the contracted Aggregator; \
              recording as a § 14a Steuerung, not settling it under § 41e"
         );
-        if let Err(e) = record_seen(&pool, &tx_id, &cfg.tenant, DispatchReceipt::Excluded).await {
-            return e;
+        if let Err(e) = delivery.record(&pool, DispatchReceipt::Excluded).await {
+            return e.into_response();
         }
         return StatusCode::ACCEPTED.into_response();
     }
@@ -683,15 +735,11 @@ pub async fn post_vpp_webhook(
             vpp_id = %contract.vpp_id,
             "billingd: vpp-dispatch — auto-billing disabled; recording dispatch only"
         );
-        if let Err(e) = record_seen(
-            &pool,
-            &tx_id,
-            &cfg.tenant,
-            DispatchReceipt::AwaitingManualSettlement,
-        )
-        .await
+        if let Err(e) = delivery
+            .record(&pool, DispatchReceipt::AwaitingManualSettlement)
+            .await
         {
-            return e;
+            return e.into_response();
         }
         return StatusCode::ACCEPTED.into_response();
     }
@@ -714,8 +762,8 @@ pub async fn post_vpp_webhook(
             tx_id,
             "billingd: vpp-dispatch — zero flexibility; no billing"
         );
-        if let Err(e) = record_seen(&pool, &tx_id, &cfg.tenant, DispatchReceipt::Excluded).await {
-            return e;
+        if let Err(e) = delivery.record(&pool, DispatchReceipt::Excluded).await {
+            return e.into_response();
         }
         return StatusCode::ACCEPTED.into_response();
     }
@@ -775,7 +823,7 @@ pub async fn post_vpp_webhook(
 
     let attrs = vec![
         zusatz_attribut("mako:vpp_id", serde_json::json!(contract.vpp_id.clone())),
-        zusatz_attribut("mako:tx_id", serde_json::json!(tx_id.clone())),
+        zusatz_attribut("mako:tx_id", serde_json::json!(tx_id)),
         zusatz_attribut("mako:sr_id", serde_json::json!(location_id.clone())),
         zusatz_attribut(
             "mako:flexibility_kwh",
@@ -808,12 +856,7 @@ pub async fn post_vpp_webhook(
     let position_netto = invoice.netto_eur;
     let total_brutto = invoice.brutto_eur;
 
-    // Auto-billing is atomic across three writes that must never diverge: the
-    // settlement row, the `vpp_dispatch_ledger` idempotency record, and the
-    // `de.mako.vpp.settlement.berechnet` outbox event. One transaction guarantees a
-    // dispatch is billed exactly once and its event is never lost — and if the
-    // commit fails the top-of-handler idempotency guard lets the sender's retry
-    // reprocess cleanly (nothing was committed).
+    // The invoice, dispatch, delivery and outbox must commit together.
     let mut tx = match pool.begin().await {
         Ok(tx) => tx,
         Err(e) => {
@@ -853,7 +896,7 @@ pub async fn post_vpp_webhook(
     // billed twice and a ledger failure fails the whole settlement closed.
     match crate::pg::record_vpp_dispatch(
         &mut *tx,
-        &tx_id,
+        tx_id,
         &cfg.tenant,
         DispatchReceipt::Settled(record_id),
     )
@@ -862,6 +905,10 @@ pub async fn post_vpp_webhook(
         Ok(true) => {}
         Ok(false) => return StatusCode::ACCEPTED.into_response(),
         Err(e) => return ApiError::internal(e).into_response(),
+    }
+
+    if let Err(e) = delivery.bind(&mut tx).await {
+        return e.into_response();
     }
 
     // ── 9. Enqueue de.mako.vpp.settlement.berechnet ────────────────────────────────
@@ -880,7 +927,7 @@ pub async fn post_vpp_webhook(
                 vpp_id: &contract.vpp_id,
                 malo_id: &contract.malo_id,
                 aggregator_mp_id: &contract.aggregator_mp_id,
-                tx_id: &tx_id,
+                tx_id,
                 sr_id: &location_id,
                 flexibility_kwh: flexibility_kwh.to_string(),
                 total_netto_eur: position_netto.to_string(),

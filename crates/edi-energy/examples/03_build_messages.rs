@@ -112,7 +112,7 @@ fn build_utilmd() -> Result<(), Box<dyn std::error::Error>> {
         // Muss on 55001: without the Bilanzkreis the NB cannot assign the LF
         // to the Marktlokation, and the answer would be an Ablehnung.
         .produktpaket(Produktpaket::bilanzkreis(
-            &edi_energy::utilmd_codes::StromBilanzkreis::new("11XBK-STD------Y").unwrap(),
+            &edi_energy::utilmd_codes::BilanzkreisId::new("11XBK-STD------Y").unwrap(),
         ))
         .stammdaten(utilmd_codes::SEQ_DATEN_DER_MARKTLOKATION)
         .cci("", "Z15")

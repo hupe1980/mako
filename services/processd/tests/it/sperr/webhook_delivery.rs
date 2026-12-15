@@ -173,11 +173,18 @@ async fn a_sperr_notice_reaches_the_default_endpoint() {
 
     // A §38 EnWG notice for its own target, beside it on the outbox.
     let notice = mako_service::cloudevent::CloudEvent::new(
-        "processd/test",
-        "de.mako.eog.expiring",
+        mako_service::source("processd", TENANT),
+        mako_events::markt::VERSORGUNG_ERSATZ_AUSLAUFEND,
         "51238696012",
-        serde_json::json!({}),
-    );
+        serde_json::json!({
+            "tenant": TENANT, "malo_id": "51238696012", "gv_mp_id": null,
+            "eog_seit": null, "haushaltskunde": null, "phase": "warning",
+            "legal_basis": "§38 Abs. 4 S. 1 EnWG"
+        }),
+    )
+    .with_dataschema(mako_service::cloudevent::schema_url(
+        mako_events::markt::VERSORGUNG_ERSATZ_AUSLAUFEND,
+    ));
     let mut conn = pool.acquire().await.unwrap();
     mako_service::outbox::enqueue_to(&mut conn, processd::eog_module::EOG_NOTIFY_TARGET, &notice)
         .await

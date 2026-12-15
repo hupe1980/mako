@@ -106,6 +106,10 @@ export interface BillingdTools {
          */
         event_id: string;
         /**
+         * The CloudEvent source that scopes the event ID.
+         */
+        event_source: string;
+        /**
          * The CloudEvent `type`.
          */
         event_type: string;
@@ -453,7 +457,7 @@ export interface TotalEstimate1 {
  */
 export interface Verdict {
   /**
-   * Every line and total recomputes and the seal holds — „Stimmt überein".
+   * All applicable arithmetic, document and rating evidence checks pass.
    */
   matches: boolean;
   /**
@@ -465,6 +469,11 @@ export interface Verdict {
    * for a record never issued (no seal yet).
    */
   seal_holds: boolean | null;
+  /**
+   * Each issued charge matches its digest, including any stored quarter-hour trace.
+   * Absent for drafts and invoices without rated charges.
+   */
+  rating_evidence_holds: boolean | null;
   /**
    * The positions whose stated amount does not recompute.
    */
@@ -587,4 +596,4 @@ export interface DeadlineSummaryRow {
 export const billingdUntyped = ["check_billing_anomaly","explain_invoice_position","get_billing_record","get_billing_summary","get_policy","get_xrechnung","list_billing_records","list_corrections","list_product_categories","list_vpp_settlements","preview_billing","validate_tariff_config"] as const;
 
 /** Each typed tool's fingerprint (src/data/oberflaeche.ts): what the drift banner compares. */
-export const billingdOberflaeche: Record<string, string> = {"list_review_queue":"e071e211","list_unbilled_periods":"21d2786a","list_webhook_deliveries":"e800e762","list_webhook_endpoints":"834d761c","recompute_invoice":"5dcbcb79","summarize_billing_deadlines":"9b743edb"};
+export const billingdOberflaeche: Record<string, string> = {"list_review_queue":"e071e211","list_unbilled_periods":"21d2786a","list_webhook_deliveries":"83cc44d8","list_webhook_endpoints":"834d761c","recompute_invoice":"2fb4dd92","summarize_billing_deadlines":"9b743edb"};

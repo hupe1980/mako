@@ -121,6 +121,30 @@ const flush = () =>
   });
 
 describe("the Klärfall view", () => {
+  it("shows the addressed transaction and distinguishes a notice from a duty to answer", async () => {
+    stub(null, [], undefined, {
+      answer_context: "informational",
+      market_reference: {
+        document: "BGM-123",
+        transaction: "CNI-789",
+        direction: "inbound",
+        sender: { role: "MSB", id: "9900555000005" },
+        receiver: { role: "LF", id: "9900077000006" },
+        pruefidentifikator: "21029",
+      },
+    });
+    await open("/klaerfall/k-1");
+    expect(await screen.findByText("CNI-789")).toBeTruthy();
+    for (const text of [
+      "BGM-123",
+      "9900555000005",
+      "9900077000006",
+      "Information ohne Antwortpflicht",
+    ]) {
+      expect(screen.getAllByText(text).length).toBeGreaterThan(0);
+    }
+  });
+
   it("links a decided case to its pending delivery without offering another decision", async () => {
     const posts: { url: string; body: unknown; key: string | null }[] = [];
     stub(null, posts, undefined, { delivery_approval_id: "q-1" });

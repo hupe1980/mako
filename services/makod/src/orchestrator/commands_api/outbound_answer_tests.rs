@@ -1133,7 +1133,7 @@ async fn assert_notice_projections(
                 Some(time::macros::datetime!(2027-04-16 10:00 UTC))
             );
         }
-        assert_eq!(row.answer_context, Some(context));
+        assert_eq!(row.answer_context, context);
         let reference = row
             .market_reference
             .as_ref()
@@ -1313,6 +1313,36 @@ async fn the_wmsb_answers_the_vorabinformation_with_21030_or_21031() {
             IngestOutcome::Spawned { .. }
         ));
         let location_only = serde_json::json!({"melo_id":MELO_ID,"antwortcode":code});
+        let deadlines = async || {
+            use mako_engine::deadline::DeadlineStore as _;
+            state
+                .store
+                .as_deadline_store()
+                .due_at(100, time::macros::datetime!(2027-07-01 00:00 UTC))
+                .await
+                .unwrap()
+                .deadlines
+                .into_iter()
+                .filter(|d| d.label() == mako_wim::ersteinbau::ANTWORT_WINDOW_LABEL)
+                .map(|d| (d.deadline_id(), d.process_id(), d.due_at()))
+                .collect::<Vec<_>>()
+        };
+        let before = deadlines().await;
+        assert_eq!(before.len(), 2);
+        // A second tenant may operate the same MSB and MeLo in this store.
+        let mut foreign = state.clone();
+        foreign.tenant = "other-tenant".into();
+        foreign.tenant_id = TenantId::from_tenant(&foreign.tenant);
+        let refused = dispatch_command(
+            &foreign,
+            Akteur::System,
+            "wim.ersteinbau.beantworten",
+            &body,
+        )
+        .await;
+        assert!(
+            matches!(refused, Err(DispatchError::MarketReferenceMismatch { ambiguous:false, candidates }) if candidates.is_empty())
+        );
         let ambiguous = dispatch_command(
             &state,
             Akteur::System,
@@ -1347,6 +1377,7 @@ async fn the_wmsb_answers_the_vorabinformation_with_21030_or_21031() {
                     .is_err()
             );
         }
+        assert_eq!(deadlines().await, before);
         assert!(outbox(&state, "IFTSTA").await.is_empty());
         dispatch_command(
             &state,
@@ -1669,7 +1700,11 @@ async fn each_commercial_quotation_answers_its_addressed_reqote() {
         seller.parties = configured_party(PARTNER_MP_ID, "MSB");
         let document = format!("DOK{request_pid}");
         let request_wire = commercial_request(request_pid, role);
-        let parsed = edi_energy::parse(request_wire.as_bytes()).unwrap();
+        let mut parsed = edi_energy::parse(request_wire.as_bytes()).unwrap();
+        parsed.set_partner_context(edi_energy::profile::PartnerContext::from_roles(
+            Some(role.into()),
+            Some("MSB".into()),
+        ));
         let (_, _, location) =
             crate::orchestrator::market_reference::quotation_parties_location(&parsed).unwrap();
         let command = serde_json::json!({"pid":request_pid,"empfaenger_mp_id":PARTNER_MP_ID,"location_id":location,"nachricht":request_wire});
@@ -1759,9 +1794,7 @@ async fn each_commercial_quotation_answers_its_addressed_reqote() {
         assert_eq!(notices.len(), 1);
         assert_eq!(notices[0].occurred_at, Some(at));
         let mut expected = serde_json::json!({"pid":request_pid,"location_id":location,"request_document":document,"own_mp_id":PARTNER_MP_ID,"partner_mp_id":OWN_MP_ID});
-        if request_pid != 35005 {
-            expected["requester_role"] = role.into();
-        }
+        expected["requester_role"] = role.into();
         assert_eq!(notices[0].payload, expected);
         let offer = profile_skeleton(offer_pid, PARTNER_MP_ID, OWN_MP_ID);
         let mut offer = standalone_quotation(&offer)
@@ -2263,6 +2296,87 @@ async fn a_reqote_outside_the_preisanfrage_or_without_one_location_is_refused() 
         );
     }
     assert!(outbox(&state, "REQOTE").await.is_empty());
+}
+
+/// A QUOTES may answer only the selected original, even at a shared MeLo.
+#[tokio::test]
+async fn price_replies_require_one_addressed_open_request() {
+    let state = state_for(&["MSB"]).await;
+    let open = |document: &'static str, pid| {
+        seed::<WimPreisanfrageWorkflow>(
+            &state,
+            mako_wim::PREISANFRAGE_WORKFLOW_NAME,
+            PreisanfrageCommand::ReceiveReqote {
+                requester_role: None,
+                received_at: time::OffsetDateTime::UNIX_EPOCH,
+                original: mako_wim::preisanfrage::PriceRequestReference {
+                    document: MessageRef::new(document),
+                    location: MELO_ID.into(),
+                },
+                digest: "request-content".into(),
+                pid: Pruefidentifikator::const_new(pid),
+                sender: MarktpartnerCode::new(PARTNER_MP_ID),
+                receiver: MarktpartnerCode::new(OWN_MP_ID),
+                message_ref: MessageRef::new(document),
+                validation_passed: true,
+                validation_errors: vec![],
+            },
+            MELO_ID,
+        )
+    };
+    open("REQUEST", 35001).await;
+    open("SECOND", 35001).await;
+    let wire = standalone_quotation(&profile_skeleton(15001, OWN_MP_ID, PARTNER_MP_ID))
+        .replace("REF15001", "REQUEST")
+        .replace("DE00056266802AO6G56M11SN51G21M24S", MELO_ID);
+    let send = |payload: serde_json::Value| {
+        let state = &state;
+        async move {
+            dispatch_command(
+                state,
+                mako_engine::envelope::Akteur::System,
+                "wim.preisanfrage.angebot-senden",
+                &payload,
+            )
+            .await
+        }
+    };
+    let mut body = serde_json::json!({"melo_id": MELO_ID, "nachricht": wire});
+    let Err(DispatchError::MarketReferenceMismatch {
+        ambiguous: true,
+        candidates,
+    }) = send(body.clone()).await
+    else {
+        panic!("both requests need a choice");
+    };
+    assert_eq!(candidates.len(), 2);
+    assert!(
+        candidates
+            .iter()
+            .all(|r| r.is_valid() && r.sender.id == PARTNER_MP_ID && r.receiver.id == OWN_MP_ID)
+    );
+    open("UNQUALIFIED", 35005).await;
+    assert!(matches!(
+        send(body.clone()).await,
+        Err(DispatchError::InvalidPayload(_))
+    ));
+    let selected = candidates.iter().find(|r| r.document == "REQUEST").unwrap();
+    body["market_reference"] = serde_json::json!(selected);
+    body["market_reference"]["sender"]["role"] = serde_json::json!("LF");
+    assert!(matches!(
+        send(body.clone()).await,
+        Err(DispatchError::MarketReferenceMismatch {
+            ambiguous: false,
+            ..
+        })
+    ));
+    assert!(outbox(&state, "QUOTES").await.is_empty());
+    body["market_reference"] = serde_json::json!(selected);
+    send(body.clone()).await.expect("answer the chosen request");
+    assert!(
+        matches!(send(body).await, Err(DispatchError::MarketReferenceMismatch { ambiguous:false, candidates }) if candidates.len() == 1 && candidates[0].document == "SECOND")
+    );
+    assert_eq!(outbox(&state, "QUOTES").await.len(), 1);
 }
 
 /// `angebot-senden` leaves a QUOTES in the outbox — under the PID that
@@ -4039,13 +4153,21 @@ async fn inspection_replies_address_the_request_or_confirmation_doc_at_its_own_p
                 Some(&source),
                 MELO_ID,
             );
-            let result = dispatch_command(
-                &msb,
-                Akteur::System,
-                command,
-                &serde_json::json!({"nachricht":reply}),
-            )
-            .await;
+            let mut payload = serde_json::json!({"nachricht":reply});
+            if pid == 23004 {
+                let pending = msb.store.len().await.unwrap();
+                for missing in [serde_json::Value::Null, serde_json::json!("unknown")] {
+                    payload["messtechnik"] = missing;
+                    assert!(
+                        dispatch_command(&msb, Akteur::System, command, &payload)
+                            .await
+                            .is_err()
+                    );
+                    assert_eq!(msb.store.len().await.unwrap(), pending);
+                }
+                payload["messtechnik"] = serde_json::json!("rlm-oder-ims-ns");
+            }
+            let result = dispatch_command(&msb, Akteur::System, command, &payload).await;
             assert!(result.is_ok(), "issue {pid}: {result:?}: {reply}");
             let outbox = outbox(&msb, "INSRPT").await;
             assert!(outbox.iter().any(|(_, p)| p["nachricht"] == reply));
@@ -4385,6 +4507,16 @@ async fn each_verpflichtungsanfrage_keeps_its_own_receipt_and_assignment_end() {
             .await
             .is_err()
     );
+    let altered = source
+        .replace("VORGANG0001", "INQUIRY-1")
+        .replace("00055168", "OTHER-DOCUMENT");
+    let changed = edi_energy::parse(altered.as_bytes()).unwrap();
+    assert!(
+        receiver
+            .dispatch(&changed, mako_wim::WORKFLOW_NAME, 55168, receipt)
+            .await
+            .is_err()
+    );
     let notifications = state.store.pending_now(100).await.unwrap();
     let notifications = notifications
         .iter()
@@ -4404,39 +4536,115 @@ async fn each_verpflichtungsanfrage_keeps_its_own_receipt_and_assignment_end() {
         assert_eq!(request.received_at, receipt);
         assert_eq!(request.prozessdatum, Some(date));
         assert_eq!(wire["data"]["vorgangsnummer"], id);
+        let reference = request.market_reference.as_ref().unwrap();
+        assert_eq!(reference.document, "00055168");
+        assert_eq!(reference.transaction.as_deref(), Some(id));
+        use mako_engine::event_store::EventStore as _;
+        let stream = mako_engine::ids::StreamId::for_process(state.tenant_id, &process);
+        let history = state.store.load(&stream).await.unwrap();
+        assert_eq!(
+            crate::orchestrator::market_reference::received_order_event(&history[0]).as_ref(),
+            Some(reference)
+        );
+        for key in [
+            "transaction",
+            "pruefidentifikator",
+            "direction",
+            "receiver",
+            "sender",
+        ] {
+            let mut invalid = wire.clone();
+            invalid["data"]["market_reference"][key] = serde_json::Value::Null;
+            assert!(processd::msb_module::MsbWechselPayload::parse(&invalid).is_none());
+        }
         assert_eq!(request.process_id.to_string(), process.to_string());
         assert_eq!(request.melo_id, MELO_ID);
     }
-    let reject =
-        |process| serde_json::json!({"melo_id":MELO_ID,"process_id":process,"antwortcode":"E17"});
-    assert!(
-        dispatch_command(
-            &state,
-            Akteur::System,
-            "wim.geraetewechsel.ablehnen",
-            &reject(mako_engine::ids::ProcessId::new())
-        )
-        .await
-        .is_err()
-    );
-    assert!(
-        dispatch_command(
-            &state,
-            Akteur::System,
-            "wim.geraetewechsel.ablehnen",
-            &serde_json::json!({"melo_id":MELO_ID,"antwortcode":"E17"})
-        )
-        .await
-        .is_err()
-    );
-    dispatch_command(
-        &state,
-        Akteur::System,
-        "wim.geraetewechsel.ablehnen",
-        &reject(cases[0].3),
-    )
-    .await
-    .unwrap();
+    // umbrella-handoff/SR-213. Both requests share the same MeLo, BGM and parties.
+    let send = async |body: serde_json::Value| {
+        dispatch_command(&state, Akteur::System, "wim.geraetewechsel.ablehnen", &body).await
+    };
+    let deadlines = async || {
+        use mako_engine::deadline::DeadlineStore as _;
+        let mut rows = Vec::new();
+        for case in &cases {
+            let stream = mako_engine::ids::StreamId::for_process(state.tenant_id, &case.3);
+            let records = state
+                .store
+                .as_deadline_store()
+                .for_stream(&stream)
+                .await
+                .unwrap();
+            rows.push(
+                records
+                    .iter()
+                    .map(|d| (d.label().to_owned(), d.due_at()))
+                    .collect::<Vec<_>>(),
+            );
+        }
+        rows
+    };
+    let before = deadlines().await;
+    assert!(before.iter().all(|v| !v.is_empty()));
+    let answer = serde_json::json!({"melo_id":MELO_ID,"antwortcode":"E17"});
+    let Err(DispatchError::MarketReferenceMismatch {
+        ambiguous: true,
+        candidates,
+    }) = send(answer.clone()).await
+    else {
+        panic!("location alone must return the open references");
+    };
+    assert_eq!(candidates.len(), 2);
+    let reference = candidates
+        .iter()
+        .find(|r| r.transaction.as_deref() == Some("INQUIRY-1"))
+        .unwrap();
+    assert_eq!(reference.document, "00055168");
+    assert_eq!(reference.receiver.id, OWN_MP_ID);
+    let mut addressed = answer.clone();
+    addressed["market_reference"] = serde_json::json!(reference);
+    for (field, value) in [
+        ("process_id", serde_json::json!(cases[1].3)),
+        (
+            "process_id",
+            serde_json::json!(mako_engine::ids::ProcessId::new()),
+        ),
+        ("market_referenc", serde_json::json!(reference)),
+        ("market_reference", serde_json::Value::Null),
+        ("antwort_code", serde_json::json!("E17")),
+        ("stammdaten", serde_json::json!({})),
+    ] {
+        let mut invalid = addressed.clone();
+        invalid[field] = value;
+        assert!(send(invalid).await.is_err(), "{field}");
+    }
+    let mut wrong_document = addressed.clone();
+    wrong_document["market_reference"]["document"] = "00001".into();
+    assert!(matches!(
+        send(wrong_document).await,
+        Err(DispatchError::MarketReferenceMismatch {
+            ambiguous: false,
+            ..
+        })
+    ));
+    assert_eq!(deadlines().await, before);
+    let acknowledge = async |body: serde_json::Value| {
+        dispatch_command(&state, Akteur::System, "wim.geraetewechsel.aperak", &body).await
+    };
+    let mut ack = serde_json::json!({"melo_id":MELO_ID,"positiv":true});
+    assert!(matches!(
+        acknowledge(ack.clone()).await,
+        Err(DispatchError::MarketReferenceMismatch {
+            ambiguous: true,
+            ..
+        })
+    ));
+    ack["market_reference"] = serde_json::json!(reference);
+    acknowledge(ack.clone()).await.unwrap();
+    assert!(acknowledge(ack).await.is_err());
+    send(addressed.clone()).await.unwrap();
+    assert!(send(addressed).await.is_err());
+    assert_eq!(deadlines().await[1], before[1]);
     let responses = state.store.pending_now(100).await.unwrap();
     let answers = responses
         .iter()
@@ -4878,4 +5086,49 @@ async fn supplier_termination_waits_for_the_original_handoff_and_the_five_oclock
             .count(),
         1
     );
+}
+
+#[tokio::test]
+async fn two_msb_registrations_at_one_melo_have_independent_business_answers() {
+    let state = ersteinbau_party(OWN_MP_ID, "NB").await;
+    let receiver = ingest(&state).with_mp_id_registry(state.parties.clone());
+    let source = include_str!(
+        "../../../../../crates/edi-energy/tests/fixtures/utilmd/valid/beispiel_55042_anmeldung_msb.edi"
+    );
+    let at = time::macros::datetime!(2026-09-10 10:00 UTC);
+    for transaction in ["ANMELDUNG-A", "ANMELDUNG-B"] {
+        let wire = source.replace("VORGANG0001", transaction);
+        let msg = edi_energy::parse(wire.as_bytes()).unwrap();
+        let outcome = receiver
+            .dispatch(&msg, mako_wim::WORKFLOW_NAME, 55042, at)
+            .await
+            .unwrap();
+        assert!(
+            matches!(outcome, IngestOutcome::Spawned { .. }),
+            "{outcome:?}"
+        );
+    }
+    let mut body = serde_json::json!({"melo_id":"DE00056266802AO6G56M11SN51G21M24S"});
+    let confirm = async |body: &serde_json::Value| {
+        dispatch_command(
+            &state,
+            Akteur::System,
+            "wim.geraetewechsel.bestaetigen",
+            body,
+        )
+        .await
+    };
+    let Err(DispatchError::MarketReferenceMismatch {
+        ambiguous: true,
+        candidates,
+    }) = confirm(&body).await
+    else {
+        panic!("both registrations need an answer")
+    };
+    assert_eq!(candidates.len(), 2);
+    for candidate in candidates {
+        body["market_reference"] = serde_json::json!(candidate);
+        confirm(&body).await.unwrap();
+        assert!(confirm(&body).await.is_err());
+    }
 }

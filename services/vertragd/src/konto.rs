@@ -1,5 +1,7 @@
 //! Creditor-scoped intake of konto suspension orders.
 
+pub mod reconciliation;
+
 use std::{collections::BTreeSet, time::Duration};
 
 use anyhow::{Context as _, ensure};
@@ -15,26 +17,53 @@ use uuid::Uuid;
 
 use crate::config::KontoConfig;
 
+fn secure_url(value: &str) -> bool {
+    reqwest::Url::parse(value).is_ok_and(|url| {
+        url.scheme() == "https"
+            && url.host().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
+    })
+}
+
+pub(crate) fn evidence_token(cfg: &crate::config::VertragdConfig) -> Option<&str> {
+    let konto = cfg.konto.as_ref()?;
+    let token = cfg.accountingd_api_key.as_deref()?.trim();
+    (secure_url(&cfg.accountingd_url)
+        && !token.is_empty()
+        && token != konto.token.expose_secret().trim()
+        && token != konto.billingd_token.expose_secret().trim())
+    .then_some(token)
+}
+
 impl KontoConfig {
     pub(crate) fn befunde(&self) -> Vec<Befund> {
         let mut findings = Vec::new();
-        if !reqwest::Url::parse(&self.url).is_ok_and(|url| {
-            url.scheme() == "https"
-                && url.host().is_some()
-                && url.username().is_empty()
-                && url.password().is_none()
-                && url.query().is_none()
-                && url.fragment().is_none()
-        }) {
-            findings.push(Befund::blockiert(
-                "konto.url",
-                "Set an HTTPS base URL for kontod.",
-            ));
+        for (path, value) in [
+            ("konto.url", &self.url),
+            ("konto.billingd_url", &self.billingd_url),
+        ] {
+            if !secure_url(value) {
+                findings.push(Befund::blockiert(
+                    path,
+                    "Set an HTTPS base URL without credentials.",
+                ));
+            }
         }
         if self.token.expose_secret().trim().is_empty() {
             findings.push(Befund::blockiert(
                 "konto.token",
                 "Set the creditor-scoped mako producer credential.",
+            ));
+        }
+        if self.billingd_token.expose_secret().trim().is_empty()
+            || self.billingd_token.expose_secret() == self.token.expose_secret()
+        {
+            findings.push(Befund::blockiert(
+                "konto.billingd_token",
+                "Use a separate billingd credential with read-billing permission.",
             ));
         }
         findings
@@ -48,6 +77,12 @@ pub(crate) fn spawn(
     http: reqwest::Client,
     shutdown: CancellationToken,
 ) {
+    let billing = Upstream::new(
+        "billingd",
+        &config.billingd_url,
+        Some(config.billingd_token.clone()),
+        http.clone(),
+    );
     let up = Upstream::new("kontod", &config.url, Some(config.token.clone()), http);
     let pool = pool.clone();
     let tenant = tenant.to_owned();
@@ -55,7 +90,7 @@ pub(crate) fn spawn(
         loop {
             tokio::select! {
                 () = shutdown.cancelled() => return,
-                result = pull(&pool, &tenant, &up) => if let Err(error) = result {
+                result = pull(&pool, &tenant, &up, &billing) => if let Err(error) = result {
                     tracing::warn!(%error, "konto order pull awaits retry");
                 },
             }
@@ -168,7 +203,8 @@ struct ReviewedClaims {
     contract: String,
     evidence: String,
     decided_on: String,
-    total: Option<usize>,
+    trace: String,
+    total: usize,
     claims: Vec<ReviewedClaim>,
 }
 
@@ -178,8 +214,34 @@ struct ReviewedClaim {
     bill: Option<String>,
     due: Option<String>,
     open: Option<String>,
-    sources: Vec<String>,
-    matched: bool,
+    posting: u16,
+    trace: String,
+    withheld: usize,
+    charges: Vec<Charge>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Charge {
+    charge: String,
+    evidence: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    corrects: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<String>,
+}
+
+impl Charge {
+    fn valid(&self) -> bool {
+        id(&self.charge, 128)
+            && digest_valid(&self.evidence)
+            && match (&self.corrects, self.kind.as_deref()) {
+                (None, None) => true,
+                (Some(original), Some("difference" | "reversal" | "rerating")) => {
+                    id(original, 128) && original != &self.charge
+                }
+                _ => false,
+            }
+    }
 }
 
 impl ReviewedClaim {
@@ -188,12 +250,12 @@ impl ReviewedClaim {
     fn verified_bill(&self) -> Option<&str> {
         let bill = self.bill.as_deref()?;
         let (reference, index) = self.claim.split_once('#')?;
-        let posting = index.parse::<u16>().ok()?;
+
         if reference != bill
             || bill.trim() != bill
             || bill.is_empty()
             || bill.chars().any(char::is_control)
-            || posting.to_string() != index
+            || self.posting.to_string() != index
         {
             return None;
         }
@@ -224,17 +286,23 @@ impl ReviewedClaims {
     fn covers(&self, order: &Request, site: &Binding, decision: &Suspension) -> bool {
         // konto-ledger bill_items aggregates each contract into one posting per bill.
         let mut bills = BTreeSet::new();
+        let mut charges = BTreeSet::new();
         self.client_reference == order.client_reference
             && self.account == order.account
             && self.contract == site.contract
             && self.evidence == decision.evidence_digest
             && self.decided_on == decision.decided_on
-            && self.total == Some(self.claims.len())
+            && self.trace == "traced"
+            && self.total == self.claims.len()
             && !self.claims.is_empty()
             && self.claims.iter().all(|c| {
-                c.matched
+                c.trace == "traced"
+                    && c.withheld == 0
+                    && !c.charges.is_empty()
                     && c.verified_bill().is_some_and(|bill| bills.insert(bill))
-                    && c.sources.as_slice() == [site.contract.as_str()]
+                    && c.charges
+                        .iter()
+                        .all(|proof| proof.valid() && charges.insert(&proof.charge))
             })
     }
 }
@@ -287,6 +355,7 @@ enum OrderState {
 #[serde(rename_all = "lowercase")]
 #[sqlx(type_name = "TEXT", rename_all = "lowercase")]
 enum ItemState {
+    Failed,
     Held,
     Rejected,
     Completed,
@@ -333,32 +402,42 @@ fn id(value: &str, max: usize) -> bool {
     !value.trim().is_empty() && value.chars().count() <= max && !value.chars().any(char::is_control)
 }
 
+fn digest_valid(value: &str) -> bool {
+    value.strip_prefix("sha256:").is_some_and(|digest| {
+        digest.len() == 64
+            && digest
+                .bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+    })
+}
+
 impl Suspension {
     fn valid(&self) -> bool {
         let date = |s: &str| {
             time::Date::parse(s, time::macros::format_description!("[year]-[month]-[day]")).ok()
         };
-        let digest = self.evidence_digest.strip_prefix("sha256:").unwrap_or("");
         self.earliest.zone == "Europe/Berlin"
             && id(&self.reviewer, 128)
             && date(&self.earliest.date).is_some()
             && date(&self.decided_on).is_some_and(|d| d <= mako_fristen::heute())
-            && digest.len() == 64
-            && digest
-                .bytes()
-                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+            && digest_valid(&self.evidence_digest)
     }
 }
 
 /// Pull the producer's orders. One malformed order cannot skip later siblings on the page.
-pub async fn pull(pool: &PgPool, tenant: &str, up: &Upstream) -> anyhow::Result<()> {
+pub async fn pull(
+    pool: &PgPool,
+    tenant: &str,
+    up: &Upstream,
+    billing: &Upstream,
+) -> anyhow::Result<()> {
     let orders: Page = up
         .json(up.get("/v1/orders").query(&[("engine", "mako")]))
         .await?
         .context("kontod order endpoint missing")?;
     let mut errors = 0;
     for document in orders.orders {
-        if let Err(error) = receive(pool, tenant, up, document).await {
+        if let Err(error) = receive(pool, tenant, up, billing, document).await {
             tracing::warn!(%error, "konto order not admitted");
             errors += 1;
         }
@@ -371,6 +450,7 @@ async fn receive(
     pool: &PgPool,
     tenant: &str,
     up: &Upstream,
+    billing: &Upstream,
     document: Value,
 ) -> anyhow::Result<()> {
     let digest = crate::bestellung::sha256_hex(&serde_jcs::to_vec(&document)?);
@@ -429,7 +509,7 @@ async fn receive(
     for item in &request.items {
         decisions.push(match item.action {
             Action::Suspend => {
-                Some(verify_suspend(pool, up, &request, item, reviewed.as_ref()).await?)
+                Some(verify_suspend(pool, up, billing, &request, item, reviewed.as_ref()).await?)
             }
             Action::Resume => None,
         });
@@ -522,6 +602,7 @@ impl Decision {
 async fn verify_suspend(
     pool: &PgPool,
     up: &Upstream,
+    billing: &Upstream,
     request: &Request,
     item: &Item,
     reviewed: Option<&ReviewedClaims>,
@@ -601,12 +682,47 @@ async fn verify_suspend(
     {
         return Ok(Decision::reject("order.invalid"));
     }
-    Ok(Decision::hold(
-        if reviewed.is_some_and(|claims| claims.covers(request, &b, suspension)) {
-            "local_claim_match_required"
+    let reason =
+        if let Some(snapshot) = reviewed.filter(|claims| claims.covers(request, &b, suspension)) {
+            let charges: Vec<_> = snapshot
+                .claims
+                .iter()
+                .flat_map(|claim| &claim.charges)
+                .collect();
+            #[derive(Serialize)]
+            struct ChargeMatch<'a> {
+                tenant: &'a str,
+                contract: &'a str,
+                malo_id: &'a str,
+                charges: Vec<&'a Charge>,
+            }
+            let body = serde_json::to_vec(&ChargeMatch {
+                tenant: &request.creditor,
+                contract: &b.contract,
+                malo_id: malo,
+                charges,
+            })?;
+            // Never split evidence across database snapshots or retry an oversized body.
+            let matched = body.len() <= 8 * 1024 * 1024
+                && billing
+                    .json::<bool>(
+                        billing
+                            .post("/api/v1/billing/charges/match")
+                            .header(reqwest::header::CONTENT_TYPE, "application/json")
+                            .body(body),
+                    )
+                    .await?
+                    .context("billingd charge matching endpoint missing")?;
+            if matched {
+                "commissioning_required"
+            } else {
+                "local_claim_match_required"
+            }
         } else {
             "case_ownership_unverified"
-        },
+        };
+    Ok(Decision::hold(
+        reason,
         Some(OrderSite {
             binding_id: Some(b.id),
             component: name,
@@ -620,6 +736,8 @@ async fn verify_suspend(
 struct PriorSuspension {
     reference: String,
     item_id: String,
+    sector_case: Option<Uuid>,
+    lift_complete: bool,
     #[sqlx(flatten)]
     site: OrderSite,
 }
@@ -640,7 +758,7 @@ async fn lift(
         return Ok(Decision::reject("order.invalid"));
     }
     let original: Option<PriorSuspension> = sqlx::query_as(
-        "SELECT i.reference,i.item_id,i.binding_id,i.component,i.contract,i.malo_id AS malo
+        "SELECT i.reference,i.item_id,i.sector_case,(i.restored_at IS NOT NULL OR i.state IN ('failed','cancelled','rejected')) AS lift_complete,i.binding_id,i.component,i.contract,i.malo_id AS malo
         FROM konto_order_items i JOIN konto_orders o USING(tenant,reference)
         WHERE i.tenant=$1 AND o.account=$2 AND i.action='suspend' AND i.product=$3
           AND i.reference=$4 AND i.item_id=$5 AND i.component IS NOT NULL AND i.contract IS NOT NULL AND i.malo_id IS NOT NULL
@@ -679,9 +797,21 @@ async fn lift(
             return Ok(Decision::hold("site_required", None));
         }
     }
+    if original.sector_case.is_some() {
+        return Ok(Decision {
+            state: if original.lift_complete {
+                "completed"
+            } else {
+                "held"
+            },
+            reason: (!original.lift_complete).then_some("physical_outcome_required"),
+            original: Some((original.reference, original.item_id)),
+            binding: Some(original.site),
+        });
+    }
     // Only the never-commissioned hold can be withdrawn locally; no physical outcome is asserted.
     let withdrawn=sqlx::query("UPDATE konto_order_items SET state='cancelled',reason='creditor_withdrawal'
-        WHERE tenant=$1 AND reference=$2 AND item_id=$3 AND state='held' AND reason IN ('case_ownership_unverified','binding_missing','local_claim_match_required')")
+        WHERE tenant=$1 AND reference=$2 AND item_id=$3 AND state='held' AND reason IN ('case_ownership_unverified','binding_missing','local_claim_match_required','commissioning_required')")
         .bind(&request.creditor).bind(&original.reference).bind(&original.item_id).execute(&mut *conn).await?.rows_affected();
     if withdrawn == 1 {
         changed.insert(original.reference.clone());
@@ -753,6 +883,7 @@ async fn publish(
     let first = items.first().context("order has no persisted items")?;
     let state = if items.iter().all(|i| i.state == first.state) {
         match first.state {
+            ItemState::Failed => OrderState::Failed,
             ItemState::Held => OrderState::Held,
             ItemState::Completed => OrderState::Completed,
             ItemState::Cancelled => OrderState::Cancelled,
@@ -810,8 +941,10 @@ mod tests {
             bill: Some("R-1".into()),
             due: Some("2028-02-29".into()),
             open: None,
-            matched: true,
-            sources: Vec::new(),
+            posting: 0,
+            trace: "traced".into(),
+            withheld: 0,
+            charges: Vec::new(),
         };
         for amount in ["0.01", "-1.50", "1.200", "92233720368547758.07"] {
             claim.open = Some(amount.into());

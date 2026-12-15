@@ -163,13 +163,16 @@ pub struct TotalView {
 /// The verdict on one invoice.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct Verdict {
-    /// Every line and total recomputes and the seal holds — „Stimmt überein".
+    /// All applicable arithmetic, document and rating evidence checks pass.
     pub matches: bool,
     /// Every line and total recomputes to the cent.
     pub arithmetic_matches: bool,
     /// The stored document still hashes to the seal taken at issue. `None`
     /// for a record never issued (no seal yet).
     pub seal_holds: Option<bool>,
+    /// Each issued charge matches its digest, including any stored quarter-hour trace.
+    /// Absent for drafts and invoices without rated charges.
+    pub rating_evidence_holds: Option<bool>,
     /// The positions whose stated amount does not recompute.
     pub mismatched_positions: Vec<i64>,
     /// The invoice was cancelled by a Storno.
@@ -265,6 +268,18 @@ pub fn nachrechnen(row: &BillingRecordRow) -> anyhow::Result<Nachrechnung> {
         Some(stored) => Some(seal(&row.rechnung_json)? == *stored),
         None => None,
     };
+    let rating_evidence_holds = if row.dispatched_at.is_some() && !row.rated_charges.is_empty() {
+        let mut valid = true;
+        for charge in row.rated_charges.iter() {
+            if !crate::rating::evidence_matches(charge)? {
+                valid = false;
+                break;
+            }
+        }
+        Some(valid)
+    } else {
+        None
+    };
     let arithmetic_matches = r.matches;
     let lines = r
         .lines
@@ -308,7 +323,10 @@ pub fn nachrechnen(row: &BillingRecordRow) -> anyhow::Result<Nachrechnung> {
         period_from: row.period_from.to_string(),
         period_to: row.period_to.to_string(),
         verdict: Verdict {
-            matches: arithmetic_matches && seal_holds != Some(false),
+            matches: arithmetic_matches
+                && seal_holds != Some(false)
+                && rating_evidence_holds != Some(false),
+            rating_evidence_holds,
             arithmetic_matches,
             seal_holds,
             mismatched_positions: r.mismatched_lines(),

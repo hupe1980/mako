@@ -155,7 +155,7 @@ pub async fn ingest_event(
         Ok(id) => id,
         Err(err) => {
             warn!(%err, "event_ingest: refused");
-            return StatusCode::from(err).into_response();
+            return mako_service::ApiError::from(err).into_response();
         }
     };
     if secret.0.is_none() {
@@ -172,12 +172,10 @@ pub async fn ingest_event(
         }
     };
 
-    if signed_id.as_ref().is_some_and(|id| id.as_str() != event.id) {
-        return ApiError::bad_request("webhook-id must match the CloudEvent id")
-            .with_code("webhook_id_mismatch")
-            .into_response();
+    if let Err(err) = mako_service::webhook::require_event_id(signed_id.as_ref(), &event.id) {
+        return err.into_response();
     }
-    if !crate::events::accepts_handling(&event) {
+    if !event.has_valid_handling() {
         return ApiError::unprocessable("unknown or incomplete event handling metadata")
             .with_code("event_handling_invalid")
             .into_response();

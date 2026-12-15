@@ -108,6 +108,7 @@ impl Daemon for Einsd {
             .map_err(|e| anyhow::anyhow!("Cedar policy error: {e}"))?,
         );
 
+        mcp_server::EinsdMcpHandler::validate_tools()?;
         let mcp_state = std::sync::Arc::new(mcp_server::EinsdMcpState {
             pool: pool.clone(),
             tenant: cfg.tenant.clone(),

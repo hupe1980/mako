@@ -1,6 +1,11 @@
 [
   {
     "name": "check_einspeiseverguetung_anspruch",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -13,6 +18,11 @@
   },
   {
     "name": "check_sect44b_quota",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -33,6 +43,11 @@
   },
   {
     "name": "explain_settlement",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -201,6 +216,11 @@
   },
   {
     "name": "get_aw_reduktionen",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -229,6 +249,11 @@
   },
   {
     "name": "get_compliance_status",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -249,6 +274,11 @@
   },
   {
     "name": "get_epex_monthly_price",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -279,6 +309,11 @@
   },
   {
     "name": "get_marktwert",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -322,6 +357,11 @@
   },
   {
     "name": "get_plant",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -854,6 +894,11 @@
   },
   {
     "name": "get_policy",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -866,6 +911,11 @@
   },
   {
     "name": "get_settlement_state_history",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -896,7 +946,14 @@
   },
   {
     "name": "import_epex_monthly_price",
-    "annotations": null,
+    "_meta": {
+      "x-mcp": {
+        "level": "act-with-approval"
+      }
+    },
+    "annotations": {
+      "readOnlyHint": false
+    },
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "$defs": {
@@ -944,7 +1001,14 @@
   },
   {
     "name": "import_marktwert",
-    "annotations": null,
+    "_meta": {
+      "x-mcp": {
+        "level": "act-with-approval"
+      }
+    },
+    "annotations": {
+      "readOnlyHint": false
+    },
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "$defs": {
@@ -1010,6 +1074,11 @@
   },
   {
     "name": "list_expiring",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -1573,6 +1642,11 @@
   },
   {
     "name": "list_plants",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -1614,6 +1688,11 @@
   },
   {
     "name": "list_plants_without_mastr",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -1704,6 +1783,11 @@
   },
   {
     "name": "list_settlements",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -1900,6 +1984,11 @@
   },
   {
     "name": "list_unsettled_plants",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -2479,6 +2568,11 @@
   },
   {
     "name": "lookup_statutory_rate",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -2536,6 +2630,11 @@
   },
   {
     "name": "lookup_verguetungssatz",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
@@ -2581,7 +2680,14 @@
   },
   {
     "name": "trigger_settle",
-    "annotations": null,
+    "_meta": {
+      "x-mcp": {
+        "level": "act-with-approval"
+      }
+    },
+    "annotations": {
+      "readOnlyHint": false
+    },
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "$defs": {

@@ -116,7 +116,16 @@ async fn bind_and_spawn(
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .with_context(|| format!("{name} server bind {addr}"))?;
-    Ok(tokio::spawn(async move {
+    Ok(spawn_bound(name, listener, app, shutdown))
+}
+
+fn spawn_bound(
+    name: &'static str,
+    listener: tokio::net::TcpListener,
+    app: axum::Router,
+    shutdown: CancellationToken,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
         // `into_make_service_with_connect_info` supplies the peer address the
         // rate limiters key on.
         if let Err(e) = axum::serve(
@@ -128,7 +137,7 @@ async fn bind_and_spawn(
         {
             tracing::error!(error = %e, "{name} server error");
         }
-    }))
+    })
 }
 
 // ── HTTP REST API (:8080) ─────────────────────────────────────────────────────
@@ -172,7 +181,7 @@ pub(crate) struct HttpServerConfig<'a> {
 pub(crate) async fn serve_http(
     deps: &ServerDeps,
     cfg: HttpServerConfig<'_>,
-) -> anyhow::Result<JoinHandle<()>> {
+) -> anyhow::Result<[JoinHandle<()>; 2]> {
     let api_state = deps.ingest_state(
         Arc::clone(&deps.cedar),
         cfg.max_body_bytes,
@@ -254,6 +263,7 @@ pub(crate) async fn serve_http(
         tenant: deps.tenant.to_string(),
     });
 
+    mcp_server::MakodMcpHandler::validate_tools()?;
     let mcp_state = Arc::new(mcp_server::MakodMcpState {
         tenant: deps.tenant.to_string(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -299,7 +309,6 @@ pub(crate) async fn serve_http(
         .merge(api)
         .merge(malo_admin_api::router(admin_state))
         .merge(partner_api::router(partner_admin_state))
-        .merge(metrics_api::router(metrics_state))
         .merge(migration_api::router(migration_state))
         .merge(einrichtung_api::router(einrichtung_state))
         .merge(mcp_server::router(mcp_state, deps.shutdown_token.clone()))
@@ -320,7 +329,20 @@ pub(crate) async fn serve_http(
         max_body_mib = cfg.max_body_bytes / (1024 * 1024),
         "HTTP REST API listening",
     );
-    bind_and_spawn("HTTP", cfg.addr, app, deps.shutdown_token.clone()).await
+    let operations = mako_service::service::operations_listener().await?;
+    let probes = axum::Router::new()
+        .route("/livez", axum::routing::get(health::live))
+        .route("/readyz", axum::routing::get(health::ready))
+        .with_state(deps.health_state.clone());
+    let ops = metrics_api::router(metrics_state)
+        .layer(axum::middleware::from_fn(as4_ingest::rate_limit_middleware))
+        .merge(probes)
+        .merge(health::router(deps.health_state.clone()))
+        .layer(axum::middleware::from_fn(super::trace_ctx_middleware));
+    Ok([
+        bind_and_spawn("HTTP", cfg.addr, app, deps.shutdown_token.clone()).await?,
+        spawn_bound("operations", operations, ops, deps.shutdown_token.clone()),
+    ])
 }
 
 // ── AS4 inbound (:4080) ───────────────────────────────────────────────────────

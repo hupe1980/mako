@@ -73,7 +73,7 @@ deliberately unanswered or dead-lettered — and `503` when the reference data
 is sent; an event that cannot become a receipt goes to `invoic_dlq` with its
 reason.
 
-The runner adds `/health/live`, `/health/ready` and `/metrics`; invoicd's own
+The runner adds `/health/live`, `/health/ready` and a separate operations listener for `/metrics`; invoicd's own
 gauges are at `GET /invoicd/metrics`. `GET /api/v1/openapi.json` serves the
 OpenAPI document of every `/api/v1` route; `services/invoicd/openapi.json` is
 its committed copy. `tests/it/cedar_actions.rs` holds the

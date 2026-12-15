@@ -24,68 +24,29 @@
 use super::*;
 use crate::calendar::as_timestamp;
 
-/// `DELETE /api/v1/gdpr/erasure/{malo_id}`
-///
-/// Executes GDPR Art. 17 right-to-erasure for a MaLo.
-///
-/// ## What this does
-///
-/// 1. Records the erasure request in `gdpr_deletions` (idempotent on
-///    `malo_id + tenant`), and handles edmd's own tables (3.) in the same
-///    transaction.
-/// 2. After that commit, destroys every one of the MaLo's subject mappings in
-///    meterstore's registry ([`SubjectRegistry::erase_all`], in the registry's
-///    own transaction — meterstore owns its pool) — the intervals, the ESA Typ-2 values
-///    and the Zählerstandsgang become unattributable in both tiers at once. One
-///    registry spans the catalog's tables, so this is one destruction rather
-///    than three, and one call covers every retention epoch the identifier is
-///    still linked in. A MaLo with no mapping (never stored, or already erased)
-///    is not an error: with `[privacy] erasure_secret` configured the tombstone
-///    is still written, so a request that arrived before the delivery did is
-///    honoured and the later delivery refused.
-/// 3. Rewrites `malo_id` to the (now unmapped) subject reference in every table
-///    whose rows are Buchungsbelege — `zsg_conversion_log`,
-///    `meter_read_corrections`, `substitute_value_log`, `meter_data_receipts`,
-///    `ablese_auftraege`, `gas_quality_data` — and deletes the derived,
-///    operational and device tables outright. A MaLo with no mapping has no
-///    subject reference to rewrite to, so its Belege get a freshly minted one
-///    that is recorded nowhere: they survive, unattributable, and are never
-///    deleted. Tenant-scoped throughout.
-///
-/// ## Regulatory basis
-///
-/// DSGVO Art. 17 — and § 60 Abs. 6 MsbG, which is a *deletion* duty, not a
-/// retention one: personal Messwerte must be deleted or anonymized (§ 52
-/// Abs. 3 Satz 2 MsbG) at latest three years after the end of the calendar
-/// year they were collected in. Destroying the subject mapping is exactly that
-/// anonymization: the values remain for § 147 AO reconciliation (billed data
-/// is a Buchungsbeleg, 8 years) but no longer identify anyone.
-///
-/// **Cedar action**: `write-gdpr-erasure` — erasure is irreversible, so it is
-/// gated by its own action rather than the general write permission.
-///
-/// [`SubjectRegistry::erase_all`]: meterstore::SubjectRegistry::erase_all
-#[derive(serde::Deserialize)]
+/// The operator comes from the authenticated request.
+#[derive(serde::Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct GdprErasureRequest {
     /// Human-readable reason for erasure (required for the audit trail).
     reason: String,
-    /// Operator identity who authorized the erasure.
-    authorized_by: String,
 }
 
+/// Erase the tenant's MaLo mappings and record the authenticated operator.
+/// Retry after a registry failure to finish unlinking the readings.
 #[utoipa::path(
     delete,
     path = "/api/v1/gdpr/erasure/{malo_id}",
     tag = "gdpr",
     params(("malo_id" = String, Path, description = "11-digit Marktlokations-ID")),
-    request_body(content = serde_json::Value, description = "A `GdprErasureRequest`"),
+    request_body(content = GdprErasureRequest, description = "Erasure reason. The operator is the authenticated subject."),
     responses(
         (status = 200, description = "OK", body = serde_json::Value),
         (status = 400, description = "Malformed request", body = mako_service::ApiError),
         (status = 401, description = "No or unverifiable token", body = mako_service::ApiError),
         (status = 403, description = "Cedar refused the action", body = mako_service::ApiError),
         (status = 422, description = "Refused on its content", body = mako_service::ApiError),
+        (status = 422, description = "Invalid erasure request", body = mako_service::ApiError),
         (status = 500, description = "Internal error, with an `error_id` the log carries", body = mako_service::ApiError),
     )
 )]
@@ -101,6 +62,13 @@ pub(crate) async fn post_gdpr_erasure(
         return ApiError::forbidden(e.to_string()).into_response();
     }
 
+    if malo_id.parse::<metering::MaloId>().is_err() {
+        return ApiError::bad_request("invalid MaLo-ID").into_response();
+    }
+    let operator = claims.sub();
+    if operator.trim().is_empty() {
+        return ApiError::forbidden("erasure requires an authenticated subject").into_response();
+    }
     if req.reason.trim().is_empty() {
         return ApiError::bad_request("an erasure reason is required for the audit trail")
             .into_response();
@@ -177,7 +145,7 @@ pub(crate) async fn post_gdpr_erasure(
         .bind(&malo_id)
         .bind(resource_tenant)
         .bind(&req.reason)
-        .bind(&req.authorized_by)
+        .bind(operator)
         .execute(&mut *tx)
         .await
     );
@@ -333,7 +301,7 @@ pub(crate) async fn post_gdpr_erasure(
     };
     let subject_unlinked = match store.subject_registry() {
         Some(reg) => match reg
-            .erase_all(&natural_id, &req.reason, &req.authorized_by, meter_now)
+            .erase_all(&natural_id, &req.reason, operator, meter_now)
             .await
         {
             Ok(erased) => erased.iter().any(|r| r.subject.is_some()),
@@ -348,12 +316,7 @@ pub(crate) async fn post_gdpr_erasure(
         None => false,
     };
 
-    tracing::info!(
-        malo_id,
-        subject_unlinked,
-        authorized_by = %req.authorized_by,
-        "edmd: GDPR Art. 17 erasure completed"
-    );
+    tracing::info!(subject_unlinked, "edmd: GDPR Art. 17 erasure completed");
 
     (
         StatusCode::OK,

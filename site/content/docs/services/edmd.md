@@ -1392,7 +1392,16 @@ under a new ID on the following Berlin day so its window has one effective rule.
 
 `GET /api/v1/sharing/{community_id}/allocation` — `community_id` is the plant's
 MeLo. The response includes each quarter’s measured generation, allocated shares and residual.
-Both allocation endpoints report signed generation in `total_production_kwh` and the sum available for sharing in `total_pool_kwh`. Each quarter needs an electricity register with the requested direction at the named MeLo. If a total exceeds the decimal range, HTTP 422 `sharing_total_unrepresentable` names the community and the affected MaLo.
+Each quarter needs an electricity register with the requested direction at the named MeLo. HTTP 422 `sharing_total_unrepresentable` identifies the community and MaLo when a total exceeds the decimal range.
+
+Both endpoints return decimal strings in kWh. Verify these balances over the same window.
+
+| Scope | Balance |
+|---|---|
+| Community | `total_allocated_kwh + unallocated_kwh = total_pool_kwh` |
+| Participant | `allocated_kwh + net_grid_draw_kwh = consumption_kwh` |
+
+`total_production_kwh` sums signed generation. The pool counts each plant’s positive generation per quarter. For example, 4 kWh followed by −2 kWh gives 2 kWh of signed generation and a 4 kWh pool. Likewise, `consumption_kwh` counts positive demand. The community response shows the signed input as `metered_import_kwh` for each participant interval.
 
 `GET /api/v1/sharing/participants/{malo_id}/allocation` accepts the plant MeLo as
 `community_id`. It returns `404` when the selected community has no agreement for
@@ -1586,6 +1595,9 @@ tiers, unattributable — § 147 Abs. 1 AO retention is preserved.
 (personal Messwerte deleted or anonymized at the latest three years after the
 collection year) is discharged by the same mechanism.
 
+Send only `reason` and use a valid MaLo-ID. The audit trail takes the operator
+from the authenticated subject. Supplying `authorized_by` returns HTTP 422.
+
 `DELETE /api/v1/gdpr/erasure/{malo_id}` runs in two steps, edmd's first:
 
 1. In one transaction on edmd's pool: records the request in `gdpr_deletions`
@@ -1608,8 +1620,7 @@ intact; every step is idempotent, so re-running the request completes it.
 curl -X DELETE "http://edmd:8380/api/v1/gdpr/erasure/51238696012" \
   -H "Authorization: Bearer <token>" \
   -H "Content-Type: application/json" -d '{
-    "reason":        "Customer right-to-erasure request #2026-42",
-    "authorized_by": "gdpr-officer@example.com"
+    "reason": "Customer right-to-erasure request #2026-42"
   }'
 ```
 
@@ -1638,9 +1649,10 @@ retired_erasure_secrets = ["env:EDMD_ERASURE_SECRET_2025"]
 With a key, erasure records `HMAC(key, identifier)`, even when the request arrives
 before the data. A later ingest receives `422 reading_refused` with the constraint
 `subject_suppressed`. To rotate the key, move the old
-key to `retired_erasure_secrets`, which stay as long as their erasures must stay
-suppressed. Retired keys without a current one are refused at startup; omitting
-the section disables suppression (logged at startup).
+key to `retired_erasure_secrets` and configure a new current key. Startup fails
+if a retired key has no current key or an active suppression depends on a missing
+key. Restore missing keys before restarting. Without this section, new erasures
+do not suppress later deliveries.
 
 ### `[policy] physische_loeschung` {#policy-physische-loeschung}
 
@@ -1664,6 +1676,12 @@ every operator setting is listed in
 [Operator policy](@/docs/reference/operator-policy.md).
 
 ### The trail
+
+`identity.tenant` selects the case-sensitive Meterstore registry namespace.
+Use a stable, non-personal key across restarts and secret rotations. Changing
+it selects a different set of mappings, suppressions and audit records.
+The audit query scopes rows before ordering and applying `limit`, including
+keyed erasures for a MaLo that has no mapping.
 
 `GET /api/v1/gdpr/erasures?since=&until=&trigger=&limit=` (`read-gdpr-erasures`)
 lists when, why, by whom, which duty (`request` = Art. 17, `retention` = § 60
@@ -1734,7 +1752,7 @@ Prompts: `analyze-consumption`, `submit-mscons`, `quality-assessment`,
 ## Monitoring
 
 `GET /edmd/metrics` serves `edmd_billing_periods_total`, `edmd_db_pool_size` and
-`edmd_db_pool_idle`; the runner serves request metrics on `/metrics`.
+`edmd_db_pool_idle`; the runner serves request metrics on the operations listener at `/metrics`.
 meterstore's own instruments — `meterstore.archival.windows`,
 `meterstore.partitions.reclaimed`, `meterstore.partitions.reclaim_held`,
 `meterstore.tiering.boundary_moved`, `meterstore.tiering.watermark_lag` and the

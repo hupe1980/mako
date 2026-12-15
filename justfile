@@ -166,7 +166,7 @@ ci:
 
 [private]
 [group('gate')]
-_ci: check check-fuzz test test-doc check-features machete examples regulatories check-publishable check-publish-order check-stack-boundaries clippy clippy-roles smoke-roles fmt-check deny no-version-alias check-bo4e-coverage check-bo4e-discriminants check-bo4e-examples check-routes check-crate-lints check-db-suites check-expected-tenant check-vorlauf-consulted check-behg-prices check-referenzreihen check-runner-disk check-docker-build check-runner-routes check-wire-timestamps check-business-dates check-workflow-purity check-workflow-interpolation check-outbox-notify check-openapi-routes api-catalog-check event-catalog-check check-atomic-spawn check-command-constructors check-approval-commands check-occupancy check-event-payloads check-event-verlauf check-cedar-roles check-tenant-predicate check-tenant-not-mp-id check-as4-controls check-citations check-known-wrong check-quotations check-policy-settings check-frist-literals check-controls-consulted check-rounding check-pid-coverage check-release-coverage check-action-pins check-ci-guards check-clippy-bans check-vex check-malo-ids check-bo4e-attributes check-ledger-drafts check-dynamic-sql check-request-bodies check-thin-main check-config-findings check-sts-codes check-desk desk-check check-error-tuples check-process-verdict check-event-durability check-prompt-tools check-tool-grants check-eval-cases check-translations check-mcp-surface check-answer-commands doc-check validate-profiles import-profiles-check validate-ebd-codes lint-makotest test-makotest test-recovery-checkpoint
+_ci: check check-fuzz test test-doc check-features machete examples regulatories check-publishable check-publish-order check-stack-boundaries clippy clippy-roles smoke-roles fmt-check deny no-version-alias check-bo4e-coverage check-bo4e-discriminants check-bo4e-examples check-routes check-market-references check-crate-lints check-db-suites check-expected-tenant check-vorlauf-consulted check-behg-prices check-referenzreihen check-runner-disk check-docker-build check-runner-routes check-wire-timestamps check-business-dates check-workflow-purity check-workflow-interpolation check-outbox-notify check-openapi-routes api-catalog-check event-catalog-check check-atomic-spawn check-command-constructors check-approval-commands check-occupancy check-event-payloads check-event-verlauf check-cedar-roles check-tenant-predicate check-tenant-not-mp-id check-as4-controls check-citations check-known-wrong check-quotations check-policy-settings check-frist-literals check-controls-consulted check-rounding check-pid-coverage check-release-coverage check-action-pins check-ci-guards check-clippy-bans check-vex check-malo-ids check-bo4e-attributes check-ledger-drafts check-dynamic-sql check-request-bodies check-thin-main check-config-findings check-sts-codes check-desk desk-check check-error-tuples check-process-verdict check-event-durability check-prompt-tools check-tool-grants check-eval-cases check-translations check-mcp-surface check-answer-commands doc-check validate-profiles import-profiles-check validate-ebd-codes lint-makotest test-makotest test-recovery-checkpoint
 
 # `--all-targets` so bench targets are built and their `main` runs in test mode;
 # without it a panicking Criterion bench is invisible to `just ci`. Under
@@ -556,7 +556,7 @@ test-edmd-db:
     {{ just_executable() }} suite edmd router_builds --include-ignored
     {{ just_executable() }} suite edmd mcp_round_trips --include-ignored
     {{ just_executable() }} suite edmd kafka_ingest --include-ignored --test-threads=1
-    {{ just_executable() }} suite edmd sharing_participation --include-ignored
+    {{ just_executable() }} suite edmd sharing_participation sharing_allocation:: --include-ignored
     {{ just_executable() }} suite edmd openapi_coverage --include-ignored
 
 # Handler + SQL integration tests for einsd (EEG settlement).
@@ -579,6 +579,15 @@ test-accountingd-db:
     {{ just_executable() }} suite accountingd mcp_round_trips --include-ignored
     {{ just_executable() }} suite accountingd desk_money --include-ignored --test-threads=1
     {{ just_executable() }} suite accountingd openapi_coverage --include-ignored --test-threads=1
+
+# Validate signed vertragd events and replay them against the pinned esales inbox.
+check-esales repo="../esales" stack="../open-utility-stack":
+    python3 services/vertragd/tools/check_esales.py "{{repo}}" "{{stack}}"
+
+# Exercise the pinned Konto bill assembler against billingd's synthetic charges.
+check-konto-bills repo="../konto" *options:
+    cargo test --locked -p billingd --all-features --lib rating::tests::
+    python3 services/billingd/tools/check_konto_bills.py "{{repo}}" {{options}}
 
 # Records integration tests for billingd.
 [group('database')]
@@ -1144,6 +1153,10 @@ check-prompt-tools:
 [group('guards')]
 check-routes:
     cargo xtask check-routes
+
+# Refuse direct positional selection from the process registry.
+check-market-references:
+    cargo xtask check-market-references
 
 # Every crate root denies `unsafe_code`. `#![deny(...)]` is a crate attribute and
 # cannot be inherited: a service with a lib.rs *and* a main.rs is two crates, and

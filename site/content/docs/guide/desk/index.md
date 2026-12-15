@@ -608,6 +608,7 @@ it changes in the TOML, not here.
 
 Open an endpoint for its deliveries — each with the event type, the service's
 status and the last HTTP status code, the latency, and **Erneut senden**.
+Select the event type to check its source and ID before replaying it.
 **Testereignis senden** shows the answer at once, **Letzten Tag erneut senden**
 queues everything since yesterday's midnight (Europe/Berlin) again, and
 **Schlüssel erneuern** issues a new signing secret while the previous one keeps

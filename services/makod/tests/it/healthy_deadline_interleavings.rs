@@ -281,6 +281,7 @@ fn geli_gas_lieferbeginn_survives_every_interleaving() {
 
 fn msb_anmeldung(code: u32) -> mako_wim::DeviceChangeCommand {
     mako_wim::DeviceChangeCommand::ReceiveUtilmd {
+        document_number: "BGM-TEST-1".to_owned(),
         pid: pid(code),
         sender: mp("4012345000030"),
         receiver: mp("9900357000004"),

@@ -1,4 +1,4 @@
-//! Guard the crates.io publish order in `.github/workflows/release.yml`.
+//! Verify the crates.io publish order, version-tag trigger and per-crate OIDC credentials.
 //!
 //! `cargo publish` resolves a workspace dependency against the **registry**, not
 //! the working tree, so a crate published before one it depends on fails with
@@ -133,27 +133,99 @@ fn declares_unpublished(text: &str) -> bool {
     })
 }
 
-/// The `cargo publish -p <crate>` steps, in file order.
+/// Read the commands that actually upload crates. The preflight step also
+/// mentions `cargo publish` while it enumerates the release plan.
 fn read_publish_order(root: &str) -> Result<Vec<String>, Box<dyn std::error::Error>> {
-    let workflow = std::fs::read_to_string(Path::new(root).join(".github/workflows/release.yml"))?;
+    let source = std::fs::read_to_string(Path::new(root).join(".github/workflows/release.yml"))?;
+    trusted_publish_order(&serde_yaml_ng::from_str(&source)?)
+}
+
+fn trusted_publish_order(
+    workflow: &serde_yaml_ng::Value,
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let job = &workflow["jobs"]["publish"];
+    let trigger: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str("push: {tags: ['v[0-9]+.[0-9]+.[0-9]+']}")?;
+    if workflow["on"] != trigger
+        || job["environment"] != "crates-io"
+        || job["permissions"]["id-token"] != "write"
+        || job["permissions"]["contents"] != "read"
+    {
+        return Err("release.yml requires a version tag and the crates-io environment with read-only contents and OIDC".into());
+    }
+    let steps = job["steps"].as_sequence().ok_or("missing publish steps")?;
     let mut order = Vec::new();
-    for line in workflow.lines() {
-        let Some(rest) = line.split_once("cargo publish -p ") else {
-            continue;
-        };
-        let name: String = rest
-            .1
-            .chars()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-            .collect();
-        if !name.is_empty() && !order.contains(&name) {
+    for (index, step) in steps.iter().enumerate() {
+        let run = step["run"].as_str().unwrap_or_default();
+        for suffix in run.split("cargo publish -p ").skip(1) {
+            let name: String = suffix
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+                .collect();
+            if name.is_empty() {
+                continue;
+            }
+            let auth = index
+                .checked_sub(1)
+                .and_then(|i| steps.get(i))
+                .ok_or("missing crates.io authentication step")?;
+            let pinned = auth["uses"]
+                .as_str()
+                .and_then(|s| s.strip_prefix("rust-lang/crates-io-auth-action@"))
+                .is_some_and(|sha| sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()));
+            let token = format!("${{{{ steps.auth-{name}.outputs.token }}}}");
+            if !pinned
+                || auth["id"] != format!("auth-{name}")
+                || step["env"]["CARGO_REGISTRY_TOKEN"] != token
+            {
+                return Err(format!("{name}: use a dedicated pinned crates.io OIDC step immediately before publication").into());
+            }
+            if order.contains(&name) {
+                return Err(format!("{name}: duplicate publish step").into());
+            }
             order.push(name);
         }
     }
     if order.is_empty() {
-        return Err("no `cargo publish -p` steps found in release.yml".into());
+        return Err("no cargo publish steps found in release.yml".into());
     }
     Ok(order)
+}
+
+#[cfg(test)]
+mod publishing_tests {
+    use super::trusted_publish_order;
+    use serde_yaml_ng::Value;
+
+    #[test]
+    fn a_release_uses_only_per_crate_oidc_tokens_on_tag_pushes() {
+        let release: Value =
+            serde_yaml_ng::from_str(include_str!("../../.github/workflows/release.yml")).unwrap();
+        assert!(trusted_publish_order(&release).is_ok());
+        let mut modified = release.clone();
+        modified["on"]["pull_request"] = Value::Null;
+        assert!(trusted_publish_order(&modified).is_err());
+        let mut modified = release.clone();
+        let steps = modified["jobs"]["publish"]["steps"]
+            .as_sequence_mut()
+            .unwrap();
+        let upload = steps
+            .iter_mut()
+            .find(|step| step["env"]["CARGO_REGISTRY_TOKEN"].is_string())
+            .unwrap();
+        upload["env"]["CARGO_REGISTRY_TOKEN"] = "${{ secrets.TOKEN }}".into();
+        assert!(trusted_publish_order(&modified).is_err());
+        let mut modified = release;
+        let steps = modified["jobs"]["publish"]["steps"]
+            .as_sequence_mut()
+            .unwrap();
+        let auth = steps
+            .iter_mut()
+            .find(|step| step["id"] == "auth-edi-energy")
+            .unwrap();
+        auth["uses"] = "rust-lang/crates-io-auth-action@main".into();
+        assert!(trusted_publish_order(&modified).is_err());
+    }
 }
 
 /// Members `default-members` leaves out on purpose: `makotest` builds against

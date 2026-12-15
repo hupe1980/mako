@@ -254,8 +254,8 @@ pub struct ProcessProjection {
     /// marktd derives from the workflow name (e.g. `"LF"`, `"NB"`) — not the
     /// counterparty's.
     pub mdm_role: Option<String>,
-    /// Recipient-specific answer responsibility. Other processes carry `None`.
-    pub answer_context: Option<AnswerContext>,
+    /// Answer responsibility, unresolved when evidence is insufficient.
+    pub answer_context: AnswerContext,
     /// Original addressed market transaction, when supplied by the initiating event.
     pub market_reference: Option<mako_service::market_reference::MarketReference>,
     /// The most human actor any of the process's events named
@@ -315,6 +315,9 @@ pub struct ObsQuery {
     pub state: Option<ProcessState>,
     pub pid: Option<u32>,
     pub family: Option<String>,
+    pub document: Option<String>,
+    pub transaction: Option<String>,
+    pub answer_context: Option<AnswerContext>,
     pub partner_mp_id: Option<String>,
     pub mdm_role: Option<String>,
     /// Include only processes started on or after this time.
@@ -325,12 +328,36 @@ pub struct ObsQuery {
     pub limit: u32,
 }
 
+impl ObsQuery {
+    /// A transaction number is scoped to its original document.
+    pub fn validate(&self) -> Result<(), super::error::ObsError> {
+        if let Some(pid) = self.pid {
+            database_pid(pid)?;
+        }
+        let invalid = |s: &str| s.trim().is_empty() || s.chars().count() > 35;
+        if self.document.as_deref().is_some_and(invalid)
+            || self.transaction.as_deref().is_some_and(invalid)
+            || (self.transaction.is_some() && self.document.is_none())
+        {
+            return Err(super::error::ObsError::InvalidReferenceFilter);
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn database_pid(pid: u32) -> Result<i32, super::error::ObsError> {
+    i32::try_from(pid).map_err(|_| super::error::ObsError::InvalidPid)
+}
+
 impl Default for ObsQuery {
     fn default() -> Self {
         Self {
             state: None,
             pid: None,
             family: None,
+            document: None,
+            transaction: None,
+            answer_context: None,
             partner_mp_id: None,
             mdm_role: None,
             since: None,
@@ -664,7 +691,7 @@ mod tests {
             malo_id: None,
             partner_mp_id: None,
             mdm_role: None,
-            answer_context: None,
+            answer_context: AnswerContext::Unresolved,
             market_reference: None,
             eingriff: None,
             deadline_at: None,

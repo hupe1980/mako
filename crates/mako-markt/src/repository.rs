@@ -1488,7 +1488,7 @@ pub struct BilanzierungRecord {
     /// Validity end, exclusive (BO4E `bilanzierungsende`). `None` = open-ended.
     #[serde(default, with = "time::serde::rfc3339::option")]
     pub bilanzierungsende: Option<time::OffsetDateTime>,
-    /// Bilanzkreis EIC (BO4E `bilanzkreis`).
+    /// BO4E `bilanzkreis` in the identifier scheme of the MaLo’s Sparte.
     #[serde(default)]
     pub bilanzkreis: Option<String>,
     /// Aggregationsverantwortung — BO4E wire values `UENB` / `VNB`.
@@ -1605,7 +1605,7 @@ impl BilanzierungRecord {
             malo_id: malo_id.to_owned(),
             bilanzierungsbeginn: beginn,
             bilanzierungsende: ende,
-            bilanzkreis: bo.bilanzkreis.as_ref().map(ToString::to_string),
+            bilanzkreis: bo.bilanzkreis.clone(),
             aggregationsverantwortung: bo.aggregationsverantwortung.map(|v| v.as_wire().to_owned()),
             abwicklungsmodell: bo.abwicklungsmodell.map(|v| v.as_wire().to_owned()),
             aggregationszustaendigkeit: Some(zustaendigkeit.to_owned()),
@@ -4043,6 +4043,23 @@ mod bilanzierung_record_tests {
         Bilanzierung {
             bilanzierungsbeginn: Some(datetime!(2026-01-01 00:00 UTC)),
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn balance_group_round_trip_preserves_the_sector_specific_identifier() {
+        for (group, electricity) in [
+            ("11XBK-STD------Y", true),
+            ("11YN-0000-0001-Q", true),
+            ("THE0BFH000000001", false),
+        ] {
+            let input: Bo4e<Bilanzierung> = serde_json::from_value(serde_json::json!({
+                "_typ":"BILANZIERUNG", "bilanzierungsbeginn":"2026-01-01T00:00:00Z", "bilanzkreis":group
+            })).unwrap();
+            assert_eq!(input.bilanzkreis_checked().unwrap().is_ok(), electricity);
+            let record = BilanzierungRecord::from_bo4e("grid", "51238696012", &input).unwrap();
+            assert_eq!(record.bilanzkreis.as_deref(), Some(group));
+            assert_eq!(record.data["bilanzkreis"], group);
         }
     }
 

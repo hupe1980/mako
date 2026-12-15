@@ -9,6 +9,12 @@ decisions it keeps the process read model (per-PID KPIs, the overdue list, the
 § 7a Abs. 5 EnWG Gleichbehandlung evidence) and, in an NB build, the
 Sperrauftrag queue that records field visits and reports their outcomes to `makod`.
 
+Use `GET /obs/processes?document=IFT-21029&transaction=01` to locate an original transaction.
+The `list_processes_by_family` MCP read accepts the same filters. Narrow either
+with `answer_context` (`owed`, `expected`, `informational` or `unresolved`).
+
+A Verpflichtungsanfrage needs the NB’s original `market_reference`. Both automatic and reviewed answers retain it alongside the process ID.
+
 An identified Neuanlage needs the NB’s inspection findings before processd can answer it.
 
 Each ESA request, order or withdrawal held for review has its own queue entry, document number and deadline.
@@ -21,7 +27,7 @@ For IFTSTA 21029, the open-process list and process detail carry the addressed m
 |---|---|
 | **Port** | 8580 (`deploy/ports.toml`) |
 | **Database** | PostgreSQL — approval queue, decisions, read model, Sperrauftrag queue |
-| **MCP** | 30 tools, 8 prompts at `/mcp` |
+| **MCP** | 33 tools, 8 prompts at `/mcp` |
 | **Emits** | `de.mako.obs.deadline.approaching`, `de.mako.obs.stp.parity.alert`, `de.mako.sperr.*` |
 | **Consumes** | `de.mako.engine.*` and `de.mako.markt.versorgung.*` at `POST /webhook` (HMAC) |
 | **Depends on** | makod, marktd; einsd and vertragd optional |
@@ -34,6 +40,10 @@ erzeugend), and a Gas Anmeldung on an assigned Marktlokation first asks the LFA
 with UTILMD 44010.
 
 The Desk previews the complete QUOTES offer against the original commercial request. For 35002, 35004 and 35005 the MSB can submit an IFTSTA 21033 refusal.
+
+Klärfall reads expose the role-visible process’s original market reference and answer context in REST, MCP and the Desk.
+
+The MSB answers a Steuerungsauftrag through `makod` using the original `tx_id` and, for confirmation, the execution record’s `reference_id`.
 
 ## Run
 

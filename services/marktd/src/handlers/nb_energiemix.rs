@@ -205,6 +205,7 @@ pub async fn put_nb_energiemix(
     path = "/api/v1/energiemix/{nb_mp_id}",
     tag = "nb-energiemix",
     params(("nb_mp_id" = String, Path, description = "13-digit MP-ID of the Netzbetreiber"), NbEnergiemixQuery),
+    extensions(("x-mcp" = json!({"tool":"get_nb_energiemix","level":"read","manual":true}))),
     responses(
         (status = 200, description = "OK", body = serde_json::Value),
         (status = 401, description = "No valid credentials", body = ApiError),

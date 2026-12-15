@@ -10,7 +10,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.56.0"
+    "version": "0.57.0"
   },
   "paths": {
     "/api/v1/archive/olap/{malo_id}": {
@@ -381,6 +381,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_billing_period",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -684,6 +689,11 @@
           "400": {
             "description": "invalid_instant"
           }
+        },
+        "x-mcp": {
+          "tool": "get_correction_history",
+          "level": "read",
+          "manual": true
         }
       },
       "post": {
@@ -827,6 +837,11 @@
           "422": {
             "description": "zeitraum_zu_lang, sparte_unklar"
           }
+        },
+        "x-mcp": {
+          "tool": "get_coverage",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -1324,6 +1339,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_annual_forecast",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -1401,6 +1421,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_gas_quality",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -1409,6 +1434,7 @@
         "tags": [
           "gdpr"
         ],
+        "summary": "Erase the tenant's MaLo mappings and record the authenticated operator.\nRetry after a registry failure to finish unlinking the readings.",
         "operationId": "post_gdpr_erasure",
         "parameters": [
           {
@@ -1422,10 +1448,12 @@
           }
         ],
         "requestBody": {
-          "description": "A `GdprErasureRequest`",
+          "description": "Erasure reason. The operator is the authenticated subject.",
           "content": {
             "application/json": {
-              "schema": {}
+              "schema": {
+                "$ref": "#/components/schemas/GdprErasureRequest"
+              }
             }
           },
           "required": true
@@ -1470,7 +1498,7 @@
             }
           },
           "422": {
-            "description": "Refused on its content",
+            "description": "Invalid erasure request",
             "content": {
               "application/json": {
                 "schema": {
@@ -1710,6 +1738,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_imbalance",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -2384,6 +2417,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "trigger_substitution",
+          "level": "act-with-approval"
         }
       }
     },
@@ -2539,6 +2576,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_quality_assessments",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -2674,6 +2716,11 @@
           "404": {
             "description": "no_data: nothing stored in the window"
           }
+        },
+        "x-mcp": {
+          "tool": "get_quality_warnings",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -2844,6 +2891,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "list_reading_orders",
+          "level": "read",
+          "manual": true
         }
       },
       "post": {
@@ -2999,6 +3051,10 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "trigger_jahresablesung",
+          "level": "act-with-approval"
         }
       }
     },
@@ -3483,8 +3539,8 @@
         "tags": [
           "sharing"
         ],
-        "summary": "`GET /api/v1/sharing/participants/{malo_id}/allocation?from=RFC3339&to=RFC3339`",
-        "description": "One participant's allocation, found by the Marktlokation its consumption is\nfiled under: the community is the `COMMUNITY_SHARE` rule whose tenant\nMesslokation that MaLo sources, and the figure is the participant's sum of\ncapped interval shares from [`community_allocation`] — the quantity a\n§ 42c invoice credits.\n\n`404` when no community names the MaLo, and `422` when two do: one invoice\ncredits one community's allocation, and picking either would credit the\nwrong one.",
+        "summary": "Get a participant's quarter-hour allocation for billing.",
+        "description": "Supply the plant MeLo as `community_id` when the MaLo belongs to several communities.",
         "operationId": "get_participant_allocation",
         "parameters": [
           {
@@ -3526,10 +3582,12 @@
         ],
         "responses": {
           "200": {
-            "description": "OK",
+            "description": "Participant credit and community totals",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/ParticipantAllocation"
+                }
               }
             }
           },
@@ -4174,6 +4232,11 @@
               }
             }
           }
+        },
+        "x-mcp": {
+          "tool": "get_summenzeitreihe",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -4370,6 +4433,11 @@
           "422": {
             "description": "zeitraum_zu_lang"
           }
+        },
+        "x-mcp": {
+          "tool": "get_timeseries",
+          "level": "read",
+          "manual": true
         }
       }
     },
@@ -5721,6 +5789,36 @@
           }
         }
       },
+      "AllocationTrace": {
+        "type": "object",
+        "required": [
+          "from",
+          "step_minutes",
+          "unit",
+          "values"
+        ],
+        "properties": {
+          "from": {
+            "type": "string",
+            "description": "First quarter in UTC."
+          },
+          "step_minutes": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "unit": {
+            "type": "string"
+          },
+          "values": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "One allocated quantity per quarter in chronological order."
+          }
+        }
+      },
       "ApiError": {
         "type": "object",
         "description": "The problem body every refusal answers with. Branch on `code`; `detail` is for the developer.",
@@ -5759,6 +5857,7 @@
         "required": [
           "id",
           "endpoint_id",
+          "event_source",
           "event_id",
           "event_type",
           "status",
@@ -5784,6 +5883,10 @@
           "event_id": {
             "type": "string",
             "description": "The CloudEvent `id`, sent as `webhook-id`."
+          },
+          "event_source": {
+            "type": "string",
+            "description": "The CloudEvent source that scopes the event ID."
           },
           "event_type": {
             "type": "string",
@@ -6055,6 +6158,20 @@
         },
         "additionalProperties": false
       },
+      "GdprErasureRequest": {
+        "type": "object",
+        "description": "The operator comes from the authenticated request.",
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "reason": {
+            "type": "string",
+            "description": "Human-readable reason for erasure (required for the audit trail)."
+          }
+        },
+        "additionalProperties": false
+      },
       "Korrektur": {
         "type": "object",
         "description": "One retroactive correction of a stored interval (§ 147 Abs. 1 AO /\n§ 146 Abs. 4 AO, GoBD).",
@@ -6286,6 +6403,7 @@
               "required": [
                 "id",
                 "endpoint_id",
+                "event_source",
                 "event_id",
                 "event_type",
                 "status",
@@ -6311,6 +6429,10 @@
                 "event_id": {
                   "type": "string",
                   "description": "The CloudEvent `id`, sent as `webhook-id`."
+                },
+                "event_source": {
+                  "type": "string",
+                  "description": "The CloudEvent source that scopes the event ID."
                 },
                 "event_type": {
                   "type": "string",
@@ -6542,6 +6664,81 @@
                 "description": "How many rows the whole list holds, where the list counts them."
               }
             ]
+          }
+        }
+      },
+      "ParticipantAllocation": {
+        "type": "object",
+        "description": "A participant's capped credits and the balances that bound them, in decimal kWh.",
+        "required": [
+          "malo_id",
+          "community_id",
+          "tenant_melo_id",
+          "key",
+          "from",
+          "to",
+          "interval_count",
+          "allocated_kwh",
+          "consumption_kwh",
+          "net_grid_draw_kwh",
+          "total_production_kwh",
+          "total_pool_kwh",
+          "total_allocated_kwh",
+          "unallocated_kwh",
+          "trace"
+        ],
+        "properties": {
+          "allocated_kwh": {
+            "type": "string"
+          },
+          "community_id": {
+            "type": "string"
+          },
+          "consumption_kwh": {
+            "type": "string",
+            "description": "Participant demand after clamping each quarter at zero."
+          },
+          "from": {
+            "type": "string",
+            "description": "Inclusive RFC 3339 instant."
+          },
+          "interval_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "key": {},
+          "malo_id": {
+            "type": "string"
+          },
+          "net_grid_draw_kwh": {
+            "type": "string",
+            "description": "Demand left after the credit."
+          },
+          "tenant_melo_id": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string",
+            "description": "Exclusive RFC 3339 instant."
+          },
+          "total_allocated_kwh": {
+            "type": "string",
+            "description": "Credits across all participants."
+          },
+          "total_pool_kwh": {
+            "type": "string",
+            "description": "Generation clamped at zero per plant and quarter."
+          },
+          "total_production_kwh": {
+            "type": "string",
+            "description": "Signed generation across all contracted plants."
+          },
+          "trace": {
+            "$ref": "#/components/schemas/AllocationTrace"
+          },
+          "unallocated_kwh": {
+            "type": "string",
+            "description": "Community pool left after all credits."
           }
         }
       },

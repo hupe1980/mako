@@ -6,7 +6,8 @@ LF, NB and MSB arms. Each specialist is a manifest run by
 [agentplane](https://github.com/hupe1980/agentplane), which journals every
 model and tool call before it happens, so a run survives a crash and replays
 for audit. Specialists are advisory: they file worklist rows and proposals;
-`makod` alone dispatches market commands.
+`makod` alone dispatches market commands. The Desk identifies the read-only AI
+assistant before the first question and marks generated answers.
 
 | | |
 |---|---|
@@ -14,7 +15,7 @@ for audit. Specialists are advisory: they file worklist rows and proposals;
 | **Database** | the journal — `redb` (single instance) or PostgreSQL (`[journal]`) |
 | **MCP** | client only: mako's MCP servers publish 54 step-by-step prompts across 11 servers |
 | **Specialists** | 30 manifests in [`agents/`](agents/) — 28 `tool-calling`, 2 model-free coded skills |
-| **Grants** | read-only: 161 grants across 30 manifests, each named by its procedure |
+| **Grants** | 161 grants across 30 manifests, all read-only. At startup each remote tool must appear once with `readOnlyHint: true` and `_meta.x-mcp.level = read`. A conflicting `reviewed_authority` blocks startup. |
 | **Answers** | All 30 specialists declare a closed `output.schema` |
 | **Emits** | `de.mako.agent.decision.made` to `audit_webhook_url` |
 | **Consumes** | CloudEvents at `POST /webhook`, routed by each specialist's subscription |
@@ -31,7 +32,7 @@ AGENTD_CONFIG=deploy/demo/agentd.toml cargo run -p agentd -- --check-config
 
 | Route | Purpose |
 |---|---|
-| `POST /webhook` | CloudEvent ingest; admission commits before the answer |
+| `POST /webhook` | Signed CloudEvent ingest. The delivery ID must equal the event ID. |
 | `POST /api/v1/runs` | start a run (`Idempotency-Key`) |
 | `GET /api/v1/runs/{run}/antwort` · `/schritte` | the checked answer; its reads as Server-Sent Events |
 | `POST /api/v1/runs/{run}/stopp` · `/bewertung` | stop a run; record a person's verdict |
@@ -47,6 +48,11 @@ AGENTD_CONFIG=deploy/demo/agentd.toml cargo run -p agentd -- --check-config
 its paths relative to that mount.
 
 ## Configuration
+
+For a local Responses server, set `backend = "openai"` and
+`api_base = "http://localhost:8000/v1"` on the provider named in the manifest.
+Omit `api_key` for keyless access. A gateway can use `api_key = "env:GATEWAY_KEY"`.
+The default OpenAI endpoint requires a key.
 
 `[policy]`: [`agent_posture`](https://hupe1980.github.io/mako/docs/services/agentd/#policy-agent-posture).
 A production config needs `[oidc]`, `[keyring]` (Vault transit), the HMAC

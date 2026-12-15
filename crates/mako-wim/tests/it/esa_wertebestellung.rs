@@ -42,7 +42,7 @@ fn angebot() -> Box<Angebot> {
     Box::new(Angebot {
         waehrung: Some("EUR".to_owned()),
         preise: vec![Preisposition {
-            artikel_id: "9990001100002".to_owned(),
+            artikel_id: "9991000003056-02".to_owned(),
             preistyp: Preistyp::Betrieb,
             betrag: "0.004500".to_owned(),
             einheit: "DAY".to_owned(),
@@ -103,7 +103,11 @@ fn an_offer_names_the_exact_request_parties_and_meldepunkt_on_every_level() {
             request,
             document_number: "OFFER-BGM".into(),
             message_ref: mref("UNH-15003"),
-            angebot: angebot(),
+            angebot: {
+                let mut terms = angebot();
+                terms.preise[0].artikel_id = format!("{}-02", product.code);
+                terms
+            },
             fruehester_start: None,
             bindungsfrist: datetime!(2099-01-01 00:00 UTC),
         };

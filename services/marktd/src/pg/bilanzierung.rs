@@ -49,6 +49,36 @@ impl PgBilanzierungRepository {
             .await
             .map_err(|e| MdmError::Internal(e.to_string()))?;
 
+        // The BO4E string has no Sparte. Keep the MaLo stable through the write.
+        if let Some(group) = &rec.bilanzkreis {
+            let sector: Option<String> =
+                sqlx::query_scalar("SELECT sparte FROM malo WHERE malo_id = $1 FOR UPDATE")
+                    .bind(&rec.malo_id)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(|e| MdmError::Internal(e.to_string()))?;
+            match sector.as_deref() {
+                Some("STROM") => {
+                    rubo4e::identifiers::BilanzkreisId::new(group).map_err(|e| {
+                        MdmError::Unprocessable {
+                            reason: format!("invalid Strom Bilanzkreis: {e}"),
+                        }
+                    })?;
+                }
+                Some("GAS") if !group.trim().is_empty() => {}
+                Some("GAS") => {
+                    return Err(MdmError::Unprocessable {
+                        reason: "empty Gas Bilanzkreis".into(),
+                    });
+                }
+                _ => {
+                    return Err(MdmError::Unprocessable {
+                        reason: "a Bilanzkreis requires a Marktlokation with a known Sparte".into(),
+                    });
+                }
+            }
+        }
+
         sqlx::query(
             r"INSERT INTO bilanzierungen
                   (tenant, malo_id, bilanzierungsbeginn, bilanzierungsende, bilanzkreis,

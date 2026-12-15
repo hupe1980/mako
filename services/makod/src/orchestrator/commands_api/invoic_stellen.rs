@@ -221,15 +221,7 @@ where
     let _guard = crate::ingest_dispatcher::business_key_locks()
         .acquire(&key)
         .await;
-    if let Some(existing) = state
-        .store
-        .as_process_registry()
-        .lookup_correlated(state.tenant_id, &key)
-        .await
-        .map_err(DispatchError::Engine)?
-        .into_iter()
-        .next()
-    {
+    if let Some(existing) = super::correlated_owner(state, &key, None, None).await? {
         return Err(DispatchError::DuplicateInvoice {
             process_id: existing.process_id,
             invoice_ref,

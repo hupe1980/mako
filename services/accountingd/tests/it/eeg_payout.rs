@@ -125,6 +125,7 @@ impl Periode {
             "specversion": "1.0",
             "id": ce_id,
             "source": mako_service::source("einsd", TENANT),
+            "dataclassification": "restricted", "dataregulation": "GDPR", "datacategory": "sensitive",
             "type": "de.mako.eeg.verguetung.berechnet",
             "subject": self.tr_id,
             "time": "2026-11-02T08:00:00Z",
@@ -1404,4 +1405,39 @@ async fn a_receipt_with_an_unusable_address_is_refused() {
             .await
             .expect("count");
     assert_eq!(recorded, 0);
+}
+
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn erasure_keeps_booking_evidence_and_suppresses_late_creditor_details() {
+    let (app, pool, _pg) = app(true).await.unwrap();
+    let p = Periode::new();
+    let original = Uuid::new_v4();
+    deliver(&app, &p.receipt("ce-original", 1, original, None, "100.00")).await;
+    let uri = format!(
+        "/api/v1/accounts/{}/anonymize?mp_id=9900357000004",
+        p.malo_id
+    );
+    let erase = |body| call(&app, post_json(&uri, &body));
+    let reason = serde_json::json!({"legal_basis":"case 42"});
+    assert!(
+        !erase(serde_json::json!({"legal_basis":"case 42","requested_by":"foreign"}))
+            .await
+            .0
+            .is_success()
+    );
+    let (status, result) = erase(reason.clone()).await;
+    assert_eq!(status, 200, "{result}");
+    assert_eq!(erase(reason).await.0, 409);
+    deliver(
+        &app,
+        &p.receipt("ce-correction", 2, Uuid::new_v4(), Some(original), "110.00"),
+    )
+    .await;
+    let receipts: (i64,i64,i64) = sqlx::query_as("SELECT count(*), count(bank_iban), count(zahlungsempfaenger) FROM eeg_belege WHERE malo_id=$1")
+    .bind(&p.malo_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(receipts, (2, 0, 0));
+    let orders = p.orders(&pool).await;
+    assert_eq!(orders.len(), 1);
+    assert_eq!(orders[0].0, 10_000);
 }

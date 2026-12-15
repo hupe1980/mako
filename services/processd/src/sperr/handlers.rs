@@ -132,6 +132,7 @@ pub async fn create_order(
     path = "/api/v1/sperr-orders",
     tag = "sperr",
     params(("status" = Option<String>, Query, description = "`pending`, `executed`, `failed` or `cancelled`"), ("malo_id" = Option<String>, Query, description = "One Marktlokation"), ("external_ref" = Option<String>, Query, description = "The order that carries this reference of the executing system"), ("limit" = Option<i64>, Query, description = "1–1000; 100 when absent"), ("due" = Option<bool>, Query, description = "Only orders whose day has come: the requested date has arrived, or the order names none")),
+    extensions(("x-mcp" = json!({"tool":"list_sperr_orders","level":"read","manual":true}))),
     responses(
         (status = 200, description = "The orders", body = serde_json::Value),
         (status = 400, description = "An unknown status", body = ApiError),
@@ -180,6 +181,7 @@ pub async fn list_orders(
     path = "/api/v1/sperr-orders/{id}",
     tag = "sperr",
     params(("id" = uuid::Uuid, Path, description = "The order id")),
+    extensions(("x-mcp" = json!({"tool":"get_sperr_order","level":"read","manual":true}))),
     responses(
         (status = 200, description = "The order", body = serde_json::Value),
         (status = 403, description = "Cedar `read-sperr-order` refused", body = ApiError),
@@ -490,6 +492,7 @@ pub async fn put_external_ref(
     get,
     path = "/api/v1/sperr-orders/stats",
     tag = "sperr",
+    extensions(("x-mcp" = json!({"tool":"get_sperr_stats","level":"read","manual":true}))),
     responses(
         (status = 200, description = "Counts per status and the orders past their Frist", body = serde_json::Value),
         (status = 403, description = "Cedar `read-sperr-order` refused", body = ApiError),

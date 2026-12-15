@@ -2017,3 +2017,103 @@ fn the_abschlag_release_happens_on_storno_dispatch_not_on_drafting() {
          deduct money the customer has already paid"
     );
 }
+
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn remadv_binds_the_invoice_and_consumes_only_committed_deliveries() {
+    use axum::{Extension, http::HeaderMap};
+    use serde_json::json;
+    use std::sync::Arc;
+    let (pool, _guard) = pg_pool().await.expect("PostgreSQL");
+    mako_service::outbox::ensure_schema(&pool).await.unwrap();
+    let cfg: Arc<netzbilanzd::config::NetzbilanzConfig> = Arc::new(
+        serde_json::from_value(json!({
+            "database":{"url":"postgres://localhost/netzbilanzd"},"tenant":"t1",
+            "marktd_url":"http://localhost:9180","marktd_api_key":"test",
+            "makod_url":"http://localhost:8080","makod_api_key":"test","inbound_secret":"erp-key"
+        }))
+        .unwrap(),
+    );
+    let id = Draft::nne("t1", MALO, "NNE-2026-000001")
+        .insert(&pool)
+        .await
+        .unwrap();
+    let send = async |message: &serde_json::Value| {
+        let bytes = serde_json::to_vec(message).unwrap();
+        let mut headers = HeaderMap::new();
+        for (k, v) in mako_service::webhook::headers(
+            b"erp-key",
+            message["id"].as_str().unwrap(),
+            time::OffsetDateTime::now_utc().unix_timestamp(),
+            &bytes,
+        )
+        .unwrap()
+        {
+            headers.insert(k, v.parse().unwrap());
+        }
+        netzbilanzd::handlers::post_remadv_webhook(
+            Extension(pool.clone()),
+            Extension(cfg.clone()),
+            headers,
+            bytes.into(),
+        )
+        .await
+        .unwrap_or_else(|e| e.status())
+    };
+    let mut event = json!({
+        "specversion":"1.0","type":"remadv","source":"urn:erp:one","id":"evt1",
+        "time":"2026-12-01T10:00:00Z","tenantid":"t1","dataclassification":"restricted",
+        "dataschema":"urn:mako:netzbilanzd:remadv:1","correlationid":"case1",
+        "data":{"draft_id":id,"invoice_ref":"NNE-2026-000001",
+        "decision":{"disputed":{"erc_code":"Z32","reason":"Tarifabweichung"}}}
+    });
+    assert_eq!(send(&event).await, 404);
+    let mut conn = pool.acquire().await.unwrap();
+    assert!(
+        mark_dispatched(
+            &mut conn,
+            "t1",
+            id,
+            "process-42",
+            &json!({"_typ":"RECHNUNG"}),
+            CheckOutcome::Warn,
+            &json!([])
+        )
+        .await
+        .unwrap()
+    );
+    drop(conn);
+    for (pointer, value, status) in [
+        ("/tenantid", "other", 403),
+        ("/dataschema", "urn:wrong", 422),
+        ("/dataclassification", "public", 422),
+        ("/data/invoice_ref", "NNE-other", 404),
+        ("/data/decision/disputed/reason", " ", 422),
+    ] {
+        let mut invalid = event.clone();
+        *invalid.pointer_mut(pointer).unwrap() = value.into();
+        assert_eq!(send(&invalid).await, status, "{pointer}");
+    }
+    let mut malformed = event.clone();
+    malformed["data"]["typo"] = true.into();
+    assert_eq!(send(&malformed).await, 400);
+    let (first, second) = tokio::join!(send(&event), send(&event));
+    assert_eq!(first, 204);
+    assert_eq!(second, 204);
+    let dispute = event.clone();
+    event["data"]["decision"] = json!({"paid":{"remadv_ref":"PAY-1"}});
+    assert_eq!(send(&event).await, 409);
+    event["source"] = "urn:erp:two".into();
+    assert_eq!(send(&event).await, 204);
+    assert_eq!(send(&dispute).await, 204);
+    let row: (String, String) =
+        sqlx::query_as("SELECT status,remadv_ref FROM invoice_drafts WHERE tenant='t1' AND id=$1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(row, ("paid".into(), "PAY-1".into()));
+    let emitted:i64 = sqlx::query_scalar("SELECT count(*) FROM event_outbox WHERE envelope->>'correlationid'='case1' AND envelope->>'dataclassification'='restricted'")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(emitted, 2);
+}

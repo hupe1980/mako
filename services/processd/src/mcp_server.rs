@@ -354,30 +354,22 @@ pub struct ProcessdMcpHandler {
 }
 
 impl ProcessdMcpHandler {
-    /// The tools shared by all market-role builds.
-    fn shared_tools(
-        api: &Router,
-        doc: &utoipa::openapi::OpenApi,
-    ) -> anyhow::Result<ToolRouter<Self>> {
-        let mut tools = Self::tool_router()
-            + Self::obs_tool_router()
-            + Self::decision_probe_tool_router()
-            + Self::counterparty_tool_router();
-        mako_service::mcp::read_tools::register(&mut tools, api, doc)?;
-        Ok(tools)
-    }
-
     fn routers(
         api: &Router,
         doc: &utoipa::openapi::OpenApi,
     ) -> anyhow::Result<(ToolRouter<Self>, PromptRouter<Self>)> {
-        let tool_router = Self::shared_tools(api, doc)?;
+        let tool_router = Self::tool_router()
+            + Self::obs_tool_router()
+            + Self::decision_probe_tool_router()
+            + Self::counterparty_tool_router();
         let prompt_router = Self::prompt_router() + Self::obs_prompt_router();
         #[cfg(any(feature = "role-nb-strom", feature = "role-nb-gas"))]
         let (tool_router, prompt_router) = (
             tool_router + Self::sperr_tool_router(),
             prompt_router + Self::sperr_prompt_router(),
         );
+        let mut tool_router = tool_router;
+        mako_service::mcp::read_tools::register(&mut tool_router, api, doc)?;
         Ok((tool_router, prompt_router))
     }
 }
@@ -452,6 +444,7 @@ impl ProcessdMcpHandler {
 
     #[tool(
         description = "The operator policy and posture this processd deployment runs under: each setting with its value, whether it was set or defaulted, and the primary source of the value. Read-only; a setting changes only by editing the config and restarting.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_policy(&self) -> Result<CallToolResult, McpError> {
@@ -462,6 +455,7 @@ impl ProcessdMcpHandler {
 
     #[tool(
         description = "List recent Anmeldung STP decisions (NB role). Returns decisions ordered by decided_at descending.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_decisions(
@@ -484,6 +478,7 @@ impl ProcessdMcpHandler {
 decision, the Antwortcode with the Entscheidungsbaum it was resolved under (`antwortcode_ebd`) and \
 the BDEW's own wording for it (`bedeutung`), and whether the initiator is an affiliate. Quote \
 `bedeutung`; never translate a code yourself — a code means something only within its tree.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_decision(
@@ -519,6 +514,7 @@ Antwortcode. NB role. Each row carries `ebd`, `antwortcode`, the BDEW's wording 
 `count`, most frequent first. Use it when the STP rate drops, and quote `bedeutung`: the same code \
 is a different refusal in another tree. Escalations are not refusals and are not counted; \
 affiliate-initiated ones are in `list_affiliate_decisions`.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_stp_breakdown_by_erc(
@@ -559,6 +555,7 @@ MP-ID is the operator's own. processd holds each for a person rather than accept
 automatically, so an audit can show the affiliate got no faster path than any other LF \
 (§ 20 Abs. 1 Satz 1 EnWG, non-discriminatory access). Use `get_parity_report` for the \
 aggregated comparison the Gleichbehandlungsbericht (§ 7a Abs. 5 Satz 3 EnWG) draws on.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_affiliate_decisions(
@@ -592,6 +589,7 @@ whether the affiliate was treated differently from other LFs (§ 20 Abs. 1 Satz 
 accepted / (accepted + refused) decisions, 0.0–1.0, or null when none was decided; escalations \
 are not counted. `target` is processd's operating target, not a regulatory one, and \
 `compliant` is false only when a rate exists and falls below it.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<StpRate>()
     )]
@@ -619,6 +617,7 @@ first, those without a Frist last. Each names its cause as a code in the list th
 correcting `befehl` where a table names one, and `due_at` (the business Antwortfrist, null is \
 „keine Frist“) with `overdue`. Every field is a table lookup; nothing here is model output. \
 Pass `originating_process_id` to retrieve only the process’s operator-decision case in any state. Read-only.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<crate::klaerfall::Klaerfaelle>()
     )]
@@ -647,7 +646,12 @@ Pass `originating_process_id` to retrieve only the process’s operator-decision
         ))
     }
 
-    #[tool(description="Reconstruct an NB supplier-switch case from the evidence visible at as_of. Pass the original Anmeldung process UUID and an RFC 3339 instant.", annotations(read_only_hint=true,destructive_hint=false), output_schema=rmcp::handler::server::tool::schema_for_output::<crate::briefing::CaseBriefing>())]
+    #[tool(
+        description = "Reconstruct an NB supplier-switch case from the evidence visible at as_of. Pass the original Anmeldung process UUID and an RFC 3339 instant.",
+        meta = mako_service::mcp::read_meta(),
+        annotations(read_only_hint = true, destructive_hint = false),
+        output_schema = rmcp::handler::server::tool::schema_for_output::<crate::briefing::CaseBriefing>()
+    )]
     async fn get_switch_briefing(
         &self,
         Parameters(params): Parameters<SwitchBriefingParams>,
@@ -686,6 +690,7 @@ resolved or dispatched it, the proposed command beside the one sent, the reason)
 the shape `list_klaerfaelle` lists it — `korrektur.befehl` is the correcting command where the \
 case's answer is one a Freigabe sends, `korrektur.erlaubt` the commands a dispatch may send \
 instead; null escalates. Every field is a table lookup. Read-only.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<crate::klaerfall::KlaerfallAkte>()
     )]
@@ -725,6 +730,7 @@ instead; null escalates. Every field is a table lookup. Read-only.",
     #[tool(
         description = "Take a Klärfall (`assignee`), or release it (no `assignee`). Journaled \
 against the verified caller. The owner stays the Marktrolle either way.",
+        meta = mako_service::mcp::approval_meta(),
         annotations(
             read_only_hint = false,
             idempotent_hint = true,
@@ -743,6 +749,7 @@ against the verified caller. The owner stays the Marktrolle either way.",
     #[tool(
         description = "Close a Klärfall without a market message; `begruendung` is required and \
 journaled against the verified caller. To send the correcting command use `dispatch_klaerfall`.",
+        meta = mako_service::mcp::approval_meta(),
         annotations(
             read_only_hint = false,
             idempotent_hint = false,
@@ -765,6 +772,7 @@ Entscheidungsbaum and makod's pre-send check, whose refusal comes back in place.
 `befehl` sends `korrektur.befehl`; another command of `korrektur.erlaubt` needs a \
 `begruendung`. The proposal, the command sent and the reason are journaled against the \
 verified caller. Irreversible: the market message cannot be withdrawn.",
+        meta = mako_service::mcp::approval_meta(),
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -793,6 +801,7 @@ answer approved exactly as shown in `antwort` — or `eskaliert` — the person 
 `ablehnung` to reject, each with its Entscheidungsbaum (`ebd`, state it as `antwort_tree`). \
 Quote `bedeutung`; a code means something only within its tree. `saturated` means at least \
 `limit` entries matched.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<crate::freigabe::Freigaben>()
     )]
@@ -847,6 +856,7 @@ Quote `bedeutung`; a code means something only within its tree. `saturated` mean
         description = "One approval-queue entry (Freigabe) by its UUID, in the shape \
 `list_pending_approvals` lists: `art` gehalten/eskaliert, the frozen `antwort`, and the \
 `zustimmung` / `ablehnung` codes of its Entscheidungsbaum with the BDEW wording.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<crate::freigabe::Freigabe>()
     )]
@@ -877,6 +887,7 @@ command to makod and mark it Approved. A held decision is sent with the answer f
 was queued; an escalated entry needs `antwort_code` (and `antwort_tree` where the command \
 resolves one) and is refused without it. `expires_at` is the business answer Frist less an \
 hour — check it with `list_pending_approvals` first.",
+        meta = mako_service::mcp::approval_meta(),
         annotations(
             read_only_hint = false,
             idempotent_hint = false,
@@ -939,6 +950,7 @@ hour — check it with `list_pending_approvals` first.",
 command to makod and mark it Rejected. The refusal's `antwort_code` is the operator's; a \
 refusal that carries no code (the ESA Werteanfrage) takes its Begründung from `bemerkung`. \
 For the aggregated parity figures use `get_parity_report`.",
+        meta = mako_service::mcp::approval_meta(),
         annotations(
             read_only_hint = false,
             idempotent_hint = false,
@@ -1461,13 +1473,12 @@ mod tests {
     /// A code's wording is looked up within its tree: `A02` refuses an
     /// Anmeldung in `E_0622` for a reason `E_0607` does not share, and a code
     /// without its tree has no wording at all.
-    /// The role-independent tool contract — decisions and the read model —
-    /// is the committed `mcp.snapshot.json` (`BLESS_MCP_SNAPSHOT=1` rewrites
-    /// it). An NB build adds the Sperrauftrag tools, which no Desk view reads.
+    /// The integrated snapshot includes the NB-only Sperrauftrag tools.
+    #[cfg(any(feature = "role-nb-strom", feature = "role-nb-gas"))]
     #[tokio::test]
     async fn the_tool_contract_matches_the_snapshot() {
         let doc = crate::openapi::document();
-        let router = ProcessdMcpHandler::shared_tools(&Router::new(), &doc).unwrap();
+        let (router, _) = ProcessdMcpHandler::routers(&Router::new(), &doc).unwrap();
         let tools: Vec<serde_json::Value> = router
             .list_all()
             .iter()
@@ -1485,8 +1496,9 @@ mod tests {
     #[tokio::test]
     async fn the_webhook_tools_are_twins_of_the_rest_reads() {
         let doc = crate::openapi::document();
-        let tools = ProcessdMcpHandler::shared_tools(&Router::new(), &doc)
+        let tools = ProcessdMcpHandler::routers(&Router::new(), &doc)
             .unwrap()
+            .0
             .list_all();
         let doc = serde_json::to_value(doc).unwrap();
         for (tool, path) in [

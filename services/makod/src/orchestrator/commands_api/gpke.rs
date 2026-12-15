@@ -2509,6 +2509,7 @@ pub(super) async fn dispatch_gpke_sperrung_lf_stornieren(
         malo_id: String,
         lf_mp_id: Option<rubo4e::identifiers::MarktpartnerId>,
         process_id: Option<mako_engine::ids::ProcessId>,
+        #[serde(default, deserialize_with = "super::present_reference")]
         market_reference: Option<mako_service::market_reference::MarketReference>,
     }
     let body: Cancellation = serde_json::from_value(payload.clone())

@@ -503,6 +503,7 @@ pub async fn build(cfg: RunConfig) -> anyhow::Result<Router> {
     // that are gone, so they are dropped before the tables are provisioned.
     crate::store::forget_ephemeral_catalog(&pool, &warehouse_uri).await?;
     let (reads_store, typ2_store, zsg_store, reads_cold) = build_stores(
+        &cfg.tenant,
         &database_url,
         &warehouse_uri,
         tiering,

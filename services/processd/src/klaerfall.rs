@@ -583,6 +583,11 @@ pub fn darf_senden(rollen: &[String], marktrolle: Option<&str>) -> bool {
 /// One case as the Desk's Heute and an integrator read it.
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct Klaerfall {
+    /// Original addressed message on the role-visible process.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub market_reference: Option<mako_service::market_reference::MarketReference>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answer_context: Option<crate::obs::domain::AnswerContext>,
     #[schemars(with = "String")]
     pub id: Uuid,
     /// The message the case concerns, `process:<id>`, or `dead-letter:<reason>`.
@@ -715,7 +720,7 @@ pub struct ReceiptParties {
 const CASE_COLUMNS: &str = "k.id, k.message_ref, k.partner_mp_id, k.process_id, k.pid, k.origins, \
      k.state, k.ursache_code, k.ursache_liste, k.aktion, k.hinweis, k.occurrences, k.opened_at, \
      k.closed_at, k.operator_window_ends_at, k.assignee, k.decided_by, \
-     p.deadline_at, p.deadline_source, p.mdm_role";
+     p.deadline_at, p.deadline_source, p.mdm_role, p.market_reference, p.answer_context";
 
 /// The role filter every read applies: mako's role on the case's process is
 /// one of the caller's (`$r`), or there is none and the caller is `ADMIN`
@@ -739,6 +744,10 @@ fn row_to_case(
     let due_at: Option<OffsetDateTime> = row.try_get("deadline_at")?;
     let origins: Vec<String> = row.try_get("origins")?;
     Ok(Klaerfall {
+        market_reference: row
+            .try_get::<Option<sqlx::types::Json<_>>, _>("market_reference")?
+            .map(|v| v.0),
+        answer_context: row.try_get("answer_context")?,
         id: row.try_get("id")?,
         message_ref: row.try_get("message_ref")?,
         partner_mp_id: row.try_get("partner_mp_id")?,

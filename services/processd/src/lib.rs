@@ -50,8 +50,6 @@
 //! - **REQOTE → auto QUOTES** from `PreisblattMessung`; anything it cannot
 //!   quote automatically becomes an approval-queue entry with its 5-Werktage
 //!   Frist, never a bare log line.
-//! - **§ 14a Steuerungsauftrag** auto-ORDRSP against the contracted
-//!   `konfigurationsprodukte`.
 //! - The MSB-Wechsel PIDs the MSB answers: **55039** (Kündigung MSB, MSBN →
 //!   MSBA — it never reaches the NB) and **55168** (Verpflichtungsanfrage).
 //!
@@ -171,8 +169,6 @@ mod freigabe_antworten_tests {
         stored.extend([
             c::WIM_GERAETEWECHSEL_BESTAETIGEN,
             c::WIM_GERAETEWECHSEL_ABLEHNEN,
-            c::WIM_STEUERUNGSAUFTRAG_BESTAETIGEN,
-            c::WIM_STEUERUNGSAUFTRAG_ABLEHNEN,
             c::WIM_PREISANFRAGE_ANGEBOT_SENDEN,
             c::WIM_PREISANFRAGE_ANFRAGE_ABLEHNEN,
             c::WIM_WERTEBESTELLUNG_ANFRAGE_ABLEHNEN,

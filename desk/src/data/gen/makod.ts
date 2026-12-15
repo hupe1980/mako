@@ -844,7 +844,7 @@ export interface MarketReference {
    */
   document: string;
   /**
-   * Original CNI or IDE, absent for a single-transaction ORDERS or ORDRSP.
+   * Original CNI or IDE, omitted for REQOTE, QUOTES, ORDERS and ORDRSP.
    */
   transaction?: string;
   sender: MarketParty;
@@ -965,7 +965,7 @@ export interface MarketReference1 {
    */
   document: string;
   /**
-   * Original CNI or IDE, absent for a single-transaction ORDERS or ORDRSP.
+   * Original CNI or IDE, omitted for REQOTE, QUOTES, ORDERS and ORDRSP.
    */
   transaction?: string;
   sender: MarketParty;
@@ -1102,4 +1102,4 @@ export interface ProbeBefund {
 export const makodUntyped = ["get_format_impact","get_format_version_coverage","get_health","get_malo","get_outbox_status","get_partner","get_policy","list_active_processes","list_commands","list_overdue_deadlines","list_partners","submit_command"] as const;
 
 /** Each typed tool's fingerprint (src/data/oberflaeche.ts): what the drift banner compares. */
-export const makodOberflaeche: Record<string, string> = {"einrichtung_checkliste":"b587961a","einrichtung_vorschlag":"89453829","get_process":"b5de52f7","get_process_history":"ff3877e6","list_dead_letters":"1ca956fb","rehearse_command":"5f4a513c"};
+export const makodOberflaeche: Record<string, string> = {"einrichtung_checkliste":"b587961a","einrichtung_vorschlag":"89453829","get_process":"b5de52f7","get_process_history":"9d6232ce","list_dead_letters":"1ca956fb","rehearse_command":"5f4a513c"};

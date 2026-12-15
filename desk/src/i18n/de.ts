@@ -782,7 +782,8 @@ export const de = {
         c: "Ist der Beleg schon gebucht?",
       },
     },
-    antwortetMit: (modell: string) => `Antwortet mit ${modell} · liest nur, handelt nie`,
+    antwortetMit: (modell?: string) =>
+      modell ? `KI-Assistent · ${modell} · nur Lesezugriff` : "KI-Assistent · nur Lesezugriff",
     nichtStoppbar: (grund: string) => `Der Assistent ließ sich nicht stoppen: ${grund}`,
     nichtErlaubt: (grund: string) => `Den Assistenten zu fragen ist dir nicht erlaubt: ${grund}`,
     nichtAngenommen: (grund: string) => `Der Assistent hat die Frage nicht angenommen: ${grund}`,
@@ -1219,8 +1220,8 @@ export const de = {
     antwortpflicht: "Geschäftsantwort",
     antwortzeit: "Zeitpunkt der Antwort",
     antwortkontext: {
-      owed: "Dein wMSB ist für die Antwort zuständig",
-      expected: "Antwort des wMSB an deinen gMSB",
+      owed: "Du bist für die Antwort zuständig",
+      expected: "Dein Marktpartner ist für die Antwort zuständig",
       informational: "Information ohne Antwortpflicht",
       unresolved: "Antwortpflicht ungeklärt",
     },
@@ -1437,6 +1438,8 @@ export const de = {
         ? `Position ${positionen[0]} rechnet sich nicht auf den angegebenen Betrag.`
         : `Die Positionen ${positionen.join(", ")} rechnen sich nicht auf die angegebenen Beträge.`,
     weichtAbSonst: "Eine Summe rechnet sich nicht auf den angegebenen Betrag.",
+    nachweisAbweichend:
+      "Der gespeicherte Abrechnungsnachweis weicht ab. Prüfe die Bewertungsdaten der Positionen.",
     siegelGilt: "Das Siegel der ausgestellten Rechnung ist gültig.",
     siegelGebrochen: "Das Siegel der ausgestellten Rechnung passt nicht mehr zum Dokument.",
     summe: {
@@ -1480,6 +1483,8 @@ export const de = {
     zeitraumGesendet: "Die Zustellungen des letzten Tages sind erneut eingeplant.",
     erneuern: "Schlüssel erneuern",
     liste: "Zustellungen",
+    quelle: "Quelle",
+    ereignisId: "Ereignis-ID",
     keineZustellung: "Noch keine Zustellung an diesen Endpunkt.",
     status: {
       pending: "ausstehend",
@@ -1968,6 +1973,10 @@ export const de = {
     SHARING_COMMUNITY_MISSING: "Hinterlege die Messlokation der Gemeinschaftsanlage am Vertrag.",
     SHARING_ALLOCATION_MISMATCH:
       "Die Aufteilung passt nicht zu Anlage, MaLo oder Abrechnungszeitraum.",
+    SHARING_BALANCE_INVALID:
+      "Die Energiemengen passen nicht zusammen. Prüfe Verbrauch, Netzbezug und die Aufteilung der Gemeinschaft.",
+    SHARING_TRACE_INVALID:
+      "Prüfe, ob die Viertelstunden vollständig sind und ihre Summe der Zuteilung entspricht.",
     SHARING_ALLOCATION_NEGATIVE: "Die zugeteilte Energiemenge muss mindestens null sein.",
     market_reference_ambiguous:
       "Mehrere Vorgänge sind offen. Wähle die ursprüngliche Marktreferenz.",
@@ -1994,16 +2003,29 @@ export const de = {
     INVALID_DISPATCH_ID: "Gib für jeden Abruf eine eigene Transaktions-ID an.",
     ALREADY_CANCELLED:
       "Diese Rechnung ist bereits storniert. Falls es eine Ersatzrechnung gibt, findest du ihre ID unter „Details“.",
+    RATING_EVIDENCE_MISMATCH:
+      "Der Nachweis passt nicht zur Rechnungsposition. Prüfe die gespeicherten Abrechnungsdaten.",
     RATED_REFERENCE_ALREADY_ISSUED:
       "Eine ausgestellte Rechnung verwendet diese Positionsreferenz bereits.",
     RESELLER_EVIDENCE_REQUIRED:
       "Prüfe die Wiederverkäufernachweise. Unter „Details“ siehst du, wessen Nachweis für den Lieferzeitraum fehlt.",
     RESELLER_SUPPLY_INAPPLICABLE: "Diese Steuerschuldumkehr gilt nur für eine Stromlieferung.",
+    invalid_portal_subject: "Gib die Kennung des Portalzugangs an.",
+    portal_identity_unavailable:
+      "Diese Kennung ist nicht verfügbar. Prüfe die Zuordnung zum Kunden.",
+    portal_identity_limit: "Deaktiviere zuerst einen Portalzugang für diesen Kunden.",
     reseller_evidence_invalid: "Gib die Nachweisreferenz und einen gültigen Zeitraum an.",
     RATED_PRODUCT_UNREPRESENTABLE:
       "Menge und Einzelpreis ergeben einen Betrag, der sich nicht exakt abrechnen lässt.",
     RATED_ORIGINAL_INVALID:
       "Für die Korrektur fehlt eine gültige ursprüngliche Position dieses Mandanten.",
+    invalid_request_body: "Prüfe die Eingaben und das Datenformat.",
+    unsupported_media_type: "Sende die Daten als JSON.",
+    unknown_field: "Entferne das unbekannte Feld.",
+    webhook_signature_invalid: "Prüfe den Webhook-Schlüssel, die Signatur und den Zeitstempel.",
+    RATED_CORRECTION_LIMIT:
+      "Diese Korrektur überschreitet das Limit von 100 Buchungen je Position.",
+    RATED_CORRECTION_CROSSES_ZERO: "Die Korrektur wechselt das Vorzeichen. Prüfe Menge und Betrag.",
     RATED_DIFFERENCE_UNREPRESENTABLE:
       "Die Differenz lässt sich nicht exakt abrechnen. Prüfe Menge und Betrag.",
     DISPATCH_ALREADY_SETTLED: "Ein Abruf wurde bereits abgerechnet. Starte die Abrechnung erneut.",
@@ -2026,6 +2048,7 @@ export const de = {
     foreign_catalogue: "Dieser Katalog gehört zu einem anderen Lieferanten als diesem Dienst.",
     mp_id_ungueltig: "Das ist keine gültige Marktpartner-ID — 13 Ziffern, Strom 99…, Gas 98….",
     partner_not_found: "Dieser Marktpartner ist nicht bekannt.",
+    reading_order_mismatch: "Wähle den Prüfidentifikator des offenen Auftrags.",
     ambiguous_process:
       "Der Schlüssel passt auf mehr als einen Prozess. Such genauer, etwa nach der Prozess-ID.",
     duplicate_process: "Für diesen Vorgang läuft schon ein Prozess.",
@@ -2045,6 +2068,12 @@ export const de = {
     sparte_ungueltig: "Wähle Strom oder Gas.",
     sperrtermin_nicht_berechenbar:
       "Für den Sperrtermin lässt sich keine Frist berechnen. Prüf das Datum.",
+    supplier_order_mismatch:
+      "Prüfe, ob Auftrag und Ausführungsnachweis zum selben Mahnfall gehören.",
+    suspension_evidence_mismatch:
+      "Prüfe die Zuordnung von Sperrauftrag, Marktlokation und Nachweis.",
+    suspension_not_commissioned: "Für diesen Mahnfall liegt kein Sperrauftrag vor.",
+    suspension_review_stale: "Prüfe die aktuelle Sperrankündigung und den offenen Betrag erneut.",
     suspension_executed: "Der Netzbetreiber hat die Sperrung bestätigt.",
     suspension_not_executed: "Der Netzbetreiber hat den Sperrauftrag ohne Sperrung abgeschlossen.",
     suspension_outcome_pending: "Die Rückmeldung zum Sperrauftrag steht noch aus.",

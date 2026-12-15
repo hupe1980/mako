@@ -22,13 +22,9 @@
 //! | `process.initiated` 55007, 55010 | LF answers to NB-initiated GPKE | `role-lf-*` |
 //! | `process.initiated` 55039, 55168 | MSB-Wechsel the **MSB** answers | `role-msb-*` |
 //! | `process.initiated` REQOTE PIDs | Operator-reviewed commercial offer | `role-msb-*` |
-//! | `makoworkflow = wim-steuerungsauftrag` | §14a auto-ORDRSP | `role-msb-*` |
 //! | *(anything else)* | *(ignored)* | — |
 //!
-//! The role split is load-bearing, not cosmetic: a Kündigung MSB (55039) is
-//! MSBN → MSBA and never reaches the NB, and a Steuerungsauftrag ORDRSP is the
-//! MSB's answer. Compiling either into an NB binary inverts the § 7 EnWG
-//! separation the features exist for.
+//! A Kündigung MSB (55039) goes from MSBN to MSBA. The NB cannot answer it.
 
 use axum::{
     body::Bytes,
@@ -37,7 +33,7 @@ use axum::{
     response::IntoResponse,
 };
 use secrecy::ExposeSecret;
-use tracing::{debug, warn};
+use tracing::debug;
 
 /// The ESA module answers only in an MSB build — serving an ESA is an MSB
 /// obligation (§34 Abs. 2 S. 2 Nr. 10 MsbG), and no NB or LF ever receives one.
@@ -84,11 +80,6 @@ pub fn answerable_pids() -> Vec<u32> {
     pids
 }
 
-/// WiM Steuerungsauftrag confirmation window in Werktage (BK6-24-174) — the
-/// Frist `makod` registers as `mako_wim::STEUERUNGSAUFTRAG_DEADLINE_LABEL`.
-#[cfg(feature = "role-msb")]
-const STEUERUNGSAUFTRAG_ANTWORT_FRIST_WT: u32 = 5;
-
 /// `POST /webhook` — receive a `de.mako.engine.*` event from `marktd`.
 pub async fn handle_webhook(
     State(state): State<ProcessdState>,
@@ -97,23 +88,14 @@ pub async fn handle_webhook(
 ) -> impl IntoResponse {
     // ── 1. Verify HMAC signature ──────────────────────────────────────────
     let inbound_secret = (*state.inbound_secret).as_ref().map(|s| s.expose_secret());
-    // The shared verifier also refuses a stale `webhook-timestamp`, so a
-    // captured POST cannot be replayed into the projection.
-    if let Err(err) =
-        mako_service::webhook::verify_configured_request(inbound_secret, &headers, &body)
-    {
-        warn!(%err, "processd: inbound webhook refused");
-        return StatusCode::from(err).into_response();
-    }
-
-    // ── 2. Parse JSON body ────────────────────────────────────────────────
-    let event: serde_json::Value = match serde_json::from_slice(&body) {
-        Ok(e) => e,
-        Err(err) => {
-            warn!(%err, "processd: failed to parse CloudEvent");
-            return mako_service::ApiError::bad_request("the body is not a JSON CloudEvent")
-                .into_response();
-        }
+    let event = match mako_service::webhook::verify_cloud_event(
+        &state.tenant,
+        inbound_secret,
+        &headers,
+        &body,
+    ) {
+        Ok(event) => event,
+        Err(err) => return err.into_response(),
     };
 
     let occurred_at = match crate::obs::project::occurrence_time(&event) {
@@ -258,6 +240,11 @@ pub async fn handle_webhook(
             eingriff: Some(eingriff),
         }) => crate::metrics::record_beendet(pid, eingriff),
         Ok(_) => {}
+        Err(err @ crate::obs::error::ObsError::InvalidPid) => {
+            return mako_service::ApiError::bad_request(err.to_string())
+                .with_code("invalid_pid")
+                .into_response();
+        }
         Err(err @ crate::obs::error::ObsError::ConflictingProjection(_)) => {
             return mako_service::ApiError::conflict(err.to_string())
                 .with_code("projection_context_conflict")
@@ -531,9 +518,6 @@ pub async fn handle_webhook(
 
     // ── 6b. ESA Wertebestellung (WiM Teil 2 Kap. 4) ───────────────────────
     //
-    // The MSB's answers to an Energieserviceanbieter. Routed before the
-    // Steuerungsauftrag block and keyed on its own PID set, which is disjoint
-    // from every WiM Teil 1 PID the MSB module answers.
     #[cfg(feature = "role-msb")]
     {
         let pid = event
@@ -584,233 +568,6 @@ pub async fn handle_webhook(
                 .into_response(),
             };
         }
-    }
-
-    // ── 7. §14a Steuerungsauftrag auto-ORDRSP ─────────────────────────────
-    //
-    // When mako acts as MSB and receives a wim-steuerungsauftrag initiation,
-    // auto-confirm if SteuerbareRessource.istFernschaltbar=true AND the
-    // dispatched produktcode is in the contracted konfigurationsprodukte.
-    //
-    // GPKE Teil 3 Kap. 1.3: MSB MUST only confirm a Steuerungsauftrag for
-    // products that are under contract.  Uncontracted produktcode → ablehnen.
-    #[cfg(feature = "role-msb")]
-    if event
-        .get("makoworkflow")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        == "wim-steuerungsauftrag"
-    {
-        let process_id = event["subject"].as_str().unwrap_or("");
-        let data = event.get("data").unwrap_or(&serde_json::Value::Null);
-        let sr_id = data.get("sr_id").and_then(|v| v.as_str()).unwrap_or("");
-        // The API-Webdienste `transactionId` the order arrived with: `makod`
-        // finds the Steuerungsauftrag process by it, not by the process id.
-        let tx_id = data.get("tx_id").and_then(|v| v.as_str()).unwrap_or("");
-        // The dispatched produktcode is in the payload; empty means uncoded command.
-        let dispatched_produktcode = data
-            .get("produktcode")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-
-        // Fetch SR + contracted konfigurationsprodukte in parallel.
-        let (sr_result, kp_result) = tokio::join!(
-            state.marktd.get_steuerbare_ressource(sr_id),
-            state.marktd.get_konfigurationsprodukte(sr_id),
-        );
-
-        // A marktd outage is not a business finding: only a genuine *absence* of
-        // the SteuerbareRessource may escalate. A transport error answers 5xx so
-        // the fan-out redelivers.
-        if let Err(e) = &sr_result {
-            return mako_service::ApiError::internal(anyhow::anyhow!(
-                "processd: marktd SteuerbareRessource lookup for SR {sr_id} (process {process_id}) failed — fan-out will redeliver: {e}"
-            ))
-            .into_response();
-        }
-        if let Err(e) = &kp_result {
-            return mako_service::ApiError::internal(anyhow::anyhow!(
-                "processd: marktd Konfigurationsprodukte lookup for SR {sr_id} (process {process_id}) failed — fan-out will redeliver: {e}"
-            ))
-            .into_response();
-        }
-
-        let is_fernschaltbar: Option<bool> = if sr_id.is_empty() {
-            None
-        } else {
-            sr_result.ok().flatten().and_then(|sr| {
-                sr.get("ist_fernschaltbar")
-                    .or_else(|| sr.get("istFernschaltbar"))
-                    .and_then(|v| v.as_bool())
-            })
-        };
-
-        // Check whether the dispatched produktcode is contracted.
-        // If no konfigurationsprodukte are stored yet, we cannot confirm.
-        // If konfigurationsprodukte is an empty array, no products are contracted.
-        let contracted: Option<Vec<serde_json::Value>> = kp_result.ok().flatten();
-        let produktcode_contracted = if dispatched_produktcode.is_empty() {
-            // No produktcode in event — legacy: accept only if there's at least
-            // one contracted product (non-empty konfigurationsprodukte).
-            contracted.as_ref().is_some_and(|a| !a.is_empty())
-        } else {
-            contracted.as_ref().is_some_and(|arr| {
-                arr.iter().any(|item| {
-                    item.get("produktcode")
-                        .and_then(|v| v.as_str())
-                        .map(|code| code == dispatched_produktcode)
-                        .unwrap_or(false)
-                })
-            })
-        };
-
-        // A swallowed dispatch failure drops the ORDRSP the AHB mandates, and the
-        // fan-out has already marked the event delivered. Answer 5xx instead.
-        let dispatch = |command: &'static str, key: &str, payload: serde_json::Value| {
-            let cmd = mako_markt::makod_client::ForwardCommand {
-                command: command.to_owned(),
-                marktrolle: None,
-                malo_id: None,
-                melo_id: None,
-                payload,
-            };
-            let idem_key = format!("{key}-{process_id}");
-            async move { state.makod.post_command(&idem_key, &cmd).await }
-        };
-
-        // Escalations get an approval-queue row — a warn! alone leaves the
-        // operator no surface and the ORDRSP unanswered.
-        let sa_pid = event["makopid"]
-            .as_u64()
-            .or_else(|| event["data"]["pid"].as_u64())
-            .unwrap_or(0) as i32;
-        // The operator window is the WiM Steuerungsauftrag confirmation Frist —
-        // 5 Werktage (BK6-24-174, the clock makod registers as
-        // `mako_wim::STEUERUNGSAUFTRAG_DEADLINE_LABEL`) — less an hour of
-        // headroom. An escalation must not expire before its own process.
-        let sa_expires_at = {
-            use mako_fristen::{HolidayCalendar, deadline_at_werktage};
-            deadline_at_werktage(
-                occurred_at,
-                STEUERUNGSAUFTRAG_ANTWORT_FRIST_WT,
-                HolidayCalendar::BdewMaKo,
-            ) - time::Duration::hours(1)
-        };
-        let escalate = |reason: String| {
-            // The CloudEvent subject is the process UUID. A non-UUID is a broken
-            // producer contract: it must surface as an error, since acking it
-            // would drop the escalation and the AHB-mandated ORDRSP with it.
-            let entry = process_id.parse().map(|pid_uuid| {
-                crate::pg::approval::ApprovalQueueEntry::pending(
-                    pid_uuid,
-                    sa_pid,
-                    None,
-                    reason,
-                    sa_expires_at,
-                    state.tenant.clone(),
-                    "wim-steuerungsauftrag",
-                )
-                .with_commands(
-                    mako_markt::commands::WIM_STEUERUNGSAUFTRAG_BESTAETIGEN,
-                    mako_markt::commands::WIM_STEUERUNGSAUFTRAG_ABLEHNEN,
-                    Some("MSB"),
-                )
-                // Both answers are addressed by the order's `tx_id`.
-                .with_answer_payload(serde_json::json!({ "tx_id": tx_id }))
-                .with_reject_payload(serde_json::json!({ "tx_id": tx_id }))
-            });
-            let queue = crate::pg::PgApprovalQueue::new(state.pool.clone());
-            async move {
-                match entry {
-                    Ok(e) => queue.enqueue(&e).await.map_err(|e| e.to_string()),
-                    Err(e) => Err(format!(
-                        "Steuerungsauftrag CloudEvent subject {process_id:?} is not a \
-                         process UUID ({e}) — cannot queue the escalation"
-                    )),
-                }
-            }
-        };
-
-        let result: Result<(), String> = match (is_fernschaltbar, produktcode_contracted) {
-            (Some(true), true) => {
-                // Auto-confirm: SR is remote-switchable and produktcode is contracted.
-                dispatch(
-                    mako_markt::commands::WIM_STEUERUNGSAUFTRAG_BESTAETIGEN,
-                    "steuerungsauftrag-bestaetigen",
-                    serde_json::json!({
-                        "process_id": process_id,
-                        "tx_id": tx_id,
-                        "auto_ordrsp": true,
-                        "produktcode": dispatched_produktcode,
-                    }),
-                )
-                .await
-                .map(|_| {
-                    debug!(
-                        sr_id,
-                        process_id,
-                        produktcode = dispatched_produktcode,
-                        "processd: Steuerungsauftrag auto-confirmed (istFernschaltbar=true, produktcode contracted)"
-                    );
-                })
-                .map_err(|e| e.to_string())
-            }
-            (Some(true), false) => {
-                // SR is remote-switchable but produktcode is NOT contracted — must ablehnen.
-                // GPKE Teil 3 Kap. 1.3: dispatch only for contracted products.
-                warn!(
-                    sr_id,
-                    process_id,
-                    produktcode = dispatched_produktcode,
-                    "processd: Steuerungsauftrag ablehnen — produktcode not in contracted konfigurationsprodukte (GPKE Teil 3 Kap. 1.3)"
-                );
-                dispatch(
-                    mako_markt::commands::WIM_STEUERUNGSAUFTRAG_ABLEHNEN,
-                    "steuerungsauftrag-ablehnen",
-                    serde_json::json!({
-                        "process_id": process_id,
-                        "tx_id": tx_id,
-                        "reason": "produktcode not in contracted konfigurationsprodukte (GPKE Teil 3 Kap. 1.3)",
-                        "produktcode": dispatched_produktcode,
-                    }),
-                )
-                .await
-                .map(|_| ())
-                .map_err(|e| e.to_string())
-            }
-            (Some(false), _) => {
-                // SR is not remote-switchable — escalate to operator.
-                warn!(
-                    sr_id,
-                    process_id,
-                    "processd: Steuerungsauftrag escalated — istFernschaltbar=false; manual ORDRSP required"
-                );
-                escalate(format!(
-                    "SteuerbareRessource {sr_id} has istFernschaltbar=false — manual ORDRSP required"
-                ))
-                .await
-            }
-            (None, _) => {
-                // Unknown SR or marktd unavailable — escalate.
-                warn!(
-                    sr_id,
-                    process_id,
-                    "processd: Steuerungsauftrag escalated — SR not found in marktd or ist_fernschaltbar unknown"
-                );
-                escalate(format!(
-                    "SteuerbareRessource {sr_id} not found in marktd or istFernschaltbar unknown"
-                ))
-                .await
-            }
-        };
-
-        return match result {
-            Ok(()) => StatusCode::OK.into_response(),
-            Err(e) => mako_service::ApiError::internal(anyhow::anyhow!(e).context(format!(
-                "processd: Steuerungsauftrag handling for SR {sr_id} (process {process_id}) failed"
-            )))
-            .into_response(),
-        };
     }
 
     // Commercial REQOTEs are addressed to the receiving MSB.

@@ -143,6 +143,7 @@ impl ProductdMcpHandler {
 
     #[tool(
         description = "The operator policy and posture this productd deployment runs under: each entry with its value and whether it was set or defaulted. Read-only; a setting changes only by editing the config and restarting.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_policy(&self) -> Result<CallToolResult, McpError> {
@@ -158,6 +159,7 @@ impl ProductdMcpHandler {
                        force on `as_of` (default today). Which product a MaLo is billed on is a \
                        contract fact and lives in vertragd — ask `vertragd/get_malo_produkt` for \
                        that, then this for the prices.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn resolve_product(
@@ -202,6 +204,7 @@ impl ProductdMcpHandler {
 Returns a concise plain-text summary: customer, products, Jahreskosten (netto/brutto), \
 Varianten comparison table, validity window, and next-action instructions. \
 Use before sending an Angebot to a C&I customer to verify correctness.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_angebot_summary(
@@ -275,6 +278,7 @@ Use before sending an Angebot to a C&I customer to verify correctness.",
                        which EPEX prices are imported and whether tomorrow's prices are already \
                        available. Critical for §41a compliance: D-1 prices must be imported before \
                        billing can proceed for dynamic tariff customers.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn check_41a_epex_status(
@@ -330,6 +334,7 @@ Use before sending an Angebot to a C&I customer to verify correctness.",
                        sparte, tariftyp, kundentypen, registeranzahl, berechnungsparameter enums, \
                        and the 30-value preistyp whitelist. Returns 'VALID' with field summary, \
                        or structured errors per invalid field. Use to prevent 422 rejections.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn validate_tariff_config(
@@ -360,6 +365,7 @@ Use before sending an Angebot to a C&I customer to verify correctness.",
                        type it produces, and the applicable regulatory basis (e.g. §3 StromStG). \
                        For EPEX-linked products (dyn_source=epex-spot-day-ahead) shows which \
                        15-min EPEX prices are required and how §41a iMSys guard applies.",
+        meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn explain_invoice_position(
@@ -635,4 +641,29 @@ pub fn router(
     Ok(Router::new()
         .route_service("/mcp", service)
         .route_layer(middleware::from_fn_with_state(state, mcp_auth_middleware)))
+}
+
+#[tokio::test]
+async fn the_tool_contract_matches_the_snapshot() {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy("postgres://unused@127.0.0.1:1/unused")
+        .expect("a lazy pool opens no connection");
+    let subs = mako_service::subscriptions::Subscriptions::new(
+        pool,
+        "productd",
+        "9900357000004",
+        mako_service::subscriptions::SubscriptionsConfig::default(),
+    );
+    let doc = crate::daemon::api(&subs).split_for_parts().1;
+    let mut router = ProductdMcpHandler::tool_router();
+    mako_service::mcp::read_tools::register(&mut router, &Router::new(), &doc).unwrap();
+    let tools: Vec<_> = router
+        .list_all()
+        .into_iter()
+        .map(|tool| serde_json::to_value(tool).unwrap())
+        .collect();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("mcp.snapshot.json");
+    if let Err(e) = mako_service::mcp_snapshot::compare(&tools, &path) {
+        panic!("{e}");
+    }
 }

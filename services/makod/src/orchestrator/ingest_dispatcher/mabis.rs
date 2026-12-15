@@ -672,17 +672,15 @@ pub(crate) async fn match_list_order(
     local_role: &str,
     msg: &AnyMessage,
 ) -> Result<Option<mako_mabis::listenabgleich::ListOrder>, EngineError> {
-    let ids = store
+    let mut ids = store
         .as_process_registry()
         .lookup_correlated(tenant, &address.key_for(direction))
         .await?;
-    let mut ids = ids
-        .into_iter()
-        .filter(|id| id.workflow_id.name.as_ref() == mako_mabis::anforderung::WORKFLOW_NAME);
-    let Some(id) = ids.next().filter(|_| ids.next().is_none()) else {
+    ids.retain(|id| id.workflow_id.name.as_ref() == mako_mabis::anforderung::WORKFLOW_NAME);
+    let [id] = ids.as_slice() else {
         return Ok(None);
     };
-    let process = Process::<MabisAnforderungWorkflow, _>::from_identity(store.clone(), id);
+    let process = Process::<MabisAnforderungWorkflow, _>::from_identity(store.clone(), id.clone());
     let state = process.state().await?;
     let (kind, mode, scope) = match &state {
         AnforderungState::Gesendet {

@@ -27,7 +27,7 @@ pub struct CloudEvent<E = serde_json::Map<String, Value>> {
     /// `CloudEvents` spec version — always `"1.0"`.
     specversion: SpecVersion,
     /// Event id. Defaults to a fresh UUID v7; override with [`CloudEvent::with_id`]
-    /// to carry an upstream idempotency key (dedup at the receiver keys on this).
+    /// to carry an upstream idempotency key scoped to the source.
     pub id: String,
     /// Emitting `source` URI — build with [`source`].
     pub source: String,
@@ -62,7 +62,11 @@ pub struct CloudEvent<E = serde_json::Map<String, Value>> {
     /// `CloudEvents` extension attributes (§3.3: lowercase-alphanumeric keys),
     /// serialised flat alongside the core attributes — e.g. `makopid`,
     /// `makoconvid`, `traceparent`. Empty for most domain events.
-    #[serde(flatten)]
+    #[serde(
+        flatten,
+        serialize_with = "serialize_extensions",
+        bound(serialize = "E: Serialize")
+    )]
     pub extensions: E,
     /// Event payload (typically a BO4E object).
     pub data: Value,
@@ -87,7 +91,141 @@ const RESERVED_ATTRS: [&str; 13] = [
     "datacategory",
 ];
 
+// A typed extension or direct map mutation can bypass the builder. Check the
+// serialized names before flattening so JSONB cannot overwrite a core field.
+fn serialize_extensions<E: Serialize, S: serde::Serializer>(
+    extensions: &E,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use serde::ser::Error as _;
+    let value = serde_json::to_value(extensions).map_err(S::Error::custom)?;
+    if RESERVED_ATTRS.iter().any(|key| value.get(*key).is_some()) {
+        return Err(S::Error::custom(
+            "CloudEvent extension shadows a core attribute",
+        ));
+    }
+    value.serialize(serializer)
+}
+
+/// Check handling labels before accepting an event from a JSON webhook.
+#[must_use]
+pub fn accepts_handling(event: &Value) -> bool {
+    let Some(kind) = event["type"]
+        .as_str()
+        .filter(|kind| !kind.trim().is_empty())
+    else {
+        return false;
+    };
+    for key in ["dataregulation", "datacategory"] {
+        if event.get(key).is_some_and(|v| !v.is_string()) {
+            return false;
+        }
+    }
+    if kind == mako_events::vertrag::PARTY_ERASED
+        && (event.get("subject").is_some() || event.get("partitionkey").is_some())
+    {
+        return false;
+    }
+    valid_labels(
+        kind,
+        event["dataclassification"].as_str(),
+        event["dataregulation"].as_str(),
+        event["datacategory"].as_str(),
+    )
+}
+
+fn valid_labels(
+    kind: &str,
+    classification: Option<&str>,
+    regulation: Option<&str>,
+    category: Option<&str>,
+) -> bool {
+    let Some(policy) = mako_events::data_handling(kind) else {
+        return false;
+    };
+    labels_meet(
+        policy.classification(),
+        policy.personal_category(),
+        classification,
+        regulation,
+        category,
+    )
+}
+
+fn labels_meet(
+    floor: &str,
+    minimum: Option<&str>,
+    classification: Option<&str>,
+    regulation: Option<&str>,
+    category: Option<&str>,
+) -> bool {
+    const CLASSES: [&str; 4] = ["public", "internal", "confidential", "restricted"];
+    const CATEGORIES: [&str; 4] = ["non-sensitive", "standard", "sensitive", "special-category"];
+    let at_least = |levels: &[&str], actual: Option<&str>, minimum: &str| {
+        levels
+            .iter()
+            .skip_while(|&&v| v != minimum)
+            .any(|&v| Some(v) == actual)
+    };
+    if !at_least(&CLASSES, classification, floor) {
+        return false;
+    }
+    let Some(list) = regulation else {
+        return minimum.is_none() && category.is_none();
+    };
+    let mut regulations = list.split(',').map(str::trim);
+    !regulations.clone().any(str::is_empty)
+        && (minimum.is_none() || regulations.any(|item| item == "GDPR"))
+        && at_least(&CATEGORIES, category, minimum.unwrap_or("non-sensitive"))
+}
+
 impl<E> CloudEvent<E> {
+    /// Verify the catalogue floor and any stricter handling chosen for this event.
+    #[must_use]
+    pub fn has_valid_handling(&self) -> bool {
+        if self.ce_type == mako_events::vertrag::PARTY_ERASED
+            && (self.subject.is_some() || self.partitionkey.is_some())
+        {
+            return false;
+        }
+        valid_labels(
+            &self.ce_type,
+            self.dataclassification.as_deref(),
+            self.dataregulation.as_deref(),
+            self.datacategory.as_deref(),
+        )
+    }
+
+    pub(crate) fn check_catalogue(&self) -> Result<(), serde_json::Error> {
+        if self.id.trim().is_empty()
+            || self.source.trim().is_empty()
+            || self.ce_type.trim().is_empty()
+        {
+            return Err(serde::ser::Error::custom(
+                "missing CloudEvent identity or type",
+            ));
+        }
+        // SDK users outside de.mako declare their own schema and handling.
+        let external = !self.ce_type.starts_with("de.mako.")
+            && self
+                .dataschema
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+            && labels_meet(
+                "public",
+                None,
+                self.dataclassification.as_deref(),
+                self.dataregulation.as_deref(),
+                self.datacategory.as_deref(),
+            );
+        if !external && !self.has_valid_handling() {
+            return Err(serde::ser::Error::custom(
+                "invalid CloudEvent handling metadata",
+            ));
+        }
+        Ok(())
+    }
+
     /// Build an envelope whose extension fields are declared by the producer.
     #[must_use]
     pub fn new_with_extensions(
@@ -196,18 +334,10 @@ impl CloudEvent {
     /// alphanumeric). Chainable. A `None`-valued option is skipped, so
     /// `.extension_opt("makoerc", erc)` is a no-op when `erc` is `None`.
     ///
-    /// A `key` that collides with a core `CloudEvents` attribute (`id`, `data`,
-    /// `type`, …) is **ignored** — it would otherwise serialise a duplicate JSON
-    /// key that every receiver rejects. Debug builds assert on the misuse.
+    /// Serialization rejects an extension that shadows a core attribute.
     #[must_use]
     pub fn extension(mut self, key: &str, value: impl Into<Value>) -> Self {
-        debug_assert!(
-            !RESERVED_ATTRS.contains(&key),
-            "CloudEvent extension key `{key}` collides with a core CloudEvents attribute"
-        );
-        if !RESERVED_ATTRS.contains(&key) {
-            self.extensions.insert(key.to_owned(), value.into());
-        }
+        self.extensions.insert(key.to_owned(), value.into());
         self
     }
 
@@ -233,6 +363,7 @@ impl CloudEvent {
     ///
     /// Returns the `serde_json` error if the `data` payload cannot be encoded.
     pub fn to_bytes(&self) -> Result<Vec<u8>, serde_json::Error> {
+        self.check_catalogue()?;
         serde_json::to_vec(self)
     }
 }
@@ -567,6 +698,76 @@ mod tests {
     }
 
     #[test]
+    fn handling_can_only_be_raised_from_the_catalogue_floor() {
+        let mut event = CloudEvent::new(
+            "urn:test",
+            mako_events::mako::PROCESS_COMPLETED,
+            "subject",
+            Value::Null,
+        );
+        assert!(event.has_valid_handling());
+        let mut unknown = event.clone();
+        unknown.ce_type = "undeclared".into();
+        assert!(!unknown.has_valid_handling());
+        for (class, regulation, category) in [
+            (None, "GDPR", "standard"),
+            (Some("internal"), "GDPR", "standard"),
+            (Some("public"), "GDPR", "standard"),
+            (Some("restricted"), "NOTGDPR", "sensitive"),
+            (Some("restricted"), "GDPR,", "standard"),
+            (Some("restricted"), "GDPR", "non-sensitive"),
+            (Some("restricted"), "GDPR", "unknown"),
+        ] {
+            event.dataclassification = class.map(str::to_owned);
+            event.dataregulation = Some(regulation.into());
+            event.datacategory = Some(category.into());
+            assert!(event.to_bytes().is_err());
+            assert!(!super::accepts_handling(
+                &serde_json::to_value(&event).unwrap()
+            ));
+        }
+        event.dataregulation = Some("ISO-27001, GDPR".into());
+        event.datacategory = Some("special-category".into());
+        assert!(super::accepts_handling(
+            &serde_json::from_slice(&event.to_bytes().unwrap()).unwrap()
+        ));
+    }
+
+    #[test]
+    fn publishing_checks_the_final_envelope() {
+        let sample = || {
+            CloudEvent::new(
+                source("vertragd", "t1"),
+                mako_events::vertrag::AKTIV,
+                "contract",
+                serde_json::json!({}),
+            )
+        };
+        let mut event = sample();
+        event.ce_type = "de.mako.unknown".into();
+        event.dataschema = Some("urn:test".into());
+        assert!(event.to_bytes().is_err());
+        event.ce_type = "org.example.started".into();
+        assert!(event.to_bytes().is_ok());
+        event.dataclassification = Some("unclassified".into());
+        assert!(event.to_bytes().is_err());
+        event.dataclassification = Some("internal".into());
+        event.dataschema = None;
+        assert!(event.to_bytes().is_err());
+        for key in super::RESERVED_ATTRS {
+            let event = sample().extension(key, "shadow");
+            assert!(event.to_bytes().is_err(), "{key}");
+            assert!(serde_json::to_value(event).is_err(), "{key}");
+        }
+        let mut event = sample();
+        event.ce_type = mako_events::vertrag::PARTY_ERASED.into();
+        assert!(event.to_bytes().is_err());
+        assert!(!super::accepts_handling(
+            &serde_json::to_value(event).unwrap()
+        ));
+    }
+
+    #[test]
     fn source_is_a_urn() {
         assert_eq!(
             source("billingd", "stadtwerke-musterstadt"),
@@ -679,7 +880,7 @@ mod tests {
     fn extensions_serialise_flat_and_round_trip_without_duplicates() {
         let ce = CloudEvent::new(
             source("edmd", "t"),
-            "de.x.y",
+            mako_events::mako::PROCESS_COMPLETED,
             "s",
             serde_json::json!({"real": 1}),
         )
@@ -692,28 +893,24 @@ mod tests {
         assert_eq!(back.extensions.get("makopid").unwrap(), 5);
     }
 
-    /// A reserved-attribute key would serialise a duplicate JSON key that every
-    /// receiver rejects; the guard catches the misuse in debug builds.
     #[test]
-    #[cfg(debug_assertions)]
-    #[should_panic(expected = "collides with a core CloudEvents attribute")]
-    fn extension_with_reserved_key_panics_in_debug() {
-        let _ = CloudEvent::new(source("x", "t"), "de.x.y", "s", serde_json::json!({}))
-            .extension("id", "boom");
-    }
+    fn typed_extensions_cannot_replace_the_event_source() {
+        #[derive(serde::Serialize)]
+        struct Extensions {
+            #[serde(rename = "source")]
+            origin: &'static str,
+        }
 
-    /// In release builds the assert is compiled out and the reserved key is
-    /// silently dropped rather than corrupting the envelope.
-    #[test]
-    #[cfg(not(debug_assertions))]
-    fn extension_with_reserved_key_is_dropped_in_release() {
-        let ce = CloudEvent::new(source("x", "t"), "de.x.y", "s", serde_json::json!({"d": 1}))
-            .with_id("real-id")
-            .extension("id", "boom");
-        // The struct field wins; no second `id` key exists.
-        assert_eq!(ce.id, "real-id");
-        let back: CloudEvent = serde_json::from_slice(&ce.to_bytes().unwrap()).unwrap();
-        assert_eq!(back.id, "real-id");
+        let event = CloudEvent::new_with_extensions(
+            source("vertragd", "t1"),
+            mako_events::vertrag::AKTIV,
+            "contract",
+            serde_json::json!({}),
+            Extensions {
+                origin: "urn:mako:vertragd:tenant:t2",
+            },
+        );
+        assert!(serde_json::to_value(event).is_err());
     }
 
     #[test]
@@ -721,7 +918,7 @@ mod tests {
         let t = OffsetDateTime::from_unix_timestamp(1_700_000_000).unwrap();
         let ce = CloudEvent::new(
             source("accountingd", "t"),
-            "de.x.y",
+            mako_events::mako::PROCESS_COMPLETED,
             "s",
             serde_json::json!("<xml/>"),
         )

@@ -606,6 +606,7 @@ pub async fn post_pruefmitteilung(
     get,
     path = "/api/v1/mabis/korrekturbedarf",
     tag = "mabis",
+    extensions(("x-mcp" = json!({"tool":"list_korrekturbedarf","level":"read","manual":true}))),
     responses(
         (status = 200, description = "Open negative Prüfmitteilungen", body = serde_json::Value),
         (status = 403, description = "Cedar refused the action", body = ApiError),

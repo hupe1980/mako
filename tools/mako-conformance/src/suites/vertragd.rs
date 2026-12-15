@@ -31,14 +31,16 @@ impl Suite for Vertragd {
     fn inbound(&self) -> Vec<Inbound> {
         vec![Inbound {
             path: "/api/v1/events",
-            event: json!({
-                "specversion": "1.0",
-                "id": "conformance-inbound-1",
-                "source": "urn:mako:makod:tenant:conformance",
-                "type": mako_events::mako::PROCESS_COMPLETED,
-                "subject": "00000000-0000-4000-8000-00000000c0de",
-                "data": { "accepted": true, "malo_id": "51238696012" },
-            }),
+            event: json!(
+                mako_service::CloudEvent::new(
+                    mako_service::source("makod", "conformance"),
+                    mako_events::mako::PROCESS_COMPLETED,
+                    "00000000-0000-4000-8000-00000000c0de",
+                    json!({ "accepted": true, "malo_id": "51238696012" }),
+                )
+                .with_id("conformance-inbound-1")
+                .with_time(time::OffsetDateTime::UNIX_EPOCH)
+            ),
         }]
     }
 

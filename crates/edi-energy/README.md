@@ -40,10 +40,10 @@ Building a 55001 Anmeldung:
 
 ```rust,no_run
 use edi_energy::builders::UtilmdBuilder;
-use edi_energy::utilmd_codes::{Produktpaket, StromBilanzkreis, Transaktionsgrund, dtm, transaktionsgrund};
+use edi_energy::utilmd_codes::{BilanzkreisId, Produktpaket, Transaktionsgrund, dtm, transaktionsgrund};
 use edi_energy::{Pruefidentifikator, Release};
 
-let balance_group = StromBilanzkreis::new("11XBK-STD------Y")?;
+let balance_group = BilanzkreisId::new("11XBK-STD------Y")?;
 let bytes = UtilmdBuilder::new(Release::new("S2.2"))
     .pruefidentifikator(Pruefidentifikator::new(55001)?)
     .sender("4012345000023")

@@ -50,6 +50,7 @@ utoipa        = { workspace = true }
 utoipa-axum   = { workspace = true }
 
 [dev-dependencies]
+mako-test-support.workspace = true
 # The contract test reads every body vertragd sends processd through
 # processd's own request types and Bilanzkreis rule.
 processd = { path = "../processd" }

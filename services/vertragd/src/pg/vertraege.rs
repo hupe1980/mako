@@ -91,7 +91,7 @@ pub struct CreateKomponenteInput {
     /// Messlokation.
     pub melo_id: Option<String>,
     pub nb_mp_id: Option<String>,
-    /// The Bilanzkreis (an X-type EIC) this supply runs in. Absent, processd
+    /// The Bilanzkreis this supply runs in. Absent, processd
     /// uses its single `standard` `[[lf.bilanzkreise]]` entry and refuses the
     /// Anmeldung when there is none.
     #[serde(default)]

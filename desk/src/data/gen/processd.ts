@@ -14,6 +14,10 @@ export type Kategorie =
   | "eingang_unbestaetigt"
   | "schuldner_unbestimmt";
 /**
+ * The business answer on a recipient-specific IFTSTA 21029 leg.
+ */
+export type AnswerContext = "owed" | "expected" | "informational" | "unresolved";
+/**
  * Where a case stands.
  */
 export type Zustand = "open" | "resolved" | "dispatched";
@@ -30,10 +34,6 @@ export type CaseReceipts =
       status: "unavailable";
       parties: ReceiptParties;
     };
-/**
- * The business answer on a recipient-specific IFTSTA 21029 leg.
- */
-export type AnswerContext = "owed" | "expected" | "informational" | "unresolved";
 export type QueueStatus = "Pending" | "Approved" | "Rejected" | "Expired";
 /**
  * The first market command in an approved pair still awaiting acknowledgement.
@@ -254,9 +254,9 @@ export interface ProcessdTools {
        */
       deadline_source: string | null;
       /**
-       * Recipient-specific responsibility for the business answer.
+       * The business answer on a recipient-specific IFTSTA 21029 leg.
        */
-      answer_context: AnswerContext | null;
+      answer_context: "owed" | "expected" | "informational" | "unresolved";
       market_reference: MarketReference | null;
       /**
        * When the recorded business answer occurred, RFC 3339.
@@ -628,6 +628,53 @@ export interface ProcessdTools {
       saturated: boolean;
     };
   };
+  list_processes_by_family: {
+    input: {
+      /**
+       * Exact original BGM document number.
+       */
+      document?: string | null;
+      /**
+       * Original transaction within the given document.
+       */
+      transaction?: string | null;
+      answer_context?: AnswerContext | null;
+      /**
+       * Process family — one of the families the projection writes.
+       */
+      family:
+        | "gpke"
+        | "wim"
+        | "geli-gas"
+        | "wim-gas"
+        | "gabi-gas"
+        | "mabis"
+        | "emob"
+        | "redispatch"
+        | "invoic-storno"
+        | "unknown";
+      /**
+       * Optional state filter — one of the process states.
+       */
+      state:
+        "initiated" | "running" | "antwortfrist_abgelaufen" | "completed" | "rejected" | "failed" | "cancelled" | null;
+      /**
+       * Maximum results (default: 50, max: 500).
+       */
+      limit?: number | null;
+    };
+    output: {
+      family: string;
+      state_filter: string | null;
+      count: number;
+      /**
+       * Another matching row exists beyond the limit.
+       */
+      saturated: boolean;
+      limit: number;
+      processes: ProcessProjectionView[];
+    };
+  };
   list_webhook_deliveries: {
     input: {
       /**
@@ -673,6 +720,10 @@ export interface ProcessdTools {
          * The CloudEvent `id`, sent as `webhook-id`.
          */
         event_id: string;
+        /**
+         * The CloudEvent source that scopes the event ID.
+         */
+        event_source: string;
         /**
          * The CloudEvent `type`.
          */
@@ -964,6 +1015,11 @@ export interface Definition {
  * One case as the Desk's Heute and an integrator read it.
  */
 export interface Klaerfall {
+  /**
+   * Original addressed message on the role-visible process.
+   */
+  market_reference?: MarketReference | null;
+  answer_context?: AnswerContext | null;
   id: string;
   /**
    * The message the case concerns, `process:<id>`, or `dead-letter:<reason>`.
@@ -1039,6 +1095,55 @@ export interface Klaerfall {
   occurrences: number;
   opened_at: Instant;
   closed_at: Instant | null;
+}
+/**
+ * The document, transaction and addressed parties of the original message.
+ */
+export interface MarketReference {
+  /**
+   * BGM document number.
+   */
+  document: string;
+  /**
+   * Original CNI or IDE, omitted for REQOTE, QUOTES, ORDERS and ORDRSP.
+   */
+  transaction?: string;
+  sender: MarketParty;
+  receiver: MarketParty1;
+  /**
+   * Direction of the original from this deployment.
+   */
+  direction: "inbound" | "outbound";
+  /**
+   * Prüfidentifikator when the message carries one.
+   */
+  pruefidentifikator?: string;
+}
+/**
+ * Party sending the original.
+ */
+export interface MarketParty {
+  /**
+   * MP-ID on the original message.
+   */
+  id: string;
+  /**
+   * Market role on the original message.
+   */
+  role: string;
+}
+/**
+ * Party the original addresses.
+ */
+export interface MarketParty1 {
+  /**
+   * MP-ID on the original message.
+   */
+  id: string;
+  /**
+   * Market role on the original message.
+   */
+  role: string;
 }
 /**
  * The command that corrects a case, and the commands a dispatch may send
@@ -1182,55 +1287,6 @@ export interface EingriffAnteile {
   freigabe_unveraendert: number;
   freigabe_geaendert: number;
   person: number;
-}
-/**
- * The document, transaction and addressed parties of the original message.
- */
-export interface MarketReference {
-  /**
-   * BGM document number.
-   */
-  document: string;
-  /**
-   * Original CNI or IDE, absent for a single-transaction ORDERS or ORDRSP.
-   */
-  transaction?: string;
-  sender: MarketParty;
-  receiver: MarketParty1;
-  /**
-   * Direction of the original from this deployment.
-   */
-  direction: "inbound" | "outbound";
-  /**
-   * Prüfidentifikator when the message carries one.
-   */
-  pruefidentifikator?: string;
-}
-/**
- * Party sending the original.
- */
-export interface MarketParty {
-  /**
-   * MP-ID on the original message.
-   */
-  id: string;
-  /**
-   * Market role on the original message.
-   */
-  role: string;
-}
-/**
- * Party the original addresses.
- */
-export interface MarketParty1 {
-  /**
-   * MP-ID on the original message.
-   */
-  id: string;
-  /**
-   * Market role on the original message.
-   */
-  role: string;
 }
 /**
  * The dated evidence for the GPKE Geschäftsvorfall 3 Information.
@@ -1408,9 +1464,9 @@ export interface ProcessRow {
    */
   deadline_source: string | null;
   /**
-   * Recipient-specific responsibility for the business answer.
+   * The business answer on a recipient-specific IFTSTA 21029 leg.
    */
-  answer_context: AnswerContext | null;
+  answer_context: "owed" | "expected" | "informational" | "unresolved";
   market_reference: MarketReference | null;
   /**
    * When the recorded business answer occurred, RFC 3339.
@@ -1539,6 +1595,74 @@ export interface Freigabe {
   gesendet_sha256: string | null;
 }
 /**
+ * One projection, as every tool on this surface renders it.
+ *
+ * One type so a field added to the read-model reaches all of them, and so
+ * two tools cannot disagree about what `state` is called.
+ */
+export interface ProcessProjectionView {
+  process_id: string;
+  /**
+   * BDEW Prüfidentifikator.
+   */
+  pid: number;
+  family: string;
+  workflow_name: string;
+  state: string;
+  malo_id: string | null;
+  /**
+   * The counterparty's MP-ID.
+   */
+  partner_mp_id: string | null;
+  mdm_role: string | null;
+  /**
+   * When the business Antwortfrist ends, RFC 3339 in UTC.
+   */
+  deadline_at: Instant | null;
+  /**
+   * The Festlegung the deadline came from.
+   */
+  deadline_source: string | null;
+  /**
+   * The business answer on a recipient-specific IFTSTA 21029 leg.
+   */
+  answer_context: "owed" | "expected" | "informational" | "unresolved";
+  market_reference: MarketReference | null;
+  /**
+   * When the recorded business answer occurred, RFC 3339.
+   */
+  answered_at: Instant | null;
+  deadline_risk: string;
+  /**
+   * RFC 3339 in UTC.
+   */
+  started_at: Instant | null;
+  /**
+   * RFC 3339 in UTC.
+   */
+  last_event_at: Instant | null;
+  /**
+   * The APERAK error code, set only when an APERAK refused a message.
+   */
+  erc_code: string | null;
+  /**
+   * The Antwortcode the counterparty's business answer carried
+   * (`STS+E01` on a UTILMD, `AJT` on an ORDRSP).
+   */
+  antwort_code: string | null;
+  /**
+   * The tree or Codeliste that answer named for its code.
+   */
+  antwort_codeliste: string | null;
+  /**
+   * The BDEW's wording of `antwort_code` within `antwort_codeliste`;
+   * absent when the answer named no list or the list does not publish the
+   * code. Quote it — a code means something only within its tree.
+   */
+  bedeutung: string | null;
+  initiator_is_affiliate: boolean;
+}
+/**
  * How many rows the whole list holds, where the list counts them.
  */
 export interface TotalEstimate {
@@ -1584,7 +1708,7 @@ export interface EntscheidungsGrund {
 }
 
 /** Tools processd serves without an output schema: no view may read them. */
-export const processdUntyped = ["approve_queue_entry","assign_klaerfall","dispatch_klaerfall","get_decision","get_parity_report","get_policy","get_stp_breakdown_by_erc","list_affiliate_decisions","list_decisions","list_processes_by_family","reject_queue_entry","resolve_klaerfall"] as const;
+export const processdUntyped = ["approve_queue_entry","assign_klaerfall","dispatch_klaerfall","get_decision","get_parity_report","get_policy","get_sperr_order","get_sperr_stats","get_stp_breakdown_by_erc","list_affiliate_decisions","list_decisions","list_due_orders","list_sperr_orders","reject_queue_entry","resolve_klaerfall"] as const;
 
 /** Each typed tool's fingerprint (src/data/oberflaeche.ts): what the drift banner compares. */
-export const processdOberflaeche: Record<string, string> = {"count_open_processes":"92d1a719","get_counterparty_record":"22283eac","get_klaerfall":"baf7f624","get_kpi_report":"cd7ae04a","get_process":"aebae554","get_process_stp_rate":"470b1163","get_queue_entry":"61c193f2","get_stp_rate":"86563b7b","get_switch_briefing":"1c082423","list_counterparties":"091d6f0a","list_klaerfaelle":"d8bb3295","list_open_processes":"aa53da16","list_overdue_processes":"42c3f54d","list_pending_approvals":"e2172bf5","list_webhook_deliveries":"e800e762","list_webhook_endpoints":"834d761c","rehearse_decision":"e1718475"};
+export const processdOberflaeche: Record<string, string> = {"count_open_processes":"92d1a719","get_counterparty_record":"22283eac","get_klaerfall":"198d9ea5","get_kpi_report":"cd7ae04a","get_process":"a0248690","get_process_stp_rate":"470b1163","get_queue_entry":"61c193f2","get_stp_rate":"86563b7b","get_switch_briefing":"1c082423","list_counterparties":"091d6f0a","list_klaerfaelle":"aeac18b0","list_open_processes":"3ea1eb3a","list_overdue_processes":"06081edd","list_pending_approvals":"e2172bf5","list_processes_by_family":"673cede1","list_webhook_deliveries":"83cc44d8","list_webhook_endpoints":"834d761c","rehearse_decision":"e1718475"};

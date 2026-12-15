@@ -156,9 +156,9 @@ pub const WIM_GERAETEWECHSEL_BESTAETIGEN: &str = "wim.geraetewechsel.bestaetigen
 /// negatively (APERAK with reason).
 pub const WIM_GERAETEWECHSEL_ABLEHNEN: &str = "wim.geraetewechsel.ablehnen";
 
-/// MSB: answer an inbound Steuerungsauftrag positively (ORDRSP).
+/// Confirm a Steuerungsauftrag with the MSB execution reference.
 pub const WIM_STEUERUNGSAUFTRAG_BESTAETIGEN: &str = "wim.steuerungsauftrag.bestaetigen";
-/// MSB: answer an inbound Steuerungsauftrag negatively (ORDRSP).
+/// Record the MSB’s negative answer to a Steuerungsauftrag.
 pub const WIM_STEUERUNGSAUFTRAG_ABLEHNEN: &str = "wim.steuerungsauftrag.ablehnen";
 /// aMSB: answer an inbound REQOTE Preisanfrage (35001/35002/35004/35005) with the
 /// QUOTES Angebot (15001/15002/15004/15005).
@@ -514,8 +514,6 @@ pub const FREIGABE_ANTWORTEN: &[&str] = &[
     GELI_EOG_ABLEHNEN,
     WIM_GERAETEWECHSEL_BESTAETIGEN,
     WIM_GERAETEWECHSEL_ABLEHNEN,
-    WIM_STEUERUNGSAUFTRAG_BESTAETIGEN,
-    WIM_STEUERUNGSAUFTRAG_ABLEHNEN,
     WIM_PREISANFRAGE_ANGEBOT_SENDEN,
     WIM_PREISANFRAGE_ANFRAGE_ABLEHNEN,
     WIM_WERTEBESTELLUNG_ANFRAGE_ABLEHNEN,

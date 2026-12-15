@@ -327,8 +327,10 @@ pub async fn erfasse(
     )
     .ok_or_else(|| anyhow::anyhow!("VAT change exceeds the ledger range"))?;
     let has_booking = delta != 0 || vat_delta != 0;
-    let account_id =
-        crate::pg::upsert_account(&mut *conn, &beleg.malo_id, nb_mp_id, tenant).await?;
+    let (account_id, erased) =
+        crate::pg::upsert_account_state(&mut *conn, &beleg.malo_id, nb_mp_id, tenant).await?;
+    // A later correction still settles the amount, without restoring erased routing details.
+    let routing = (!erased).then_some(beleg);
     let inserted = sqlx::query(
         "INSERT INTO eeg_belege
              (tenant, source_ce_id, art, receipt_id, korrektur_von, tr_id, malo_id, account_id,
@@ -355,14 +357,14 @@ pub async fn erfasse(
     .bind(beleg.anspruch_ct)
     .bind(delta)
     .bind(beleg.ketten_folge)
-    .bind(beleg.bank_iban.as_deref())
-    .bind(beleg.zahlungsempfaenger.as_deref())
-    .bind(&beleg.anschrift.town)
-    .bind(&beleg.anschrift.country)
-    .bind(&beleg.anschrift.street)
-    .bind(&beleg.anschrift.building_number)
-    .bind(&beleg.anschrift.post_code)
-    .bind(&beleg.anschrift.country_subdivision)
+    .bind(routing.and_then(|r| r.bank_iban.as_deref()))
+    .bind(routing.and_then(|r| r.zahlungsempfaenger.as_deref()))
+    .bind(routing.and_then(|r| r.anschrift.town.as_deref()))
+    .bind(routing.and_then(|r| r.anschrift.country.as_deref()))
+    .bind(routing.and_then(|r| r.anschrift.street.as_deref()))
+    .bind(routing.and_then(|r| r.anschrift.building_number.as_deref()))
+    .bind(routing.and_then(|r| r.anschrift.post_code.as_deref()))
+    .bind(routing.and_then(|r| r.anschrift.country_subdivision.as_deref()))
     .bind(beleg.receipt_digest.as_slice())
     .bind(beleg.vat_ct)
     .bind(vat_delta)

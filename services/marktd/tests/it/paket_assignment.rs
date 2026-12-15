@@ -83,7 +83,8 @@ fn completion(id: &str, date: &str, withdrawal: bool) -> Value {
         "receipt_digest":hex::encode(Sha256::digest(wire.as_bytes())),"wire_base64":base64::engine::general_purpose::STANDARD.encode(wire.as_bytes()),"audit":audit});
     let data = json!({"pid":55691, "malo_id":MALO,"objekt":"PAKET_ID","aenderungsdatum":"","stammdaten_patch":{},
         "paket":{"changes":changes,"origin":origin}});
-    json!({"specversion":"1.0", "id":id, "source":mako_service::source("makod", &engine_tenant),
+    json!({"dataclassification":"confidential", "datacategory":"standard", "dataregulation":"GDPR",
+        "specversion":"1.0", "id":id, "source":mako_service::source("makod", &engine_tenant),
         "type":mako_events::mako::PROCESS_COMPLETED, "time":"2026-12-12T10:00:00Z", "subject":process,
         "makopid":55691, "makoworkflow":"gpke-stammdatenaenderung", "data":data})
 }

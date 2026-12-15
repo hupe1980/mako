@@ -38,12 +38,13 @@ const TENANT: &str = "9900357000004";
 /// The handler modules the router mounts REST routes from. `inbound` is
 /// excluded: its two routes are authenticated by the `inbound_secret` HMAC and
 /// carry no token at all.
-const HANDLER_MODULES: [&str; 5] = [
+const HANDLER_MODULES: [&str; 6] = [
     "kunden",
     "vertraege",
     "rahmenvertraege",
     "stammdaten",
     "bestellungen",
+    "suspensions",
 ];
 
 /// The MCP surface's blanket gate, applied by the shared middleware rather than
@@ -327,15 +328,24 @@ fn a_customer_token_cannot_take_over_another_customers_account() {
 }
 
 #[test]
-fn an_operator_reaches_every_action_of_its_own_tenant() {
+fn each_action_has_a_local_operator_with_the_required_role() {
     let enforcer = enforcer();
-    let operator = operator();
+    let supplier = operator();
+    let admin = CedarPrincipal {
+        roles: vec!["ADMIN".to_owned()],
+        ..operator()
+    };
     for action in actions_permitted_in_policy() {
-        assert!(
-            enforcer.check(&operator, &action, TENANT).is_ok(),
-            "the LF operating this deployment is refused {action:?} — an endpoint no caller \
-             can reach is worse than one too many can"
-        );
+        let supplier_allowed = enforcer.check(&supplier, &action, TENANT).is_ok();
+        if action == "reconcile-suspension" {
+            assert!(
+                !supplier_allowed,
+                "LF credentials cannot link dunning cases"
+            );
+            assert!(enforcer.check(&admin, &action, TENANT).is_ok());
+        } else {
+            assert!(supplier_allowed, "local LF cannot reach {action:?}");
+        }
     }
 }
 

@@ -71,7 +71,6 @@ const EXPECTED: &[(&str, Verdict, usize)] = &[
     ("GpkeAllokationslisteWorkflow", Verdict::OwnReference, 1),
     ("GpkeAnkuendigungZuordnungLfWorkflow", Verdict::Trait, 1),
     ("GpkeBeendigungZuordnungWorkflow", Verdict::OwnReference, 1),
-    ("GpkeDatenabrufMsbWorkflow", Verdict::Closure, 1),
     ("GpkeDatenabrufMsbWorkflow", Verdict::OwnReference, 1),
     ("GpkeEogWorkflow", Verdict::OwnReference, 1),
     (
@@ -106,8 +105,7 @@ const EXPECTED: &[(&str, Verdict, usize)] = &[
     ("MabisZpLifecycleWorkflow", Verdict::OwnReference, 1),
     ("W", Verdict::OwnReference, 1),
     ("WimCommissioningWorkflow", Verdict::OwnReference, 1),
-    ("WimDeviceChangeWorkflow", Verdict::Trait, 1),
-    ("WimDeviceChangeWorkflow", Verdict::OwnReference, 3),
+    ("WimDeviceChangeWorkflow", Verdict::OwnReference, 4),
     ("WimErsteinbauWorkflow", Verdict::Closure, 1),
     ("WimGeraeteubernahmeWorkflow", Verdict::Trait, 1),
     ("WimInsrptWorkflow", Verdict::OwnReference, 1),

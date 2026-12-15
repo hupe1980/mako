@@ -49,14 +49,6 @@ const NOT_QUEUED: &[(&str, &str)] = &[
         "a Meldepflicht: queued only as a follow-up with its body frozen",
     ),
     (
-        "GPKE_ZUORDNUNG_AUFHEBEN",
-        "sent automatically for the LFZs frozen on a confirmed Strom Anmeldung",
-    ),
-    (
-        "GELI_ZUORDNUNG_AUFHEBEN",
-        "sent automatically for the LFZs frozen on a confirmed Gas Anmeldung",
-    ),
-    (
         "GELI_ZUORDNUNG_INFORMIEREN",
         "a Meldepflicht: queued only as a follow-up with its body frozen",
     ),

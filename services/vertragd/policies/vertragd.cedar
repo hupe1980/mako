@@ -230,3 +230,13 @@ permit(
 // caller. `anonymization_log` records who erased what and why, and
 // `preisgarantie_override_log` who bypassed a price lock, so those acts are
 // attributable where they are not separately authorised.
+
+// Linking an existing sector case is an explicit operator decision.
+permit(
+    principal,
+    action == Action::"reconcile-suspension",
+    resource
+) when {
+    context.principal_tenant == context.resource_tenant &&
+    context.principal_roles.contains("ADMIN")
+};

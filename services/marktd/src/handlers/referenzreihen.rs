@@ -23,6 +23,7 @@ use crate::referenzreihen::{
     get,
     path = "/api/v1/referenzreihen",
     tag = "referenzreihen",
+    extensions(("x-mcp" = json!({"tool":"list_referenzreihen","level":"read","manual":true}))),
     responses(
         (status = 200, description = "OK", body = serde_json::Value),
         (status = 401, description = "No valid credentials", body = ApiError),

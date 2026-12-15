@@ -203,8 +203,7 @@ pub fn iftsta_key(order_id: Uuid) -> String {
 
 /// The `event_outbox` join that reads an order's IFTSTA delivery track — the
 /// attempts made and the last error — off the command that carries it.
-const IFTSTA_OUTBOX_JOIN: &str =
-    "LEFT JOIN event_outbox o ON o.event_id = 'processd-sperr-iftsta-' || s.id::TEXT";
+const IFTSTA_OUTBOX_JOIN: &str = "LEFT JOIN event_outbox o ON o.kind = 'command' AND o.event_id = 'processd-sperr-iftsta-' || s.id::TEXT";
 
 // ── Requests ──────────────────────────────────────────────────────────────────
 
@@ -1325,7 +1324,7 @@ pub async fn stats_pg(pool: &PgPool, tenant: &str) -> anyhow::Result<SperrStats>
                     AND iftsta_dispatched_at IS NULL
                     AND EXISTS (
                         SELECT 1 FROM event_outbox o
-                         WHERE o.event_id = 'processd-sperr-iftsta-' || sperr_orders.id::TEXT
+                         WHERE o.kind = 'command' AND o.event_id = 'processd-sperr-iftsta-' || sperr_orders.id::TEXT
                            AND o.dead_lettered_at IS NOT NULL)
               )                                                AS iftsta_stuck
           FROM sperr_orders

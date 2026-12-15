@@ -38,6 +38,10 @@ impl Daemon for Vertragd {
         befunde.extend(cfg.subscription_befunde());
         if let Some(konto) = &cfg.konto {
             befunde.extend(konto.befunde());
+            if crate::konto::evidence_token(cfg).is_none() {
+                befunde.push(mako_service::Befund::warnung("accountingd_url",
+                    "Suspension reconciliation requires an HTTPS accountingd_url and a distinct accountingd_api_key with read-books."));
+            }
         }
         befunde
     }

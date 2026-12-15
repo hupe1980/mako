@@ -1,0 +1,822 @@
+[
+  {
+    "name": "check_41a_epex_status",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object"
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "explain_invoice_position",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "required": [
+        "lf_mp_id",
+        "product_code",
+        "preistyp"
+      ],
+      "type": "object",
+      "properties": {
+        "lf_mp_id": {
+          "description": "LF MP-ID.",
+          "type": "string"
+        },
+        "product_code": {
+          "description": "Product code to look up.",
+          "type": "string"
+        },
+        "preistyp": {
+          "description": "The preistyp to explain (e.g. GRUNDPREIS, ARBEITSPREIS_EINTARIF, LEISTUNGSPREIS).",
+          "type": "string"
+        }
+      }
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "get_angebot",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid",
+          "description": "The Angebot"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "get_angebot_summary",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "required": [
+        "id"
+      ],
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "UUID of the Angebot.",
+          "type": "string"
+        }
+      }
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "get_comparison_feed",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "lf_mp_id": {
+          "type": "string",
+          "description": "MP-ID of the Lieferant"
+        },
+        "sparte": {
+          "type": "string",
+          "description": "STROM or GAS"
+        },
+        "kundentyp": {
+          "type": "string",
+          "description": "Kundentyp"
+        },
+        "verbrauch_kwh": {
+          "type": "string",
+          "description": "Annual consumption for the yearly cost, decimal"
+        },
+        "oekolabel": {
+          "type": "string",
+          "description": "Only products with this Ökolabel"
+        },
+        "include_dynamic": {
+          "type": "boolean",
+          "description": "Include § 41a dynamic tariffs"
+        },
+        "only_dynamic": {
+          "type": "boolean",
+          "description": "Only § 41a dynamic tariffs"
+        },
+        "limit": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Rows"
+        },
+        "cursor": {
+          "type": "string",
+          "description": "The next_cursor of the previous page"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "get_epex_price",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "date": {
+          "type": "string",
+          "description": "The delivery day, YYYY-MM-DD"
+        }
+      },
+      "required": [
+        "date"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "get_policy",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "get_product",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "lf_mp_id": {
+          "type": "string",
+          "description": "MP-ID of the Lieferant whose catalogue this is"
+        },
+        "product_code": {
+          "type": "string",
+          "description": "The product code"
+        }
+      },
+      "required": [
+        "lf_mp_id",
+        "product_code"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "get_product_energiemix",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "lf_mp_id": {
+          "type": "string",
+          "description": "MP-ID of the Lieferant whose catalogue this is"
+        },
+        "product_code": {
+          "type": "string",
+          "description": "The product code"
+        }
+      },
+      "required": [
+        "lf_mp_id",
+        "product_code"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "get_product_history",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "lf_mp_id": {
+          "type": "string",
+          "description": "MP-ID of the Lieferant whose catalogue this is"
+        },
+        "product_code": {
+          "type": "string",
+          "description": "The product code"
+        }
+      },
+      "required": [
+        "lf_mp_id",
+        "product_code"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "list_angebote",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "description": "ANGELEGT, VERSANDT, ANGENOMMEN, ABGELEHNT or ABGELAUFEN"
+        },
+        "limit": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Rows, at most 200"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "list_products",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "lf_mp_id": {
+          "type": "string",
+          "description": "MP-ID of the Lieferant whose catalogue this is"
+        },
+        "category": {
+          "type": "string",
+          "description": "Product category (`STROM`, `GAS`, …)"
+        },
+        "sparte": {
+          "type": "string",
+          "description": "Sparte"
+        },
+        "kundentyp": {
+          "type": "string",
+          "description": "Kundentyp"
+        },
+        "include_drafts": {
+          "type": "boolean",
+          "description": "Include DRAFT products"
+        },
+        "include_expired": {
+          "type": "boolean",
+          "description": "Include withdrawn and expired products"
+        },
+        "limit": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Rows, at most 200"
+        }
+      },
+      "required": [
+        "lf_mp_id"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "list_webhook_deliveries",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The endpoint's id"
+        },
+        "status": {
+          "type": "string",
+          "description": "Which deliveries; every one when absent.",
+          "enum": [
+            "all",
+            "pending",
+            "delivered",
+            "failed"
+          ]
+        },
+        "limit": {
+          "type": "integer",
+          "format": "int32",
+          "minimum": 0,
+          "description": "Rows per page, 1–200; 50 when absent."
+        },
+        "cursor": {
+          "type": "string",
+          "description": "The `next_cursor` of the previous page."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "description": "One page of a list.",
+      "required": [
+        "items"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "description": "One event to one endpoint.",
+            "required": [
+              "id",
+              "endpoint_id",
+              "event_source",
+              "event_id",
+              "event_type",
+              "status",
+              "attempts",
+              "created_at"
+            ],
+            "properties": {
+              "attempts": {
+                "type": "integer",
+                "format": "int32",
+                "description": "Attempts made."
+              },
+              "created_at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "When the delivery was created."
+              },
+              "endpoint_id": {
+                "type": "string",
+                "format": "uuid",
+                "description": "The endpoint delivered to."
+              },
+              "event_id": {
+                "type": "string",
+                "description": "The CloudEvent `id`, sent as `webhook-id`."
+              },
+              "event_source": {
+                "type": "string",
+                "description": "The CloudEvent source that scopes the event ID."
+              },
+              "event_type": {
+                "type": "string",
+                "description": "The CloudEvent `type`."
+              },
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "description": "The delivery's id — what a single replay names."
+              },
+              "last_error": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The last attempt's failure."
+              },
+              "last_status": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "description": "The HTTP status of the last attempt; absent when it got no answer."
+              },
+              "latency_ms": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "description": "How long the last answered attempt took, in milliseconds."
+              },
+              "next_attempt_at": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time",
+                "description": "When the next attempt is due, while pending."
+              },
+              "ordering_key": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The aggregate the event is about; deliveries of one key arrive in order."
+              },
+              "status": {
+                "$ref": "#/$defs/DeliveryStatus",
+                "description": "`pending`, `delivered` or `dead_lettered`."
+              }
+            }
+          },
+          "description": "The rows of this page, in the list's order."
+        },
+        "next_cursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The cursor of the next page; absent on the last."
+        },
+        "total_estimate": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/TotalEstimate",
+              "description": "How many rows the whole list holds, where the list counts them."
+            }
+          ]
+        }
+      },
+      "$defs": {
+        "TotalEstimate": {
+          "type": "object",
+          "description": "A count bounded at [`COUNT_CAP`]: a list over a million rows reports\n`{count: 10000, capped: true}` rather than counting them.",
+          "required": [
+            "count",
+            "capped"
+          ],
+          "properties": {
+            "capped": {
+              "type": "boolean",
+              "description": "`true` when there are more rows than `count`."
+            },
+            "count": {
+              "type": "integer",
+              "format": "int64",
+              "description": "The rows counted, at most 10 000."
+            }
+          }
+        },
+        "DeliveryStatus": {
+          "type": "string",
+          "description": "A delivery's state.",
+          "enum": [
+            "pending",
+            "delivered",
+            "dead_lettered"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "name": "list_webhook_endpoints",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "integer",
+          "format": "int32",
+          "minimum": 0,
+          "description": "Rows per page, 1–200; 50 when absent."
+        },
+        "cursor": {
+          "type": "string",
+          "description": "The `next_cursor` of the previous page; absent for the first."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "description": "One page of a list.",
+      "required": [
+        "items"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "description": "A webhook endpoint, as listed. Its secrets are never part of it.",
+            "required": [
+              "id",
+              "name",
+              "url",
+              "event_types",
+              "patterns_matching_nothing",
+              "extensions",
+              "owner",
+              "active",
+              "version",
+              "created_at"
+            ],
+            "properties": {
+              "active": {
+                "type": "boolean",
+                "description": "Whether deliveries are made. A `410 Gone` deactivates an endpoint."
+              },
+              "created_at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "When the endpoint was registered."
+              },
+              "deactivated_reason": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Why the endpoint was deactivated (`gone`)."
+              },
+              "event_types": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "`mako_events::matches` patterns; empty matches every type."
+              },
+              "extensions": {
+                "type": "object",
+                "description": "CloudEvent extensions an event must carry with these values\n(`marktsparte`, `marktrole`).",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "propertyNames": {
+                  "type": "string"
+                }
+              },
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "description": "The endpoint's id."
+              },
+              "name": {
+                "type": "string",
+                "description": "Unique per service; `default` is the config URL."
+              },
+              "owner": {
+                "$ref": "#/$defs/Owner",
+                "description": "`config` or `api`."
+              },
+              "partner": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The Vertriebspartner the endpoint is bound to; it receives only events\nstamped with that partner."
+              },
+              "patterns_matching_nothing": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "The patterns of `event_types` that match no event type mako emits.\nThey deliver nothing; replace them."
+              },
+              "previous_secret_expires_at": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time",
+                "description": "Until when the previous secret still signs, after a rotation."
+              },
+              "url": {
+                "type": "string",
+                "description": "Where deliveries are POSTed."
+              },
+              "version": {
+                "type": "integer",
+                "format": "int64",
+                "description": "The version `If-Match` names."
+              }
+            }
+          },
+          "description": "The rows of this page, in the list's order."
+        },
+        "next_cursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The cursor of the next page; absent on the last."
+        },
+        "total_estimate": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/TotalEstimate",
+              "description": "How many rows the whole list holds, where the list counts them."
+            }
+          ]
+        }
+      },
+      "$defs": {
+        "TotalEstimate": {
+          "type": "object",
+          "description": "A count bounded at [`COUNT_CAP`]: a list over a million rows reports\n`{count: 10000, capped: true}` rather than counting them.",
+          "required": [
+            "count",
+            "capped"
+          ],
+          "properties": {
+            "capped": {
+              "type": "boolean",
+              "description": "`true` when there are more rows than `count`."
+            },
+            "count": {
+              "type": "integer",
+              "format": "int64",
+              "description": "The rows counted, at most 10 000."
+            }
+          }
+        },
+        "Owner": {
+          "type": "string",
+          "description": "Who owns an endpoint.",
+          "enum": [
+            "config",
+            "api"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "name": "resolve_product",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "required": [
+        "lf_mp_id",
+        "product_code"
+      ],
+      "type": "object",
+      "properties": {
+        "lf_mp_id": {
+          "type": "string"
+        },
+        "product_code": {
+          "type": "string"
+        },
+        "as_of": {
+          "description": "ISO date; defaults to today.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "validate_tariff_config",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "required": [
+        "lf_mp_id",
+        "category",
+        "data"
+      ],
+      "type": "object",
+      "properties": {
+        "lf_mp_id": {
+          "description": "LF MP-ID (BDEW Codenummer) owning this product.",
+          "type": "string"
+        },
+        "category": {
+          "description": "Product category: STROM|GAS|WAERME|WASSER|SOLAR|EEG|EINSPEISUNG|WAERMEPUMPE|WALLBOX|HEMS|EMOBILITY|ENERGIEDIENSTLEISTUNG|BUNDLE|SHARING",
+          "type": "string"
+        },
+        "data": {
+          "description": "Full Tarifpreisblatt JSONB payload to validate."
+        }
+      }
+    },
+    "outputSchema": null
+  }
+]

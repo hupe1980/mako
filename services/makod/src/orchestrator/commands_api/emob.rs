@@ -16,6 +16,7 @@ struct Request {
     effective_date: String,
     balancing_area: Option<mako_mabis::BilanzierungsgebietId>,
     ngz: Option<mako_mabis::MabisZaehlpunktId>,
+    #[serde(default, deserialize_with = "super::present_reference")]
     registration: Option<MarketReference>,
 }
 
@@ -23,6 +24,7 @@ struct Request {
 #[serde(deny_unknown_fields)]
 struct Answer {
     malo_id: MaloId,
+    #[serde(default, deserialize_with = "super::present_reference")]
     market_reference: Option<MarketReference>,
     codelist: String,
     code: String,
@@ -242,13 +244,7 @@ where
             ));
         }
         let key = format!("emob-assignment-end:{}", reference.key(malo));
-        if let Some(existing) = state
-            .store
-            .as_process_registry()
-            .lookup_correlated(state.tenant_id, &key)
-            .await?
-            .first()
-        {
+        if let Some(existing) = super::correlated_owner(state, &key, None, None).await? {
             return Err(DispatchError::DuplicateProcess {
                 process_id: existing.process_id,
                 malo_id: malo.into(),

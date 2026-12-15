@@ -303,6 +303,7 @@ fn build_otel_provider(
 
     let resource = Resource::builder()
         .with_attribute(KeyValue::new(SERVICE_NAME, svc))
+        .with_attribute(KeyValue::new("service.namespace", "mako"))
         .build();
 
     let provider = SdkTracerProvider::builder()
