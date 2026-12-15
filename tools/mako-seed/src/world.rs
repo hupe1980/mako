@@ -327,7 +327,8 @@ pub const NACHBAR_VERSPAETUNG_STUNDEN: i64 = 3;
 /// acceptance, then its answer. They carry no `process.initiated`, so no
 /// decision module of processd acts on them; only its read model does.
 pub fn nachbar_ereignisse(now: time::OffsetDateTime) -> Vec<Value> {
-    use time::format_description::well_known::Rfc3339;
+    use mako_events::mako::{APERAK_ACCEPTED, PROCESS_COMPLETED};
+    use mako_service::{CloudEvent, source};
     let heute = mako_fristen::berlin_date(now);
     let um = |tage: i64| {
         mako_fristen::berlin_midnight(heute - time::Duration::days(tage)) + time::Duration::hours(9)
@@ -342,19 +343,18 @@ pub fn nachbar_ereignisse(now: time::OffsetDateTime) -> Vec<Value> {
             if let (Some(d), Value::Object(e)) = (data.as_object_mut(), extra) {
                 d.extend(e);
             }
-            serde_json::json!({
-                "specversion": "1.0",
-                "id": id,
-                "source": "/mako-seed",
-                "type": ce_type,
-                "subject": process,
-                "time": at.format(&Rfc3339).unwrap_or_default(),
-                "makopid": 44_001,
-                "makoworkflow": "geli-gas-lf-anmeldung",
-                "marktrole": "LF",
-                "datacontenttype": "application/json",
-                "data": data,
-            })
+            let event = CloudEvent::new(
+                source("mako-seed", "stadtwerke-musterstadt"),
+                ce_type,
+                process,
+                data,
+            )
+            .with_id(id)
+            .with_time(at)
+            .extension("makopid", 44_001)
+            .extension("makoworkflow", "geli-gas-lf-anmeldung")
+            .extension("marktrole", "LF");
+            serde_json::to_value(event).expect("serializable demo event")
         };
     let spaet_start = um(20);
     let frist =
@@ -364,28 +364,28 @@ pub fn nachbar_ereignisse(now: time::OffsetDateTime) -> Vec<Value> {
     vec![
         event(
             format!("{NACHBAR_SPAET}-aperak"),
-            "de.mako.engine.aperak.accepted",
+            APERAK_ACCEPTED,
             NACHBAR_SPAET,
             spaet_start,
             Value::Null,
         ),
         event(
             format!("{NACHBAR_SPAET}-antwort"),
-            "de.mako.engine.process.completed",
+            PROCESS_COMPLETED,
             NACHBAR_SPAET,
             frist + time::Duration::hours(NACHBAR_VERSPAETUNG_STUNDEN),
             serde_json::json!({ "accepted": true }),
         ),
         event(
             format!("{NACHBAR_ABGELEHNT}-aperak"),
-            "de.mako.engine.aperak.accepted",
+            APERAK_ACCEPTED,
             NACHBAR_ABGELEHNT,
             abgelehnt_start,
             Value::Null,
         ),
         event(
             format!("{NACHBAR_ABGELEHNT}-antwort"),
-            "de.mako.engine.process.completed",
+            PROCESS_COMPLETED,
             NACHBAR_ABGELEHNT,
             abgelehnt_start + time::Duration::hours(2),
             serde_json::json!({ "accepted": false, "antwortcode": code, "codeliste": liste }),
@@ -599,7 +599,12 @@ mod tests {
         assert!(
             events
                 .iter()
-                .all(|e| e["type"] != "de.mako.engine.process.initiated")
+                .all(mako_service::cloudevent::accepts_handling)
+        );
+        assert!(
+            events
+                .iter()
+                .all(|e| e["type"] != mako_events::mako::PROCESS_INITIATED)
         );
         assert!(
             events

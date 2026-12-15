@@ -34,7 +34,7 @@
       - textbox "Frage an den Assistenten":
         - /placeholder: Frag den Assistenten …  ⌘J
       - button "Fragen" [disabled]
-      - paragraph: Antwortet mit claude-sonnet-5 · anthropic · liest nur, handelt nie
+      - paragraph: KI-Assistent · claude-sonnet-5 · anthropic · nur Lesezugriff
       - button "Was schlägst du vor?"
       - button "Warum liegt das bei uns?"
       - button "Was kam zuletzt an?"

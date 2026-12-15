@@ -61,13 +61,15 @@
   - definition: 04.11.2026, 09:00
   - term: Letztes Ereignis
   - definition: 04.11.2026, 09:00
+  - term: Geschäftsantwort
+  - definition: Antwortpflicht ungeklärt
   - term: Antwortfrist
   - definition: 05.11.2026, 11:00
   - region "Fragen":
     - textbox "Frage an den Assistenten":
       - /placeholder: Frag den Assistenten …  ⌘J
     - button "Fragen" [disabled]
-    - paragraph: Antwortet mit claude-sonnet-5 · anthropic · liest nur, handelt nie
+    - paragraph: KI-Assistent · claude-sonnet-5 · anthropic · nur Lesezugriff
     - button "Was kam zuletzt an?"
     - button "Was ist hier offen?"
     - button "Wann endet die Frist?"

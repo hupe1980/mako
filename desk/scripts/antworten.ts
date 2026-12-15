@@ -12,6 +12,7 @@ import billingWatch from "../fixtures/billing-watch.json" with { type: "json" };
 import lfAkte from "../fixtures/klaerfall-lf.json" with { type: "json" };
 import shadowReview from "../fixtures/shadow-review.json" with { type: "json" };
 import supplierChanges from "../fixtures/supplier-change-previews.json" with { type: "json" };
+import type { ProcessProjectionView } from "../src/data/gen/processd";
 import { lesen } from "../src/test-support/aufzeichnung.ts";
 
 const desk = resolve(import.meta.dirname, "..");
@@ -120,6 +121,9 @@ const PROZESS = {
     mdm_role: null,
     deadline_at: "2026-11-05T10:00:00Z",
     deadline_source: null,
+    answer_context: "unresolved",
+    market_reference: null,
+    answered_at: null,
     deadline_risk: "ok",
     started_at: "2026-11-04T08:00:00Z",
     last_event_at: "2026-11-04T08:00:00Z",
@@ -128,7 +132,7 @@ const PROZESS = {
     antwort_codeliste: null,
     bedeutung: null,
     initiator_is_affiliate: true,
-  },
+  } satisfies Record<keyof ProcessProjectionView, unknown>,
 };
 // The Lokation page's REST reads and the MCP answers of the Nachrechnen and
 // Gegenpartei views, recorded in the shapes the services declare.

@@ -2,12 +2,13 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RolleProvider } from "../app/rollen";
+import type { ProcessProjectionView } from "../data/gen/processd";
 import { MarktpartnerAntwort } from "./MarktpartnerAntwort";
 
 // The counterparty's answer as processd's read model states it: the code, the
 // BDEW's wording from the list the answer named, and that list as its source.
 
-function projection(fields: Record<string, unknown>) {
+function projection(fields: Partial<ProcessProjectionView>) {
   return {
     process_id: "p-1",
     pid: 55003,
@@ -19,6 +20,9 @@ function projection(fields: Record<string, unknown>) {
     mdm_role: null,
     deadline_at: null,
     deadline_source: null,
+    answer_context: "unresolved",
+    market_reference: null,
+    answered_at: null,
     deadline_risk: "unknown",
     started_at: "2026-11-02T09:00:00Z",
     last_event_at: "2026-11-02T10:00:00Z",
@@ -28,7 +32,7 @@ function projection(fields: Record<string, unknown>) {
     bedeutung: null,
     initiator_is_affiliate: false,
     ...fields,
-  };
+  } satisfies Record<keyof ProcessProjectionView, unknown>;
 }
 
 /** processd answers `get_process` with `result`; every call is recorded. */
