@@ -251,7 +251,7 @@ const entscheidungAnsicht: Budget = {
     await inpBeobachten(page);
     await page.keyboard.press("r");
     await page.locator("label").filter({ hasText: "A02" }).click();
-    await page.getByRole("button", { name: "Ablehnen", exact: true }).focus();
+    await page.getByRole("button", { name: "Ablehnen", exact: true, disabled: false }).focus();
     await page.keyboard.press("Enter");
     await page
       .getByRole("status")
@@ -272,6 +272,7 @@ const entscheidungPalette: Budget = {
     await page.getByRole("menuitem", { name: /Freigabe/ }).click();
     await page.getByRole("option", { name: /^Ablehnen/ }).click();
     await page.locator("label").filter({ hasText: "A02" }).click();
+    await page.getByRole("button", { name: /^Ablehnen/, disabled: false }).waitFor();
     await inpBeobachten(page);
     // ↵ from the chosen code, where the focus is.
     await page.keyboard.press("Enter");
