@@ -41,6 +41,7 @@ CREATE EXTENSION IF NOT EXISTS pg_trgm;
 -- ── Kunden ────────────────────────────────────────────────────────────────────
 
 CREATE TABLE kunden (
+    erased_at TIMESTAMPTZ,
     id                  UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant              TEXT        NOT NULL,
     kunden_nr           TEXT,
@@ -154,7 +155,7 @@ CREATE SEQUENCE rahmenvertrag_nr_seq;
 
 CREATE TABLE rahmenvertraege (
     id                      UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
-    customer_id               UUID        NOT NULL REFERENCES kunden(id),
+    customer_id               UUID        NOT NULL,
     tenant                  TEXT        NOT NULL,
     -- § 41 Abs. 1 Nr. 1 EnWG expects the contract to identify itself, and every
     -- invoice, Mahnung and support call quotes this number. Generated, so no
@@ -181,7 +182,9 @@ CREATE TABLE rahmenvertraege (
     notizen                 TEXT,
     created_at              TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at              TIMESTAMPTZ NOT NULL DEFAULT now(),
-    UNIQUE (tenant, rahmenvertrag_nr)
+    UNIQUE (tenant, rahmenvertrag_nr),
+    UNIQUE (tenant, customer_id, id),
+    FOREIGN KEY (tenant, customer_id) REFERENCES kunden(tenant, id)
 );
 
 CREATE INDEX rahmen_kunden ON rahmenvertraege (customer_id, tenant, status);
@@ -202,10 +205,11 @@ CREATE UNIQUE INDEX rahmen_erp_unique ON rahmenvertraege (tenant, erp_rahmenvert
 CREATE TABLE ggv_betreiber (
     tenant     TEXT        NOT NULL,
     ggv_id     TEXT        NOT NULL,
-    customer_id  UUID        NOT NULL REFERENCES kunden(id),
+    customer_id  UUID        NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (tenant, ggv_id)
+    PRIMARY KEY (tenant, ggv_id),
+    FOREIGN KEY (tenant, customer_id) REFERENCES kunden(tenant, id)
 );
 
 COMMENT ON TABLE ggv_betreiber IS
@@ -288,7 +292,8 @@ CREATE TABLE bestellnachweise (
     kanonisch                            BYTEA       NOT NULL,
     sha256                               TEXT        NOT NULL
         CHECK (sha256 = encode(sha256(kanonisch), 'hex')),
-    created_at                           TIMESTAMPTZ NOT NULL DEFAULT now()
+    created_at                           TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (tenant, id)
 );
 
 COMMENT ON COLUMN bestellnachweise.kunde IS
@@ -307,8 +312,8 @@ CREATE SEQUENCE vertrags_nr_seq;
 
 CREATE TABLE versorgungsvertraege (
     id                      UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
-    customer_id               UUID        NOT NULL REFERENCES kunden(id),
-    rahmenvertrag_id        UUID        REFERENCES rahmenvertraege(id),
+    customer_id               UUID        NOT NULL,
+    rahmenvertrag_id        UUID,
     tenant                  TEXT        NOT NULL,
     vertrags_nr             TEXT        NOT NULL DEFAULT
                                 'VV-' || to_char(heute(), 'YYYY') || '-' ||
@@ -390,7 +395,7 @@ CREATE TABLE versorgungsvertraege (
     -- (`pg::bestellungen`); the generic create route cannot write it.
     abschlussweg            TEXT        NOT NULL DEFAULT 'SONSTIG'
                                 CHECK (abschlussweg IN ('ONLINE','SONSTIG')),
-    bestellnachweis_id      UUID        REFERENCES bestellnachweise(id),
+    bestellnachweis_id      UUID,
     -- The instant the contract came about — the Widerrufsfrist starts here
     -- (§ 356 Abs. 2 Nr. 2 BGB).
     vertragsschluss_am      TIMESTAMPTZ,
@@ -403,7 +408,11 @@ CREATE TABLE versorgungsvertraege (
     CONSTRAINT vv_online_verbraucher_nachweis CHECK (
         NOT (abschlussweg = 'ONLINE' AND verbraucher IS TRUE)
         OR (bestellnachweis_id IS NOT NULL AND vertragsschluss_am IS NOT NULL)
-    )
+    ),
+    UNIQUE (tenant, id),
+    FOREIGN KEY (tenant, customer_id) REFERENCES kunden(tenant, id),
+    FOREIGN KEY (tenant, customer_id, rahmenvertrag_id) REFERENCES rahmenvertraege(tenant, customer_id, id),
+    FOREIGN KEY (tenant, bestellnachweis_id) REFERENCES bestellnachweise(tenant, id)
 );
 
 COMMENT ON COLUMN versorgungsvertraege.standort_adresse IS
@@ -451,7 +460,7 @@ CREATE TABLE messstellenvertraege (
     melo_id                 TEXT        NOT NULL,
     -- The MSB holding the contract — this deployment when it acts as MSBA.
     msb_mp_id               TEXT        NOT NULL,
-    customer_id               UUID        REFERENCES kunden(id),
+    customer_id               UUID,
     vertragsbeginn          DATE        NOT NULL,
     kuendigungsfrist_monate INTEGER     NOT NULL DEFAULT 1
                             CHECK (kuendigungsfrist_monate >= 0),
@@ -478,7 +487,8 @@ CREATE TABLE messstellenvertraege (
     CONSTRAINT msv_frueher_is_earlier CHECK (
         frueher_moeglich IS NULL
         OR (kuendigung_zum IS NOT NULL AND frueher_moeglich < kuendigung_zum)
-    )
+    ),
+    FOREIGN KEY (tenant, customer_id) REFERENCES kunden(tenant, id)
 );
 
 COMMENT ON TABLE messstellenvertraege IS
@@ -508,7 +518,7 @@ CREATE INDEX msv_kunde  ON messstellenvertraege (customer_id) WHERE customer_id 
 
 CREATE TABLE vertragskomponenten (
     id                      UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
-    vertrag_id              UUID        NOT NULL REFERENCES versorgungsvertraege(id) ON DELETE CASCADE,
+    vertrag_id              UUID        NOT NULL,
     tenant                  TEXT        NOT NULL,
     sparte                  TEXT        NOT NULL CHECK (sparte IN (
                                 'STROM','GAS','WAERME','SOLAR','EEG','EINSPEISUNG',
@@ -633,7 +643,9 @@ CREATE TABLE vertragskomponenten (
     sharing_community_id    TEXT,
     fulfillment_data        JSONB,
     created_at              TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at              TIMESTAMPTZ NOT NULL DEFAULT now()
+    updated_at              TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (tenant, id),
+    FOREIGN KEY (tenant, vertrag_id) REFERENCES versorgungsvertraege(tenant, id) ON DELETE CASCADE
 );
 
 CREATE INDEX komp_vertrag  ON vertragskomponenten (vertrag_id);
@@ -653,9 +665,10 @@ CREATE TABLE ersatzversorgung_eroeffnungen (
     tenant           TEXT        NOT NULL,
     malo_id          TEXT        NOT NULL,
     zuordnungsbeginn DATE        NOT NULL,
-    vertrag_id       UUID        NOT NULL REFERENCES versorgungsvertraege(id) ON DELETE CASCADE,
+    vertrag_id       UUID        NOT NULL,
     created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (tenant, malo_id, zuordnungsbeginn)
+    PRIMARY KEY (tenant, malo_id, zuordnungsbeginn),
+    FOREIGN KEY (tenant, vertrag_id) REFERENCES versorgungsvertraege(tenant, id) ON DELETE CASCADE
 );
 
 -- ── Produktzuordnung je Komponente (valid-time) ──────────────────────────────
@@ -686,7 +699,7 @@ CREATE TABLE ersatzversorgung_eroeffnungen (
 CREATE TABLE komponenten_produkte (
     id            UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant        TEXT        NOT NULL,
-    komp_id       UUID        NOT NULL REFERENCES vertragskomponenten(id) ON DELETE CASCADE,
+    komp_id       UUID        NOT NULL,
     product_code  TEXT        NOT NULL,
     gueltig_von   DATE        NOT NULL,
     gueltig_bis   DATE,       -- exclusive; NULL = open-ended
@@ -719,7 +732,8 @@ CREATE TABLE komponenten_produkte (
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT kp_range_nonempty CHECK (gueltig_bis IS NULL OR gueltig_von < gueltig_bis),
-    CONSTRAINT kp_dokument_dated CHECK ((dokument_id IS NULL) = (dokument_issued_at IS NULL))
+    CONSTRAINT kp_dokument_dated CHECK ((dokument_id IS NULL) = (dokument_issued_at IS NULL)),
+    FOREIGN KEY (tenant, komp_id) REFERENCES vertragskomponenten(tenant, id) ON DELETE CASCADE
 );
 
 COMMENT ON TABLE komponenten_produkte IS
@@ -756,7 +770,7 @@ CREATE INDEX kp_notif   ON komponenten_produkte (tenant, gueltig_von)
 CREATE TABLE komponenten_sect14a (
     id            UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant        TEXT        NOT NULL,
-    komp_id       UUID        NOT NULL REFERENCES vertragskomponenten(id) ON DELETE CASCADE,
+    komp_id       UUID        NOT NULL,
     module        TEXT[]      NOT NULL
                       CHECK (cardinality(module) > 0
                              AND module <@ ARRAY['MODUL_1', 'MODUL_2', 'MODUL_3']::TEXT[]),
@@ -767,7 +781,8 @@ CREATE TABLE komponenten_sect14a (
     CONSTRAINT ks_no_overlap EXCLUDE USING gist (
         komp_id WITH =,
         daterange(gueltig_von, gueltig_bis, '[)') WITH &&
-    )
+    ),
+    FOREIGN KEY (tenant, komp_id) REFERENCES vertragskomponenten(tenant, id) ON DELETE CASCADE
 );
 
 CREATE INDEX ks_komp ON komponenten_sect14a (komp_id, gueltig_von DESC);
@@ -788,8 +803,8 @@ CREATE TABLE bestellungen (
     status              TEXT        NOT NULL CHECK (status IN (
                             'EINGEGANGEN','ANGENOMMEN','ABGELEHNT','WIDERRUFEN'
                         )),
-    bestellnachweis_id  UUID        NOT NULL REFERENCES bestellnachweise(id),
-    vertrag_id          UUID        REFERENCES versorgungsvertraege(id),
+    bestellnachweis_id  UUID        NOT NULL,
+    vertrag_id          UUID,
     auftrag             JSONB       NOT NULL,
     angebot             JSONB       NOT NULL,
     -- The operator's own credit-check reference under `mit_annahme`: stored, never read.
@@ -800,7 +815,10 @@ CREATE TABLE bestellungen (
     created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (tenant, partner, idempotency_key),
-    CHECK ((status = 'ANGENOMMEN') = (vertrag_id IS NOT NULL) OR status = 'WIDERRUFEN')
+    CHECK ((status = 'ANGENOMMEN') = (vertrag_id IS NOT NULL) OR status = 'WIDERRUFEN'),
+    UNIQUE (tenant, id),
+    FOREIGN KEY (tenant, bestellnachweis_id) REFERENCES bestellnachweise(tenant, id),
+    FOREIGN KEY (tenant, vertrag_id) REFERENCES versorgungsvertraege(tenant, id)
 );
 
 CREATE INDEX bestellungen_vertrag ON bestellungen (tenant, vertrag_id) WHERE vertrag_id IS NOT NULL;
@@ -810,8 +828,8 @@ CREATE INDEX bestellungen_vertrag ON bestellungen (tenant, vertrag_id) WHERE ver
 CREATE TABLE widerrufe (
     id                    UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant                TEXT        NOT NULL,
-    vertrag_id            UUID        REFERENCES versorgungsvertraege(id),
-    bestellung_id         UUID        REFERENCES bestellungen(id),
+    vertrag_id            UUID,
+    bestellung_id         UUID,
     kanal                 TEXT        NOT NULL CHECK (kanal IN (
                               'WIDERRUFSFUNKTION','EMAIL','BRIEF','SONSTIG'
                           )),
@@ -834,7 +852,9 @@ CREATE TABLE widerrufe (
     created_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
     CHECK ((vertrag_id IS NULL) <> (bestellung_id IS NULL)),
     CHECK (vertrag_id IS NULL OR (frist_ende IS NOT NULL AND erloeschen IS NOT NULL)),
-    CHECK (rechtzeitig = (wirkung IS NOT NULL))
+    CHECK (rechtzeitig = (wirkung IS NOT NULL)),
+    FOREIGN KEY (tenant, vertrag_id) REFERENCES versorgungsvertraege(tenant, id),
+    FOREIGN KEY (tenant, bestellung_id) REFERENCES bestellungen(tenant, id)
 );
 
 -- A second timely Widerruf of the same contract is answered with the first.
@@ -935,10 +955,11 @@ CREATE TABLE aggregatorvertraege (
     -- contract that is never in force, and that overlaps nothing.
     vertragsende                DATE
                                 CHECK (vertragsende IS NULL OR vertragsbeginn < vertragsende),
-    customer_id                   UUID        REFERENCES kunden(id),
+    customer_id                   UUID,
     created_at                  TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at                  TIMESTAMPTZ NOT NULL DEFAULT now(),
-    UNIQUE (tenant, sr_id, vertragsbeginn)
+    UNIQUE (tenant, sr_id, vertragsbeginn),
+    FOREIGN KEY (tenant, customer_id) REFERENCES kunden(tenant, id)
 );
 
 COMMENT ON TABLE aggregatorvertraege IS

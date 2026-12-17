@@ -1,17 +1,20 @@
 //! Wire representation of the unrounded lines used for invoice settlement.
 
 use crate::error::{BillingError, BillingResult};
+use billing::ExactDecimal;
 use energy_billing::{RatedCharge, VatCategory};
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
 
-fn difference(new: Decimal, previous: Decimal) -> BillingResult<Decimal> {
-    billing::exact::sub(new, previous).map_err(|_| {
-        BillingError::unprocessable(
-            "RATED_DIFFERENCE_UNREPRESENTABLE",
-            "The rated correction difference exceeds the supported decimal precision.",
-        )
-    })
+fn difference(new: Decimal, previous: Decimal) -> BillingResult<ExactDecimal> {
+    ExactDecimal::new(new)
+        .checked_sub(previous.into())
+        .map_err(|_| {
+            BillingError::unprocessable(
+                "RATED_DIFFERENCE_UNREPRESENTABLE",
+                "The rated correction difference exceeds the supported decimal precision.",
+            )
+        })
 }
 
 fn decimal(value: &Value) -> anyhow::Result<Decimal> {
@@ -74,17 +77,18 @@ fn evidence_document(line: &Value) -> Value {
 
 pub(crate) fn attach_sharing_trace(line: &mut Value, input: &Value) -> anyhow::Result<()> {
     let mut trace = input.clone();
-    let mut sum = Decimal::ZERO;
+    let mut sum = ExactDecimal::ZERO;
     for value in trace["values"]
         .as_array_mut()
         .ok_or_else(|| anyhow::anyhow!("missing sharing values"))?
     {
         let signed = -decimal(value)?;
-        sum = billing::exact::add(sum, signed)?;
+        sum = sum.checked_add(signed.into())?;
         *value = json!(signed.normalize().to_string());
     }
     anyhow::ensure!(
-        sum == decimal(&line["quantity"]["value"])? && trace["unit"] == line["quantity"]["unit"],
+        sum.value() == decimal(&line["quantity"]["value"])?
+            && trace["unit"] == line["quantity"]["unit"],
         "sharing trace does not explain the rated quantity"
     );
     line["extensions"]["energy"][INTERVAL_TRACE] = trace;
@@ -257,7 +261,7 @@ fn adjustment(
     let mut corrected = original.clone();
     corrected["corrects"] = json!(reference);
     corrected["description"] = json!(reason);
-    corrected["net_amount"] = money(net_delta);
+    corrected["net_amount"] = money(net_delta.value());
     let delta_quantity = match (new_quantity, original.get("quantity")) {
         (Some(quantity), Some(previous)) => {
             Some(difference(quantity, decimal(&previous["value"])?)?)
@@ -270,9 +274,11 @@ fn adjustment(
         .transpose()?;
     match (delta_quantity, unchanged_price) {
         (Some(quantity), Some(price))
-            if billing::exact::mul(quantity, price).is_ok_and(|amount| amount == net_delta) =>
+            if quantity
+                .checked_mul(price.into())
+                .is_ok_and(|amount| amount == net_delta) =>
         {
-            corrected["quantity"]["value"] = json!(quantity);
+            corrected["quantity"]["value"] = json!(quantity.value());
         }
         (None, None) => {}
         _ => {
@@ -771,10 +777,13 @@ mod tests {
         );
         assert_eq!(refused.code(), "RATED_DIFFERENCE_UNREPRESENTABLE");
         assert!(difference(Decimal::MIN, dec!(-0.1)).is_err());
-        assert_eq!(difference(dec!(0.000), dec!(0.123)).unwrap(), dec!(-0.123));
+        assert_eq!(
+            difference(dec!(0.000), dec!(0.123)).unwrap().value(),
+            dec!(-0.123)
+        );
         assert_eq!(
             difference(Decimal::MAX, Decimal::MAX).unwrap(),
-            Decimal::ZERO
+            ExactDecimal::ZERO
         );
     }
 

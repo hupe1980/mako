@@ -1,6 +1,6 @@
 +++
 title = "accountingd Operator Guide"
-description = "Operator guide for accountingd, the LF Massenkontokorrent: a tamper-evident double-entry ledger, SEPA and camt payment flows, Mahnwesen and Jahresabschluss."
+description = "Reconcile SEPA payments and camt statements in accountingd, check ledger entries and configure signed ERP deliveries and dunning."
 weight = 34
 +++
 `accountingd` is the **FI-CA equivalent** for the retail billing stack, on port
@@ -1205,7 +1205,7 @@ The schema is `migrations/0001_schema.sql`.
 
 Every handler extracts `Claims` (a JWT) and checks one Cedar action from
 `policies/accountingd.cedar`. accountingd refuses to start without `[oidc]` and
-`erp_hmac_secret` unless `allow_insecure_no_auth = true` is set explicitly.
+`inbound_webhook_secret` unless `allow_insecure_no_auth = true` is set explicitly.
 
 | Action | Covers | Roles |
 |---|---|---|
@@ -1236,8 +1236,9 @@ MCP tool without a mapping.
 ### Inbound webhook
 
 `POST /webhook` verifies the Standard Webhooks signature against
-`erp_hmac_secret` (held as `SecretString`); a missing or invalid signature is
-`403`.
+`inbound_webhook_secret`. A missing or invalid signature returns
+`401 webhook_signature_invalid`. Set a separate `erp_hmac_secret` when you
+configure `erp_webhook_url` for outgoing events.
 
 ---
 
@@ -1250,7 +1251,8 @@ that table.
 tenant                = "stadtwerke-musterstadt"   # isolation key, not an MP-ID
 lf_mp_id              = "9900357000028"     # required: the Lieferant whose customer accounts these are
 erp_webhook_url       = "http://erp:8000/webhooks/accounting"
-erp_hmac_secret       = "env:ACCOUNTINGD_INBOUND_HMAC_SECRET"
+inbound_webhook_secret = "env:ACCOUNTINGD_INBOUND_HMAC_SECRET"
+erp_hmac_secret        = "env:ACCOUNTINGD_ERP_HMAC_SECRET"
 iban_hash_secret      = "env:ACCOUNTINGD_IBAN_HASH_SECRET"
 
 # Dunning

@@ -1625,6 +1625,10 @@ export const en: Katalog = {
     },
   },
   freigabeVorschau: {
+    ambiguous:
+      "Several requests are open. Compare their transaction IDs and open the matching approval.",
+    unmatched: "No open request matches this approval. Check the market reference.",
+    references: "Open market references",
     nachrichtAbgelehnt: "Market communication rejected this message.",
     titel: "What is sent",
     urteil: {
@@ -1951,9 +1955,17 @@ export const en: Katalog = {
     portal_identity_unavailable: "This login ID is unavailable. Check the customer assignment.",
     portal_identity_limit: "Deactivate a portal login for this customer first.",
     reseller_evidence_invalid: "Enter the document reference and a valid date range.",
+    INVOICE_TOTAL_UNREPRESENTABLE:
+      "The invoice total cannot be represented exactly. Check the line amounts and advances.",
     RATED_PRODUCT_UNREPRESENTABLE:
-      "The quantity and unit price produce an amount that cannot be billed exactly.",
+      "This line cannot be billed exactly. Check the quantity, rate and units.",
     RATED_ORIGINAL_INVALID: "The correction needs a valid original charge for this tenant.",
+    contract_owner_conflict:
+      "This ERP contract ID is already in use. Check the customer and framework in the ERP.",
+    invalid_contract_reference:
+      "Check that the customer and framework belong together in this tenant.",
+    event_envelope_invalid: "Check the event for invalid JSON or duplicate fields.",
+    event_tenant_mismatch: "Check the tenant in the event source and the tenantid field.",
     invalid_request_body: "Check the request fields and data format.",
     unsupported_media_type: "Send the data as JSON.",
     unknown_field: "Remove the unknown field.",
@@ -1982,7 +1994,15 @@ export const en: Katalog = {
     mp_id_ungueltig: "That is not a valid Marktpartner-ID — 13 digits, Strom 99…, Gas 98….",
     malo_not_found: "This MaLo is not known.",
     partner_not_found: "This market partner is not known.",
-    reading_order_mismatch: "Select the PID of the open order.",
+    erasure_reason_required: "Give a reason for erasure.",
+    erasure_target_invalid: "Check the case ID or exact memory subject.",
+    erasure_keyring_missing: "Case erasure requires a configured key ring.",
+    erasure_held: "A hold prevents erasure.",
+    erasure_case_open: "Close the case before erasure.",
+    erasure_run_active: "Finish all runs for this case first.",
+    case_not_found: "Case not found.",
+    reading_order_mismatch:
+      "Check the sender, MSB and document number. Select the PID of the open order.",
     ambiguous_process:
       "The key matches more than one process. Search more precisely, by the process ID for one.",
     duplicate_process: "A process already runs for this case.",

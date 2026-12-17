@@ -10,6 +10,10 @@ It implements the specifications at version **1.0.0** and the Regelungen zum
 `:8090` port. Process state and the decision what to answer stay with the
 caller.
 
+All three Axum routers extract `RequestMeta`. Use `reference_id()` to correlate
+retries and `transaction_id` for the individual attempt. A callback has its own
+transaction ID and carries the original request UUID in `referenceId`.
+
 ## Example
 
 With the `client` feature, pass the configured directory client and the provider’s trusted EMT.API keys.

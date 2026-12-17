@@ -1,35 +1,17 @@
-//! Guard: every real-PostgreSQL test suite is `#[ignore]`d and run by a recipe.
-//!
-//! A suite that starts a `testcontainers` PostgreSQL has two ways to verify
-//! nothing, and both report success:
-//!
-//! * **It is not `#[ignore]`d.** `just ci` then runs it, and on a machine with
-//!   no Docker daemon the suite's own `Option`-returning pool helper hands back
-//!   `None`, every test returns early, and the run prints `ok`. Nothing was
-//!   exercised and nothing says so. `#[ignore]` makes the same situation print
-//!   `N ignored`, which is the honest word for it — and keeps `just ci` free of
-//!   a Docker dependency, which is the other half of why it matters.
-//! * **No recipe names it.** `--include-ignored` is what runs an ignored test,
-//!   and only a `test-*-db` recipe passes it. A suite outside every recipe is
-//!   skipped by `just ci` and never reached by `just test-db`, so it is run by
-//!   nothing at all.
-//!
-//! The two failures compose: a suite can be ignored *and* unnamed, at which
-//! point it is dead code that reads as coverage.
-//!
-//! A test in such a file that needs no database is exempt and must not be
-//! `#[ignore]`d — ignoring it removes real coverage from `just ci`. The scan
-//! therefore keys on the pool helper each test actually calls, not on the file.
+//! Keep PostgreSQL tests in the Docker recipes and pure tests in `just ci`.
+//! A test that reconnects by port can race Docker or reach a different database.
+//! Use the shared pool and its connection options for every client in a test.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// Crate directories holding test suites.
-const TEST_TREES: &[&str] = &["crates", "services"];
+const TEST_TREES: &[&str] = &["crates", "services", "tools"];
 
 /// How a suite reaches PostgreSQL. A file naming none of these is not a
 /// database suite and is out of scope.
-const CONTAINER_MARKERS: &[&str] = &["testcontainers"];
+const DIRECT_PORT: &str = "get_host_port_ipv4(5432)";
+const CONTAINER_MARKERS: &[&str] = &["testcontainers", DIRECT_PORT];
 
 /// The helpers a database test calls to obtain a pool.
 ///
@@ -54,6 +36,7 @@ struct Finding {
     unignored: Vec<String>,
     /// Whether any `test-*-db` recipe names the suite.
     unnamed: bool,
+    direct_port: bool,
 }
 
 /// Scan the workspace.
@@ -93,7 +76,7 @@ pub fn run(workspace_root: &Path) -> bool {
         let Ok(src) = std::fs::read_to_string(path) else {
             continue;
         };
-        // Workspace integration suites live under {crates,services}/<package>/tests.
+        // Workspace integration suites live under {crates,services,tools}/<package>/tests.
         let package = path
             .strip_prefix(workspace_root)
             .unwrap()
@@ -104,6 +87,7 @@ pub fn run(workspace_root: &Path) -> bool {
             path: path.clone(),
             module: module.clone(),
             unignored: unignored_db_tests(&src),
+            direct_port: src.contains(DIRECT_PORT),
             unnamed: !named
                 .get(package.to_str().unwrap_or_default())
                 .is_some_and(|filters| {
@@ -115,7 +99,7 @@ pub fn run(workspace_root: &Path) -> bool {
                     })
                 }),
         };
-        if !finding.unignored.is_empty() || finding.unnamed {
+        if !finding.unignored.is_empty() || finding.unnamed || finding.direct_port {
             findings.push(finding);
         }
     }
@@ -130,7 +114,7 @@ pub fn run(workspace_root: &Path) -> bool {
     }
 
     eprintln!(
-        "check-db-suites: {} suite(s) would report success without verifying anything:",
+        "check-db-suites: {} suite(s) have database setup or coverage errors:",
         findings.len()
     );
     for f in &findings {
@@ -139,6 +123,11 @@ pub fn run(workspace_root: &Path) -> bool {
             .strip_prefix(workspace_root)
             .unwrap_or(&f.path)
             .display();
+        if f.direct_port {
+            eprintln!(
+                "  {rel}\n      use mako_test_support::postgres::postgres and database_url(&pool) to reach the isolated database"
+            );
+        }
         if f.unnamed {
             eprintln!(
                 "  {rel}\n      run by no recipe — select it in its `test-*-db` recipe \
@@ -148,8 +137,8 @@ pub fn run(workspace_root: &Path) -> bool {
         }
         for name in &f.unignored {
             eprintln!(
-                "  {rel}\n      `{name}` takes a pool and is not `#[ignore]`d — without Docker it \
-                 returns early and prints `ok`"
+                "  {rel}\n      `{name}` takes a pool and is not `#[ignore]`d — it \
+                 requires Docker in `just ci`"
             );
         }
     }

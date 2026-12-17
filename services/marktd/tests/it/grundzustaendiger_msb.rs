@@ -3,10 +3,6 @@
 //!
 //! productd reads the `PreisblattMessung` of an offer under this MP-ID, so an
 //! unrecorded link must answer `404` — never the NB's own code.
-#![expect(
-    clippy::disallowed_methods,
-    reason = "a test connects straight to its throwaway container; pool sizing is a deployment concern"
-)]
 use marktd::daemon::Marktd;
 use tower::ServiceExt as _;
 
@@ -79,18 +75,8 @@ async fn a_value_that_is_no_mp_id_is_refused() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_link_is_recorded_and_read_back() {
-    use testcontainers::ImageExt as _;
-    use testcontainers::runners::AsyncRunner as _;
-    use testcontainers_modules::postgres::Postgres;
-
-    let Ok(pg) = Postgres::default().with_tag("17-alpine").start().await else {
-        return;
-    };
-    let port = pg.get_host_port_ipv4(5432).await.expect("port");
-    let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-    let pool = sqlx::PgPool::connect(&url).await.expect("connect");
-    let mut cfg = load("../../deploy/demo/marktd.toml");
-    cfg.database.url = url;
+    let (pool, _pg) = mako_test_support::postgres::postgres(4).await;
+    let cfg = load("../../deploy/demo/marktd.toml");
     let app = mako_service::build_for_test_on::<Marktd>(cfg, pool)
         .await
         .expect("the router builds");

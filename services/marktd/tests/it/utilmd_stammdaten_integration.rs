@@ -6,14 +6,10 @@
 //!
 //! ```bash
 //! PostgreSQL is self-managed via testcontainers (only a Docker daemon is
-//! required); tests skip gracefully when Docker is unavailable:
+//! required):
 //!
 //! cargo test -p marktd --test it -- utilmd_stammdaten_integration --include-ignored
 //! ```
-#![expect(
-    clippy::disallowed_methods,
-    reason = "a test connects straight to its throwaway container; pool sizing and lifetimes are a deployment concern"
-)]
 
 use mako_markt::domain::{MaloId, MeloId, Sparte};
 use mako_markt::error::MdmError;
@@ -29,36 +25,11 @@ use rubo4e::current::{Fallgruppenzuordnung, Gasqualitaet, Netzebene, Prognosegru
 use sqlx::PgPool;
 use time::macros::date;
 
-const SCHEMA: &str = include_str!("../../migrations/0001_initial.sql");
 const TENANT: &str = "9807317000007";
 const MALO: &str = "51238696012";
 const MELO: &str = "DE0000000000000000000000000000042";
 const MSB: &str = "9807317000007";
 const MARKTGEBIET: &str = "37Y005053MH0000R";
-
-type PgContainer = testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>;
-
-async fn test_pool() -> Option<(PgPool, PgContainer)> {
-    use testcontainers::ImageExt;
-    use testcontainers::runners::AsyncRunner;
-    use testcontainers_modules::postgres::Postgres;
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .ok()?;
-    let port = container.get_host_port_ipv4(5432).await.ok()?;
-    let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-    let pool = PgPool::connect(&url).await.ok()?;
-    sqlx::raw_sql(SCHEMA)
-        .execute(&pool)
-        .await
-        .expect("apply schema");
-    mako_service::outbox::ensure_schema(&pool)
-        .await
-        .expect("outbox schema");
-    Some((pool, container))
-}
 
 fn malo_id() -> MaloId {
     MALO.parse().expect("valid MaLo-ID")
@@ -173,9 +144,7 @@ fn netznutzung(valid_from: time::Date) -> Netznutzungsdaten {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_record_assembles_what_marktd_holds() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     seed_malo(&pool, true).await;
     seed_rest(&pool).await;
     let repo = PgUtilmdStammdatenRepository::new(pool.clone());
@@ -234,9 +203,7 @@ async fn the_record_assembles_what_marktd_holds() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_fact_nothing_holds_is_none() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     seed_malo(&pool, false).await;
     let repo = PgUtilmdStammdatenRepository::new(pool.clone());
     repo.upsert_netznutzung(TENANT, MALO, &netznutzung(date!(2027 - 01 - 01)))
@@ -265,9 +232,7 @@ async fn a_fact_nothing_holds_is_none() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn overlapping_netznutzungsdaten_are_refused() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     seed_malo(&pool, true).await;
     let repo = PgUtilmdStammdatenRepository::new(pool.clone());
     repo.upsert_netznutzung(TENANT, MALO, &netznutzung(date!(2026 - 01 - 01)))
@@ -295,9 +260,7 @@ async fn overlapping_netznutzungsdaten_are_refused() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn turnusablesung_and_netznutzungsvertrag_are_held_per_stichtag() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     seed_malo(&pool, true).await;
     let repo = PgUtilmdStammdatenRepository::new(pool.clone());
     let mut first = netznutzung(date!(2026 - 01 - 01));

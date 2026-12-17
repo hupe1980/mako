@@ -5,6 +5,7 @@
 
 use axum::http::HeaderMap;
 use base64::Engine as _;
+use secrecy::ExposeSecret;
 use standardwebhooks::{Webhook, WebhookError as SdkError};
 
 pub use standardwebhooks::{
@@ -14,6 +15,38 @@ pub use standardwebhooks::{
 
 /// Maximum clock skew for an HTTP delivery, in either direction.
 pub const TOLERANCE: std::time::Duration = std::time::Duration::from_mins(5);
+
+/// W3C Trace Context §3.2.2, version 00. Invalid context must not block delivery.
+#[must_use]
+pub fn valid_traceparent(value: &str) -> bool {
+    let mut parts = value.split('-');
+    let valid_id = |part: &str, len| {
+        part.len() == len
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            && part.bytes().any(|b| b != b'0')
+    };
+    parts.next() == Some("00")
+        && parts.next().is_some_and(|s| valid_id(s, 32))
+        && parts.next().is_some_and(|s| valid_id(s, 16))
+        && parts.next().is_some_and(|s| s == "00" || valid_id(s, 2))
+        && parts.next().is_none()
+}
+
+/// Copy only a valid trace context from the signed envelope into the HTTP request.
+pub fn with_traceparent(
+    request: reqwest::RequestBuilder,
+    value: Option<&serde_json::Value>,
+) -> reqwest::RequestBuilder {
+    match value
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| valid_traceparent(s))
+    {
+        Some(tp) => request.header("traceparent", tp),
+        None => request,
+    }
+}
 
 /// A verified message ID for the receiver to deduplicate on.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -90,6 +123,91 @@ pub fn signing_key(secret: &str) -> Result<Vec<u8>, WebhookError> {
         return Err(SdkError::EmptySecret.into());
     }
     Ok(key)
+}
+
+/// Outbound keys for one direction. The previous key signs only before its cutoff.
+#[derive(Clone)]
+pub struct SigningKeys {
+    current: secrecy::SecretSlice<u8>,
+    previous: Option<(secrecy::SecretSlice<u8>, i64)>,
+}
+
+/// Invalid operator credentials. No key material appears in a finding.
+#[derive(Debug, thiserror::Error)]
+pub enum KeyError {
+    /// The current key cannot sign.
+    #[error("invalid current webhook signing key")]
+    Current,
+    /// The previous key cannot sign.
+    #[error("invalid previous webhook signing key")]
+    Previous,
+    /// Both settings decode to the same key.
+    #[error("current and previous webhook signing keys must differ")]
+    Duplicate,
+}
+
+impl SigningKeys {
+    /// Decode both keys once. The cutoff is an exclusive Unix timestamp in seconds.
+    ///
+    /// # Errors
+    /// Rejects empty, malformed or duplicate keys.
+    #[must_use = "invalid signing keys must stop startup"]
+    pub fn new(current: &str, previous: Option<(&str, i64)>) -> Result<Self, KeyError> {
+        let decode = |key: &str| {
+            if key.trim().is_empty() {
+                return None;
+            }
+            signing_key(key).ok().map(secrecy::SecretSlice::from)
+        };
+        let current = decode(current).ok_or(KeyError::Current)?;
+        let previous = match previous {
+            Some((secret, until)) => {
+                let key = decode(secret).ok_or(KeyError::Previous)?;
+                if key.expose_secret() == current.expose_secret() {
+                    return Err(KeyError::Duplicate);
+                }
+                Some((key, until))
+            }
+            None => None,
+        };
+        Ok(Self { current, previous })
+    }
+
+    /// Check for reuse of an inbound credential, including equivalent whsec_ encodings.
+    ///
+    /// # Errors
+    /// Rejects malformed credentials.
+    #[must_use = "check direction separation before delivery"]
+    pub fn contains(&self, secret: &str) -> Result<bool, WebhookError> {
+        let key = secrecy::SecretSlice::from(signing_key(secret)?);
+        Ok(self.current.expose_secret() == key.expose_secret()
+            || self
+                .previous
+                .as_ref()
+                .is_some_and(|(prev, _)| prev.expose_secret() == key.expose_secret()))
+    }
+
+    /// Sign a delivery attempt at its actual send time.
+    ///
+    /// # Errors
+    /// Propagates signing failures.
+    #[must_use = "a signing failure must stop delivery"]
+    pub fn headers(
+        &self,
+        id: &str,
+        timestamp: i64,
+        body: &[u8],
+    ) -> Result<[(&'static str, String); 3], WebhookError> {
+        let mut result = headers(self.current.expose_secret(), id, timestamp, body)?;
+        if let Some((previous, until)) = &self.previous
+            && timestamp < *until
+        {
+            let other = sign(previous.expose_secret(), id, timestamp, body)?;
+            result[2].1.push(' ');
+            result[2].1.push_str(&other);
+        }
+        Ok(result)
+    }
 }
 
 /// Sign with each active rotation key in order and join the signatures with spaces.
@@ -183,7 +301,7 @@ pub fn verify_configured_request(
 /// Verify the delivery before parsing JSON, then bind its ID before dispatch.
 ///
 /// # Errors
-/// Refuses invalid signatures, malformed JSON and inconsistent delivery IDs.
+/// Refuses invalid signatures, incomplete CloudEvents 1.0 envelopes and inconsistent delivery IDs.
 #[must_use = "only dispatch an accepted CloudEvent"]
 pub fn verify_cloud_event(
     tenant: &str,
@@ -192,10 +310,25 @@ pub fn verify_cloud_event(
     body: &[u8],
 ) -> crate::ApiResult<serde_json::Value> {
     let signed = verify_configured_request(secret, headers, body)?;
-    let event: serde_json::Value = serde_json::from_slice(body)
-        .map_err(|_| crate::ApiError::bad_request("body is not a JSON CloudEvent"))?;
+    let event = decode_event(tenant, body)?;
     require_event_id(signed.as_ref(), event["id"].as_str().unwrap_or_default())?;
-    require_event_tenant(tenant, &event)?;
+    if event["specversion"] != "1.0" {
+        return Err(
+            crate::ApiError::bad_request("expected CloudEvents specversion 1.0")
+                .with_code("event_version_invalid"),
+        );
+    }
+    for field in ["id", "source", "type"] {
+        if event[field]
+            .as_str()
+            .is_none_or(|value| value.trim().is_empty())
+        {
+            return Err(crate::ApiError::bad_request(format!(
+                "CloudEvent requires a nonempty {field}"
+            ))
+            .with_code("event_identity_invalid"));
+        }
+    }
     if event["type"]
         .as_str()
         .is_some_and(|kind| kind.starts_with("de.mako."))
@@ -209,8 +342,56 @@ pub fn verify_cloud_event(
     Ok(event)
 }
 
-/// A declared tenant and the marktd fan-out source must agree with the receiver.
-/// Other publishers have separate source namespaces, including makod's engine UUID.
+/// Decode an authenticated envelope before dispatch or claiming the delivery ID.
+///
+/// # Errors
+/// Rejects duplicate envelope attributes and contradictory tenant claims.
+#[must_use = "dispatch only the checked envelope"]
+pub fn decode_event(tenant: &str, body: &[u8]) -> crate::ApiResult<serde_json::Value> {
+    let event = parse_envelope(body)?;
+    require_event_tenant(tenant, &event)?;
+    Ok(event)
+}
+
+/// Read a single CloudEvent object for inspection without attaching a deployment.
+///
+/// # Errors
+/// Rejects invalid JSON and repeated envelope attributes.
+#[must_use = "inspect only unambiguous envelopes"]
+pub fn parse_envelope(body: &[u8]) -> crate::ApiResult<serde_json::Value> {
+    use serde::de::{Deserializer, MapAccess, Visitor};
+    use serde_json::{Map, Value};
+
+    struct Envelope;
+    impl<'de> Visitor<'de> for Envelope {
+        type Value = Value;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a CloudEvent object")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut input: A) -> Result<Value, A::Error> {
+            let mut fields = Map::new();
+            while let Some(key) = input.next_key::<String>()? {
+                if fields.contains_key(&key) {
+                    return Err(serde::de::Error::custom("repeated CloudEvent attribute"));
+                }
+                fields.insert(key, input.next_value()?);
+            }
+            Ok(Value::Object(fields))
+        }
+    }
+
+    let mut json = serde_json::Deserializer::from_slice(body);
+    json.deserialize_map(Envelope)
+        .and_then(|event| json.end().map(|()| event))
+        .map_err(|_| {
+            crate::ApiError::bad_request("expected one CloudEvent with unique attributes")
+                .with_code("event_envelope_invalid")
+        })
+}
+
+/// Match the complete tenant suffix, including any colons in the isolation key.
 ///
 /// # Errors
 /// A foreign or malformed tenant claim prevents dispatch.
@@ -219,10 +400,25 @@ pub fn require_event_tenant(tenant: &str, event: &serde_json::Value) -> crate::A
     let foreign = event
         .get("tenantid")
         .is_some_and(|id| id.as_str() != Some(tenant));
-    let wrong_feed = event["source"]
-        .as_str()
-        .and_then(|source| source.strip_prefix("urn:mako:marktd:tenant:"))
-        .is_some_and(|owner| owner != tenant);
+    const PREFIX: &str = "urn:mako:";
+    let wrong_feed = event["source"].as_str().is_some_and(|source| {
+        if !source
+            .get(..PREFIX.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(PREFIX))
+        {
+            return false;
+        }
+        match source
+            .strip_prefix(PREFIX)
+            .and_then(|s| s.split_once(":tenant:"))
+        {
+            Some(("makod", _)) => source != crate::cloudevent::engine_source(tenant),
+            Some((service, owner)) => {
+                service.trim().is_empty() || service.contains(':') || owner != tenant
+            }
+            None => true,
+        }
+    });
     if foreign || wrong_feed {
         return Err(
             crate::ApiError::forbidden("CloudEvent tenant does not match this deployment")
@@ -349,6 +545,55 @@ mod tests {
     }
 
     #[test]
+    fn trace_context_is_bounded_and_must_identify_a_trace_and_parent() {
+        let tp = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+        assert!(valid_traceparent(tp));
+        assert!(valid_traceparent(&tp.replace("-01", "-00")));
+        for invalid in [
+            tp.to_uppercase(),
+            tp.replace("00f067aa0ba902b7", "0000000000000000"),
+            tp.replace(
+                "4bf92f3577b34da6a3ce929d0e0e4736",
+                "00000000000000000000000000000000",
+            ),
+            format!("{tp}-extra"),
+            format!("{tp}\r\n"),
+            tp.replacen("00-", "ff-", 1),
+        ] {
+            assert!(!valid_traceparent(&invalid));
+        }
+    }
+
+    #[test]
+    fn overlap_ends_at_the_cutoff_even_for_the_same_event() {
+        let keys = SigningKeys::new("next", Some(("whsec_b2xk", 100))).unwrap();
+        assert!(keys.contains("old").unwrap());
+        assert!(keys.contains("whsec_bmV4dA==").unwrap());
+        assert!(!keys.contains("other").unwrap());
+        for at in [99, 100, 101] {
+            let signed = keys.headers("delivery", at, b"{}").unwrap();
+            let expected = if at < 100 {
+                &["next", "old"][..]
+            } else {
+                &["next"][..]
+            };
+            assert_eq!(
+                signed[2],
+                (
+                    SIGNATURE_HEADER,
+                    sign_all(expected, "delivery", at, b"{}").unwrap()
+                )
+            );
+        }
+        assert!(matches!(
+            SigningKeys::new("old", Some(("whsec_b2xk", 100))),
+            Err(KeyError::Duplicate)
+        ));
+        assert!(SigningKeys::new("  ", None).is_err());
+        assert!(SigningKeys::new("next", Some(("whsec_!", 100))).is_err());
+    }
+
+    #[test]
     fn two_active_secrets_give_two_signatures() {
         let ts = now();
         let keys = ["old", "new"];
@@ -383,6 +628,43 @@ mod tests {
     }
 
     #[test]
+    fn dispatch_requires_the_same_identity_with_or_without_a_signing_key() {
+        let valid = serde_json::json!({"specversion":"1.0","id":"one","type":"test.event","source":"urn:test"});
+        let receive = |event: &serde_json::Value, sign: bool| {
+            let body = serde_json::to_vec(event).unwrap();
+            let headers = if sign {
+                signed(
+                    b"test",
+                    "one",
+                    time::OffsetDateTime::now_utc().unix_timestamp(),
+                    &body,
+                )
+            } else {
+                HeaderMap::new()
+            };
+            verify_cloud_event("north", sign.then_some("test"), &headers, &body)
+        };
+        for sign in [false, true] {
+            assert_eq!(receive(&valid, sign).unwrap(), valid);
+            for field in ["specversion", "id", "source", "type"] {
+                let mut event = valid.clone();
+                event.as_object_mut().unwrap().remove(field);
+                assert!(receive(&event, sign).is_err());
+                for invalid in [serde_json::Value::Null, "  ".into(), 1.into()] {
+                    event[field] = invalid;
+                    assert!(receive(&event, sign).is_err());
+                }
+            }
+            let mut future = valid.clone();
+            future["specversion"] = "2.0".into();
+            assert_eq!(
+                receive(&future, sign).unwrap_err().code(),
+                Some("event_version_invalid")
+            );
+        }
+    }
+
+    #[test]
     fn cloud_event_identity_is_bound_before_dispatch() {
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
         let secret = "local-test-key";
@@ -392,7 +674,7 @@ mod tests {
             serde_json::json!(42),
             serde_json::json!("evt-A"),
         ] {
-            let event = serde_json::json!({"source":"urn:test","id":id});
+            let event = serde_json::json!({"specversion":"1.0","type":"test.event","source":"urn:test","id":id});
             let body = serde_json::to_vec(&event).unwrap();
             let headers = signed(secret.as_bytes(), "evt-A", now, &body);
             let accepted = verify_cloud_event("north", Some(secret), &headers, &body);
@@ -409,6 +691,7 @@ mod tests {
     fn signed_mako_deliveries_must_meet_the_catalogue_floor() {
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
         let event = serde_json::json!({
+            "specversion":"1.0","source":"urn:test",
             "id": "delivery", "type": mako_events::mako::PROCESS_COMPLETED,
             "dataclassification": "confidential", "dataregulation": "GDPR",
             "datacategory": "standard"
@@ -444,7 +727,7 @@ mod tests {
             ("north", serde_json::json!("south"), false),
             ("north", serde_json::Value::Null, false),
         ] {
-            let body = serde_json::to_vec(&serde_json::json!({"source":crate::source("marktd",owner),"tenantid":claim,"id":"one"})).unwrap();
+            let body = serde_json::to_vec(&serde_json::json!({"specversion":"1.0","type":"test.event","source":crate::source("marktd",owner),"tenantid":claim,"id":"one"})).unwrap();
             let headers = signed(b"test", "one", now, &body);
             let result = verify_cloud_event("north", Some("test"), &headers, &body);
             if valid {
@@ -452,6 +735,50 @@ mod tests {
             } else {
                 assert_eq!(result.unwrap_err().code(), Some("event_tenant_mismatch"));
             }
+        }
+    }
+
+    #[test]
+    fn signed_sources_bind_the_complete_deployment_key() {
+        let tenant = "north:tenant:site";
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        for (source, allowed) in [
+            (crate::source("productd", tenant), true),
+            ("urn:mako:productd".into(), false),
+            ("URN:MAKO:productd:tenant:foreign".into(), false),
+            (crate::source("productd", "site"), false),
+            (crate::source("billingd", "other"), false),
+            (crate::source("makod", tenant), false),
+            (crate::cloudevent::engine_source(tenant), true),
+            (crate::cloudevent::engine_source("other"), false),
+            ("urn:partner:tenant:external".to_owned(), true),
+        ] {
+            let body = serde_json::to_vec(&serde_json::json!({"specversion":"1.0","type":"test.event","source":source,"tenantid":tenant,"id":"one"})).unwrap();
+            let headers = signed(b"test", "one", now, &body);
+            let result = verify_cloud_event(tenant, Some("test"), &headers, &body);
+            assert_eq!(result.is_ok(), allowed, "{source}");
+            if !allowed {
+                assert_eq!(result.unwrap_err().code(), Some("event_tenant_mismatch"));
+            }
+        }
+    }
+
+    #[test]
+    fn signed_envelope_has_one_interpretation() {
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        for fields in [
+            r#""source":"urn:mako:billingd:tenant:other","sourc\u0065":"urn:test""#,
+            r#""source":"urn:test","tenantid":"other","tenantid":"north""#,
+            r#""source":"urn:test","id":"one""#,
+            r#""source":"urn:test","data":{},"data":null"#,
+            r#""source":"urn:test"} {}"#,
+        ] {
+            let body =
+                format!(r#"{{"specversion":"1.0","type":"test.event","id":"one",{fields}}}"#);
+            let headers = signed(b"test", "one", now, body.as_bytes());
+            let err =
+                verify_cloud_event("north", Some("test"), &headers, body.as_bytes()).unwrap_err();
+            assert_eq!(err.code(), Some("event_envelope_invalid"));
         }
     }
 

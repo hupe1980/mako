@@ -493,7 +493,8 @@ impl OidcVerifier {
 
     /// A verifier over a fixed `jwks` for `issuer` and `audience`, with no
     /// discovery or JWKS fetch.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
+    #[must_use]
     pub fn from_jwks_for_testing(
         issuer: impl Into<String>,
         audience: impl Into<String>,

@@ -34,6 +34,7 @@ use crate::{
         (status = 401, description = "No valid token", body = ApiError),
         (status = 403, description = "Cedar refused the action", body = ApiError),
         (status = 404, body = ApiError),
+        (status = 409, description = "ERP reference belongs to a different customer or framework", body = ApiError),
         (status = 422, description = "A refusal naming the rule that decided", body = ApiError),
     )
 )]
@@ -48,7 +49,7 @@ pub async fn create(
     require_kunde(&ctx, customer_id).await?;
     let id = pg::insert_rahmenvertrag(&ctx.pool, customer_id, ctx.tenant(), &input)
         .await
-        .map_err(ApiError::Internal)?;
+        .map_err(super::contract_write_error)?;
     Ok((
         StatusCode::CREATED,
         Json(serde_json::json!({ "rahmenvertrag_id": id })),

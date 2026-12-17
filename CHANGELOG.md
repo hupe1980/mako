@@ -2,6 +2,45 @@
 
 Versioned changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.58.0] — 2026-12-17
+
+### Breaking
+
+#### Market communication
+
+- Makod rejects explicit nulls in party, location, order and process selectors. Read matching transactions from `selection.open_references` in rehearsals and `structuredContent.open_references` in MCP errors. Datenabruf conflicts return `open_orders`.
+- `mako_wim::technik_aenderung::auftrag_key` takes the receiving MSB as its second argument. Orders with the same sender and document at different MSBs have independent deadlines.
+- WiM and MaLo-ID handlers require typed metadata and reject unknown fields. Retries must match the original request. Callbacks go to the authenticated caller. Reseed the MaLo cache for the address index and counts.
+- With `asx` 0.24, stored AS4 receipts require `RefToMessageId` for non-repudiation. Makod checks message IDs and signed references on readback. BDEW messages allow one transfer file. Unsigned messages return `EBMS:0101`.
+
+#### Events and access
+
+- Webhooks require CloudEvents 1.0 with a nonblank source, ID and type. Receivers reject duplicate attributes and foreign Mako sources before deduplication. Use the engine tenant UUID in AS4 and Netzzugang source filters.
+- Set `secret` per subscription. Rotate with `previous_secret` and `previous_secret_until`. Makod requires different keys for marktd sync and ERP delivery. Accountingd requires distinct `inbound_webhook_secret` and `erp_hmac_secret` values.
+- Edmd uses Krafka 0.37 with automatic consumer group negotiation. The signing key is a `SecretString`. Invalid settings block startup. Ingest rejects duplicate signing headers, unknown fields and null labels.
+- Vertragd binds contract links to the tenant and framework owner. Conflicting ERP retries return 409. Erasure clears site labels, framework notes, consent flags and login times and prevents portal reactivation.
+- Agentd erasure requires one nested target. Close the case and clear holds and active runs before destroying its key.
+
+#### Billing
+
+- Billingd scopes history to the supplier and location. An unavailable history query stops issuance when the risk gate is enabled. `check_billing_anomaly` accepts a decimal string threshold and returns a null verdict without two prior invoices.
+- `billing-anomaly-agent` runs only by name with `record_id` and an optional `position_number`. It explains stored findings without scoring, automatic escalation or MaLo memory.
+- Energy-billing trace builders, totals, invoice assembly, merge, VAT breakdown and BO4E export return `Result`. Billingd refuses unrepresentable totals with `INVOICE_TOTAL_UNREPRESENTABLE`.
+- With `billing` 0.21, cent conversions and line nets use `ExactDecimal`. Combined invoices preserve refusal codes. EN 16931 validation with `en16931` and `en16931-formats` 0.14 rejects unknown creditor country codes.
+
+- Agentd reports tariff comparison readiness and portal evidence without annual savings or delivery authorization. EEG review uses the monthly amount from einsd. Batch counts can be null when evidence is incomplete.
+
+### Added
+
+- `makod fahrplan` verifies a Flexpool nomination against its approved revision, replayed orders and frozen routes and renders an offline ESS 2.3 schedule with `entsoe` 0.2.
+- The Desk approval form and command palette show candidate references and wait for rehearsal before submission.
+- ERP, EDIFACT and Netzzugang deliveries support timed key rotation and forward trace context. Vertragd includes tenant-scoped contract references in `erasure@1`.
+
+### Fixed
+
+- Makod checks stored locations before answering orders, rejects conflicting Lieferbeginn assignments and leaves APERAK and CONTRL unattached when process references conflict or a lookup fails.
+- Definitive storage refusals no longer stall Kafka ingestion. Database tests wait for published PostgreSQL ports and fail on setup errors.
+
 ## [0.57.0] — 2026-12-15
 
 ### Breaking

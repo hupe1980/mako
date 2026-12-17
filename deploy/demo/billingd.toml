@@ -19,6 +19,7 @@ vertragd_url    = "http://vertragd:9780"
 outputd_url     = "http://outputd:9880"
 accountingd_url = "http://accountingd:9380"
 erp_webhook_url = "http://accountingd:9380/webhook"
+erp_hmac_secret = "dev-accountingd-webhook-secret"
 
 seller_name   = "Stadtwerke Musterstadt GmbH"
 seller_vat_id = "DE123456789"

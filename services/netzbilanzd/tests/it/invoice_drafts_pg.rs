@@ -5,8 +5,7 @@
 //! on: invoice numbers are consecutive and unique, a period is billed once,
 //! every read is tenant-scoped, and the aggregate columns actually decode.
 //!
-//! Uses testcontainers — runs under `cargo test` when a Docker daemon is
-//! available, and skips itself otherwise.
+//! Run with Docker via `just test-netzbilanzd-db`.
 
 use grid_billing::{ArbeitspreisModell, MengePreis, Sparte};
 use invoic_checker::check::CheckOutcome;
@@ -20,41 +19,10 @@ use rust_decimal::dec;
 use time::macros::date;
 use uuid::Uuid;
 
-/// The container guard a test holds until it ends.
-type PgContainer = testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>;
-
-async fn pg_pool() -> Option<(sqlx::PgPool, PgContainer)> {
-    use testcontainers::ImageExt;
-    use testcontainers::runners::AsyncRunner;
-    use testcontainers_modules::postgres::Postgres;
-
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .ok()?;
-    let port = container.get_host_port_ipv4(5432).await.ok()?;
-    let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(4)
-        .connect(&url)
-        .await
-        .ok()?;
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("apply netzbilanzd schema");
-    Some((pool, container))
-}
-
-/// Run `body` against a fresh database, or skip when Docker is unavailable.
+/// Run `body` against a fresh database.
 macro_rules! with_pg {
     (|$pool:ident| $body:block) => {{
-        let Some(($pool, _guard)) = pg_pool().await else {
-            eprintln!("skipping: no Docker daemon");
-            return;
-        };
+        let ($pool, _guard) = crate::pg_pool().await;
         $body
     }};
 }
@@ -2024,7 +1992,7 @@ async fn remadv_binds_the_invoice_and_consumes_only_committed_deliveries() {
     use axum::{Extension, http::HeaderMap};
     use serde_json::json;
     use std::sync::Arc;
-    let (pool, _guard) = pg_pool().await.expect("PostgreSQL");
+    let (pool, _guard) = crate::pg_pool().await;
     mako_service::outbox::ensure_schema(&pool).await.unwrap();
     let cfg: Arc<netzbilanzd::config::NetzbilanzConfig> = Arc::new(
         serde_json::from_value(json!({

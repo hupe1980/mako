@@ -9,39 +9,6 @@ use processd::obs::worker::{SweepOutcome, WorkerRuntime, sweep_deadlines, sweep_
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
-/// Container guard the test holds until it ends — dropping it removes the
-/// container (no leak, no external reaper).
-type PgContainer = testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>;
-
-async fn pg_pool() -> Option<(sqlx::PgPool, PgContainer)> {
-    pg_pool_with_connections(4).await
-}
-
-async fn pg_pool_with_connections(max_connections: u32) -> Option<(sqlx::PgPool, PgContainer)> {
-    use testcontainers::ImageExt;
-    use testcontainers::runners::AsyncRunner;
-    use testcontainers_modules::postgres::Postgres;
-
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .ok()?;
-    let port = container.get_host_port_ipv4(5432).await.ok()?;
-    let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(max_connections)
-        .connect(&url)
-        .await
-        .ok()?;
-    processd::pg::MIGRATOR
-        .run(&pool)
-        .await
-        .expect("apply processd schema");
-    Some((pool, container))
-}
-
 /// Minimal always-200 CloudEvent sink. The sweeps only stamp
 /// `deadline_alerted_at` (and only report an alert) once the POST succeeded, so
 /// they need a receiver that is actually up.
@@ -108,9 +75,7 @@ async fn insert_projection(
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn deadline_sweep_alerts_once_for_approaching_open_processes() {
-    let Some((pool, _pg)) = pg_pool().await else {
-        return;
-    };
+    let (pool, _pg) = crate::pg_pool(4).await;
     let tenant = "9900000000002";
     let now = OffsetDateTime::now_utc();
 
@@ -185,9 +150,7 @@ async fn deadline_sweep_alerts_once_for_approaching_open_processes() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn deadline_sweep_does_not_stamp_when_the_emit_fails() {
-    let Some((pool, _pg)) = pg_pool().await else {
-        return;
-    };
+    let (pool, _pg) = crate::pg_pool(4).await;
     let tenant = "9900000000004";
     let now = OffsetDateTime::now_utc();
     let id = insert_projection(
@@ -225,9 +188,7 @@ async fn deadline_sweep_does_not_stamp_when_the_emit_fails() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn parity_sweep_alerts_when_affiliate_is_favoured_beyond_threshold() {
-    let Some((pool, _pg)) = pg_pool().await else {
-        return;
-    };
+    let (pool, _pg) = crate::pg_pool(4).await;
     let tenant = "9900000000002";
 
     // 20 affiliate Anmeldungen, all completed (100%).
@@ -273,9 +234,7 @@ async fn parity_sweep_alerts_when_affiliate_is_favoured_beyond_threshold() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_lapsed_antwortfrist_still_gets_its_alert() {
-    let Some((pool, _pg)) = pg_pool().await else {
-        return;
-    };
+    let (pool, _pg) = crate::pg_pool(4).await;
     let tenant = "9900000000005";
     let now = OffsetDateTime::now_utc();
     let id = insert_projection(
@@ -306,9 +265,7 @@ async fn a_lapsed_antwortfrist_still_gets_its_alert() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_process_without_a_published_frist_is_never_alerted() {
-    let Some((pool, _pg)) = pg_pool().await else {
-        return;
-    };
+    let (pool, _pg) = crate::pg_pool(4).await;
     let tenant = "9900000000006";
     // PID 31001 is an INVOIC Abschlagsrechnung: no per-process answer window.
     assert!(
@@ -327,9 +284,7 @@ async fn a_process_without_a_published_frist_is_never_alerted() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_alert_carries_the_festlegung_it_came_from() {
-    let Some((pool, _pg)) = pg_pool().await else {
-        return;
-    };
+    let (pool, _pg) = crate::pg_pool(4).await;
     let tenant = "9900000000007";
     let now = OffsetDateTime::now_utc();
     let frist = processd::obs::project::answer_frist(55_001, now).expect("published");
@@ -377,9 +332,7 @@ const _: fn() -> SweepOutcome = SweepOutcome::default;
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_redelivered_initiated_event_does_not_move_the_frist() {
-    let Some((pool, _pg)) = pg_pool().await else {
-        return;
-    };
+    let (pool, _pg) = crate::pg_pool(4).await;
     let tenant = "9900000000008";
     // Far enough back that the two anchors cannot land on the same Werktag.
     // 30 hours does not: Saturday and Sunday are not Werktage, so a Friday and
@@ -485,9 +438,7 @@ async fn filed_under(
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_filing_year_is_the_berlin_year_the_process_started() {
-    let Some((pool, _pg)) = pg_pool().await else {
-        return;
-    };
+    let (pool, _pg) = crate::pg_pool(4).await;
     // The session zone the bug reads through, stated rather than assumed.
     sqlx::query("ALTER DATABASE postgres SET timezone TO 'UTC'")
         .execute(&pool)
@@ -538,9 +489,7 @@ async fn the_filing_year_is_the_berlin_year_the_process_started() {
 async fn the_kpi_period_is_bounded_by_berlin_dates() {
     use processd::obs::repository::ProcessProjectionRepository as _;
 
-    let Some((pool, _pg)) = pg_pool().await else {
-        return;
-    };
+    let (pool, _pg) = crate::pg_pool(4).await;
     sqlx::query("ALTER DATABASE postgres SET timezone TO 'UTC'")
         .execute(&pool)
         .await
@@ -595,7 +544,7 @@ async fn open_processes_page_by_frist_without_gaps_or_repeats() {
     use processd::obs::pg::PgProcessProjectionRepository;
     use processd::obs::repository::{OpenCursor, ProcessProjectionRepository as _};
 
-    let (pool, _pg) = pg_pool().await.expect("isolated PostgreSQL");
+    let (pool, _pg) = crate::pg_pool(4).await;
     let now = OffsetDateTime::now_utc();
     let mut expected = Vec::new();
     for hours in [5_i64, 1, 2, 2, 2, 4] {
@@ -690,9 +639,7 @@ async fn a_generic_worklist_plan_seeks_to_the_continuation() {
     use processd::obs::pg::PgProcessProjectionRepository;
     use processd::obs::repository::{OpenCursor, ProcessProjectionRepository as _};
 
-    let (pool, _pg) = pg_pool_with_connections(1)
-        .await
-        .expect("isolated PostgreSQL");
+    let (pool, _pg) = crate::pg_pool(1).await;
     sqlx::query(
         "INSERT INTO process_projections (process_id, pid, tenant, started_at, last_event_at, deadline_at)
          SELECT md5(i::text)::uuid, CASE WHEN i % 3 = 0 THEN 55001 ELSE 55007 END,
@@ -753,9 +700,7 @@ async fn count_open_processes_counts_the_filter_and_the_window() {
     use processd::obs::pg::PgProcessProjectionRepository;
     use processd::obs::repository::ProcessProjectionRepository as _;
 
-    let Some((pool, _pg)) = pg_pool().await else {
-        return;
-    };
+    let (pool, _pg) = crate::pg_pool(4).await;
     let now = OffsetDateTime::now_utc();
     for hours in [1_i64, 3, 30] {
         insert_projection(

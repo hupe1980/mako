@@ -574,3 +574,67 @@ async fn each_supplier_change_answer_resolves_its_original_transaction() {
         );
     }
 }
+
+#[tokio::test]
+async fn continuation_pins_the_operator_at_berlin_midnight() {
+    use mako_engine::ids::{ConversationId, CorrelationId, EventId, ProcessId, StreamId};
+    let state = lf_state().await;
+    let mut record = state.malo_cache.get(MALO_ID).await.unwrap().unwrap();
+    let slices = &mut record
+        .data_market_location
+        .data_market_location_network_operators;
+    let mut next = slices[0].clone();
+    next.market_partner_id = "9900357000003".parse().unwrap();
+    next.execution_time_from = "2026-11-30T23:00:00Z".into();
+    slices[0].execution_time_until = Some(next.execution_time_from.clone());
+    slices.push(next);
+    state.malo_cache.upsert(&record).await.unwrap();
+    let tx_id = uuid::Uuid::new_v4().to_string();
+    let result = crate::malo_cache::MaloIdentResolved {
+        tx_id: tx_id.clone(),
+        malo_id: MALO_ID.into(),
+        nb_mp_id: NB_MP_ID.into(),
+        resolved_at: time::OffsetDateTime::UNIX_EPOCH,
+    };
+    let notice = mako_engine::outbox::OutboxMessage::new(
+        StreamId::new("api-webdienste/maloid"),
+        ProcessId::new(),
+        state.tenant_id,
+        CorrelationId::new(),
+        ConversationId::new(),
+        EventId::new(),
+        "MaloIdentified",
+        "erp",
+        serde_json::json!({"tx_id":tx_id, "malo_id":MALO_ID, "nb_mp_id":NB_MP_ID,
+            "sender_market_partner_id":LF_MP_ID, "tenant_id":state.tenant_id.to_string()}),
+    );
+    state
+        .maloid_result_cache
+        .publish_result(&result, &notice)
+        .await
+        .unwrap();
+    let mut body = anmeldung(Some("E03"));
+    body.as_object_mut().unwrap().remove("malo_id");
+    body["tx_id"] = tx_id.into();
+    let resume = |payload| {
+        dispatch_command(
+            &state,
+            mako_engine::envelope::Akteur::System,
+            "maloid.lieferbeginn.fortsetzen",
+            payload,
+        )
+    };
+    let refused = resume(&body).await;
+    assert!(
+        matches!(refused, Err(DispatchError::InvalidPayload(ref reason)) if reason.contains("network operator")),
+        "{refused:?}"
+    );
+    let mut body = body.clone();
+    body["lieferbeginn_datum"] = "2026-11-30".into();
+    let mut extra = body.clone();
+    extra["typo"] = true.into();
+    assert!(resume(&extra).await.is_err());
+    assert!(utilmd(&state).await.is_empty());
+    resume(&body).await.unwrap();
+    assert_eq!(&*utilmd(&state).await[0].recipient, NB_MP_ID);
+}

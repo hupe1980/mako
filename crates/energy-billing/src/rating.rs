@@ -258,7 +258,7 @@ impl RatedPeriod {
             positions,
             self.warnings,
             Some(self.tax_rate),
-            |_, base| Ok(crate::providers::mwst_positions(base, Some(self.tax_rate))),
+            |_, base| crate::providers::mwst_positions(base, Some(self.tax_rate)),
         )
     }
 }

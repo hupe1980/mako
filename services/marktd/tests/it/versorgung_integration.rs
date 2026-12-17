@@ -7,28 +7,14 @@ use mako_markt::domain::MaloId;
 use mako_markt::repository::{
     LfZuordnung, LieferStatus, VersorgungsStatusRecord, ZuordnungsStatus,
 };
-use mako_test_support::postgres::{Database, postgres};
 use marktd::pg::PgVersorgungsStatusRepository;
 use rust_decimal::Decimal;
 use sqlx::PgPool;
 use time::macros::date;
 
-const SCHEMA: &str = include_str!("../../migrations/0001_initial.sql");
 const TENANT: &str = "9900357000004";
 const NB: &str = "9900000000001";
 const MALO: &str = "51238696012"; // valid checksum
-
-async fn test_pool() -> Database {
-    let (pool, container) = postgres(4).await;
-    sqlx::raw_sql(SCHEMA)
-        .execute(&pool)
-        .await
-        .expect("apply schema");
-    mako_service::outbox::ensure_schema(&pool)
-        .await
-        .expect("outbox schema");
-    (pool, container)
-}
 
 fn malo() -> MaloId {
     MALO.parse().expect("valid MaLo")
@@ -61,7 +47,7 @@ async fn announce(
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn cancelled_lieferbeginn_clears_the_announced_future_supplier() {
-    let (pool, _pg) = test_pool().await;
+    let (pool, _pg) = crate::test_pool().await;
     let vs = PgVersorgungsStatusRepository::new(pool.clone());
     let m = malo();
     let origin = uuid::Uuid::new_v4();
@@ -103,7 +89,7 @@ async fn cancelled_lieferbeginn_clears_the_announced_future_supplier() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_competing_anmeldung_is_recorded_beside_the_pending_one() {
-    let (pool, _pg) = test_pool().await;
+    let (pool, _pg) = crate::test_pool().await;
     let vs = PgVersorgungsStatusRepository::new(pool.clone());
     let m = malo();
     let origin = uuid::Uuid::new_v4();
@@ -171,7 +157,7 @@ async fn a_competing_anmeldung_is_recorded_beside_the_pending_one() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn confirmed_switches_keep_the_effective_recipient_roster() {
-    let (pool, _pg) = test_pool().await;
+    let (pool, _pg) = crate::test_pool().await;
     let repo = PgVersorgungsStatusRepository::new(pool);
     let m = malo();
     let first = "9911111111111";
@@ -222,7 +208,7 @@ async fn confirmed_switches_keep_the_effective_recipient_roster() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_tranchierte_marktlokation_holds_several_suppliers_at_once() {
-    let (pool, _pg) = test_pool().await;
+    let (pool, _pg) = crate::test_pool().await;
     let vs = PgVersorgungsStatusRepository::new(pool.clone());
     let m = malo();
 
@@ -290,7 +276,7 @@ async fn a_tranchierte_marktlokation_holds_several_suppliers_at_once() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_supplier_decision_consumes_only_its_originating_share() {
     use marktd::handlers::event_ingest::derive_supply_state;
-    let (pool, _pg) = test_pool().await;
+    let (pool, _pg) = crate::test_pool().await;
     let vs = PgVersorgungsStatusRepository::new(pool.clone());
     let m = malo();
     let lf = "9911111111111";
@@ -386,7 +372,7 @@ async fn a_supplier_decision_consumes_only_its_originating_share() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn concurrent_decisions_transition_the_same_anmeldung_once() {
-    let (pool, _pg) = test_pool().await;
+    let (pool, _pg) = crate::test_pool().await;
     let vs = PgVersorgungsStatusRepository::new(pool.clone());
     let m = malo();
     let origin = uuid::Uuid::new_v4();
@@ -437,7 +423,7 @@ async fn concurrent_decisions_transition_the_same_anmeldung_once() {
 async fn the_erzeugende_malo_anmeldung_drives_the_same_projection() {
     use marktd::handlers::event_ingest::derive_supply_state;
 
-    let (pool, _pg) = test_pool().await;
+    let (pool, _pg) = crate::test_pool().await;
     let vs = PgVersorgungsStatusRepository::new(pool.clone());
     let m = malo();
     let origin = uuid::Uuid::new_v4();
@@ -634,7 +620,7 @@ async fn the_nb_event_preserves_each_new_percentage_share() {
 async fn a_no_op_derivation_emits_no_versorgung_changed() {
     use marktd::handlers::event_ingest::derive_supply_state;
 
-    let (pool, _pg) = test_pool().await;
+    let (pool, _pg) = crate::test_pool().await;
     let m = malo();
     let mut tx = pool.begin().await.expect("begin");
 
@@ -662,7 +648,7 @@ async fn a_no_op_derivation_emits_no_versorgung_changed() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn announce_confirm_end_walks_the_lieferstatus_and_records_history() {
-    let (pool, _pg) = test_pool().await;
+    let (pool, _pg) = crate::test_pool().await;
     let vs = PgVersorgungsStatusRepository::new(pool.clone());
     let m = malo();
     let origin = uuid::Uuid::new_v4();
@@ -743,7 +729,7 @@ async fn announce_confirm_end_walks_the_lieferstatus_and_records_history() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn preisblatt_is_read_by_nb_mp_id_without_a_tenant_column() {
-    let (pool, _pg) = test_pool().await;
+    let (pool, _pg) = crate::test_pool().await;
     sqlx::query(
         "INSERT INTO preisblaetter (nb_mp_id, valid_from, data)
          VALUES ('9900000000001', '2026-01-01', '{\"_typ\":\"PREISBLATTNETZNUTZUNG\"}'::jsonb)",
@@ -810,7 +796,7 @@ async fn preisblatt_is_read_by_nb_mp_id_without_a_tenant_column() {
 async fn a_rolled_back_ingest_leaves_neither_marker_nor_projection_nor_outbox() {
     use marktd::handlers::event_ingest::derive_supply_state;
 
-    let (pool, _pg) = test_pool().await;
+    let (pool, _pg) = crate::test_pool().await;
     let event_id = uuid::Uuid::new_v4().to_string();
     let mut tx = pool.begin().await.unwrap();
 
@@ -893,7 +879,7 @@ async fn a_rolled_back_ingest_leaves_neither_marker_nor_projection_nor_outbox() 
 async fn eog_derivation_resolves_the_default_bilanzkreis_and_snapshots_eog_seit() {
     use marktd::handlers::event_ingest::derive_supply_state;
 
-    let (pool, _pg) = test_pool().await;
+    let (pool, _pg) = crate::test_pool().await;
     sqlx::query(
         "INSERT INTO grundversorger (tenant, nb_mp_id, sparte, gv_mp_id, default_bilanzkreis)
          VALUES ($1, '9900000000001', 'STROM', '9922222222222', 'BK-DEFAULT-1')",
@@ -971,7 +957,7 @@ async fn melo_msb_timeline_resolves_the_responsible_msb_at_a_past_date() {
     use marktd::pg::PgMeloMsbRepository;
     use time::macros::date;
 
-    let (pool, _pg) = test_pool().await;
+    let (pool, _pg) = crate::test_pool().await;
     let tenant = "9900000000002";
     let melo = "DE0001112223334445556667778889990";
 
@@ -1046,7 +1032,7 @@ async fn bilanzierung_temporal_resource_resolves_by_point_in_time() {
     use marktd::pg::PgBilanzierungRepository;
     use time::macros::datetime;
 
-    let (pool, _pg) = test_pool().await;
+    let (pool, _pg) = crate::test_pool().await;
     let tenant = "9900000000002";
     let malo = "51238696012";
 
@@ -1168,7 +1154,7 @@ async fn bilanzierung_write_derives_the_malo_fallgruppe_column() {
     use marktd::pg::PgBilanzierungRepository;
     use time::macros::datetime;
 
-    let (pool, _pg) = test_pool().await;
+    let (pool, _pg) = crate::test_pool().await;
     let tenant = "9900000000002";
     let malo = "51238696012";
 
@@ -1278,7 +1264,7 @@ async fn two_puts_with_the_same_if_match_cannot_both_win() {
     use mako_markt::domain::Sparte;
     use marktd::pg::PgMaloRepository;
 
-    let (pool, _pg) = test_pool().await;
+    let (pool, _pg) = crate::test_pool().await;
     let repo = PgMaloRepository::new(pool.clone());
     let m = malo();
     let data: rubo4e::current::Marktlokation =
@@ -1317,7 +1303,7 @@ async fn a_backdated_msb_assignment_does_not_leave_two_open_rows() {
     use marktd::pg::PgMeloMsbRepository;
     use time::macros::date;
 
-    let (pool, _pg) = test_pool().await;
+    let (pool, _pg) = crate::test_pool().await;
     let tenant = "9900000000002";
     let melo = "DE0001112223334445556667778889990";
     sqlx::query("INSERT INTO melo (melo_id, data) VALUES ($1, '{}'::jsonb)")
@@ -1381,7 +1367,7 @@ async fn the_msb_zuordnung_follows_the_gesamtvorgang_not_the_anmeldebestaetigung
     use marktd::handlers::event_ingest::derive_msb_zuordnung;
     use marktd::pg::PgMeloMsbRepository;
 
-    let (pool, _pg) = test_pool().await;
+    let (pool, _pg) = crate::test_pool().await;
     let repo = PgMeloMsbRepository::new(pool.clone());
     let melo = "DE0000000001234567890000000000001";
     let msba = "9900000000001";
@@ -1533,7 +1519,7 @@ async fn the_msb_zuordnung_follows_the_gesamtvorgang_not_the_anmeldebestaetigung
 async fn a_zuordnung_for_an_unknown_melo_is_skipped_not_retried_forever() {
     use marktd::handlers::event_ingest::derive_msb_zuordnung;
 
-    let (pool, _pg) = test_pool().await;
+    let (pool, _pg) = crate::test_pool().await;
     let mut tx = pool.begin().await.expect("begin");
     derive_msb_zuordnung(
         &mut tx,
@@ -1570,7 +1556,7 @@ async fn a_zuordnung_for_an_unknown_melo_is_skipped_not_retried_forever() {
 async fn fall_b_announces_the_uncovered_interval() {
     use marktd::handlers::event_ingest::derive_supply_state;
 
-    let (pool, _pg) = test_pool().await;
+    let (pool, _pg) = crate::test_pool().await;
     let m = malo();
     let origin = uuid::Uuid::new_v4();
     let mut tx = pool.begin().await.expect("begin");
@@ -1713,7 +1699,7 @@ fn nb_confirms_anmeldung(
 async fn the_nbs_55002_in_fall_b_opens_the_gap() {
     use marktd::handlers::event_ingest::derive_supply_state;
 
-    let (pool, _pg) = test_pool().await;
+    let (pool, _pg) = crate::test_pool().await;
     let origin = uuid::Uuid::new_v4();
     let mut tx = pool.begin().await.expect("begin");
     let mut gaps = Vec::new();
@@ -1750,7 +1736,7 @@ async fn the_nbs_55002_in_fall_b_opens_the_gap() {
 async fn the_nbs_ordinary_55002_opens_no_gap() {
     use marktd::handlers::event_ingest::derive_supply_state;
 
-    let (pool, _pg) = test_pool().await;
+    let (pool, _pg) = crate::test_pool().await;
     let mut tx = pool.begin().await.expect("begin");
     let origin = uuid::Uuid::new_v4();
     for (ce_type, pid, data) in nb_answers_an_anmeldung(None) {
@@ -1774,7 +1760,7 @@ async fn the_nbs_ordinary_55002_opens_no_gap() {
 async fn an_ordinary_confirmation_announces_no_gap() {
     use marktd::handlers::event_ingest::derive_supply_state;
 
-    let (pool, _pg) = test_pool().await;
+    let (pool, _pg) = crate::test_pool().await;
     let m = malo();
     let origin = uuid::Uuid::new_v4();
     let mut tx = pool.begin().await.expect("begin");
@@ -1868,7 +1854,7 @@ fn record(zuordnungen: Vec<LfZuordnung>) -> VersorgungsStatusRecord {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_tranchen_split_beyond_the_whole_is_refused() {
-    let (pool, _pg) = test_pool().await;
+    let (pool, _pg) = crate::test_pool().await;
     let vs = PgVersorgungsStatusRepository::new(pool.clone());
 
     let err = vs
@@ -1912,7 +1898,7 @@ async fn a_tranchen_split_beyond_the_whole_is_refused() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_tranche_holding_the_whole_marktlokation_is_refused() {
-    let (pool, _pg) = test_pool().await;
+    let (pool, _pg) = crate::test_pool().await;
     let vs = PgVersorgungsStatusRepository::new(pool.clone());
 
     let err = vs
@@ -1938,7 +1924,7 @@ async fn a_tranche_holding_the_whole_marktlokation_is_refused() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_untranchierte_marktlokation_still_holds_the_whole() {
-    let (pool, _pg) = test_pool().await;
+    let (pool, _pg) = crate::test_pool().await;
     let vs = PgVersorgungsStatusRepository::new(pool.clone());
 
     vs.upsert(
@@ -1961,7 +1947,7 @@ async fn an_untranchierte_marktlokation_still_holds_the_whole() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn tranchen_up_to_the_whole_are_accepted() {
-    let (pool, _pg) = test_pool().await;
+    let (pool, _pg) = crate::test_pool().await;
     let vs = PgVersorgungsStatusRepository::new(pool.clone());
 
     vs.upsert(
@@ -1997,7 +1983,7 @@ async fn tranchen_up_to_the_whole_are_accepted() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn competing_announcements_are_not_an_over_allocation() {
-    let (pool, _pg) = test_pool().await;
+    let (pool, _pg) = crate::test_pool().await;
     let vs = PgVersorgungsStatusRepository::new(pool.clone());
 
     // Two suppliers have each announced the whole Marktlokation. That state is
@@ -2187,7 +2173,7 @@ async fn project_from(
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_gnbs_44002_moves_the_supplier_once() {
-    let (pool, _pg) = test_pool().await;
+    let (pool, _pg) = crate::test_pool().await;
     let gnb = gnb_answers_a_gas_anmeldung(true, "E15");
     assert!(
         gnb.iter()
@@ -2215,7 +2201,7 @@ async fn a_gnbs_44002_moves_the_supplier_once() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_44023_withdraws_only_the_originating_gas_registration() {
-    let (pool, _pg) = test_pool().await;
+    let (pool, _pg) = crate::test_pool().await;
     let origin = uuid::Uuid::new_v4();
     let initiated = gnb_answers_a_gas_anmeldung(true, "E15")
         .into_iter()
@@ -2246,7 +2232,7 @@ async fn a_44023_withdraws_only_the_originating_gas_registration() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_gnbs_44003_withdraws_the_announcement() {
-    let (pool, _pg) = test_pool().await;
+    let (pool, _pg) = crate::test_pool().await;
     let gnb = gnb_answers_a_gas_anmeldung(false, "E14");
     let completed = gnb
         .iter()
@@ -2269,7 +2255,7 @@ async fn a_gnbs_44003_withdraws_the_announcement() {
 async fn a_55005_from_both_sides_announces_the_gap_once() {
     use mako_engine::types::{MaLo, MarktpartnerCode, MessageRef, Pruefidentifikator};
     use mako_engine::workflow::Workflow as _;
-    let (pool, _pg) = test_pool().await;
+    let (pool, _pg) = crate::test_pool().await;
     // The LF is the supplier of record.
     project_all(&pool, nb_answers_an_anmeldung(None)).await;
 
@@ -2435,7 +2421,7 @@ fn nb_ends_the_zuordnung(antwort: Option<u32>) -> Vec<(&'static str, u32, serde_
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_unanswered_55007_ends_the_supply_on_the_zuordnungsende() {
-    let (pool, _pg) = test_pool().await;
+    let (pool, _pg) = crate::test_pool().await;
     project_all(&pool, nb_answers_an_anmeldung(None)).await;
     let derived = project_all(&pool, nb_ends_the_zuordnung(None)).await;
     let vs = PgVersorgungsStatusRepository::new(pool.clone());
@@ -2455,7 +2441,7 @@ async fn an_unanswered_55007_ends_the_supply_on_the_zuordnungsende() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_answered_55007_ends_the_supply_only_on_a_zustimmung() {
-    let (pool, _pg) = test_pool().await;
+    let (pool, _pg) = crate::test_pool().await;
     let vs = PgVersorgungsStatusRepository::new(pool.clone());
     project_all(&pool, nb_answers_an_anmeldung(None)).await;
 
@@ -2481,7 +2467,7 @@ async fn an_answered_55007_ends_the_supply_only_on_a_zustimmung() {
 async fn a_supply_event_without_its_nb_never_records_the_tenant() {
     use marktd::handlers::event_ingest::derive_supply_state;
 
-    let (pool, _pg) = test_pool().await;
+    let (pool, _pg) = crate::test_pool().await;
     let m = malo();
     let lieferende = serde_json::json!({ "malo_id": m.to_string(), "process_date": "20261031" });
 

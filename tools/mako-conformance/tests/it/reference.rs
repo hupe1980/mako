@@ -5,17 +5,10 @@
 //! ```bash
 //! just test-conformance-db
 //! ```
-#![expect(
-    clippy::disallowed_methods,
-    reason = "a test connects straight to its throwaway container; pool sizing and lifetimes are a deployment concern"
-)]
-
 use std::sync::Arc;
 
 use mako_service::Daemon;
 use serde_json::json;
-use testcontainers::ImageExt as _;
-use testcontainers::runners::AsyncRunner as _;
 
 const TENANT: &str = "conformance-stadtwerk";
 const LF_MP_ID: &str = "9900357000004";
@@ -189,16 +182,8 @@ async fn seed_history(pool: &sqlx::PgPool, cfg: &vertragd::config::VertragdConfi
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn vertragd_keeps_its_own_contract() {
-    let pg = testcontainers_modules::postgres::Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .expect("the explicit database gate requires PostgreSQL in Docker");
-    let url = format!(
-        "postgres://postgres:postgres@127.0.0.1:{}/postgres",
-        pg.get_host_port_ipv4(5432).await.unwrap()
-    );
-    let pool = sqlx::PgPool::connect(&url).await.expect("connect");
+    let (pool, _pg) = mako_test_support::postgres::postgres(4).await;
+    let url = mako_test_support::postgres::database_url(&pool);
 
     let issuer = issuer().await;
     let cfg: vertragd::config::VertragdConfig = serde_json::from_value(json!({

@@ -297,20 +297,47 @@ async fn a_control_order_with_a_caller_mp_id_passes_the_identity_gate() {
     );
 }
 
+#[tokio::test]
+async fn malo_ident_binds_the_original_request_to_the_authenticated_recipient() {
+    let app = market_api().await;
+    let original = uuid::Uuid::new_v4().to_string();
+    let caller = "9900357000004";
+    for (claim, direction, expected) in [
+        (Some("9900357000003"), "consumption", StatusCode::FORBIDDEN),
+        (None, "consumption", StatusCode::ACCEPTED),
+        (Some(caller), "consumption", StatusCode::ACCEPTED),
+        (None, "production", StatusCode::CONFLICT),
+    ] {
+        let mut req = Request::post("/maloId/request/v1")
+            .header("authorization", "Bearer s3cret")
+            .header("content-type", "application/json")
+            .header(webdienste::CLIENT_MP_ID_HEADER, caller);
+        if claim == Some(caller) || direction == "production" {
+            req = req
+                .header("transactionId", uuid::Uuid::new_v4().to_string())
+                .header("initialTransactionId", &original);
+        } else {
+            req = req.header("transactionId", &original);
+        }
+        if let Some(id) = claim {
+            req = req.header("marketPartnerId", id);
+        }
+        let params = serde_json::json!({
+            "identificationDateTime":"2026-09-30T22:00:00Z",
+            "energyDirection":direction,
+            "identificationParameterAddress":{}
+        });
+        let signed =
+            crate::support::webdienste_signed(req.body(Body::from(params.to_string())).unwrap())
+                .await;
+        let response = app.clone().oneshot(signed).await.unwrap();
+        assert_eq!(response.status(), expected);
+    }
+}
+
 // ── WiM Order attribution ────────────────────────────────────────────────────
 
-/// A WiM Anmeldung whose body names a different Netzbetreiber than the client
-/// certificate must be refused.
-///
-/// # Why this is a test
-///
-/// `WimAnmeldungRequest` carries `netzbetreiber_id`, and the handler must not
-/// take it at face value: the body is an assertion by whoever holds a client
-/// certificate, and `sender_mp_id` is what the MSB's Bestätigung and APERAK are
-/// addressed to. Trusting it would let any authenticated participant place an
-/// iMSys installation order in another Netzbetreiber's name and have the answer
-/// delivered to them. This is the same rule `edi-energy` enforces between `UNB`
-/// and `NAD+MS` (Allgemeine Festlegungen Kap. 2.13).
+/// The certificate must identify the Netzbetreiber named in the order.
 const WIM_ANMELDUNG_URI: &str = "/wimBestellung/v1/anmeldung/?anmeldung=%7B%22meloId%22%3A%22DE0001234567890000000000000000001%22%2C%22netzbetreiberId%22%3A9900001000002%2C%22processDate%22%3A%222026-09-01%22%2C%22deviceCategory%22%3A%22iMSys%22%7D";
 
 fn wim_anmeldung(caller: Option<&str>, tx: &str) -> Request<Body> {
@@ -326,7 +353,41 @@ fn wim_anmeldung(caller: Option<&str>, tx: &str) -> Request<Body> {
     req.body(Body::empty()).expect("request")
 }
 
-async fn wim_app() -> axum::Router {
+#[tokio::test]
+async fn wim_rejects_invalid_transaction_headers_and_unknown_fields() {
+    let app = market_api().await;
+    let id = uuid::Uuid::new_v4().to_string();
+    let mut same = wim_anmeldung(Some("9900001000002"), &id);
+    same.headers_mut()
+        .insert("initialTransactionId", id.parse().unwrap());
+    let signed = crate::support::webdienste_signed(same).await;
+    assert_eq!(
+        app.clone().oneshot(signed).await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+    for (tx, extra) in [
+        ("invalid", ""),
+        ("00000000-0000-0000-0000-000000000000", ""),
+        ("f81d4fae-7dec-11d0-a765-00a0c91e6bf6", "&ignored=true"),
+        ("f81d4fae-7dec-11d0-a765-00a0c91e6bf6", "%2C%22typo%22%3A1"),
+    ] {
+        let mut req = wim_anmeldung(Some("9900001000002"), tx);
+        let uri = if extra.starts_with('%') {
+            WIM_ANMELDUNG_URI.replace("%7D", &format!("{extra}%7D"))
+        } else {
+            format!("{WIM_ANMELDUNG_URI}{extra}")
+        };
+        *req.uri_mut() = uri.parse().unwrap();
+        let response = app
+            .clone()
+            .oneshot(crate::support::webdienste_signed(req).await)
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+}
+
+async fn market_api() -> axum::Router {
     webdienste::build_app(
         handler().await,
         Some(WebdiensteAuthState {
@@ -340,11 +401,14 @@ async fn wim_app() -> axum::Router {
 
 #[tokio::test]
 async fn a_wim_anmeldung_naming_another_netzbetreiber_is_refused() {
-    let res = wim_app()
+    let res = market_api()
         .await
         .oneshot(
-            crate::support::webdienste_signed(wim_anmeldung(Some("9900009000009"), "tx-wim-spoof"))
-                .await,
+            crate::support::webdienste_signed(wim_anmeldung(
+                Some("9900009000009"),
+                "f81d4fae-7dec-11d0-a765-00a0c91e6bf6",
+            ))
+            .await,
         )
         .await
         .expect("service call");
@@ -359,9 +423,15 @@ async fn a_wim_anmeldung_naming_another_netzbetreiber_is_refused() {
 /// answer would otherwise be addressed to an unauthenticated claim.
 #[tokio::test]
 async fn a_wim_anmeldung_without_a_caller_mp_id_is_refused() {
-    let res = wim_app()
+    let res = market_api()
         .await
-        .oneshot(crate::support::webdienste_signed(wim_anmeldung(None, "tx-wim-anon")).await)
+        .oneshot(
+            crate::support::webdienste_signed(wim_anmeldung(
+                None,
+                "f81d4fae-7dec-11d0-a765-00a0c91e6bf6",
+            ))
+            .await,
+        )
         .await
         .expect("service call");
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
@@ -379,11 +449,14 @@ async fn a_wim_anmeldung_without_a_caller_mp_id_is_refused() {
 /// mismatch and not about the payload being rejected for another reason.
 #[tokio::test]
 async fn a_wim_anmeldung_from_the_named_netzbetreiber_is_accepted() {
-    let res = wim_app()
+    let res = market_api()
         .await
         .oneshot(
-            crate::support::webdienste_signed(wim_anmeldung(Some("9900001000002"), "tx-wim-ok"))
-                .await,
+            crate::support::webdienste_signed(wim_anmeldung(
+                Some("9900001000002"),
+                "f81d4fae-7dec-11d0-a765-00a0c91e6bf6",
+            ))
+            .await,
         )
         .await
         .expect("service call");

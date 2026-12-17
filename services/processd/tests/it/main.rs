@@ -26,3 +26,12 @@ mod shadow_review;
 mod sperr;
 mod sql_integration;
 mod startup_posture;
+
+async fn pg_pool(max_connections: u32) -> mako_test_support::postgres::Database {
+    let (pool, container) = mako_test_support::postgres::postgres(max_connections).await;
+    processd::pg::MIGRATOR
+        .run(&pool)
+        .await
+        .expect("apply processd schema");
+    (pool, container)
+}

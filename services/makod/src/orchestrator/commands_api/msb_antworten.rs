@@ -20,7 +20,7 @@ use super::*;
 #[serde(deny_unknown_fields)]
 struct AnfrageSperrungAntwortBody {
     /// Address of the original ORDERS when several open requests share a MaLo.
-    #[serde(default, deserialize_with = "super::present_reference")]
+    #[serde(default, deserialize_with = "super::present_selector")]
     market_reference: Option<mako_service::market_reference::MarketReference>,
     /// The Marktlokation the Anfrage names — its `SG2 LOC+172`.
     malo_id: String,
@@ -139,6 +139,9 @@ async fn dispatch_gpke_anfrage_sperrung_antwort(
             let mako_gpke::sperrung_msb::SperrungMsbState::Offen(order) = current else {
                 return None;
             };
+            if order.malo.as_str() != malo {
+                return None;
+            }
             Some(crate::orchestrator::market_reference::blocking_order(
                 order.netzbetreiber.as_str(),
                 order.msb.as_str(),
@@ -204,6 +207,9 @@ async fn dispatch_geli_anfrage_sperrung_antwort(
             let mako_geli_gas::sperrung_msb::SperrungMsbGasState::Offen(order) = current else {
                 return None;
             };
+            if order.malo.as_str() != malo {
+                return None;
+            }
             Some(crate::orchestrator::market_reference::blocking_order(
                 order.netzbetreiber.as_str(),
                 order.msb.as_str(),
@@ -268,8 +274,10 @@ async fn dispatch_wim_technik_aenderung_antwort(
         TechnikAenderungCommand, WORKFLOW_NAME, WimTechnikAenderungWorkflow, auftrag_key,
     };
     let body: TechnikAntwortBody = parse_body(payload)?;
+    let own = super::answering_strom_msb(state)?;
     let key = auftrag_key(
         required(&body.absender_mp_id, "absender_mp_id")?,
+        own,
         required(&body.dokumentennummer, "dokumentennummer")?,
     );
     let besteller = match body.besteller.trim().to_uppercase().as_str() {
@@ -294,6 +302,15 @@ async fn dispatch_wim_technik_aenderung_antwort(
         WORKFLOW_NAME,
         move |current, fv| {
             use mako_engine::workflow::Workflow as _;
+            if let mako_wim::TechnikAenderungState::AuftragEingegangen(order) = current.offen()
+                && (order.kopf.empfaenger != own
+                    || order.sender.as_str() != body.absender_mp_id.trim()
+                    || order.kopf.dokumentennummer != body.dokumentennummer.trim())
+            {
+                return Err(DispatchError::InvalidPayload(
+                    "the answer must identify the addressed 17011".into(),
+                ));
+            }
             let out = WimTechnikAenderungWorkflow::handle(current, cmd.clone())
                 .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
             super::eog_stammdaten::refuse_what_the_gate_refuses(state, fv, &out.outbox)?;
@@ -338,7 +355,7 @@ pub(super) async fn dispatch_wim_execution(
     };
     let body: ExecutionBody = parse_body(payload)?;
     let own = super::answering_strom_msb(state)?;
-    let key = auftrag_key(&body.absender_mp_id, &body.dokumentennummer);
+    let key = auftrag_key(&body.absender_mp_id, own, &body.dokumentennummer);
     let command = TechnikAenderungCommand::RecordExecution {
         msb: MarktpartnerCode::new(own),
         recipient: MarktpartnerCode::new(body.absender_mp_id),
@@ -389,7 +406,8 @@ pub(super) async fn dispatch_wim_execution(
 // A sender and BGM can address distinct orders at different MSBs or under different PIDs.
 async fn reading_order(
     state: &CommandsApiState,
-    requester: &str,
+    requester: &rubo4e::identifiers::MarktpartnerId,
+    receiver: Option<&rubo4e::identifiers::MarktpartnerId>,
     document: &str,
     orders_pid: Option<u32>,
 ) -> Result<mako_engine::ids::ProcessIdentity, DispatchError> {
@@ -398,9 +416,17 @@ async fn reading_order(
     };
 
     let own = answering_strom_msb(state)?;
-    let requester = required(requester, "anfragender_mp_id")?;
-    let document = required(document, "dokumentennummer")?;
-    let key = anfrage_key(requester, document);
+    if receiver.is_some_and(|id| id.as_ref() != own) {
+        return Err(DispatchError::InvalidPayload(
+            "msb_mp_id does not match the answering MSB".into(),
+        ));
+    }
+    if document.is_empty() || document.trim() != document {
+        return Err(DispatchError::InvalidPayload(
+            "supply the exact dokumentennummer".into(),
+        ));
+    }
+    let key = anfrage_key(requester.as_ref(), document);
     let mut candidates = Vec::new();
     for identity in state
         .store
@@ -417,7 +443,7 @@ async fn reading_order(
         );
         if let DatenabrufMsbState::Offen { pid, anfrage } = process.state().await?
             && anfrage.empfaenger.as_str() == own
-            && anfrage.anfragender.as_str() == requester
+            && anfrage.anfragender.as_str() == requester.as_ref()
             && anfrage.dokumentennummer == document
         {
             candidates.push((pid.as_u32(), identity));
@@ -437,18 +463,31 @@ async fn reading_order(
     {
         return Ok(identity.clone());
     }
-    let mut pids: Vec<_> = candidates.into_iter().map(|(pid, _)| pid).collect();
-    pids.sort_unstable();
-    Err(DispatchError::ReadingOrderMismatch { pids })
+    let msb = rubo4e::identifiers::MarktpartnerId::new(own)
+        .map_err(|e| DispatchError::InvalidPayload(format!("invalid answering MSB: {e}")))?;
+    candidates.sort_unstable_by_key(|(pid, _)| *pid);
+    let open_orders = candidates
+        .into_iter()
+        .map(|(orders_pid, _)| ReadingOrderReference {
+            anfragender_mp_id: requester.clone(),
+            msb_mp_id: msb.clone(),
+            dokumentennummer: document.into(),
+            orders_pid,
+        })
+        .collect();
+    Err(DispatchError::ReadingOrderMismatch { open_orders })
 }
 
 /// Body of `gpke.datenabruf.ablehnen`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DatenabrufAblehnungBody {
+    #[serde(default, deserialize_with = "super::present_selector")]
     orders_pid: Option<u32>,
+    #[serde(default, deserialize_with = "super::present_selector")]
+    msb_mp_id: Option<rubo4e::identifiers::MarktpartnerId>,
     /// MP-ID of the Anfragender — the ORDERS' `NAD+MS`.
-    anfragender_mp_id: String,
+    anfragender_mp_id: rubo4e::identifiers::MarktpartnerId,
     /// The ORDERS' `BGM` DE 1004.
     dokumentennummer: String,
     /// The tree the code is read from (`E_0442`, `E_0219`–`E_0222`, `E_0225`,
@@ -481,6 +520,7 @@ async fn dispatch_gpke_datenabruf_ablehnung(
     let identity = reading_order(
         state,
         &body.anfragender_mp_id,
+        body.msb_mp_id.as_ref(),
         &body.dokumentennummer,
         body.orders_pid,
     )
@@ -527,9 +567,12 @@ async fn dispatch_gpke_datenabruf_ablehnung(
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DatenabrufWerteBody {
+    #[serde(default, deserialize_with = "super::present_selector")]
     orders_pid: Option<u32>,
+    #[serde(default, deserialize_with = "super::present_selector")]
+    msb_mp_id: Option<rubo4e::identifiers::MarktpartnerId>,
     /// MP-ID of the Anfragender — the ORDERS' `NAD+MS`.
-    anfragender_mp_id: String,
+    anfragender_mp_id: rubo4e::identifiers::MarktpartnerId,
     /// The ORDERS' `BGM` DE 1004.
     dokumentennummer: String,
     /// A Lastgang Anfrage's interval values, each with `quantity_kwh`,
@@ -573,6 +616,7 @@ async fn dispatch_gpke_datenabruf_werte(
     let identity = reading_order(
         state,
         &body.anfragender_mp_id,
+        body.msb_mp_id.as_ref(),
         &body.dokumentennummer,
         body.orders_pid,
     )
@@ -896,7 +940,7 @@ struct DatenabrufAnforderungBody {
     dokumentennummer: Option<String>,
     /// `LF`, `NB` or `MSB` — the role asking; needed when the deployment
     /// plays more than one.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::present_selector")]
     anfragender: Option<String>,
 }
 
@@ -1186,6 +1230,7 @@ struct GeraetBody {
 #[serde(deny_unknown_fields)]
 struct AbsichtBody {
     /// Original gMSB Verpflichtung, when this 17009 starts its equipment change.
+    #[serde(default, deserialize_with = "super::present_selector")]
     commissioning_process_id: Option<mako_engine::ids::ProcessId>,
     /// MP-ID of the MSBA.
     msba_mp_id: String,

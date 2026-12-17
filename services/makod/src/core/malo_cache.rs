@@ -1,42 +1,9 @@
-//! SlateDB-backed MaLo master-data cache.
-//!
-//! ## Role in the architecture
-//!
-//! `makod` is a communication-protocol processor, not a master-data system.
-//! The **ERP** (SAP IS-U, Powercloud, …) holds authoritative MaLo records.
-//! This cache is a **read-side snapshot** that the ERP fills via the admin
-//! API (`PUT /admin/malo/{malo_id}`).
-//!
-//! `makod` serves every `POST /maloId/request/v1` from its local cache
-//! without calling the ERP. If the cache is stale, a negative response is
-//! returned — the ERP is responsible for keeping the cache fresh.
-//!
-//! ## Key schema (prefix `mc/`)
-//!
-//! ```text
-//! mc/{tenant_id}/{malo_id}                         →  JSON(MaloIdentResultPositive)
-//! mc_addr/{tenant_id}/{zip}/{city}/{street}/{house} →  malo_id string
-//! mc_stat/{tenant_id}/count                        →  u64 LE
-//! mc_stat/{tenant_id}/last_upsert_nanos            →  i128 LE (unix timestamp)
-//! mc_txres/{tenant_id}/{tx_id}                     →  JSON(MaloIdentResolved)
-//! ```
-//!
-//! `{tenant_id}` is the engine tenant ([`TenantId`]) — the data-isolation key
-//! the command doors, the MaLo-ID answer and every writer share. It is fixed
-//! when the cache is built ([`SlateDbMaloCache::new`]), so no writer can file a
-//! record under a key the doors do not read.
-//!
-//! The `mc_addr/` secondary index enables address-based lookups when the
-//! Lieferant does not supply a MaLo-ID.
-//!
-//! The `mc_txres/` index holds the resolved `(malo_id, nb_mp_id)` for each
-//! completed MaLo-ID identification request, keyed by the LF-supplied `tx_id`.
-//! This is the correlation bridge used by `maloid.lieferbeginn.fortsetzen`
-//!: the ERP receives `MaloIdentified` via the ERP webhook, then
-//! calls the command endpoint with only the `tx_id` and `lieferbeginn_datum` —
-//! `makod` resolves the `malo_id` and `nb_mp_id` from this index.
+//! Tenant-scoped MaLo data from the ERP. An address indexes a set of
+//! locations. Only a unique match can supply a positive callback.
 
-use energy_api::models::electricity::{IdentificationParameter, MaloIdentResultPositive};
+use energy_api::models::electricity::{
+    IdentificationParameter, MaloIdentResultPositive, PostalAddress,
+};
 use energy_api::server::malo_ident::MaloRegistry;
 use mako_engine::ids::TenantId;
 use mako_engine::store_slatedb::{KvNamespace, SlateDbStore};
@@ -46,9 +13,9 @@ use time::OffsetDateTime;
 
 /// Primary MaLo record namespace: `mc/{tenant_id}/{malo_id}`.
 const MC: KvNamespace = KvNamespace::new("mc/");
-/// Address secondary-index namespace: `mc_addr/{tenant_id}/{zip}/{city}/{street}/{house}`.
+/// One membership per tenant, complete address digest and MaLo.
 const MC_ADDR: KvNamespace = KvNamespace::new("mc_addr/");
-/// Per-tenant statistics namespace: `mc_stat/{tenant_id}/{field}`.
+/// One statistics record per tenant.
 const MC_STAT: KvNamespace = KvNamespace::new("mc_stat/");
 /// MaLo-ID identification result namespace: `mc_txres/{tenant_id}/{tx_id}`.
 const MC_TXRES: KvNamespace = KvNamespace::new("mc_txres/");
@@ -89,58 +56,80 @@ impl SlateDbMaloCache {
     ///
     /// Returns an error on storage failure.
     pub async fn upsert(&self, result: &MaloIdentResultPositive) -> Result<(), anyhow::Error> {
-        let tenant_id = self.tenant.as_str();
-        let malo_id = result.data_market_location.malo_id.as_ref();
-        let suffix = malo_suffix(tenant_id, malo_id);
-        let value = serde_json::to_vec(result)?;
-        self.store.kv_put(MC, &suffix, &value).await?;
-
-        // Secondary address index — only written when full address is present.
-        if let Some(postal) = result
-            .data_market_location
-            .data_market_location_address
-            .as_ref()
-        {
-            let addr_suffix = addr_index_suffix(
-                tenant_id,
-                postal.zip_code.as_deref().unwrap_or(""),
-                postal.city.as_deref().unwrap_or(""),
-                postal.street.as_deref().unwrap_or(""),
-                postal.house_number,
-            );
-            self.store
-                .kv_put(MC_ADDR, &addr_suffix, malo_id.as_bytes())
-                .await?;
-        }
-
-        // Stats: increment count and record last-upsert timestamp.
-        self.increment_count(tenant_id).await?;
-        let now_nanos = OffsetDateTime::now_utc().unix_timestamp_nanos();
-        self.store
-            .kv_put(
-                MC_STAT,
-                &format!("{tenant_id}/last_upsert_nanos"),
-                &now_nanos.to_le_bytes(),
-            )
+        self.replace(result.data_market_location.malo_id.as_ref(), Some(result))
             .await?;
-
         Ok(())
     }
 
-    /// Remove a MaLo record. Returns `true` if the record existed.
+    /// Remove one location and its address membership.
     ///
     /// # Errors
-    ///
     /// Returns an error on storage failure.
-    pub async fn remove(&self, malo_id: &str) -> Result<bool, anyhow::Error> {
-        let tenant_id = self.tenant.as_str();
-        let suffix = malo_suffix(tenant_id, malo_id);
-        let existed = self.store.kv_get(MC, &suffix).await?.is_some();
-        if existed {
-            self.store.kv_delete(MC, &suffix).await?;
-            self.decrement_count(tenant_id).await?;
+    pub async fn remove(&self, malo_id: &str) -> anyhow::Result<bool> {
+        self.replace(malo_id, None).await
+    }
+
+    async fn replace(
+        &self,
+        id: &str,
+        record: Option<&MaloIdentResultPositive>,
+    ) -> anyhow::Result<bool> {
+        let tenant = self.tenant.as_str();
+        let key = malo_suffix(tenant, id);
+        let value = record.map(serde_json::to_vec).transpose()?;
+        let membership = |r: &MaloIdentResultPositive| {
+            let address = r
+                .data_market_location
+                .data_market_location_address
+                .as_ref()?;
+            Some(format!("{}{id}", address_prefix(tenant, address)?))
+        };
+        let next = record.and_then(membership);
+        for _ in 0..8 {
+            let previous = self.store.kv_get(MC, &key).await?;
+            if previous.is_none() && record.is_none() {
+                return Ok(false);
+            }
+            let old = previous
+                .as_deref()
+                .map(serde_json::from_slice)
+                .transpose()?;
+            let old_key = old.as_ref().and_then(membership);
+            let snapshot = self.store.kv_get(MC_STAT, tenant).await?;
+            let mut stats = self.decode_stats(snapshot.as_deref())?;
+            if record.is_some() {
+                if old.is_none() {
+                    stats.count += 1;
+                }
+                stats.last_upsert = Some(OffsetDateTime::now_utc());
+            } else {
+                stats.count = stats
+                    .count
+                    .checked_sub(1)
+                    .ok_or_else(|| anyhow::anyhow!("inconsistent MaLo count"))?;
+            }
+            let updated = serde_json::to_vec(&stats)?;
+            let expected = [
+                (MC, key.as_str(), previous.as_deref()),
+                (MC_STAT, tenant, snapshot.as_deref()),
+            ];
+            let mut writes = vec![
+                (MC, key.as_str(), value.as_deref()),
+                (MC_STAT, tenant, Some(updated.as_slice())),
+            ];
+            if old_key != next {
+                if let Some(old) = &old_key {
+                    writes.push((MC_ADDR, old, None));
+                }
+                if let Some(new) = &next {
+                    writes.push((MC_ADDR, new, Some(id.as_bytes())));
+                }
+            }
+            if self.store.kv_compare_exchange(&expected, &writes).await? {
+                return Ok(true);
+            }
         }
-        Ok(existed)
+        anyhow::bail!("MaLo update conflict after repeated attempts")
     }
 
     /// Retrieve a single MaLo record by its 11-digit ID.
@@ -165,73 +154,18 @@ impl SlateDbMaloCache {
     ///
     /// Returns an error on storage failure.
     pub async fn stats(&self) -> Result<MaloCacheStats, anyhow::Error> {
-        let tenant_id = self.tenant.as_str();
-        let count = self.read_count(tenant_id).await?;
-        let last_upsert = self.read_last_upsert(tenant_id).await?;
-        Ok(MaloCacheStats {
-            tenant_id: tenant_id.to_owned(),
-            count,
-            last_upsert,
-        })
+        self.decode_stats(self.store.kv_get(MC_STAT, &self.tenant).await?.as_deref())
     }
 
-    // ── Internal helpers ──────────────────────────────────────────────────────
-
-    async fn read_count(&self, tenant_id: &str) -> Result<u64, anyhow::Error> {
-        Ok(
-            match self
-                .store
-                .kv_get(MC_STAT, &format!("{tenant_id}/count"))
-                .await?
-            {
-                Some(b) if b.len() >= 8 => u64::from_le_bytes(b[..8].try_into().unwrap()),
-                _ => 0,
-            },
-        )
-    }
-
-    async fn increment_count(&self, tenant_id: &str) -> Result<(), anyhow::Error> {
-        let count = self.read_count(tenant_id).await?;
-        self.store
-            .kv_put(
-                MC_STAT,
-                &format!("{tenant_id}/count"),
-                &(count + 1).to_le_bytes(),
-            )
-            .await?;
-        Ok(())
-    }
-
-    async fn decrement_count(&self, tenant_id: &str) -> Result<(), anyhow::Error> {
-        let count = self.read_count(tenant_id).await?;
-        let new_count = count.saturating_sub(1);
-        self.store
-            .kv_put(
-                MC_STAT,
-                &format!("{tenant_id}/count"),
-                &new_count.to_le_bytes(),
-            )
-            .await?;
-        Ok(())
-    }
-
-    async fn read_last_upsert(
-        &self,
-        tenant_id: &str,
-    ) -> Result<Option<OffsetDateTime>, anyhow::Error> {
-        Ok(
-            match self
-                .store
-                .kv_get(MC_STAT, &format!("{tenant_id}/last_upsert_nanos"))
-                .await?
-            {
-                Some(b) if b.len() >= 16 => {
-                    let nanos = i128::from_le_bytes(b[..16].try_into().unwrap());
-                    OffsetDateTime::from_unix_timestamp_nanos(nanos).ok()
-                }
-                _ => None,
-            },
-        )
+    fn decode_stats(&self, bytes: Option<&[u8]>) -> anyhow::Result<MaloCacheStats> {
+        match bytes {
+            Some(data) => Ok(serde_json::from_slice(data)?),
+            None => Ok(MaloCacheStats {
+                tenant_id: self.tenant.clone(),
+                count: 0,
+                last_upsert: None,
+            }),
+        }
     }
 }
 
@@ -248,77 +182,121 @@ impl MaloRegistry for SlateDbMaloCache {
         if tenant_id != self.tenant {
             return Ok(None);
         }
-        // 1. Try direct lookup by MaLo-ID (most common path).
-        if let Some(id_params) = &params.identification_parameter_id
-            && let Some(malo_id) = &id_params.malo_id
+        let unavailable = |_| energy_api::Error::Http {
+            status: 503,
+            body: "MaLo cache unavailable".into(),
+        };
+        if let Some(id) = params
+            .identification_parameter_id
+            .as_ref()
+            .and_then(|p| p.malo_id.as_ref())
         {
-            let suffix = malo_suffix(tenant_id, malo_id.as_ref());
-            match self.store.kv_get(MC, &suffix).await {
-                Ok(Some(bytes)) => {
-                    return serde_json::from_slice(&bytes).map(Some).map_err(|e| {
-                        energy_api::Error::Http {
-                            status: 500,
-                            body: format!("MaLo cache deserialization error: {e}"),
-                        }
-                    });
-                }
-                Ok(None) => return Ok(None),
-                Err(e) => {
-                    return Err(energy_api::Error::Http {
-                        status: 500,
-                        body: format!("MaLo cache storage error: {e}"),
-                    });
-                }
-            }
+            return Ok(self
+                .get(id.as_ref())
+                .await
+                .map_err(unavailable)?
+                .filter(|r| matches_request(r, params)));
         }
-
-        // 2. Try address-based lookup via secondary index.
-        let postal = params.identification_parameter_address.address.as_ref();
-        let Some(addr_suffix) = postal.map(|p| {
-            addr_index_suffix(
-                tenant_id,
-                p.zip_code.as_deref().unwrap_or(""),
-                p.city.as_deref().unwrap_or(""),
-                p.street.as_deref().unwrap_or(""),
-                p.house_number,
-            )
-        }) else {
+        let Some(prefix) = params
+            .identification_parameter_address
+            .address
+            .as_ref()
+            .and_then(|a| address_prefix(tenant_id, a))
+        else {
             return Ok(None);
         };
-        match self.store.kv_get(MC_ADDR, &addr_suffix).await {
-            Ok(Some(malo_id_bytes)) => {
-                let malo_id =
-                    std::str::from_utf8(&malo_id_bytes).map_err(|e| energy_api::Error::Http {
-                        status: 500,
-                        body: format!("MaLo cache index corruption: {e}"),
-                    })?;
-                let data_suffix = malo_suffix(tenant_id, malo_id);
-                match self.store.kv_get(MC, &data_suffix).await {
-                    Ok(Some(bytes)) => serde_json::from_slice(&bytes).map(Some).map_err(|e| {
-                        energy_api::Error::Http {
-                            status: 500,
-                            body: format!("MaLo cache deserialization error: {e}"),
-                        }
-                    }),
-                    Ok(None) => Ok(None),
-                    Err(e) => Err(energy_api::Error::Http {
-                        status: 500,
-                        body: format!("MaLo cache storage error: {e}"),
-                    }),
-                }
+        let candidates = self
+            .store
+            .kv_scan_prefix_at(MC_ADDR, &prefix)
+            .await
+            .map_err(|e| unavailable(e.into()))?;
+        let mut found = None;
+        for (_, bytes) in candidates {
+            let id = std::str::from_utf8(&bytes).map_err(|e| unavailable(e.into()))?;
+            if let Some(record) = self.get(id).await.map_err(unavailable)?
+                && matches_request(&record, params)
+                && found.replace(record).is_some()
+            {
+                return Ok(None);
             }
-            Ok(None) => Ok(None),
-            Err(e) => Err(energy_api::Error::Http {
-                status: 500,
-                body: format!("MaLo cache storage error: {e}"),
-            }),
         }
+        Ok(found)
     }
 }
 
-// ── Key helpers ───────────────────────────────────────────────────────────────
+#[must_use = "the continuation requires an unambiguous network operator"]
+pub(crate) fn operator_at(
+    result: &energy_api::models::electricity::MaloIdentResultPositive,
+    at: OffsetDateTime,
+) -> Result<&rubo4e::identifiers::MarktpartnerId, &'static str> {
+    let parse = |s: &str| {
+        OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339)
+            .map_err(|_| "invalid MaLo-ID assignment timestamp")
+    };
+    let mut operator = None;
+    for slice in &result
+        .data_market_location
+        .data_market_location_network_operators
+    {
+        let start = parse(&slice.execution_time_from)?;
+        let end = slice
+            .execution_time_until
+            .as_deref()
+            .map(parse)
+            .transpose()?;
+        if end.is_some_and(|until| until <= start) {
+            return Err("invalid MaLo-ID assignment interval");
+        }
+        if start <= at
+            && end.is_none_or(|until| at < until)
+            && operator.replace(&slice.market_partner_id).is_some()
+        {
+            return Err("overlapping MaLo-ID operator assignments");
+        }
+    }
+    operator.ok_or("missing MaLo-ID operator assignment")
+}
 
-/// Build the suffix (without `mc/` prefix) for a MaLo record key.
+fn matches_request(result: &MaloIdentResultPositive, params: &IdentificationParameter) -> bool {
+    let location = &result.data_market_location;
+    let address = &params.identification_parameter_address;
+    if location.energy_direction != params.energy_direction
+        || address
+            .address
+            .as_ref()
+            .is_some_and(|a| Some(a) != location.data_market_location_address.as_ref())
+        || address
+            .name
+            .as_ref()
+            .is_some_and(|n| Some(n) != location.data_market_location_name.as_ref())
+    {
+        return false;
+    }
+    let Some(ids) = &params.identification_parameter_id else {
+        return true;
+    };
+    let meters = result.data_meter_locations.as_deref().unwrap_or_default();
+    let tranches = result.data_tranches.as_deref().unwrap_or_default();
+    ids.customer_number.is_none()
+        && ids
+            .malo_id
+            .as_ref()
+            .is_none_or(|id| id == &location.malo_id)
+        && ids.melo_ids.as_ref().is_none_or(|v| {
+            !v.is_empty() && v.iter().all(|id| meters.iter().any(|m| &m.melo_id == id))
+        })
+        && ids.meter_numbers.as_ref().is_none_or(|v| {
+            !v.is_empty()
+                && v.iter()
+                    .all(|id| meters.iter().any(|m| &m.meter_number == id))
+        })
+        && ids.tranchen_ids.as_ref().is_none_or(|v| {
+            !v.is_empty()
+                && v.iter()
+                    .all(|id| tranches.iter().any(|t| &t.tranchen_id == id))
+        })
+}
+
 fn malo_suffix(tenant_id: &str, malo_id: &str) -> String {
     // Sanitise malo_id: replace path-unsafe chars with `_` so the suffix cannot
     // escape the `mc/` namespace via e.g. `../../e/stream`.
@@ -326,25 +304,22 @@ fn malo_suffix(tenant_id: &str, malo_id: &str) -> String {
     format!("{tenant_id}/{safe_id}")
 }
 
-/// Build the suffix (without `mc_addr/` prefix) for the address secondary-index key.
-fn addr_index_suffix(
-    tenant_id: &str,
-    zip: &str,
-    city: &str,
-    street: &str,
-    house_number: Option<i32>,
-) -> String {
-    let house = house_number.map(|h| h.to_string()).unwrap_or_default();
-    // Sanitise components: replace `/` with `_` so the prefix scan is unambiguous.
-    let city_s = city.replace('/', "_");
-    let street_s = street.replace('/', "_");
-    format!("{tenant_id}/{zip}/{city_s}/{street_s}/{house}")
+fn address_prefix(tenant: &str, address: &PostalAddress) -> Option<String> {
+    use sha2::{Digest as _, Sha256};
+    for field in [&address.zip_code, &address.city, &address.street] {
+        if field.as_deref()?.trim().is_empty() {
+            return None;
+        }
+    }
+    address.house_number?;
+    let digest = Sha256::digest(serde_json::to_vec(address).ok()?);
+    Some(format!("{tenant}/{}/", hex::encode(digest)))
 }
 
 // ── Stats ─────────────────────────────────────────────────────────────────────
 
 /// Per-tenant statistics returned by `GET /admin/malo/stats`.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct MaloCacheStats {
     pub tenant_id: String,
     pub count: u64,
@@ -370,23 +345,12 @@ pub struct MaloIdentResolved {
     /// The NB's MP-ID (13-digit), resolved from the MaLo record at callback
     /// delivery time.
     pub nb_mp_id: String,
-    /// When the positive callback was successfully delivered.
+    /// Start of the delivery attempt sequence for the positive callback.
     #[serde(with = "time::serde::rfc3339")]
     pub resolved_at: OffsetDateTime,
 }
 
-/// Short-lived key-value store for `tx_id → MaloIdentResolved` mappings.
-///
-/// Uses the `mc_txres/` prefix in the shared SlateDB instance.
-/// Entries are written by [`MaloIdentSender`] after a positive callback
-/// delivery and read by `maloid.lieferbeginn.fortsetzen` in `commands_api.rs`.
-///
-/// There is no TTL enforcement at the storage level — entries persist until
-/// explicitly removed or until the database is pruned. In practice, entries
-/// are small (< 256 bytes) and the volume equals the number of MaLo-ID
-/// requests, which is bounded by the number of supply-point changes.
-///
-/// [`MaloIdentSender`]: crate::malo_ident_sender::MaloIdentSender
+/// Positive MaLo-ID continuations keyed by tenant and original request UUID.
 #[derive(Clone)]
 pub struct MaloIdentResultCache {
     store: SlateDbStore,
@@ -399,21 +363,23 @@ impl MaloIdentResultCache {
         Self { store }
     }
 
-    /// Persist the resolved MaLo-ID identification result.
-    ///
-    /// Idempotent — overwrites any previous entry for the same `tx_id`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error on storage failure.
-    pub async fn store_result(
+    /// Publish the ERP notice only with its matching continuation.
+    #[must_use = "retry a failed publication"]
+    pub(crate) async fn publish_result(
         &self,
-        tenant_id: &str,
         result: &MaloIdentResolved,
-    ) -> Result<(), anyhow::Error> {
-        let suffix = txres_suffix(tenant_id, &result.tx_id);
-        let data = serde_json::to_vec(result)?;
-        self.store.kv_put(MC_TXRES, &suffix, &data).await?;
+        notice: &mako_engine::outbox::OutboxMessage,
+    ) -> Result<(), mako_engine::error::EngineError> {
+        use mako_engine::error::EngineError;
+        let suffix = txres_suffix(&notice.tenant_id.to_string(), &result.tx_id);
+        let data = serde_json::to_vec(result).map_err(|e| EngineError::outbox(e.to_string()))?;
+        if !self
+            .store
+            .enqueue_bound_once(MC_TXRES, &suffix, &data, notice)
+            .await?
+        {
+            return Err(EngineError::outbox("conflicting MaLo-ID continuation"));
+        }
         Ok(())
     }
 
@@ -444,4 +410,64 @@ fn txres_suffix(tenant_id: &str, tx_id: &str) -> String {
     // does not escape the `mc_txres/` namespace.
     let safe_tx = tx_id.replace(['/', '\\', '\0'], "_");
     format!("{tenant_id}/{safe_tx}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn address_membership_tracks_moves_removals_and_concurrent_occupants() {
+        let tenant = TenantId::new();
+        let db = SlateDbStore::open_in_memory().await.unwrap();
+        let cache = SlateDbMaloCache::new(db.clone(), tenant);
+        let other = SlateDbMaloCache::new(db, TenantId::new());
+        let tenant = tenant.to_string();
+        let address = json!({"zipCode":"12345","city":"Berlin","street":"Markt","houseNumber":1});
+        let params: IdentificationParameter = serde_json::from_value(json!({
+            "identificationDateTime":"2026-09-30T22:00:00Z", "energyDirection":"consumption",
+            "identificationParameterAddress":{"address":address},
+        }))
+        .unwrap();
+        let record = |id: &str| {
+            serde_json::from_value::<MaloIdentResultPositive>(json!({
+            "dataMarketLocation":{
+                "maloId":id, "energyDirection":"consumption",
+                "measurementTechnologyClassification":"conventionalMeasuringSystem",
+                "optionalChangeForecastBasis":"notPossible", "dataMarketLocationProperties":[],
+                "dataMarketLocationNetworkOperators":[], "dataMarketLocationTransmissionSystemOperators":[],
+                "dataMarketLocationAddress":address
+            }
+        })).unwrap()
+        };
+        let first = record("51238696012");
+        let mut second = record("51238696781");
+        let (a, b) = tokio::join!(cache.upsert(&first), cache.upsert(&second));
+        a.unwrap();
+        b.unwrap();
+        other.upsert(&first).await.unwrap();
+        assert!(other.lookup(&tenant, &params).await.unwrap().is_none());
+        assert!(cache.lookup(&tenant, &params).await.unwrap().is_none());
+        second
+            .data_market_location
+            .data_market_location_address
+            .as_mut()
+            .unwrap()
+            .house_number_addition = Some("a".into());
+        cache.upsert(&second).await.unwrap();
+        assert_eq!(cache.stats().await.unwrap().count, 2);
+        assert_eq!(
+            cache.lookup(&tenant, &params).await.unwrap().as_ref(),
+            Some(&first)
+        );
+        let mut changed = params.clone();
+        changed.energy_direction = energy_api::models::electricity::EnergyDirection::Production;
+        assert!(cache.lookup(&tenant, &changed).await.unwrap().is_none());
+        assert!(cache.remove("51238696012").await.unwrap());
+        assert!(!cache.remove("51238696012").await.unwrap());
+        assert_eq!(cache.stats().await.unwrap().count, 1);
+        assert!(cache.lookup(&tenant, &params).await.unwrap().is_none());
+        assert_eq!(other.stats().await.unwrap().count, 1);
+    }
 }

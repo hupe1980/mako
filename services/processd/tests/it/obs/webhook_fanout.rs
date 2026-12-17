@@ -12,28 +12,6 @@ use std::sync::{Arc, Mutex};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-type PgContainer = testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>;
-
-async fn pg_pool() -> Option<(sqlx::PgPool, PgContainer)> {
-    use testcontainers::ImageExt;
-    use testcontainers::runners::AsyncRunner;
-    use testcontainers_modules::postgres::Postgres;
-
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .ok()?;
-    let port = container.get_host_port_ipv4(5432).await.ok()?;
-    let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(4)
-        .connect(&url)
-        .await
-        .ok()?;
-    Some((pool, container))
-}
-
 const OWN: &str = "9900357000004";
 
 /// A `marktd` that refuses every read with `503` and records what was asked.
@@ -118,9 +96,7 @@ async fn projected_pid(pool: &sqlx::PgPool, process: &str) -> Option<i32> {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn one_sperrauftrag_delivery_projects_and_queues() {
-    let Some((pool, _pg)) = pg_pool().await else {
-        return;
-    };
+    let (pool, _pg) = mako_test_support::postgres::postgres(4).await;
     let (marktd, _) = unavailable_marktd().await;
     let base = processd(pool.clone(), &marktd).await;
     let process = "00000000-0000-4000-8000-0000000017a1";
@@ -186,9 +162,7 @@ async fn one_sperrauftrag_delivery_projects_and_queues() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn one_anmeldung_delivery_projects_and_reaches_the_nb_module() {
-    let Some((pool, _pg)) = pg_pool().await else {
-        return;
-    };
+    let (pool, _pg) = mako_test_support::postgres::postgres(4).await;
     let (marktd, asked) = unavailable_marktd().await;
     let base = processd(pool.clone(), &marktd).await;
     let process = "00000000-0000-4000-8000-0000000550a1";

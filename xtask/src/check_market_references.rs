@@ -61,6 +61,15 @@ impl<'ast> Visit<'ast> for Check {
         if matches!(
             call.method.to_string().as_str(),
             "first"
+                | "first_mut"
+                | "last_mut"
+                | "split_first"
+                | "split_last"
+                | "nth_back"
+                | "take"
+                | "skip"
+                | "truncate"
+                | "get_mut"
                 | "last"
                 | "next"
                 | "next_back"
@@ -86,19 +95,81 @@ impl<'ast> Visit<'ast> for Check {
     }
 }
 
+// Serde treats null as None for Option<T>. A selector must distinguish it
+// from omission before the command can fall back to a location lookup.
+#[derive(Default)]
+struct Selectors {
+    checked: usize,
+    nullable: Vec<String>,
+}
+
+impl<'ast> Visit<'ast> for Selectors {
+    fn visit_field(&mut self, field: &'ast syn::Field) {
+        let (Some(name), syn::Type::Path(ty)) = (&field.ident, &field.ty) else {
+            return;
+        };
+        if ty.path.segments.last().is_none_or(|s| s.ident != "Option")
+            || !matches!(
+                name.to_string().as_str(),
+                "market_reference"
+                    | "registration"
+                    | "orders_pid"
+                    | "msb_mp_id"
+                    | "lf_mp_id"
+                    | "sender_mp_id"
+                    | "location_id"
+                    | "melo_id"
+                    | "malo_id"
+                    | "anfragender"
+                    | "process_id"
+                    | "commissioning_process_id"
+                    | "upstream_process_id"
+                    | "order_id"
+            )
+        {
+            return;
+        }
+        self.checked += 1;
+        let mut strict = false;
+        for attr in field.attrs.iter().filter(|a| a.path().is_ident("serde")) {
+            let _ = attr.parse_nested_meta(|meta| {
+                if meta.path.is_ident("deserialize_with") {
+                    let path: syn::LitStr = meta.value()?.parse()?;
+                    strict = path.value() == "super::present_selector";
+                }
+                Ok(())
+            });
+        }
+        if !strict {
+            self.nullable.push(name.to_string());
+        }
+    }
+}
+
 pub fn run(root: &Path) -> bool {
-    let dir = root.join("services/makod/src/orchestrator");
+    let dir = root.join("services/makod/src");
     let mut files = Vec::new();
-    crate::collect_rs_files(
-        std::fs::read_dir(dir).expect("orchestrator sources"),
-        &mut files,
-    );
+    crate::collect_rs_files(std::fs::read_dir(dir).expect("makod sources"), &mut files);
     let mut total = 0;
+    let mut checked = 0;
     let mut ok = true;
     for file in files {
-        let source = std::fs::read_to_string(&file).expect("read orchestrator");
+        let source = std::fs::read_to_string(&file).expect("read makod source");
         let mut check = Check::default();
-        check.visit_file(&syn::parse_file(&source).expect("parse orchestrator"));
+        let syntax = syn::parse_file(&source).expect("parse makod source");
+        check.visit_file(&syntax);
+        if file.starts_with(root.join("services/makod/src/orchestrator/commands_api")) {
+            let mut selectors = Selectors::default();
+            selectors.visit_file(&syntax);
+            checked += selectors.checked;
+            for name in selectors.nullable {
+                eprintln!(
+                    "{}: {name} must reject null with present_selector",
+                    file.display()
+                );
+                ok = false;
+            }
+        }
         total += check.lookups;
         for method in check.errors {
             eprintln!(
@@ -108,13 +179,40 @@ pub fn run(root: &Path) -> bool {
             ok = false;
         }
     }
-    println!("check-market-references: {total} registry lookups checked for positional selection");
-    ok && total > 0
+    println!(
+        "check-market-references: {total} registry lookups and {checked} command selectors checked"
+    );
+    ok && total > 0 && checked > 0
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn optional_selectors_reject_null_even_in_local_request_types() {
+        let mut selectors = Selectors::default();
+        selectors.visit_file(&syn::parse_quote! {
+            fn answer() {
+                struct Request {
+                    process_id: Option<ProcessId>,
+                    lf_mp_id: Option<MarktpartnerId>,
+                    melo_id: Option<MeloId>,
+                    #[serde(default)]
+                    orders_pid: Option<u32>,
+                    #[serde(default, deserialize_with = "super::present_selector")]
+                    market_reference: Option<MarketReference>,
+                    reason: Option<String>,
+                    order_id: SupplierOrderId,
+                }
+            }
+        });
+        assert_eq!(selectors.checked, 5);
+        assert_eq!(
+            selectors.nullable,
+            ["process_id", "lf_mp_id", "melo_id", "orders_pid"]
+        );
+    }
+
     #[test]
     fn follows_local_aliases_without_leaking_across_blocks() {
         let block: syn::Block = syn::parse_quote!({
@@ -140,6 +238,10 @@ mod tests {
         for suffix in [
             ".into_iter().find(|p| p.open)",
             ".first()",
+            ".split_first()",
+            ".iter().nth_back(1)",
+            ".into_iter().take(1).collect()",
+            ".truncate(1)",
             "[0]",
             ".iter().filter(test).next()",
         ] {

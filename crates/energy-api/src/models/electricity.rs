@@ -20,7 +20,7 @@ pub type InitialTransactionId = Uuid;
 /// External reference correlating a response to a prior request (UUID RFC 4122).
 pub type ReferenceId = Uuid;
 
-/// Signed metadata of one Control Measures request attempt.
+/// Transaction metadata for one API-Webdienste request attempt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RequestMeta {
     /// Unique identifier of this attempt.
@@ -233,7 +233,7 @@ pub enum ProportionType {
 
 /// Input parameters for a MaLo identification request.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct IdentificationParameter {
     /// Effective date for identification — ISO 8601 UTC, day-boundary midnight.
     pub identification_date_time: String,
@@ -248,7 +248,7 @@ pub struct IdentificationParameter {
 
 /// Optional ID-based identification parameters.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct IdentificationParameterId {
     /// Optional market location ID to match.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -269,7 +269,7 @@ pub struct IdentificationParameterId {
 
 /// Address-based identification parameters.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct IdentificationParameterAddress {
     /// Optional customer name to match.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -281,7 +281,7 @@ pub struct IdentificationParameterAddress {
 
 /// Person or company name.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PersonName {
     /// Family name(s).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -299,7 +299,7 @@ pub struct PersonName {
 
 /// German postal address.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PostalAddress {
     /// ISO 3166-1 alpha-2 country code (e.g. `"DE"`).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -326,7 +326,7 @@ pub struct PostalAddress {
 /// Positive identification result — all data the NB holds about the market
 /// location from `identificationDateTime` onwards.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MaloIdentResultPositive {
     /// Market location master data.
     pub data_market_location: DataMarketLocation,
@@ -349,7 +349,7 @@ pub struct MaloIdentResultPositive {
 
 /// Negative identification result, referencing the applicable decision tree.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MaloIdentResultNegative {
     /// Decision tree code from EDI@energy, e.g. `"E_0594"`.
     pub decision_tree: String,
@@ -365,7 +365,7 @@ pub struct MaloIdentResultNegative {
 
 /// Full data about the identified market location.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DataMarketLocation {
     /// Market location identifier (11-digit MaLo-ID).
     pub malo_id: MaloId,
@@ -397,7 +397,7 @@ pub struct DataMarketLocation {
 
 /// A market partner assignment valid for a specific time slice.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TimeSlicedMarketPartner {
     /// 13-digit Marktpartner-ID.
     pub market_partner_id: MarketPartnerId,
@@ -410,7 +410,7 @@ pub struct TimeSlicedMarketPartner {
 
 /// Property of a market location valid for a specific time slice.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MarketLocationProperties {
     /// The lifecycle property value.
     pub market_location_property: MarketLocationProperty,
@@ -423,7 +423,7 @@ pub struct MarketLocationProperties {
 
 /// Data about a metering location (Messlokation) at the market location.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DataMeterLocation {
     /// Metering location identifier (MeLo EIC).
     pub melo_id: MeloId,
@@ -435,7 +435,7 @@ pub struct DataMeterLocation {
 
 /// Data about a technical resource (Technische Ressource) at the market location.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DataTechnicalResource {
     /// Technical resource identifier (TR-ID).
     pub tr_id: TrId,
@@ -443,7 +443,7 @@ pub struct DataTechnicalResource {
 
 /// Data about a controllable resource (Steuerbare Ressource) at the market location.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DataControllableResource {
     /// Controllable resource identifier (SR-ID).
     pub sr_id: SrId,
@@ -454,7 +454,7 @@ pub struct DataControllableResource {
 
 /// Market partner assignment at a controllable resource.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SrMarketPartner {
     /// 13-digit Marktpartner-ID.
     pub market_partner_id: MarketPartnerId,
@@ -469,7 +469,7 @@ pub struct SrMarketPartner {
 
 /// Data about a network location (Netzlokation) linked to the market location.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DataNetworkLocation {
     /// Network location identifier (NeLo EIC).
     pub nelo_id: NeloId,
@@ -479,7 +479,7 @@ pub struct DataNetworkLocation {
 
 /// A billing tranche at a market location.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DataTranche {
     /// Tranche identifier.
     pub tranchen_id: String,
@@ -498,7 +498,7 @@ pub struct DataTranche {
 ///
 /// Specifies which type of smart meter the Netzbetreiber is ordering from the MSB.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub enum WimDeviceCategory {
     /// Intelligentes Messsystem (iMSys) — full smart meter system.
     #[serde(rename = "iMSys")]
@@ -513,7 +513,7 @@ pub enum WimDeviceCategory {
 
 /// Rejection reason code for a WiM Ablehnung response.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub enum WimRejectionReason {
     /// MeLo does not exist in the MSB's service territory.
     #[serde(rename = "meloUnknown")]
@@ -539,7 +539,7 @@ pub enum WimRejectionReason {
 ///
 /// Sent by the Netzbetreiber to the Messstellenbetreiber over the REST channel.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WimAnmeldungRequest {
     /// Messlokation EIC code at which the device should be installed.
     pub melo_id: String,
@@ -558,7 +558,7 @@ pub struct WimAnmeldungRequest {
 ///
 /// Sent by the MSB to the Netzbetreiber after accepting an Anmeldung.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WimBestaetigung {
     /// UUID of the original Anmeldung transaction this response refers to.
     pub reference_id: Uuid,
@@ -573,7 +573,7 @@ pub struct WimBestaetigung {
 ///
 /// Sent by the MSB to the Netzbetreiber after refusing an Anmeldung.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WimAblehnung {
     /// UUID of the original Anmeldung transaction this response refers to.
     pub reference_id: Uuid,

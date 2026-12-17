@@ -232,7 +232,7 @@ fn a_public_law_fee_cannot_share_a_document_with_a_taxable_supply() {
     );
 
     // The Gebühr is `O`, the Trinkwasser is `S` at the reduced rate.
-    let subs = invoice.tax_subtotals(rates.mwst_rate);
+    let subs = invoice.tax_subtotals(rates.mwst_rate).unwrap();
     assert!(
         subs.iter().any(|s| s.category == VatCategory::OutOfScope),
         "the public-law fee must be O, not Z: {subs:?}"
@@ -270,7 +270,8 @@ fn a_commercial_out_of_scope_fee_has_no_line_rate_or_party_vat_ids() {
         },
         vec![fee],
         vec![],
-    );
+    )
+    .unwrap();
     let model = invoice
         .to_en16931(
             &en16931::profiles::EN16931,

@@ -107,7 +107,7 @@ async fn a_confirmation_that_fails_once_is_applied_on_redelivery() {
         "dataclassification":"confidential", "datacategory":"standard", "dataregulation":"GDPR",
         "specversion": "1.0",
         "id": "ce-confirm-1",
-        "source": "/makod/test",
+        "source": mako_service::cloudevent::engine_source(TENANT),
         "type": mako_events::mako::PROCESS_COMPLETED,
         "data": { "process_id": "P-1", "accepted": true, "malo_id": "51238696012" },
     });
@@ -120,6 +120,18 @@ async fn a_confirmation_that_fails_once_is_applied_on_redelivery() {
         signed_as(&pool, "/api/v1/events", &ce, KEY, "other").await,
         StatusCode::BAD_REQUEST
     );
+    for source in [
+        mako_service::cloudevent::engine_source("south"),
+        mako_service::source("productd", "south"),
+    ] {
+        let mut foreign = ce.clone();
+        foreign["source"] = source.into();
+        foreign["tenantid"] = TENANT.into();
+        assert_eq!(
+            post(&pool, "/api/v1/events", &foreign).await,
+            StatusCode::FORBIDDEN
+        );
+    }
     let mut invalid = ce.clone();
     invalid["specversion"] = "0.3".into();
     assert_eq!(

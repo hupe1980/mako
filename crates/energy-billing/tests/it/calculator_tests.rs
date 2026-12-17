@@ -217,7 +217,7 @@ fn strom_zweitarif_higher_than_ht_eintarif() {
 fn billing_result_rechnung_json_has_period() {
     let tariff = j(r#"{"category":"STROM","arbeitspreis_ct_per_kwh":"10"}"#);
     let r = bill(&tariff, elec(dec!(50)));
-    let _j_r = r.to_rechnung_json();
+    let _j_r = r.to_rechnung_json().unwrap();
     let start = _j_r["rechnungsperiode"]["startdatum"]
         .as_str()
         .unwrap_or("");
@@ -225,7 +225,7 @@ fn billing_result_rechnung_json_has_period() {
         start.contains("2026-01-01"),
         "startdatum '{start}' does not match"
     );
-    let _j_r = r.to_rechnung_json();
+    let _j_r = r.to_rechnung_json().unwrap();
     let end = _j_r["rechnungsperiode"]["enddatum"].as_str().unwrap_or("");
     assert!(
         end.contains("2026-01-31"),
@@ -599,7 +599,7 @@ fn eeg_verguetung_is_credit_note() {
         "{}",
         r.brutto_eur
     );
-    let _j_r = r.to_rechnung_json();
+    let _j_r = r.to_rechnung_json().unwrap();
     assert!(
         _j_r["rechnungstyp"].is_null(),
         "GUTSCHRIFT has no Rechnungstyp"
@@ -711,7 +711,7 @@ fn einspeisung_net_settlement_is_gutschrift() {
         r.brutto_eur > dec!(0),
         "Direktvermarktung brutto must be positive"
     );
-    let _j_r = r.to_rechnung_json();
+    let _j_r = r.to_rechnung_json().unwrap();
     assert_eq!(zusatz_wert(&_j_r, "mako:rechnungsart"), "GUTSCHRIFT");
 }
 
@@ -761,7 +761,7 @@ fn gas_gasqualitaet_added_as_zusatz_attribut() {
     );
 
     // The ZusatzAttribut must appear in rechnung_json
-    let _j_r = r.to_rechnung_json();
+    let _j_r = r.to_rechnung_json().unwrap();
     let attrs = _j_r["zusatzAttribute"].as_array();
     assert!(attrs.is_some(), "zusatzAttribute must be present");
     let has_gq = attrs.unwrap().iter().any(|a| {
@@ -797,7 +797,7 @@ fn gas_no_gasqualitaet_no_zusatz_attribut() {
         },
     );
     // No gasqualitaet → no zusatzAttribute array (or empty array)
-    let _j_r = r.to_rechnung_json();
+    let _j_r = r.to_rechnung_json().unwrap();
     let gq_found = _j_r["zusatzAttribute"]
         .as_array()
         .map(|a| {
@@ -1371,7 +1371,7 @@ fn rechnung_json_has_gesamtsteuer() {
     let tariff =
         j(r#"{"category":"STROM","grundpreis_ct_per_day":"30","arbeitspreis_ct_per_kwh":"10"}"#);
     let r = bill(&tariff, elec(dec!(200)));
-    let _json_obj = r.to_rechnung_json();
+    let _json_obj = r.to_rechnung_json().unwrap();
     let obj = _json_obj.as_object().unwrap();
     assert!(
         obj.contains_key("gesamtnetto"),
@@ -1414,7 +1414,7 @@ fn rechnung_json_has_rechnungstyp_and_rechnungsersteller() {
     let (_f, _t) = period();
     let tariff = j(r#"{"category":"STROM","arbeitspreis_ct_per_kwh":"10"}"#);
     let r = bill(&tariff, elec(dec!(100)));
-    let _json_obj = r.to_rechnung_json();
+    let _json_obj = r.to_rechnung_json().unwrap();
     let obj = _json_obj.as_object().unwrap();
     assert_eq!(obj["_typ"].as_str(), Some("RECHNUNG"));
     // InvoiceType::Initial maps to the BO4E Rechnungstyp ENDKUNDENRECHNUNG
@@ -1465,7 +1465,7 @@ fn a_bad_check_digit_never_becomes_a_marktlokations_id() {
         .bill(ctx, &elec(dec!(100)))
         .unwrap();
 
-    let json_obj = r.to_rechnung_json();
+    let json_obj = r.to_rechnung_json().unwrap();
     let malo = &json_obj.as_object().unwrap()["marktlokation"];
     assert_eq!(
         malo["_id"].as_str(),
@@ -1783,14 +1783,14 @@ fn billing_result_position_total_by_tag() {
             ..Default::default()
         },
     );
-    let nne_total = r.total_by_tag("nne");
+    let nne_total = r.total_by_tag("nne").unwrap();
     // (8 + 2) ct × 200 kWh = 20.00 EUR
     assert!(
         nne_total > dec!(19) && nne_total < dec!(21),
         "NNE tag total {}",
         nne_total
     );
-    let commodity_total = r.total_by_tag("commodity");
+    let commodity_total = r.total_by_tag("commodity").unwrap();
     // 200 kWh × 15 ct = 30.00 EUR (just Arbeitspreis, not NNE)
     assert!(
         commodity_total > dec!(29) && commodity_total < dec!(31),
@@ -1807,7 +1807,7 @@ fn rechnung_json_has_rechnungsempfaenger_and_faelligkeitsdatum() {
         &j(r#"{"category":"STROM","arbeitspreis_ct_per_kwh":"10"}"#),
         elec(dec!(100)),
     );
-    let _json_obj = r.to_rechnung_json();
+    let _json_obj = r.to_rechnung_json().unwrap();
     let obj = _json_obj.as_object().unwrap();
     // rechnungsempfaenger must reference the MaLo
     assert!(
@@ -1947,14 +1947,14 @@ fn billing_result_levy_total_eur_method() {
     let (_f, _t) = period();
     let tariff = j(r#"{"category":"STROM","arbeitspreis_ct_per_kwh":"10"}"#);
     let r = bill(&tariff, elec(dec!(100)));
-    let levy = r.total_by_tag("levy");
+    let levy = r.total_by_tag("levy").unwrap();
     // 100 kWh × 2.05 ct Stromsteuer = 2.05 EUR levy
     assert!(
         levy > dec!(2) && levy < dec!(2.1),
         "Stromsteuer levy expected ~2.05, got {levy}"
     );
     // levy_total_eur() == position_total_by_tag("levy")
-    assert_eq!(levy, r.total_by_tag("levy"));
+    assert_eq!(levy, r.total_by_tag("levy").unwrap());
 }
 
 #[test]
@@ -2603,7 +2603,7 @@ fn strom_verbrauchshistorie_produces_info_positions() {
     assert_eq!(avg.quantity, dec!(3500));
 
     // Verbrauchshistorie must also appear in rechnung_json as ZusatzAttribute
-    let json = invoice.to_rechnung_json();
+    let json = invoice.to_rechnung_json().unwrap();
     let attrs = json["zusatzAttribute"]
         .as_array()
         .expect("zusatzAttribute must exist");
@@ -2630,7 +2630,7 @@ fn strom_rechnung_json_includes_sect40_kilowattstundenpreis() {
     let invoice = bill(&tariff, elec(dec!(500)));
     invoice.assert_valid();
 
-    let json = invoice.to_rechnung_json();
+    let json = invoice.to_rechnung_json().unwrap();
     // §40 data has no BO4E field; it rides as a structured ZusatzAttribut.
     let kw_preis = zusatz_wert(&json, "mako:kilowattstundenpreis_gesamt");
     assert!(
@@ -2685,7 +2685,7 @@ fn strom_energiemix_appears_in_rechnung_json() {
         .unwrap();
     invoice.assert_valid();
 
-    let json = invoice.to_rechnung_json();
+    let json = invoice.to_rechnung_json().unwrap();
     let attrs = json["zusatzAttribute"]
         .as_array()
         .expect("zusatzAttribute must exist");
@@ -3930,7 +3930,7 @@ fn sect40b_preisvergleichsdaten_in_rechnung_json() {
     let invoice = bill(&tariff, elec(dec!(100)));
     invoice.assert_valid();
 
-    let json = invoice.to_rechnung_json();
+    let json = invoice.to_rechnung_json().unwrap();
     // §40b data has no BO4E field; it rides as a structured ZusatzAttribut.
     let pvd = zusatz_wert(&json, "mako:preisvergleichsdaten");
     assert!(!pvd.is_null(), "preisvergleichsdaten must be present");
@@ -3969,7 +3969,7 @@ fn sect40b_preisvergleichsdaten_in_rechnung_json() {
 fn initial_invoice_type_maps_to_endkundenrechnung() {
     let tariff = j(r#"{"category":"STROM","arbeitspreis_ct_per_kwh":"30.0"}"#);
     let invoice = bill(&tariff, elec(dec!(100)));
-    let json = invoice.to_rechnung_json();
+    let json = invoice.to_rechnung_json().unwrap();
     assert_eq!(
         json["rechnungstyp"].as_str(),
         Some("ENDKUNDENRECHNUNG"),
@@ -3993,7 +3993,7 @@ fn advance_payment_invoice_type_maps_to_abschlagsrechnung() {
         &rates_2026(),
         InvoiceType::AdvancePayment,
     );
-    let json = invoice.to_rechnung_json();
+    let json = invoice.to_rechnung_json().unwrap();
     assert_eq!(
         json["rechnungstyp"].as_str(),
         Some("ABSCHLAGSRECHNUNG"),
@@ -4033,7 +4033,7 @@ fn cancellation_invoice_reverses_all_signs() {
 
     // The cancellation JSON must carry the BO4E Storno marking: istStorno +
     // originalRechnungsnummer, plus the process label as ZusatzAttribut.
-    let json = cancellation.to_rechnung_json();
+    let json = cancellation.to_rechnung_json().unwrap();
     assert_eq!(json["istStorno"].as_bool(), Some(true));
     assert_eq!(
         json["originalRechnungsnummer"].as_str(),
@@ -4077,7 +4077,7 @@ fn correction_invoice_has_original_reference_in_json() {
     );
     invoice.assert_valid();
 
-    let json = invoice.to_rechnung_json();
+    let json = invoice.to_rechnung_json().unwrap();
     assert_eq!(zusatz_wert(&json, "mako:rechnungsart"), "KORREKTURRECHNUNG");
     assert!(
         json["istStorno"].is_null(),
@@ -4130,7 +4130,7 @@ fn nb_mp_id_appears_in_rechnung_json_when_set() {
         .unwrap();
     invoice.assert_valid();
 
-    let json = invoice.to_rechnung_json();
+    let json = invoice.to_rechnung_json().unwrap();
     let nb = &json["netzbetreiber"];
     assert!(
         !nb.is_null(),
@@ -4149,7 +4149,7 @@ fn nb_mp_id_appears_in_rechnung_json_when_set() {
 fn nb_mp_id_absent_from_json_when_not_set() {
     let tariff = j(r#"{"category":"STROM","arbeitspreis_ct_per_kwh":"30.0"}"#);
     let invoice = bill(&tariff, elec(dec!(100)));
-    let json = invoice.to_rechnung_json();
+    let json = invoice.to_rechnung_json().unwrap();
     assert!(
         json["netzbetreiber"].is_null(),
         "netzbetreiber must be null when nb_mp_id is not set"
@@ -4830,7 +4830,7 @@ fn billing_run_id_propagated_to_invoice_and_json() {
 
     assert_eq!(invoice.billing_run_id.as_deref(), Some("run-uuid-12345"));
 
-    let json = invoice.to_rechnung_json();
+    let json = invoice.to_rechnung_json().unwrap();
     let attrs = json["zusatzAttribute"].as_array().unwrap();
     let run_id_attr = attrs.iter().find(|a| a["name"] == "mako:billing_run_id");
     assert!(
@@ -5037,7 +5037,7 @@ fn grundpreis_prorated_for_partial_period() {
         .unwrap();
     invoice.assert_valid();
 
-    let grund: Decimal = invoice.total_by_tag("grundpreis");
+    let grund: Decimal = invoice.total_by_tag("grundpreis").unwrap();
     // 16 days × 0.10 EUR/day = 1.60 EUR
     assert_eq!(
         HalfAwayFromZero.round(grund, 2),
@@ -5108,7 +5108,7 @@ fn invoice_merge_combines_positions_and_recalculates_totals() {
     let netto_a = inv_a.netto_eur;
     let netto_b = inv_b.netto_eur;
 
-    let merged = inv_a.merge(inv_b);
+    let merged = inv_a.merge(inv_b).unwrap();
     merged.assert_valid();
 
     // Merged period covers the full month
@@ -5515,7 +5515,7 @@ fn ersatzversorgung_within_three_months_bills_and_names_the_regime() {
         .build_engine(&GridInput::default(), &ctx.regulatory_rates)
         .bill(ctx, &quantities)
         .unwrap();
-    let json = invoice.to_rechnung_json();
+    let json = invoice.to_rechnung_json().unwrap();
     let attrs = json["zusatzAttribute"].as_array().unwrap();
     assert!(
         attrs
@@ -5548,7 +5548,7 @@ fn sondervertrag_is_stated_explicitly() {
         .build_engine(&GridInput::default(), &ctx.regulatory_rates)
         .bill(ctx, &quantities)
         .unwrap();
-    let json = invoice.to_rechnung_json();
+    let json = invoice.to_rechnung_json().unwrap();
     let attrs = json["zusatzAttribute"].as_array().unwrap();
     assert!(
         attrs
@@ -5873,7 +5873,7 @@ fn minimum_invoice_topup_is_reverse_charged_under_sect13b() {
         .find(|p| p.has_tag("mindestbetrag"))
         .expect("Mindestbetrag position");
     assert!(topup.is_reverse_charge());
-    let subtotals = invoice.tax_subtotals(dec!(0.19));
+    let subtotals = invoice.tax_subtotals(dec!(0.19)).unwrap();
     assert_eq!(subtotals.len(), 1);
     assert_eq!(
         subtotals[0].category,
@@ -5955,13 +5955,14 @@ fn multi_rate_gesamtsteuer_equals_the_sum_of_the_stated_steuerbetraege() {
 
     let subtotal_sum: Decimal = invoice
         .tax_subtotals(dec!(0.19))
+        .unwrap()
         .iter()
         .map(|s| s.tax_amount_eur)
         .sum();
     assert_eq!(subtotal_sum, dec!(2.53));
     assert_eq!(invoice.mwst_eur, subtotal_sum);
 
-    let json = invoice.to_rechnung_json();
+    let json = invoice.to_rechnung_json().unwrap();
     let stated: Decimal = json["steuerbetraege"]
         .as_array()
         .unwrap()
@@ -6592,7 +6593,7 @@ fn a_minimum_invoice_topup_reaches_the_minimum_at_the_agreed_rate() {
         .find(|p| p.has_tag("mindestbetrag"))
         .expect("top-up position");
     assert_eq!(topup.applicable_tax_rate, Some(dec!(0.07)));
-    let subs = reduced.tax_subtotals(rates.mwst_rate);
+    let subs = reduced.tax_subtotals(rates.mwst_rate).unwrap();
     assert!(
         subs.iter().any(|s| s.rate_percent == dec!(7)),
         "the top-up forms its own 7 % subtotal: {subs:?}"
@@ -6738,7 +6739,7 @@ fn a_zweitarif_product_without_an_ht_nt_split_is_refused() {
         },
     );
     assert_eq!(
-        HalfAwayFromZero.round(r.total_by_tag("arbeitspreis"), 2),
+        HalfAwayFromZero.round(r.total_by_tag("arbeitspreis").unwrap(), 2),
         dec!(260.00)
     );
 }
@@ -6765,12 +6766,12 @@ fn ht_and_nt_alone_are_enough_to_bill() {
         },
     );
     assert_eq!(
-        HalfAwayFromZero.round(r.total_by_tag("arbeitspreis"), 2),
+        HalfAwayFromZero.round(r.total_by_tag("arbeitspreis").unwrap(), 2),
         dec!(260.00)
     );
     // …and the levy is charged on the same 1000 kWh, not on zero.
     assert_eq!(
-        HalfAwayFromZero.round(r.total_by_tag("stromsteuer"), 2),
+        HalfAwayFromZero.round(r.total_by_tag("stromsteuer").unwrap(), 2),
         dec!(20.50)
     );
 }
@@ -6824,11 +6825,11 @@ fn an_eintarif_product_bills_a_two_register_meter_on_its_total() {
         },
     );
     assert_eq!(
-        HalfAwayFromZero.round(r.total_by_tag("arbeitspreis"), 2),
+        HalfAwayFromZero.round(r.total_by_tag("arbeitspreis").unwrap(), 2),
         dec!(300.00)
     );
     assert_eq!(
-        HalfAwayFromZero.round(r.total_by_tag("stromsteuer"), 2),
+        HalfAwayFromZero.round(r.total_by_tag("stromsteuer").unwrap(), 2),
         dec!(20.50)
     );
 }
@@ -6873,7 +6874,7 @@ fn half_a_zweitarif_is_refused_as_a_product_defect() {
         q,
     );
     assert_eq!(
-        HalfAwayFromZero.round(ok.total_by_tag("arbeitspreis"), 2),
+        HalfAwayFromZero.round(ok.total_by_tag("arbeitspreis").unwrap(), 2),
         dec!(260.00)
     );
 }
@@ -6893,7 +6894,7 @@ fn a_negated_correction_is_still_a_conformant_bo4e_document() {
     let (_f, _t) = period();
     let tariff =
         j(r#"{"category":"STROM","arbeitspreis_ct_per_kwh":"30","grundpreis_ct_per_day":"40"}"#);
-    let original = bill(&tariff, elec(dec!(1000))).to_rechnung_json();
+    let original = bill(&tariff, elec(dec!(1000))).to_rechnung_json().unwrap();
 
     // The original is conformant to begin with — otherwise this proves nothing.
     let typed: rubo4e::current::Rechnung =
@@ -6965,7 +6966,7 @@ fn advances_are_deducted_once_per_invoice_not_once_per_leg() {
         date!(2026 - 02 - 28),
         advances.clone(),
     );
-    let merged = a.merge(b);
+    let merged = a.merge(b).unwrap();
 
     assert_eq!(
         merged.abschlag_total_eur,
@@ -7094,6 +7095,7 @@ fn the_rlm_leistungspreis_scales_with_the_billed_months() {
             .bill(ctx, &quantities)
             .expect("an RLM invoice")
             .total_by_tag("leistungspreis")
+            .unwrap()
     };
     // 200 kW × 5,00 EUR/kW/Monat.
     assert_eq!(
@@ -7191,15 +7193,15 @@ fn a_zero_consumption_gas_period_still_carries_the_nne_grundpreis() {
         .expect("a zero-consumption gas invoice");
 
     assert!(
-        invoice.total_by_tag("gas_nne_grundpreis") > Decimal::ZERO,
+        invoice.total_by_tag("gas_nne_grundpreis").unwrap() > Decimal::ZERO,
         "the GasNEV Grundpreis is owed for every day of supply"
     );
     assert!(
-        invoice.total_by_tag("grundpreis") > Decimal::ZERO,
+        invoice.total_by_tag("grundpreis").unwrap() > Decimal::ZERO,
         "the commodity Grundpreis is charged on the same basis"
     );
     assert_eq!(
-        invoice.total_by_tag("gas_nne_arbeitspreis"),
+        invoice.total_by_tag("gas_nne_arbeitspreis").unwrap(),
         Decimal::ZERO,
         "the per-kWh pass-throughs stay tied to the kWh"
     );
@@ -7297,7 +7299,8 @@ fn merging_two_legs_deducts_a_shared_advance_once() {
             .expect("a leg bills")
     };
     let merged = leg(date!(2026 - 01 - 01), date!(2026 - 01 - 31))
-        .merge(leg(date!(2026 - 02 - 01), date!(2026 - 02 - 28)));
+        .merge(leg(date!(2026 - 02 - 01), date!(2026 - 02 - 28)))
+        .unwrap();
     assert_eq!(
         merged.abschlag_total_eur,
         dec!(120.00),
@@ -7346,7 +7349,8 @@ fn merging_two_legs_keeps_two_different_advances() {
         date!(2026 - 02 - 28),
         date!(2026 - 02 - 15),
         dec!(130.00),
-    ));
+    ))
+    .unwrap();
     assert_eq!(merged.abschlag_total_eur, dec!(250.00));
 }
 
@@ -7676,7 +7680,7 @@ fn a_kleinunternehmer_document_states_no_vat_rate() {
         .expect("a Kleinunternehmer Gutschrift");
 
     assert_eq!(invoice.mwst_eur, Decimal::ZERO);
-    for subtotal in invoice.tax_subtotals(rates_2026().mwst_rate) {
+    for subtotal in invoice.tax_subtotals(rates_2026().mwst_rate).unwrap() {
         assert_eq!(subtotal.category, energy_billing::VatCategory::Exempt);
         assert_eq!(
             subtotal.rate_percent,
@@ -7737,7 +7741,7 @@ fn a_merged_invoice_derives_its_vat_once_from_the_merged_lines() {
     assert_eq!(a.netto_eur, dec!(0.03), "each leg is 0,03 EUR net");
     assert_eq!(a.mwst_eur, dec!(0.01));
 
-    let merged = a.merge(b);
+    let merged = a.merge(b).unwrap();
     assert_eq!(merged.netto_eur, dec!(0.06));
     assert_eq!(
         merged.mwst_eur,

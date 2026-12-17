@@ -2,14 +2,10 @@
 //!
 //! ```bash
 //! PostgreSQL is self-managed via testcontainers (only a Docker daemon is
-//! required); tests skip gracefully when Docker is unavailable:
+//! required):
 //!
 //! just test-marktd-db
 //! ```
-#![expect(
-    clippy::disallowed_methods,
-    reason = "a test connects straight to its throwaway container; pool sizing and lifetimes are a deployment concern"
-)]
 
 use mako_markt::repository::{
     ConsentCode, ConsentPerspective, EinwilligungRecord, EsaFrameworkAgreement, EsaMessproduktPreis,
@@ -20,22 +16,8 @@ use uuid::Uuid;
 
 const MSB: &str = "9900357000004";
 
-const SCHEMA: &str = include_str!("../../migrations/0001_initial.sql");
 const TENANT: &str = "9900357000004";
 const ESA: &str = "9905550000005";
-
-async fn test_pool(_test_name: &str) -> Option<(PgPool, PgContainer)> {
-    let (url, container) = pg_container().await?;
-    let pool = PgPool::connect(&url).await.ok()?;
-    sqlx::raw_sql(SCHEMA)
-        .execute(&pool)
-        .await
-        .expect("apply schema");
-    mako_service::outbox::ensure_schema(&pool)
-        .await
-        .expect("outbox schema");
-    Some((pool, container))
-}
 
 fn consent(an_ref: &str, locations: &[&str]) -> EinwilligungRecord {
     EinwilligungRecord {
@@ -58,9 +40,7 @@ fn consent(an_ref: &str, locations: &[&str]) -> EinwilligungRecord {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn consent_lifecycle() {
-    let Some((pool, _pg)) = test_pool("lifecycle").await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     let repo = PgEinwilligungRepository::new(pool);
 
     let id = repo.grant(consent("AN-1", &["51238696012"])).await.unwrap();
@@ -84,9 +64,7 @@ async fn consent_lifecycle() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn new_grant_supersedes_active_consent() {
-    let Some((pool, _pg)) = test_pool("supersede").await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     let repo = PgEinwilligungRepository::new(pool);
 
     repo.grant(consent("AN-2", &["51238696012"])).await.unwrap();
@@ -108,9 +86,7 @@ async fn new_grant_supersedes_active_consent() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn consent_check_gates_inbound_messages() {
-    let Some((pool, _pg)) = test_pool("check").await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     let repo = PgEinwilligungRepository::new(pool);
     let loc = "51238696012";
     let msb_in = ConsentPerspective::MsbInbound;
@@ -195,9 +171,7 @@ async fn consent_check_gates_inbound_messages() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_expiry_sweep_does_not_reach_another_tenant() {
-    let Some((pool, _pg)) = test_pool("expiry-tenant").await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     let repo = PgEinwilligungRepository::new(pool);
     let today = time::macros::date!(2026 - 06 - 15);
     let other = "9905550000005";
@@ -234,9 +208,7 @@ async fn the_expiry_sweep_does_not_reach_another_tenant() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn consent_is_tenant_scoped() {
-    let Some((pool, _pg)) = test_pool("tenant").await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     let repo = PgEinwilligungRepository::new(pool);
     let id = repo.grant(consent("AN-3", &["51238696012"])).await.unwrap();
 
@@ -244,12 +216,7 @@ async fn consent_is_tenant_scoped() {
     assert!(repo.revoke("9900000000000", id).await.unwrap().is_none());
     assert!(repo.get(TENANT, id).await.unwrap().is_some());
 }
-/// The Postgres container guard a test holds until it ends — dropping it removes
-/// the container (testcontainers cleans up on `Drop`; no leak, no external reaper).
-type PgContainer = testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>;
 
-/// Start a fresh throwaway `postgres:17-alpine` and return its URL plus the
-/// container guard. `None` when Docker is unavailable (tests skip gracefully).
 /// The accepted QUOTES 15003 Angebot — the ESA's **only** price basis for an
 /// INVOIC 31009.
 ///
@@ -261,9 +228,7 @@ type PgContainer = testcontainers::ContainerAsync<testcontainers_modules::postgr
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn accepted_angebot_prices_round_trip() {
-    let Some((pool, _pg)) = test_pool("esa_preise").await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     let repo = PgEinwilligungRepository::new(pool);
 
     let preis = |artikel: &str, typ: &str, betrag: &str, einheit: &str| EsaMessproduktPreis {
@@ -340,9 +305,7 @@ async fn accepted_angebot_prices_round_trip() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn accepted_angebot_prices_are_tenant_scoped() {
-    let Some((pool, _pg)) = test_pool("esa_preise_tenant").await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     let repo = PgEinwilligungRepository::new(pool);
     repo.upsert_esa_preise(&[EsaMessproduktPreis {
         tenant: TENANT.to_owned(),
@@ -390,9 +353,7 @@ async fn accepted_angebot_prices_are_tenant_scoped() {
 async fn the_messprodukt_katalog_answers_optional_products_only() {
     use mako_markt::repository::EsaMessproduktAngebot;
 
-    let Some((pool, _pg)) = test_pool("esa_katalog").await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     let repo = PgEinwilligungRepository::new(pool);
     let at = time::macros::date!(2026 - 04 - 01);
 
@@ -463,9 +424,7 @@ async fn the_messprodukt_katalog_answers_optional_products_only() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_belegnummer_resolves_to_the_messprodukt_it_ordered() {
-    let Some((pool, _pg)) = test_pool("esa_subscription").await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     let repo = PgEinwilligungRepository::new(pool);
 
     let preis = |artikel: &str, messprodukt: &str, bestellung: &str| EsaMessproduktPreis {
@@ -544,9 +503,7 @@ async fn a_belegnummer_resolves_to_the_messprodukt_it_ordered() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_expired_consent_is_closed_and_returned_for_the_abbestellung() {
-    let Some((pool, _pg)) = test_pool("expiry").await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     let repo = PgEinwilligungRepository::new(pool);
     let today = time::macros::date!(2026 - 06 - 15);
 
@@ -630,9 +587,7 @@ async fn an_expired_consent_is_closed_and_returned_for_the_abbestellung() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_expiry_whose_event_fails_stays_open_for_the_next_sweep() {
-    let Some((pool, _pg)) = test_pool("expiry-atomic").await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     let repo = PgEinwilligungRepository::new(pool.clone());
     let today = time::macros::date!(2026 - 06 - 15);
 
@@ -758,9 +713,7 @@ async fn widerrufen_events(pool: &PgPool, grund: &str) -> i64 {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_widerruf_whose_event_fails_stays_revocable() {
-    let Some((pool, _pg)) = test_pool("widerruf-atomic").await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     let repo = PgEinwilligungRepository::new(pool.clone());
     let id = repo
         .grant(consent("AN-W", &["51238696012", "51238696781"]))
@@ -804,9 +757,7 @@ async fn a_widerruf_whose_event_fails_stays_revocable() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_expiry_persists_its_abbestellungen() {
-    let Some((pool, _pg)) = test_pool("expiry-abbestellung").await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     let repo = PgEinwilligungRepository::new(pool.clone());
     let today = time::macros::date!(2026 - 06 - 15);
     let id = repo
@@ -841,9 +792,7 @@ async fn an_expiry_persists_its_abbestellungen() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_superseding_grant_ends_the_old_consent() {
-    let Some((pool, _pg)) = test_pool("supersede-ends").await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     let repo = PgEinwilligungRepository::new(pool.clone());
     let old = repo
         .grant(consent("AN-S", &["51238696012", "51238696781"]))
@@ -877,18 +826,4 @@ fn widerrufen_event(rec: &EinwilligungRecord) -> marktd::events::MarktEvent {
         }),
         Default::default(),
     )
-}
-
-async fn pg_container() -> Option<(String, PgContainer)> {
-    use testcontainers::ImageExt;
-    use testcontainers::runners::AsyncRunner;
-    use testcontainers_modules::postgres::Postgres;
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .ok()?;
-    let port = container.get_host_port_ipv4(5432).await.ok()?;
-    let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-    Some((url, container))
 }

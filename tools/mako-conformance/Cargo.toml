@@ -33,11 +33,10 @@ uuid         = { workspace = true }
 tempfile     = "3"
 
 [dev-dependencies]
+mako-test-support.workspace = true
 tokio-stream = "0.1"
 vertragd               = { path = "../../services/vertragd" }
 sqlx                   = { workspace = true }
-testcontainers         = { workspace = true }
-testcontainers-modules = { workspace = true }
 tokio-util             = { workspace = true }
 
 [lints]

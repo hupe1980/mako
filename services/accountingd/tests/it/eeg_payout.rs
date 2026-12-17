@@ -12,8 +12,9 @@
 //! ledger `einsd` builds from `GET /api/v1/eeg/enfg-zahlungen` cannot attribute
 //! it.
 
+use crate::router_builds::post_json;
 use mako_test_support::postgres::postgres;
-use sqlx::ConnectOptions as _;
+
 use testcontainers::ContainerAsync;
 use testcontainers_modules::postgres::Postgres;
 use uuid::Uuid;
@@ -26,17 +27,17 @@ const CREDITOR_IBAN: &str = "DE02120300000000202051";
 const DEBTOR_IBAN: &str = "DE89370400440532013000";
 
 /// The dev router with `[eeg]` set as given, over a throwaway PostgreSQL.
-async fn app(auto_payout: bool) -> Option<(axum::Router, sqlx::PgPool, ContainerAsync<Postgres>)> {
+async fn app(auto_payout: bool) -> (axum::Router, sqlx::PgPool, ContainerAsync<Postgres>) {
     app_with(auto_payout, |_| {}).await
 }
 
-/// [`app`], with `anpassen` changing the `[eeg]` table last.
+/// [`app`], with `configure` changing the `[eeg]` table last.
 async fn app_with(
     auto_payout: bool,
-    anpassen: impl FnOnce(&mut toml::map::Map<String, toml::Value>),
-) -> Option<(axum::Router, sqlx::PgPool, ContainerAsync<Postgres>)> {
+    configure: impl FnOnce(&mut toml::map::Map<String, toml::Value>),
+) -> (axum::Router, sqlx::PgPool, ContainerAsync<Postgres>) {
     let (pool, pg) = postgres(4).await;
-    let url = pool.connect_options().to_url_lossy().to_string();
+    let url = mako_test_support::postgres::database_url(&pool);
     let mut cfg: toml::Value =
         toml::from_str(include_str!("../../../../deploy/demo/accountingd.toml"))
             .expect("the demo configuration parses");
@@ -60,12 +61,12 @@ async fn app_with(
         "debtor_iban".into(),
         toml::Value::String(DEBTOR_IBAN.into()),
     );
-    anpassen(eeg);
+    configure(eeg);
     let cfg = cfg.try_into().expect("an accountingd configuration");
     let app = mako_service::build_for_test_on::<accountingd::Accountingd>(cfg, pool.clone())
         .await
         .expect("the router builds");
-    Some((app, pool, pg))
+    (app, pool, pg)
 }
 
 async fn call(
@@ -81,13 +82,6 @@ async fn call(
     let body = serde_json::from_slice(&bytes)
         .unwrap_or_else(|_| serde_json::Value::String(String::from_utf8_lossy(&bytes).into()));
     (status, body)
-}
-
-fn post_json(uri: &str, body: &serde_json::Value) -> axum::http::Request<axum::body::Body> {
-    axum::http::Request::post(uri)
-        .header("content-type", "application/json")
-        .body(axum::body::Body::from(body.to_string()))
-        .expect("request")
 }
 
 /// One plant's settlement period.
@@ -188,20 +182,24 @@ async fn deliver(app: &axum::Router, ce: &serde_json::Value) {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn refused_settlements_leave_no_plant_account_or_payment() {
     use axum::http::StatusCode;
-    let Some((app, pool, _pg)) = app(true).await else {
-        return;
-    };
+    let (app, pool, _pg) = app(true).await;
     let period = Periode::new();
     let receipt = period.receipt("ce-unbookable", 1, Uuid::new_v4(), None, "1.00");
-    for source in [
-        mako_service::source("einsd", "other"),
-        mako_service::source("billingd", TENANT),
+    for (source, code) in [
+        (
+            mako_service::source("einsd", "other"),
+            "event_tenant_mismatch",
+        ),
+        (
+            mako_service::source("billingd", TENANT),
+            "eeg_source_mismatch",
+        ),
     ] {
         let mut ce = receipt.clone();
         ce["source"] = source.into();
         let (status, body) = call(&app, post_json("/webhook", &ce)).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-        assert_eq!(body["code"], "eeg_source_mismatch");
+        assert_eq!(body["code"], code);
     }
     for field in ["settlement_eur", "sect52"] {
         let mut ce = receipt.clone();
@@ -238,9 +236,7 @@ async fn refused_settlements_leave_no_plant_account_or_payment() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_higher_correction_pays_the_difference() {
-    let Some((app, pool, _pg)) = app(true).await else {
-        return;
-    };
+    let (app, pool, _pg) = app(true).await;
     let p = Periode::new();
     let original = Uuid::new_v4();
     deliver(&app, &p.receipt("ce-orig-1", 1, original, None, "100.00")).await;
@@ -267,7 +263,7 @@ async fn a_higher_correction_pays_the_difference() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn electricity_vat_is_paid_and_recovered_at_the_document_amount() {
-    let (app, pool, _pg) = app(true).await.expect("PostgreSQL");
+    let (app, pool, _pg) = app(true).await;
     let p = Periode::new();
     let original = Uuid::new_v4();
     let mut credit = p.receipt("ce-vat", 1, original, None, "100.00");
@@ -307,9 +303,7 @@ async fn electricity_vat_is_paid_and_recovered_at_the_document_amount() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_lower_correction_pays_nothing_and_records_the_overpayment() {
-    let Some((app, pool, _pg)) = app(true).await else {
-        return;
-    };
+    let (app, pool, _pg) = app(true).await;
     let p = Periode::new();
     let original = Uuid::new_v4();
     deliver(&app, &p.receipt("ce-orig-2", 1, original, None, "100.00")).await;
@@ -347,9 +341,7 @@ async fn a_lower_correction_pays_nothing_and_records_the_overpayment() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_replayed_receipt_pays_nothing() {
-    let Some((app, pool, _pg)) = app(true).await else {
-        return;
-    };
+    let (app, pool, _pg) = app(true).await;
     let p = Periode::new();
     let ce = p.receipt("ce-orig-3", 1, Uuid::new_v4(), None, "100.00");
     deliver(&app, &ce).await;
@@ -374,9 +366,7 @@ async fn a_replayed_receipt_pays_nothing() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_overtaken_receipt_does_not_reopen_the_period() {
-    let Some((app, pool, _pg)) = app(true).await else {
-        return;
-    };
+    let (app, pool, _pg) = app(true).await;
     let p = Periode::new();
     let original = Uuid::new_v4();
     deliver(
@@ -395,8 +385,7 @@ async fn konto_owned_receipts_and_corrections_never_create_a_local_transfer() {
     let (app, pool, _pg) = app_with(false, |eeg| {
         eeg.insert("payout_mode".into(), toml::Value::String("konto".into()));
     })
-    .await
-    .unwrap();
+    .await;
     let period = Periode::new();
     let original = Uuid::new_v4();
     let initial = period.receipt("konto-first", 1, original, None, "20.00");
@@ -430,7 +419,7 @@ async fn konto_owned_receipts_and_corrections_never_create_a_local_transfer() {
     assert_eq!(error["code"], "eeg_payout_owned_by_konto");
     let mut local: accountingd::config::AccountingdConfig =
         toml::from_str(include_str!("../../../../deploy/demo/accountingd.toml")).unwrap();
-    local.database.url = pool.connect_options().to_url_lossy().to_string();
+    local.database.url = mako_test_support::postgres::database_url(&pool);
     local.database.migration_url = None;
     local.eeg.debtor_iban = Some(DEBTOR_IBAN.into());
     let local = mako_service::build_for_test_on::<accountingd::Accountingd>(local, pool.clone())
@@ -462,9 +451,7 @@ async fn konto_owned_receipts_and_corrections_never_create_a_local_transfer() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_payout_run_pays_a_receipt_under_its_plant_and_month() {
-    let Some((app, pool, _pg)) = app(false).await else {
-        return;
-    };
+    let (app, pool, _pg) = app(false).await;
     let p = Periode::new();
     deliver(
         &app,
@@ -517,9 +504,7 @@ async fn the_payout_run_pays_a_receipt_under_its_plant_and_month() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_sect52_set_off_is_recorded_and_the_rest_is_paid() {
-    let Some((app, pool, _pg)) = app(true).await else {
-        return;
-    };
+    let (app, pool, _pg) = app(true).await;
     let p = Periode::new();
     let mut ce = p.receipt("ce-s52-1", 1, Uuid::new_v4(), None, "123.45");
     ce["data"]["sect52"] = serde_json::json!({
@@ -557,9 +542,7 @@ async fn a_sect52_set_off_is_recorded_and_the_rest_is_paid() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_payouts_run_are_read_over_rest_and_mcp() {
-    let Some((app, _pool, _pg)) = app(true).await else {
-        return;
-    };
+    let (app, _pool, _pg) = app(true).await;
     let p = Periode::new();
     deliver(
         &app,
@@ -617,9 +600,7 @@ async fn the_payouts_run_are_read_over_rest_and_mcp() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_rejected_payout_is_paid_by_the_next_run() {
-    let Some((app, pool, _pg)) = app(true).await else {
-        return;
-    };
+    let (app, pool, _pg) = app(true).await;
     let p = Periode::new();
     deliver(
         &app,
@@ -646,9 +627,7 @@ async fn a_rejected_payout_is_paid_by_the_next_run() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_payout_that_cannot_be_ordered_is_not_acknowledged() {
-    let Some((app, pool, _pg)) = app(true).await else {
-        return;
-    };
+    let (app, pool, _pg) = app(true).await;
     let p = Periode::new();
     let mut ce = p.receipt("ce-orig-7", 1, Uuid::new_v4(), None, "100.00");
     ce["data"]["bank_iban"] = serde_json::Value::String("DE00000000000000000000".into());
@@ -678,16 +657,13 @@ async fn a_payout_that_cannot_be_ordered_is_not_acknowledged() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_payout_is_the_netzbetreibers() {
-    let Some((app, pool, _pg)) = app_with(true, |eeg| {
+    let (app, pool, _pg) = app_with(true, |eeg| {
         eeg.insert(
             "debtor_name".into(),
             toml::Value::String("Musterstadt Netz GmbH".into()),
         );
     })
-    .await
-    else {
-        return;
-    };
+    .await;
     let p = Periode::new();
     deliver(
         &app,
@@ -725,13 +701,10 @@ async fn the_payout_is_the_netzbetreibers() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_receipt_without_the_netzbetreiber_is_refused() {
-    let Some((app, pool, _pg)) = app_with(false, |eeg| {
+    let (app, pool, _pg) = app_with(false, |eeg| {
         eeg.remove("nb_mp_id");
     })
-    .await
-    else {
-        return;
-    };
+    .await;
     let p = Periode::new();
     let ce = p.receipt("ce-nb-2", 1, Uuid::new_v4(), None, "100.00");
     let (status, body) = call(&app, post_json("/webhook", &ce)).await;
@@ -756,13 +729,10 @@ async fn a_receipt_without_the_netzbetreiber_is_refused() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_payout_run_without_the_debtor_name_is_refused() {
-    let Some((app, _pool, _pg)) = app_with(false, |eeg| {
+    let (app, _pool, _pg) = app_with(false, |eeg| {
         eeg.remove("debtor_name");
     })
-    .await
-    else {
-        return;
-    };
+    .await;
     let (status, body) = call(
         &app,
         post_json(
@@ -784,9 +754,7 @@ async fn the_payout_run_without_the_debtor_name_is_refused() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_receipt_without_its_chain_is_refused() {
-    let Some((app, _pool, _pg)) = app(true).await else {
-        return;
-    };
+    let (app, _pool, _pg) = app(true).await;
     let p = Periode::new();
     for field in [
         "billing_month",
@@ -897,9 +865,7 @@ async fn settle_by_pain002(app: &axum::Router, e2e: &str) {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_period_resettled_to_kein_anspruch_is_owed_back_in_full() {
-    let Some((app, pool, _pg)) = app(true).await else {
-        return;
-    };
+    let (app, pool, _pg) = app(true).await;
     let p = Periode::new();
     let receipt = Uuid::new_v4();
     deliver(&app, &p.receipt("ce-null-1", 1, receipt, None, "100.00")).await;
@@ -919,9 +885,7 @@ async fn a_period_resettled_to_kein_anspruch_is_owed_back_in_full() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_direktvermarktung_receipt_is_paid_its_marktpraemie_once() {
-    let Some((app, pool, _pg)) = app(true).await else {
-        return;
-    };
+    let (app, pool, _pg) = app(true).await;
     let p = Periode::new();
     let ce = p.marktpraemie("ce-mp-1", 1, "42.10");
     deliver(&app, &ce).await;
@@ -935,9 +899,7 @@ async fn a_direktvermarktung_receipt_is_paid_its_marktpraemie_once() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_payout_run_pays_the_marktpraemie() {
-    let Some((app, pool, _pg)) = app(false).await else {
-        return;
-    };
+    let (app, pool, _pg) = app(false).await;
     let p = Periode::new();
     deliver(&app, &p.marktpraemie("ce-mp-2", 1, "42.10")).await;
     let run = serde_json::json!({ "billing_year": p.year, "billing_month": p.month });
@@ -958,9 +920,7 @@ async fn the_payout_run_pays_the_marktpraemie() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_settled_payout_leaves_the_account_at_zero() {
-    let Some((app, pool, _pg)) = app(true).await else {
-        return;
-    };
+    let (app, pool, _pg) = app(true).await;
     let p = Periode::new();
     deliver(
         &app,
@@ -984,9 +944,7 @@ async fn a_settled_payout_leaves_the_account_at_zero() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_repaid_rueckforderung_leaves_the_list() {
-    let Some((app, pool, _pg)) = app(true).await else {
-        return;
-    };
+    let (app, pool, _pg) = app(true).await;
     let p = Periode::new();
     let receipt = Uuid::new_v4();
     deliver(&app, &p.receipt("ce-rz-1", 1, receipt, None, "100.00")).await;
@@ -1055,9 +1013,7 @@ async fn a_repaid_rueckforderung_leaves_the_list() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_rueckzahlung_is_netted_in_the_enfg_payments() {
-    let Some((app, pool, _pg)) = app(true).await else {
-        return;
-    };
+    let (app, pool, _pg) = app(true).await;
     let p = Periode::new();
     let receipt = Uuid::new_v4();
     deliver(&app, &p.receipt("ce-enfg-rz-1", 1, receipt, None, "100.00")).await;
@@ -1121,9 +1077,7 @@ async fn a_rueckzahlung_is_netted_in_the_enfg_payments() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn receipts_are_applied_in_their_sequence_not_their_time() {
-    let Some((app, pool, _pg)) = app(true).await else {
-        return;
-    };
+    let (app, pool, _pg) = app(true).await;
     let p = Periode::new();
     let original = Uuid::new_v4();
     let mut erst = p.receipt("ce-seq-1", 1, original, None, "100.00");
@@ -1146,9 +1100,7 @@ async fn receipts_are_applied_in_their_sequence_not_their_time() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_second_receipt_at_a_taken_position_is_refused() {
-    let Some((app, _pool, _pg)) = app(true).await else {
-        return;
-    };
+    let (app, _pool, _pg) = app(true).await;
     let p = Periode::new();
     deliver(
         &app,
@@ -1179,9 +1131,7 @@ async fn a_second_receipt_at_a_taken_position_is_refused() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_eeg_rueckforderung_is_never_dunned() {
-    let Some((app, pool, pg)) = app(true).await else {
-        return;
-    };
+    let (app, pool, _pg) = app(true).await;
     let p = Periode::new();
     let receipt = Uuid::new_v4();
     deliver(&app, &p.receipt("ce-mahn-1", 1, receipt, None, "100.00")).await;
@@ -1233,9 +1183,8 @@ async fn an_eeg_rueckforderung_is_never_dunned() {
         "a manual Mahnung on the plant account is refused: {body}"
     );
 
-    let port = pg.get_host_port_ipv4(5432).await.expect("port");
     let ledger = accountingd::ledger::PgLedger::connect(
-        &format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres"),
+        &mako_test_support::postgres::database_url(&pool),
         TENANT,
         mako_fristen::heute(),
     )
@@ -1285,9 +1234,7 @@ fn cdtr(xml: &str) -> &str {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_payout_carries_the_receipts_payee_address() {
-    let Some((app, pool, _pg)) = app(false).await else {
-        return;
-    };
+    let (app, pool, _pg) = app(false).await;
     let p = Periode::new();
     let mut ce = p.receipt("ce-adr-1", 1, Uuid::new_v4(), None, "100.00");
     ce["data"]["zahlungsempfaenger_anschrift"] = serde_json::json!({
@@ -1344,9 +1291,7 @@ async fn the_payout_carries_the_receipts_payee_address() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_receipt_without_an_address_is_paid_to_the_accounts() {
-    let Some((app, pool, _pg)) = app(false).await else {
-        return;
-    };
+    let (app, pool, _pg) = app(false).await;
     let p = Periode::new();
     deliver(
         &app,
@@ -1376,9 +1321,7 @@ async fn a_receipt_without_an_address_is_paid_to_the_accounts() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_receipt_with_an_unusable_address_is_refused() {
-    let Some((app, pool, _pg)) = app(true).await else {
-        return;
-    };
+    let (app, pool, _pg) = app(true).await;
     let p = Periode::new();
     for (i, anschrift) in [
         serde_json::json!({ "town": "München" }),
@@ -1410,7 +1353,7 @@ async fn a_receipt_with_an_unusable_address_is_refused() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn erasure_keeps_booking_evidence_and_suppresses_late_creditor_details() {
-    let (app, pool, _pg) = app(true).await.unwrap();
+    let (app, pool, _pg) = app(true).await;
     let p = Periode::new();
     let original = Uuid::new_v4();
     deliver(&app, &p.receipt("ce-original", 1, original, None, "100.00")).await;

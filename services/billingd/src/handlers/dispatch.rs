@@ -955,7 +955,7 @@ pub(crate) async fn dispatch_invoice_multi(
             // period.
             Some(mut acc) => {
                 acc.rated_charges.extend(next.rated_charges);
-                acc.invoice = acc.invoice.merge(next.invoice);
+                acc.invoice = acc.invoice.merge(next.invoice)?;
                 acc
             }
         });
@@ -2443,7 +2443,7 @@ mod sharing_allocation_tests {
             uuid::Uuid::nil(),
             "51238696012",
             "9900357000004",
-            &invoice.to_rechnung_json(),
+            &invoice.to_rechnung_json().unwrap(),
             false,
         )
         .unwrap();

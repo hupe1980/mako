@@ -139,9 +139,6 @@ fn unauthenticated_by_design(module: &str) -> Option<&'static str> {
     match module {
         "health" => Some("liveness/readiness probes must answer before auth is usable"),
         "metrics" => Some("Prometheus scrape target; no personal or tenant data"),
-        "event_ingest" => {
-            Some("authenticated by the makod Standard Webhooks signature, not by a bearer")
-        }
         "mod" => Some("shared helpers, no handlers"),
         _ => None,
     }
@@ -158,9 +155,34 @@ fn every_handler_module_authenticates_and_authorizes() {
         for handler in src.split("\npub async fn ").skip(1) {
             let (name, body) = handler.split_once('(').expect("named handler");
             let body = body.split("\n}").next().expect("function body");
-            if module == "formula" && name == "receive_revision" {
-                if !body.contains("verify_configured_request(Some(secret)") {
-                    offenders.push(format!("{module}::{name} must verify the edmd signature"));
+            if module == "event_ingest"
+                && matches!(
+                    name,
+                    "derive_msb_zuordnung"
+                        | "derive_zuordnungsermaechtigung"
+                        | "derive_supply_state"
+                )
+            {
+                continue;
+            }
+            if module == "event_ingest" && name == "ingest_event" {
+                for check in [
+                    "verify_configured_request(",
+                    "decode_event(&state.tenant,",
+                    "require_event_id(",
+                    "has_valid_handling()",
+                ] {
+                    if !body.contains(check) {
+                        offenders.push(format!("{module}::{name} needs {check}"));
+                    }
+                }
+            } else if module == "formula" && name == "receive_revision" {
+                if !body.contains("verify_cloud_event(&tenant, Some(secret), &headers, &body)?")
+                    || !body.contains(r#"ce.source != mako_service::source("edmd", &tenant)"#)
+                {
+                    offenders.push(format!(
+                        "{module}::{name} must verify the signed edmd envelope and source"
+                    ));
                 }
             } else if !body.contains("claims: Claims,") || !body.contains(".check(") {
                 offenders.push(format!(

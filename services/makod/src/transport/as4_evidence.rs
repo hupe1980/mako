@@ -103,6 +103,45 @@ struct SignedDelivery {
     record_id: String,
 }
 
+/// A stored test receipt never establishes market delivery.
+#[must_use]
+pub(crate) fn market_receipt(
+    record: &asx::AuditRecord,
+    direction: asx::Direction,
+    local: &str,
+    partner: &str,
+) -> Option<asx::Receipt> {
+    let outcome = match direction {
+        asx::Direction::Inbound => asx::AuditOutcome::Accepted,
+        asx::Direction::Outbound => asx::AuditOutcome::Delivered,
+        _ => return None,
+    };
+    let receipt = record.receipt()?;
+    if record.protocol() != asx::Protocol::As4
+        || record.direction() != direction
+        || record.outcome() != outcome
+        || record.local_party() != local
+        || record.partner() != partner
+        || record.is_test()
+        || record.signer().is_none()
+        || record.signal()?.is_empty()
+        || receipt.ref_to_message_id() != Some(record.message_id())
+        || receipt.message_id()?.is_empty()
+        || receipt.timestamp().is_none()
+        || !receipt.is_nrr()
+    {
+        return None;
+    }
+    // ASX accepts extra echoes. A stored market receipt must match one-to-one.
+    let mut uris = std::collections::BTreeSet::new();
+    (record.references().len() == receipt.references().len()
+        && record
+            .references()
+            .iter()
+            .all(|r| !r.uri().is_empty() && !r.digest().is_empty() && uris.insert(r.uri())))
+    .then_some(receipt)
+}
+
 impl SignedDelivery {
     #[must_use = "only the matching signed partner receipt can establish delivery"]
     fn leg(&self, pid: u32, record: &asx::AuditRecord) -> Result<DeliveryLeg, EngineError> {
@@ -111,35 +150,24 @@ impl SignedDelivery {
                 "AS4 receipt does not identify the delivered market message".into(),
             )
         };
-        // asx publishes the signal's signature, NRR and envelope identities on its audit export.
-        let exported =
-            serde_json::to_value(record).map_err(|e| EngineError::Serialization(e.to_string()))?;
         let (source_id, _) = self
             .delivery
             .message_id
             .split_once('@')
             .ok_or_else(foreign)?;
-        if exported["protocol"] != "as4"
-            || exported["direction"] != "outbound"
-            || exported["local_party"] != self.delivery.sender
-            || exported["signal"]["signed"] != true
-            || exported["signal"]["ref_to_message_id"] != self.delivery.message_id
-            || exported["signer"]["certificate_der"]
-                .as_str()
-                .is_none_or(str::is_empty)
-            || exported["signal"]["nrr"]
-                .as_array()
-                .is_none_or(Vec::is_empty)
-            || source_id != self.delivery.outbox_id.to_string()
+        if source_id != self.delivery.outbox_id.to_string()
             || record.record_id() != self.record_id
             || record.message_id() != self.delivery.message_id
-            || record.partner() != self.delivery.recipient
-            || record.outcome() != asx::AuditOutcome::Delivered
-            || record.signal().is_none_or(<[u8]>::is_empty)
         {
             return Err(foreign());
         }
-        let receipt = record.receipt().ok_or_else(foreign)?;
+        let receipt = market_receipt(
+            record,
+            asx::Direction::Outbound,
+            &self.delivery.sender,
+            &self.delivery.recipient,
+        )
+        .ok_or_else(foreign)?;
         Ok(DeliveryLeg {
             kind: DeliveryKind::SignedAs4,
             pid,
@@ -188,6 +216,14 @@ impl As4Evidence {
     #[must_use]
     pub fn new(store: SlateDbStore, tenant: mako_engine::ids::TenantId) -> Self {
         Self { store, tenant }
+    }
+
+    #[must_use = "a delivery must belong to this deployment"]
+    pub(crate) fn require_tenant(&self, msg: &OutboxMessage) -> Result<(), EngineError> {
+        if msg.tenant_id != self.tenant {
+            return Err(EngineError::Serialization("outbox tenant mismatch".into()));
+        }
+        Ok(())
     }
 
     fn key(&self, suffix: &str) -> String {
@@ -1046,23 +1082,10 @@ impl As4Evidence {
             .get(&format!("in/{local}/{id}"))
             .await?
             .ok_or_else(|| EngineError::store("AS4 accepted leg missing"))?;
-        let exported =
-            serde_json::to_value(&pinned).map_err(|e| EngineError::Serialization(e.to_string()))?;
-        if pinned.outcome() != asx::AuditOutcome::Accepted
-            || pinned.record_id() != id
+        if pinned.record_id() != id
             || pinned.message_id() != record.message_id()
-            || pinned.partner() != record.partner()
             || pinned.handed_off_at().is_none()
-            || pinned.signal().is_none_or(<[u8]>::is_empty)
-            || exported["protocol"] != "as4"
-            || exported["direction"] != "inbound"
-            || exported["local_party"] != local
-            || exported["signal"]["signed"] != true
-            || exported["signal"]["ref_to_message_id"] != pinned.message_id()
-            || pinned
-                .receipt()
-                .and_then(|r| r.message_id().map(str::to_owned))
-                .is_none_or(|id| id.is_empty())
+            || market_receipt(&pinned, asx::Direction::Inbound, local, record.partner()).is_none()
         {
             return Err(EngineError::store(
                 "AS4 receipt does not identify this accepted inbound message",

@@ -44,12 +44,14 @@ allow_loopback = true
 # The MaLo-Ident cache follows the MaLo master record.
 [[subscriptions.endpoints]]
 name        = "makod"
+secret      = "dev-makod-webhook-secret"
 url         = "http://makod:8080/webhooks/marktd"
 event_types = ["de.mako.markt.malo.updated"]
 
 # The NB/LF/MSB modules, the process read model and the EoG automation.
 [[subscriptions.endpoints]]
 name        = "processd"
+secret      = "dev-processd-webhook-secret"
 url         = "http://processd:8580/webhook"
 event_types = [
   "de.mako.engine.process.initiated",

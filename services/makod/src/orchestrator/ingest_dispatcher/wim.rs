@@ -1221,7 +1221,7 @@ impl EdifactIngestDispatcher {
             }
             // ── WiM Technikänderung ──────────────────────────────────────────
             // MSB side: an inbound ORDERS 17011 (NB, LF an MSB) opens the MSB's
-            // process under the sender and the Dokumentennummer
+            // process under both parties and the Dokumentennummer
             // (`technik_aenderung::auftrag_key`), indexed under the
             // Messlokation too, with the 10-WT window of WiM Teil 1 Kap.
             // 3.3.1.2 / 3.3.2.2 Nr. 2 from `mako_fristen::antwort`. 17118 has no
@@ -1234,27 +1234,32 @@ impl EdifactIngestDispatcher {
             "wim-technik-aenderung" => {
                 if mako_wim::technik_aenderung::RECEIVE_ORDERS_PIDS.contains(&pid) {
                     let cmd = adapters::wim_technik_aenderung_registry().dispatch(raw, &fv)?;
-                    let sender = extract_sender_mp_id(msg);
-                    let nummer = match msg {
-                        AnyMessage::Orders(o) => o
-                            .segments()
-                            .iter()
-                            .find(|s| s.tag == "BGM")
-                            .and_then(|s| s.component_str(1, 0))
-                            .unwrap_or("")
-                            .to_owned(),
-                        _ => String::new(),
+                    let mako_wim::technik_aenderung::TechnikAenderungCommand::ReceiveAuftrag {
+                        sender,
+                        kopf,
+                        location_id,
+                        ..
+                    } = &cmd
+                    else {
+                        return Err(EngineError::Deserialization(
+                            "expected a 17011 order".into(),
+                        ));
                     };
-                    let key = if nummer.is_empty() {
-                        String::new()
-                    } else {
-                        mako_wim::technik_aenderung::auftrag_key(sender.as_str(), &nummer)
-                    };
-                    let lokation = extract_malo_from_msg(msg);
-                    let extra: Vec<&str> = [lokation.as_str()]
-                        .into_iter()
-                        .filter(|l| !l.is_empty())
-                        .collect();
+                    if sender.as_str().trim().is_empty()
+                        || kopf.empfaenger.trim().is_empty()
+                        || kopf.dokumentennummer.trim().is_empty()
+                    {
+                        return Err(EngineError::Deserialization(
+                            "17011 requires both parties and the BGM document number".into(),
+                        ));
+                    }
+                    let key = mako_wim::technik_aenderung::auftrag_key(
+                        sender.as_str(),
+                        &kopf.empfaenger,
+                        &kopf.dokumentennummer,
+                    );
+                    let lokation = location_id.clone();
+                    let extra: Vec<&str> = lokation.as_deref().into_iter().collect();
                     let frist: Vec<(&'static str, time::OffsetDateTime)> =
                         mako_wim::technik_aenderung::eingang_antwortfrist(pid, received_at)
                             .map(|due| (mako_wim::technik_aenderung::EINGANG_WINDOW_LABEL, due))

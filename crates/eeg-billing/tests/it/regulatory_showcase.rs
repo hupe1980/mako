@@ -989,7 +989,7 @@ fn bridge_verguetung_one_line_item() {
     );
     assert_eq!(items[0].label("regime"), Some("eeg"));
     assert_eq!(items[0].label("position"), Some("verguetung"));
-    assert_eq!(items[0].exact_net().unwrap(), d("40.55"));
+    assert_eq!(items[0].exact_net().unwrap().value(), d("40.55"));
 }
 
 /// Direktvermarktung produces 2 items: Marktprämie + Managementprämie.
@@ -1038,8 +1038,10 @@ fn bridge_bills_a_reduced_sanction_and_zeroes_only_a_total_one() {
     assert_eq!(
         items
             .iter()
-            .map(|i| i.exact_net().unwrap())
-            .sum::<rust_decimal::Decimal>(),
+            .try_fold(billing::ExactDecimal::ZERO, |sum, item| sum
+                .checked_add(item.exact_net()?))
+            .unwrap()
+            .value(),
         rust_decimal::Decimal::ZERO,
         "§ 52 Abs. 1 leaves no claim"
     );
@@ -1047,7 +1049,13 @@ fn bridge_bills_a_reduced_sanction_and_zeroes_only_a_total_one() {
 
     let reduziert = settle(eeg_billing::SanktionAlt::VerguetungReduziert20Prozent);
     let items = settlement_to_lines(&reduziert);
-    let total: rust_decimal::Decimal = items.iter().map(|i| i.exact_net().unwrap()).sum();
+    let total: rust_decimal::Decimal = items
+        .iter()
+        .try_fold(billing::ExactDecimal::ZERO, |sum, item| {
+            sum.checked_add(item.exact_net()?)
+        })
+        .unwrap()
+        .value();
     assert!(
         total > rust_decimal::Decimal::ZERO,
         "§ 52 Abs. 3 reduces the claim by a fifth, it does not extinguish it"
@@ -1359,7 +1367,7 @@ fn positions_post_eeg_negative_eur_credit_line_item() {
 
     let items = settlement_to_lines(&out);
     assert_eq!(items.len(), 1);
-    assert_eq!(items[0].exact_net().unwrap(), d("-5.00"));
+    assert_eq!(items[0].exact_net().unwrap().value(), d("-5.00"));
     assert_eq!(items[0].quantity().value(), d("-1000"));
     assert_eq!(items[0].price().price().value(), d("0.005"));
 }
@@ -1433,7 +1441,7 @@ fn to_line_verguetung_carries_qty_and_rate() {
     assert_eq!(item.quantity().value(), d("1000"));
     assert_eq!(item.quantity().unit(), "KWH");
     // Net amount = 81.10 EUR
-    assert_eq!(item.exact_net().unwrap(), d("81.10"));
+    assert_eq!(item.exact_net().unwrap().value(), d("81.10"));
     // Labelled with legal_basis
     assert_eq!(item.label("legal_basis"), Some("§21 EEG 2023"));
 }

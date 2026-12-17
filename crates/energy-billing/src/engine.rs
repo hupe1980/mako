@@ -250,7 +250,7 @@ impl BillingEngine {
         }
         // § 3 Abs. 3 CO2KostAufG states the Preisbestandteil plus Umsatzsteuer,
         // at the rate just stamped on the supply.
-        crate::position::state_co2kostaufg_umsatzsteuer(&mut positions, charged_rate);
+        crate::position::state_co2kostaufg_umsatzsteuer(&mut positions, charged_rate)?;
 
         Ok((positions, warnings))
     }
@@ -298,7 +298,7 @@ pub(crate) fn finish_invoice(
     // When ctx.minimum_invoice_eur_brutto is set and the computed brutto_eur
     // is below the minimum, add a Mindestbetrag position and re-run the tax pass.
     if let Some(min_brutto) = ctx.minimum_invoice_eur_brutto {
-        let current_invoice = Invoice::from_positions(ctx.clone(), positions.clone(), vec![]);
+        let current_invoice = Invoice::from_positions(ctx.clone(), positions.clone(), vec![])?;
         let current_brutto = current_invoice.brutto_eur;
         if current_brutto < min_brutto {
             let gap_brutto = min_brutto - current_brutto;
@@ -371,7 +371,7 @@ pub(crate) fn finish_invoice(
         negate_positions(&mut positions);
     }
 
-    Ok(Invoice::from_positions(ctx, positions, warnings))
+    Invoice::from_positions(ctx, positions, warnings)
 }
 
 // ── Context-level regulatory checks ───────────────────────────────────────────

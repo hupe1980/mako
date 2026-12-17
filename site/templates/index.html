@@ -46,7 +46,7 @@
 
 <section class="roles section-pad" aria-labelledby="who">
   <div class="wrap">
-    <h2 id="who">Who runs this</h2>
+    <h2 id="who">Who uses mako?</h2>
     <p class="section-lead">Choose the Marktrollen your installation serves. mako registers their workflows.
       Cedar policies control who can read each role’s processes.</p>
     <div class="card-grid card-grid-3">
@@ -183,15 +183,14 @@ graph TB
 
 <section class="features section-pad">
   <div class="wrap">
-    <h2>What you get</h2>
+    <h2>What does mako do?</h2>
     <div class="card-grid">
       <div class="card">
-        <h3>Protocol &amp; process</h3>
-        <p>Parse, validate and build all 17 EDI@Energy EDIFACT types plus the four DVGW gas
-          formats, and run each routed MaKo process as an event-sourced, replayable workflow over
-          AS4/ebMS3 — BDEW AS4-Profil, sign and encrypt, signed receipts, retry with
-          duplicate elimination.</p>
-        <a class="card-count" href="{{ get_url(path='@/docs/services/makod.md') | safe }}">makod · processd →</a>
+        <h3>EDIFACT and AS4</h3>
+        <p>Validate all 17 EDI@Energy message types and four DVGW gas formats.
+          Send signed, encrypted messages over AS4 and verify the signed receipts.
+          Match each reply to its original request, even at a shared location.</p>
+        <a class="card-count" href="{{ get_url(path='@/docs/services/makod.md') | safe }}#answer-an-ims-vorabinformation">Answer a WiM announcement →</a>
       </div>
       <div class="card">
         <h3>Market data</h3>

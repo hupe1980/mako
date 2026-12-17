@@ -12,7 +12,7 @@ speaks no EDIFACT: Anmeldung and Kündigung reach the market through `processd`.
 | **Port** | 9780 (`deploy/ports.toml`) |
 | **Database** | PostgreSQL, `public` schema (`migrations/0001_schema.sql`) |
 | **MCP** | 22 tools, 4 prompts at `/mcp` |
-| **Emits** | `de.mako.vertrag.*` (contract lifecycle, Bestellung, Widerruf) and `de.mako.contract.party-erased` through the transactional outbox |
+| **Emits** | `de.mako.vertrag.*` (contract lifecycle, Bestellung, Widerruf) and `de.mako.contract.party-erased` with the customer UUID and owned contract references through the transactional outbox |
 | **Consumes** | `de.mako.engine.*` process outcomes at `POST /api/v1/events`; `de.mako.tarif.angebot.angenommen` at `POST /api/v1/webhooks/angebot` |
 | **Depends on** | processd, accountingd, edmd, outputd, productd |
 
@@ -41,6 +41,10 @@ just test-vertragd-db
 ```
 
 ## API
+
+Reuse an ERP contract ID only with the same customer and framework. A conflict
+returns `409 contract_owner_conflict` without dispatch. Portal identities cannot
+be added to an erased customer ID.
 
 Set `komponenten[].bilanzkreis` to the Strom balance group’s X- or Y-EIC or the Gas operator’s code. If omitted, processd requires a single default for that Sparte.
 

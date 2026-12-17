@@ -42,6 +42,7 @@ api_key = "dev-marktd-key"
 # marktd delivers the process and supply events processd reads to its
 # endpoint in deploy/demo/marktd.toml.
 [webhook]
+inbound_secret = "dev-processd-webhook-secret"
 
 # Answer every Anmeldung whose mako-pruefung checks all pass, without a person.
 [nb]

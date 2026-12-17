@@ -378,6 +378,32 @@ impl Config {
                 .referenz_auf::<PhysischeLoeschung>(),
             );
         }
+        if let Some(kafka) = self.kafka_ingest.as_ref().filter(|k| k.enabled) {
+            for (path, value) in [
+                ("kafka_ingest.bootstrap_servers", &kafka.bootstrap_servers),
+                ("kafka_ingest.topic", &kafka.topic),
+                ("kafka_ingest.group_id", &kafka.group_id),
+            ] {
+                if value.trim().is_empty() {
+                    out.push(Befund::blockiert(
+                        path,
+                        "Set a nonempty value for Kafka ingest.",
+                    ));
+                }
+            }
+            if kafka.poll_ms == 0 {
+                out.push(Befund::blockiert(
+                    "kafka_ingest.poll_ms",
+                    "Set a positive poll timeout in milliseconds.",
+                ));
+            }
+            if kafka.message_key().is_err() {
+                out.push(Befund::blockiert(
+                    "kafka_ingest.message_hmac_secret",
+                    "Configure a nonempty Standard Webhooks signing key.",
+                ));
+            }
+        }
         if let Some(publisher) = &self.smgw.imsys {
             use secrecy::ExposeSecret as _;
             if publisher.source.trim().is_empty() {
@@ -449,16 +475,27 @@ pub struct KafkaIngestConfig {
     /// Poll timeout in milliseconds.
     #[serde(default = "kafka_default_poll_ms")]
     pub poll_ms: u64,
-    /// Optional per-message HMAC-SHA256 authentication.
-    ///
-    /// When set (supports `"env:VAR"`), every record must carry an
-    /// Standard Webhooks record headers (`v1,<base64>` over `{id}.{ts}.{value}`,
-    /// same scheme as the platform's webhook signing); records with a
-    /// missing or wrong signature are skipped and counted. When unset, the
-    /// topic itself is the trust boundary — restrict topic ACLs to the
-    /// head-end system.
+    /// Standard Webhooks signing key or `env:VAR`. Without it, trust rests on the topic ACL.
     #[serde(default)]
-    pub message_hmac_secret: Option<String>,
+    pub message_hmac_secret: Option<secrecy::SecretString>,
+}
+
+impl KafkaIngestConfig {
+    #[must_use = "an invalid signing key must prevent consumption"]
+    pub(crate) fn message_key(&self) -> anyhow::Result<Option<secrecy::SecretSlice<u8>>> {
+        use secrecy::ExposeSecret as _;
+        let Some(secret) = &self.message_hmac_secret else {
+            return Ok(None);
+        };
+        let raw = resolve_env_secret(secret.expose_secret())?;
+        anyhow::ensure!(
+            !raw.expose_secret().trim().is_empty(),
+            "blank Kafka signing key"
+        );
+        Ok(Some(
+            mako_service::webhook::signing_key(raw.expose_secret())?.into(),
+        ))
+    }
 }
 
 fn kafka_default_topic() -> String {
@@ -810,6 +847,53 @@ mod tests {
     /// A9: unset, the erasure is the tombstone suppression edmd performs, and
     /// the report says the value is the default; `true` — a physical removal
     /// this build does not perform — is refused rather than run as `false`.
+    #[test]
+    fn kafka_reports_all_invalid_settings_only_when_enabled() {
+        let mut cfg = minimal(serde_json::json!({}));
+        cfg.kafka_ingest = Some(
+            serde_json::from_value(serde_json::json!({
+                "bootstrap_servers": " ", "group_id": "", "topic": "", "poll_ms": 0,
+                "message_hmac_secret": "whsec_bad!"
+            }))
+            .unwrap(),
+        );
+        assert!(cfg.validate().is_empty());
+        let kafka = cfg.kafka_ingest.as_mut().unwrap();
+        assert!(!format!("{kafka:?}").contains("whsec_bad!"));
+        kafka.enabled = true;
+        let paths: Vec<_> = cfg.validate().into_iter().map(|b| b.pfad).collect();
+        assert_eq!(
+            paths,
+            [
+                "kafka_ingest.bootstrap_servers",
+                "kafka_ingest.topic",
+                "kafka_ingest.group_id",
+                "kafka_ingest.poll_ms",
+                "kafka_ingest.message_hmac_secret"
+            ]
+        );
+    }
+
+    #[test]
+    fn kafka_only_omission_disables_signing() {
+        let mut cfg = minimal(serde_json::json!({}));
+        cfg.kafka_ingest = Some(
+            serde_json::from_value(serde_json::json!({
+                "enabled": true, "bootstrap_servers": "localhost:9092"
+            }))
+            .unwrap(),
+        );
+        assert!(cfg.validate().is_empty());
+        for key in ["", "  ", "env:EDMD_MISSING_TEST_KAFKA_KEY", "whsec_"] {
+            cfg.kafka_ingest.as_mut().unwrap().message_hmac_secret = Some(key.into());
+            assert!(
+                cfg.validate()
+                    .iter()
+                    .any(|b| b.pfad == "kafka_ingest.message_hmac_secret")
+            );
+        }
+    }
+
     #[test]
     fn registry_namespace_requires_a_stable_tenant() {
         let mut cfg = minimal(serde_json::json!({}));

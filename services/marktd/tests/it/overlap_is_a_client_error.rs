@@ -20,10 +20,6 @@
 //!
 //! PostgreSQL is self-managed via testcontainers; only a Docker daemon is
 //! required.
-#![expect(
-    clippy::disallowed_methods,
-    reason = "a test connects straight to its throwaway container; pool sizing and lifetimes are a deployment concern"
-)]
 
 use mako_markt::{
     domain::{MaloId, Sparte},
@@ -35,10 +31,8 @@ use marktd::pg::{
     PgPreisblattDienstleistungRepository, PgPreisblattHardwareRepository, PgPreisblattKaRepository,
     PgPreisblattMessungRepository, PgPreisblattRepository,
 };
-use sqlx::PgPool;
 use time::macros::date;
 
-const SCHEMA: &str = include_str!("../../migrations/0001_initial.sql");
 const TENANT: &str = "9900357000004";
 const BO4E: &str = "v202607.0.0";
 
@@ -48,36 +42,6 @@ const MALO: &str = "51238696012";
 const MELO: &str = "DE0001112223334445556667778889990";
 const NB: &str = "9900000000001";
 const MSB: &str = "9900000000002";
-
-type PgContainer = testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>;
-
-async fn test_pool() -> Option<(PgPool, PgContainer)> {
-    let (url, container) = pg_container().await?;
-    let pool = PgPool::connect(&url).await.ok()?;
-    sqlx::raw_sql(SCHEMA)
-        .execute(&pool)
-        .await
-        .expect("apply schema");
-    mako_service::outbox::ensure_schema(&pool)
-        .await
-        .expect("outbox schema");
-    Some((pool, container))
-}
-
-/// Start a fresh throwaway `postgres:17-alpine`. `None` when Docker is absent.
-async fn pg_container() -> Option<(String, PgContainer)> {
-    use testcontainers::ImageExt;
-    use testcontainers::runners::AsyncRunner;
-    use testcontainers_modules::postgres::Postgres;
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .ok()?;
-    let port = container.get_host_port_ipv4(5432).await.ok()?;
-    let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-    Some((url, container))
-}
 
 /// Assert the repository answered `422` and said something the caller can act
 /// on, rather than `500`.
@@ -138,9 +102,7 @@ fn preisblatt(von: &str, bis: Option<&str>) -> serde_json::Value {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_self_overlapping_rollenzuordnung_list_is_unprocessable() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     let repo = PgMaloRepository::new(pool.clone());
 
     let zuordnung = |from, to| Rollenzuordnung {
@@ -199,9 +161,7 @@ async fn a_self_overlapping_rollenzuordnung_list_is_unprocessable() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_backdated_msb_assignment_is_unprocessable() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     PgMeloRepository::new(pool.clone(), TENANT)
         .upsert(
             &MELO.parse().expect("valid MeLo-ID"),
@@ -245,9 +205,7 @@ async fn a_backdated_msb_assignment_is_unprocessable() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_overlapping_netznutzungsvertrag_is_unprocessable() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     PgMaloRepository::new(pool.clone())
         .upsert(&malo_id(), Sparte::Strom, &bo4e_malo(), vec![], None, BO4E)
         .await
@@ -307,9 +265,7 @@ async fn an_overlapping_netznutzungsvertrag_is_unprocessable() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_overlapping_preisblatt_is_unprocessable_in_every_family() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     let first = preisblatt("2025-01-01", Some("2026-01-01"));
     let abutting = preisblatt("2026-01-01", None);
     let overlapping = preisblatt("2025-06-01", None);
@@ -403,9 +359,7 @@ async fn an_overlapping_preisblatt_is_unprocessable_in_every_family() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_check_violation_is_still_unprocessable() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     PgMaloRepository::new(pool.clone())
         .upsert(&malo_id(), Sparte::Strom, &bo4e_malo(), vec![], None, BO4E)
         .await
@@ -460,9 +414,7 @@ async fn the_preisblatt_endpoints_answer_an_overlap_with_422() {
     use mako_service::{Json, cedar::CedarEnforcer, oidc::JwtClaims};
     use marktd::handlers::{Claims, Tenant, preisblatt as h};
 
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     let enforcer = Arc::new(
         CedarEnforcer::from_policy_str(include_str!("../../policies/marktd.cedar"))
             .expect("policies/marktd.cedar parses"),

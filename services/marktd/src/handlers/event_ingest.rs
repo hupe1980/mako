@@ -163,7 +163,11 @@ pub async fn ingest_event(
     }
 
     let signature_verified = secret.0.is_some() && signed_id.is_some();
-    let event: InboundMakoEvent = match serde_json::from_slice(&body) {
+    let envelope = match mako_service::webhook::decode_event(&state.tenant, &body) {
+        Ok(value) => value,
+        Err(err) => return err.into_response(),
+    };
+    let event: InboundMakoEvent = match serde_json::from_value(envelope) {
         Ok(e) => e,
         Err(err) => {
             warn!(%err, "event_ingest: failed to deserialize CloudEvent");

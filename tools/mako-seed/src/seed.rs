@@ -928,10 +928,13 @@ async fn nn_rechnung(estate: &Estate) -> anyhow::Result<()> {
 /// Frist nor the answer.
 async fn gegenpartei(estate: &Estate) -> anyhow::Result<()> {
     for event in world::nachbar_ereignisse(time::OffsetDateTime::now_utc()) {
-        estate
-            .post("processd", "/webhook", &event)
-            .await?
-            .ok("POST processd /webhook")?;
+        mako_service::post_ce_with_retry(
+            &estate.http,
+            &format!("{}/webhook", estate.base("processd")),
+            &event,
+            Some(b"dev-processd-webhook-secret"),
+        )
+        .await?;
     }
     Ok(())
 }

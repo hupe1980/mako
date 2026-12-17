@@ -90,7 +90,7 @@ fn ce(id: &str, ce_type: &str, subject: &str, data: serde_json::Value) -> serde_
         "dataclassification":"confidential", "datacategory":"standard", "dataregulation":"GDPR",
         "specversion": "1.0",
         "id": id,
-        "source": "urn:mako:makod:tenant:test",
+        "source": mako_service::cloudevent::engine_source(TENANT),
         "type": ce_type,
         "subject": subject,
         "data": data,
@@ -469,4 +469,39 @@ async fn a_new_suppliers_kuendigung_is_announced_and_changes_nothing() {
         None,
         "the 55037 ends supply, not this"
     );
+}
+
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn contract_ownership_refusals_do_not_disclose_the_original_customer() {
+    let (pool, _db) = test_pool().await;
+    let owner = make_kunde(&pool, TENANT).await;
+    let second = make_kunde(&pool, TENANT).await;
+    let framework = serde_json::json!({"gueltig_von":"2026-01-01","erp_rahmenvertrag_id":"parent"});
+    for (resource, input) in [
+        ("rahmenvertraege", framework),
+        ("vertraege", vertrag_body("site")),
+    ] {
+        let path = |id| format!("/api/v1/kunden/{id}/{resource}");
+        let (created, original) = post(&pool, "halten", &path(owner), &input).await;
+        assert_eq!(created, StatusCode::CREATED, "{original}");
+        let (status, error) = post(&pool, "halten", &path(second), &input).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{error}");
+        assert_eq!(error["code"], "contract_owner_conflict");
+        assert!(!error.to_string().contains(&owner.to_string()));
+        if resource == "rahmenvertraege" {
+            let mut site = vertrag_body("foreign-site");
+            site["rahmenvertrag_id"] = original["rahmenvertrag_id"].clone();
+            let (status, error) = post(
+                &pool,
+                "halten",
+                &format!("/api/v1/kunden/{second}/vertraege"),
+                &site,
+            )
+            .await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{error}");
+            assert_eq!(error["code"], "invalid_contract_reference");
+            assert!(!error.to_string().contains(&owner.to_string()));
+        }
+    }
 }

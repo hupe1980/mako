@@ -52,7 +52,7 @@ fn oidc() -> serde_json::Value {
 
 #[test]
 fn startup_refuses_without_oidc() {
-    let err = config(serde_json::json!({ "erp_hmac_secret": "s3cret" }))
+    let err = config(serde_json::json!({ "inbound_webhook_secret": "s3cret" }))
         .check_auth_posture()
         .expect_err("a deployment with no [oidc] must not start");
     let msg = err.to_string();
@@ -78,7 +78,7 @@ fn startup_refuses_an_unsigned_inbound_webhook() {
         .check_auth_posture()
         .expect_err("an unsigned inbound webhook must not start");
     let msg = err.to_string();
-    for named in ["erp_hmac_secret", "ledger entry"] {
+    for named in ["inbound_webhook_secret", "ledger entry"] {
         assert!(
             msg.contains(named),
             "the refusal must name the unsigned door — {named:?} is missing from: {msg}"
@@ -87,8 +87,32 @@ fn startup_refuses_an_unsigned_inbound_webhook() {
 }
 
 #[test]
+fn the_ledger_verifier_and_outbound_signer_use_different_keys() {
+    for outgoing in [
+        serde_json::Value::Null,
+        "inbound".into(),
+        "whsec_aW5ib3VuZA==".into(),
+        "whsec_!".into(),
+    ] {
+        let cfg = config(serde_json::json!({
+            "allow_insecure_no_auth":true,
+            "inbound_webhook_secret":"inbound",
+            "erp_webhook_url":"https://erp.example/events",
+            "erp_hmac_secret":outgoing,
+        }));
+        assert!(cfg.check_auth_posture().is_err());
+    }
+    config(serde_json::json!({
+        "oidc":oidc(), "inbound_webhook_secret":"inbound",
+        "erp_webhook_url":"https://erp.example/events", "erp_hmac_secret":"outbound",
+    }))
+    .check_auth_posture()
+    .unwrap();
+}
+
+#[test]
 fn a_fully_configured_deployment_starts() {
-    config(serde_json::json!({ "oidc": oidc(), "erp_hmac_secret": "s3cret" }))
+    config(serde_json::json!({ "oidc": oidc(), "inbound_webhook_secret": "s3cret" }))
         .check_auth_posture()
         .expect("[oidc] plus a signed inbound webhook is a startable posture");
 }
@@ -130,16 +154,15 @@ fn auto_payout_without_a_debtor_iban_is_refused() {
     .expect("no auto_payout needs no debtor IBAN");
 }
 
-/// A config with two defects reports both, each at its path, not the first.
 #[test]
-fn two_defects_are_both_reported() {
+fn missing_credentials_and_debtor_iban_are_reported_together() {
     use mako_service::Daemon as _;
     let cfg = config(serde_json::json!({ "eeg": { "payout_mode": "automatic" } }));
     let pfade: Vec<String> = accountingd::Accountingd::validate(&cfg)
         .into_iter()
         .map(|b| b.pfad)
         .collect();
-    assert_eq!(pfade, ["oidc", "eeg.debtor_iban"]);
+    assert_eq!(pfade, ["oidc", "inbound_webhook_secret", "eeg.debtor_iban"]);
 }
 
 /// Automatic dunning states a Zahlungsfrist and charges a Mahngebühr on every

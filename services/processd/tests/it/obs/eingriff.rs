@@ -13,32 +13,6 @@ mod db_scenarios {
     use time::macros::{date, datetime};
     use uuid::Uuid;
 
-    type PgContainer = testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>;
-
-    async fn pg_pool() -> Option<(sqlx::PgPool, PgContainer)> {
-        use testcontainers::ImageExt;
-        use testcontainers::runners::AsyncRunner;
-        use testcontainers_modules::postgres::Postgres;
-
-        let container = Postgres::default()
-            .with_tag("17-alpine")
-            .start()
-            .await
-            .ok()?;
-        let port = container.get_host_port_ipv4(5432).await.ok()?;
-        let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .max_connections(2)
-            .connect(&url)
-            .await
-            .ok()?;
-        processd::pg::MIGRATOR
-            .run(&pool)
-            .await
-            .expect("apply processd schema");
-        Some((pool, container))
-    }
-
     const TENANT: &str = "9900357000004";
 
     fn event(ce_type: &str, process: Uuid, at: OffsetDateTime, akteur: &str) -> serde_json::Value {
@@ -62,9 +36,7 @@ mod db_scenarios {
     #[tokio::test]
     #[ignore = "requires Docker (testcontainers PostgreSQL)"]
     async fn the_seeded_month_reports_a_quarter_in_each_class() {
-        let Some((pool, _pg)) = pg_pool().await else {
-            return;
-        };
+        let (pool, _pg) = crate::pg_pool(2).await;
         let obs = ObsState {
             repo: processd::obs::pg::PgProcessProjectionRepository::new(pool.clone()),
             tenant: TENANT.to_owned(),

@@ -140,6 +140,7 @@ pub(super) fn cmd_wim_msb_rechnung_stellen<'a>(
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CorrectnessRequest {
+    #[serde(default, deserialize_with = "super::present_selector")]
     process_id: Option<mako_engine::ids::ProcessId>,
     invoice_ref: String,
     reason: String,

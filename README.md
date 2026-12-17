@@ -59,9 +59,8 @@ Follow [Getting Started](https://hupe1980.github.io/mako/docs/guide/getting-star
 
 - **Restore a supplier close.** Run `just recovery-drill` to recover an invoice and its credit, then verify whether a pending delivery can resume. [Recovery guide](https://hupe1980.github.io/mako/docs/reference/recovery/)
 - **Check a held supplier switch.** Open the approved Freigabe for command handoff and its Klärfall for the applicant’s and incumbent’s receipt evidence. [Operator guide](https://hupe1980.github.io/mako/docs/services/processd/#approved-strom-notices)
-
-- **Answer an iMS Vorabinformation.** Select the addressed announcement by Messlokation, gMSB and original document and transaction numbers. The wMSB owns the reply, while LF and NB receive informational copies. [Operator guide](https://hupe1980.github.io/mako/docs/services/makod/#answer-an-ims-vorabinformation)
-
+- **Answer an iMS Vorabinformation.** When several announcements share a Messlokation, copy the matching entry from `open_references` into `market_reference`. Only the wMSB answers. [Operator guide](https://hupe1980.github.io/mako/docs/services/makod/#answer-an-ims-vorabinformation)
+- **Check a German electricity schedule.** Run `makod fahrplan` to verify a nomination and render an offline ESS 2.3 schedule. [Fahrplan guide](https://hupe1980.github.io/mako/docs/reference/schedules/)
 - **Review a shadow cohort.** Rehearse a captured Anmeldung offline, inspect unassessed messages and record an NB decision in the Desk. [Operator guide](https://hupe1980.github.io/mako/docs/services/processd/#isolated-shadow-review)
 
 ## Architecture

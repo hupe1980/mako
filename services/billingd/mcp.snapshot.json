@@ -29,10 +29,9 @@
         "threshold_pct": {
           "description": "Anomaly threshold in percent (default 20 — alert when deviation > 20%).",
           "type": [
-            "number",
+            "string",
             "null"
-          ],
-          "format": "double"
+          ]
         }
       }
     },

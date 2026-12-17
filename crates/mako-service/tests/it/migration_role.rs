@@ -16,9 +16,6 @@ use std::sync::Arc;
 
 use mako_service::config::DatabaseConfig;
 use mako_service::{Daemon, ServiceConfig, ServiceContext};
-use testcontainers::ImageExt as _;
-use testcontainers::runners::AsyncRunner;
-use testcontainers_modules::postgres::Postgres;
 
 #[derive(serde::Deserialize)]
 struct Cfg {
@@ -56,19 +53,13 @@ impl Daemon for Probe {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers)"]
 async fn the_owner_migrates_and_the_runtime_role_is_granted_data_access() {
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .expect("start postgres");
-    let port = container.get_host_port_ipv4(5432).await.expect("port");
-    let owner_url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-    let app_url = format!("postgres://probe_app:app@127.0.0.1:{port}/postgres");
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test connects straight to its throwaway container"
-    )]
-    let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner");
+    use sqlx::ConnectOptions as _;
+    let (owner, _container) = mako_test_support::postgres::postgres(4).await;
+    let owner_url = mako_test_support::postgres::database_url(&owner);
+    let mut runtime = owner.connect_options().to_url_lossy();
+    runtime.set_username("probe_app").unwrap();
+    runtime.set_password(Some("app")).unwrap();
+    let app_url = runtime.as_str();
     sqlx::query("CREATE ROLE probe_app LOGIN PASSWORD 'app'")
         .execute(&owner)
         .await
@@ -95,7 +86,7 @@ async fn the_owner_migrates_and_the_runtime_role_is_granted_data_access() {
         clippy::disallowed_methods,
         reason = "the test connects straight to its throwaway container"
     )]
-    let app = sqlx::PgPool::connect(&app_url).await.expect("app");
+    let app = sqlx::PgPool::connect(app_url).await.expect("app");
     sqlx::query("INSERT INTO probe VALUES (1)")
         .execute(&app)
         .await

@@ -18,8 +18,7 @@
 //! | `de.mako.accounting.payment.due` | SEPA collection run dispatched (once per run) |
 //! | `de.mako.accounting.erstattung.faellig` | Jahresabschluss refund with a protected pain.001 document |
 //!
-//! All outbound CloudEvents are signed with Standard Webhooks when
-//! `erp_hmac_secret` is set. The §§41f/41g Sperr- and Entsperrauftrag are
+//! ERP deliveries require `erp_hmac_secret` for Standard Webhooks signatures. The §§41f/41g Sperr- and Entsperrauftrag are
 //! **market messages** — ORDERS 17115/17117 dispatched through `makod` — and the
 //! CloudEvent announces the dispatch rather than carrying it.
 //!
@@ -86,11 +85,8 @@ impl Daemon for Accountingd {
 
     /// Automatic payouts require usable debtor and bank details at startup.
     fn validate(cfg: &config::AccountingdConfig) -> Vec<mako_service::Befund> {
-        use mako_service::findings::{Befund, Bereich};
-        let mut out = Vec::new();
-        if let Err(e) = cfg.check_auth_posture() {
-            out.push(Befund::aus_fehler("oidc", e).bereich(Bereich::Zugriff));
-        }
+        use mako_service::findings::Befund;
+        let mut out = cfg.auth_findings();
         if let Err(e) = rubo4e::identifiers::MarktpartnerId::new(cfg.lf_mp_id.trim()) {
             out.push(Befund::blockiert(
                 "lf_mp_id",
@@ -254,7 +250,16 @@ impl Daemon for Accountingd {
         mako_service::policy::PolicyReport::new()
             .posture_flag("allow_insecure_no_auth", cfg.allow_insecure_no_auth)
             .posture_presence("oidc", cfg.oidc.is_some(), true)
-            .posture_presence("erp_hmac_secret", cfg.erp_hmac_secret.is_some(), true)
+            .posture_presence(
+                "inbound_webhook_secret",
+                cfg.inbound_webhook_secret.is_some(),
+                true,
+            )
+            .posture_presence(
+                "erp_hmac_secret",
+                cfg.erp_hmac_secret.is_some(),
+                cfg.erp_webhook_url.is_some(),
+            )
     }
 
     async fn build(

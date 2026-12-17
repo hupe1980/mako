@@ -5,6 +5,12 @@
 //! `ConfigFile` denies unknown fields, so a key it does not declare is a
 //! startup failure rather than a silent drop.
 
+fn read(name: &str) -> toml::Value {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../deploy/demo/{name}"));
+    toml::from_str(&std::fs::read_to_string(&path).expect("readable")).expect("toml")
+}
+
 /// The demo configuration, from this crate's own location.
 fn demo_config() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/demo/makod.toml")
@@ -55,11 +61,6 @@ fn the_demo_config_names_no_key_the_service_ignores() {
 /// the boot refuses otherwise.
 #[test]
 fn every_commanding_service_has_its_own_key_granted_act_on_behalf() {
-    let read = |name: &str| -> toml::Value {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(format!("../../deploy/demo/{name}"));
-        toml::from_str(&std::fs::read_to_string(&path).expect("readable")).expect("toml")
-    };
     let makod = read("makod.toml");
     let keys: Vec<(String, String)> = makod["http"]["auth_keys"]
         .as_array()
@@ -99,4 +100,60 @@ fn every_commanding_service_has_its_own_key_granted_act_on_behalf() {
         assert_eq!(owner, Some(svc), "{svc} presents another's makod key");
         assert!(granted.contains(&svc), "{svc} is not granted act_on_behalf");
     }
+}
+
+#[test]
+fn demo_webhooks_match_the_receiver_and_never_share_direction_keys() {
+    let makod = read("makod.toml");
+    let marktd = read("marktd.toml");
+    let billing = read("billingd.toml");
+    let accounting = read("accountingd.toml");
+    let mut keys = std::collections::HashSet::new();
+    let mut check = |outbound: &toml::Value, inbound: &toml::Value| {
+        let decode =
+            |key: &toml::Value| mako_service::webhook::signing_key(key.as_str().unwrap()).unwrap();
+        let key = decode(outbound);
+        assert!(
+            key == decode(inbound),
+            "receiver key differs from the sender"
+        );
+        assert!(
+            keys.insert(key),
+            "demo webhook directions must have distinct keys"
+        );
+    };
+    check(
+        &makod["erp"]["webhook_secret"],
+        &marktd["webhook"]["inbound_secret"],
+    );
+    check(
+        &billing["erp_hmac_secret"],
+        &accounting["inbound_webhook_secret"],
+    );
+    let endpoints = marktd["subscriptions"]["endpoints"].as_array().unwrap();
+    let endpoint = |svc: &str| {
+        &endpoints
+            .iter()
+            .find(|e| e["name"].as_str() == Some(svc))
+            .unwrap()["secret"]
+    };
+    for svc in ["edmd", "invoicd"] {
+        check(
+            endpoint(svc),
+            &read(&format!("{svc}.toml"))["webhook"]["inbound_secret"],
+        );
+    }
+    check(
+        endpoint("vertragd"),
+        &read("vertragd.toml")["inbound_secret"],
+    );
+    check(
+        &read("edmd.toml")["subscriptions"]["endpoints"][0]["secret"],
+        &marktd["webhook"]["edmd_formula_secret"],
+    );
+    check(endpoint("makod"), &makod["marktd"]["webhook_secret"]);
+    check(
+        endpoint("processd"),
+        &read("processd.toml")["webhook"]["inbound_secret"],
+    );
 }

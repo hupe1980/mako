@@ -10,7 +10,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.57.0"
+    "version": "0.58.0"
   },
   "paths": {
     "/api/v1/aggregatorvertraege": {
@@ -1903,6 +1903,16 @@
               }
             }
           },
+          "409": {
+            "description": "ERP reference belongs to a different customer or framework",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "422": {
             "description": "A refusal naming the rule that decided",
             "content": {
@@ -1981,7 +1991,7 @@
           "vertraege"
         ],
         "summary": "`POST /api/v1/kunden/{id}/vertraege` — create a supply contract.",
-        "description": "The contract, its components and the intent to register each commodity at\nthe NB commit together; the registrations are then performed by the outbound\nworker, so neither a crash nor a `processd` outage loses one.\n\nIdempotent on `erp_contract_id`: a replay returns `200` and dispatches\nnothing.\n\n## What is refused\n\n- a term § 309 Nr. 9 BGB does not permit for a consumer, or an\n  Ersatzversorgung running past the § 38 Abs. 4 EnWG three months;\n- a gas component registered at the NB whose Anmeldung NN 44001 lacks a\n  contract fact the column makes Muss — the Anlass, the Netznutzungsvertrag\n  and its Zahler, the Gemeinderabatt, an Abrechnungsintervall, or the\n  Kunde's name and address (UTILMD AHB Gas 1.2 Kap. 5.6). Each is named.",
+        "description": "The contract, its components and the intent to register each commodity at\nthe NB commit together; the registrations are then performed by the outbound\nworker, so neither a crash nor a `processd` outage loses one.\n\nReplaying `erp_contract_id` for the same customer and framework returns `200` without dispatch.\n\n## What is refused\n\n- a term § 309 Nr. 9 BGB does not permit for a consumer, or an\n  Ersatzversorgung running past the § 38 Abs. 4 EnWG three months;\n- a gas component registered at the NB whose Anmeldung NN 44001 lacks a\n  contract fact the column makes Muss — the Anlass, the Netznutzungsvertrag\n  and its Zahler, the Gemeinderabatt, an Abrechnungsintervall, or the\n  Kunde's name and address (UTILMD AHB Gas 1.2 Kap. 5.6). Each is named.",
         "operationId": "create_vertrag",
         "parameters": [
           {
@@ -2043,6 +2053,16 @@
           },
           "404": {
             "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ERP reference belongs to a different customer or framework",
             "content": {
               "application/json": {
                 "schema": {

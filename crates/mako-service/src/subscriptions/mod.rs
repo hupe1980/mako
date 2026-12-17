@@ -119,10 +119,13 @@ pub struct ConfigEndpoint {
     pub name: String,
     /// Where deliveries are POSTed; not address-checked, the operator named it.
     pub url: String,
-    /// The secret the receiver verifies with (`env:VAR` reads it from the
-    /// environment); unsigned when absent.
+    /// Required signing key. Use `env:VAR` to read it from the environment.
     #[serde(default)]
     pub secret: Option<SecretString>,
+    /// Second signing key during rotation.
+    pub previous_secret: Option<SecretString>,
+    /// Exclusive RFC 3339 cutoff with whole seconds.
+    pub previous_secret_until: Option<String>,
     /// `mako_events::matches` patterns; empty matches every type.
     #[serde(default)]
     pub event_types: Vec<String>,
@@ -177,11 +180,8 @@ impl SubscriptionsConfig {
                     format!("endpoint name {:?} is empty or named twice", e.name),
                 ));
             }
-            if let Some(Err(var)) = e.secret.as_ref().map(resolved) {
-                out.push(Befund::blockiert(
-                    format!("{path}.secret"),
-                    format!("the secret names the unset environment variable {var}"),
-                ));
+            if let Err((field, message)) = e.credentials() {
+                out.push(Befund::blockiert(format!("{path}.{field}"), message));
             }
             if e.url.trim().is_empty() {
                 out.push(Befund::blockiert(
@@ -230,9 +230,69 @@ pub fn silent_patterns(event_types: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// A config secret, `env:VAR` read from the environment.
-fn resolved(secret: &SecretString) -> Result<SecretString, String> {
-    crate::config::resolve_env_secret(secret.expose_secret()).map_err(|e| e.var)
+struct Credentials {
+    current: SecretString,
+    previous: Option<(SecretString, time::OffsetDateTime)>,
+}
+
+impl ConfigEndpoint {
+    fn credentials(&self) -> Result<Credentials, (&'static str, String)> {
+        let resolve = |key: &SecretString, field: &'static str| {
+            crate::config::resolve_env_secret(key.expose_secret()).map_err(|e| {
+                (
+                    field,
+                    format!("the secret names the unset environment variable {}", e.var),
+                )
+            })
+        };
+        let current = resolve(
+            self.secret.as_ref().ok_or_else(|| {
+                (
+                    "secret",
+                    "a named endpoint requires a signing key".to_owned(),
+                )
+            })?,
+            "secret",
+        )?;
+        let previous = match (&self.previous_secret, &self.previous_secret_until) {
+            (None, None) => None,
+            (Some(key), Some(cutoff)) => {
+                let until = time::OffsetDateTime::parse(
+                    cutoff,
+                    &time::format_description::well_known::Rfc3339,
+                )
+                .ok()
+                .filter(|t| t.nanosecond() == 0)
+                .ok_or_else(|| {
+                    (
+                        "previous_secret_until",
+                        "use an RFC 3339 timestamp with whole seconds".to_owned(),
+                    )
+                })?;
+                Some((resolve(key, "previous_secret")?, until))
+            }
+            (None, Some(_)) => {
+                return Err((
+                    "previous_secret",
+                    "supply the previous key for this cutoff".into(),
+                ));
+            }
+            (Some(_), None) => {
+                return Err((
+                    "previous_secret_until",
+                    "set the previous key's cutoff".into(),
+                ));
+            }
+        };
+        crate::webhook::SigningKeys::new(
+            current.expose_secret(),
+            previous
+                .as_ref()
+                .map(|(key, until)| (key.expose_secret(), until.unix_timestamp())),
+        )
+        .map_err(|e| ("secret", e.to_string()))?;
+        Ok(Credentials { current, previous })
+    }
 }
 
 /// Create the endpoint and delivery tables. Run it after
@@ -407,24 +467,33 @@ impl Subscriptions {
                     .default_secret
                     .as_ref()
                     .map(ExposeSecret::expose_secret),
+                previous: None,
                 event_types: &[],
                 extensions: serde_json::json!({}),
             });
         }
         // An `env:` secret is read when it is written, so a rotated variable
         // takes effect on the next start; an unset one is a blocking finding.
-        let secrets: Vec<Option<SecretString>> = self
+        let secrets: Vec<Credentials> = self
             .inner
             .cfg
             .endpoints
             .iter()
-            .map(|e| e.secret.as_ref().and_then(|s| resolved(s).ok()))
-            .collect();
+            .map(|e| {
+                e.credentials().map_err(|(field, message)| {
+                    sqlx::Error::Protocol(format!("endpoint {}.{field}: {message}", e.name))
+                })
+            })
+            .collect::<Result<_, _>>()?;
         for (i, e) in self.inner.cfg.endpoints.iter().enumerate() {
             owned.push(store::ConfigOwned {
                 name: &e.name,
                 url: &e.url,
-                secret: secrets[i].as_ref().map(ExposeSecret::expose_secret),
+                secret: Some(secrets[i].current.expose_secret()),
+                previous: secrets[i]
+                    .previous
+                    .as_ref()
+                    .map(|(key, until)| (key.expose_secret(), *until)),
                 event_types: &e.event_types,
                 extensions: serde_json::to_value(&e.extensions)
                     .unwrap_or_else(|_| serde_json::json!({})),
@@ -552,6 +621,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn named_endpoints_require_resolvable_distinct_keys_and_a_cutoff() {
+        for keys in [
+            "",
+            "secret = 'env:MAKO_TEST_ABSENT_WEBHOOK_KEY_10982'",
+            "secret = '   '",
+            "secret = 'whsec_!'",
+            "secret = 'old'\nprevious_secret = 'other'",
+            "secret = 'old'\nprevious_secret_until = '2030-01-01T00:00:00Z'",
+            "secret = 'old'\nprevious_secret = 'whsec_b2xk'\nprevious_secret_until = '2030-01-01T00:00:00Z'",
+            "secret = 'old'\nprevious_secret = 'other'\nprevious_secret_until = '2030-01-01T00:00:00.1Z'",
+        ] {
+            let cfg: SubscriptionsConfig = toml::from_str(&format!(
+                "[[endpoints]]\nname = 'a'\nurl = 'https://receiver.example'\n{keys}"
+            ))
+            .unwrap();
+            assert_eq!(cfg.befunde().len(), 1, "{keys}");
+        }
+    }
+
     /// A config endpoint named `default`, named twice or without a URL blocks
     /// the boot; `allow_loopback` is a warning.
     #[test]
@@ -560,12 +649,15 @@ mod tests {
             r#"
             allow_loopback = true
             [[endpoints]]
+            secret = "test-key"
             name = "default"
             url = "http://a"
             [[endpoints]]
+            secret = "test-key"
             name = "x"
             url = ""
             [[endpoints]]
+            secret = "test-key"
             name = "x"
             url = "http://b"
             "#,
@@ -602,6 +694,7 @@ mod tests {
         let cfg: SubscriptionsConfig = toml::from_str(
             r#"
             [[endpoints]]
+            secret = "test-key"
             name = "erp"
             url = "https://erp.example"
             event_types = ["de.mako.vertrag.*", "de.sperr.*"]

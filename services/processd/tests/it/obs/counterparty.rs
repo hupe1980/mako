@@ -8,32 +8,6 @@ mod db_scenarios {
     use time::{Duration, OffsetDateTime};
     use uuid::Uuid;
 
-    type PgContainer = testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>;
-
-    async fn pg_pool() -> Option<(sqlx::PgPool, PgContainer)> {
-        use testcontainers::ImageExt;
-        use testcontainers::runners::AsyncRunner;
-        use testcontainers_modules::postgres::Postgres;
-
-        let container = Postgres::default()
-            .with_tag("17-alpine")
-            .start()
-            .await
-            .ok()?;
-        let port = container.get_host_port_ipv4(5432).await.ok()?;
-        let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .max_connections(2)
-            .connect(&url)
-            .await
-            .ok()?;
-        processd::pg::MIGRATOR
-            .run(&pool)
-            .await
-            .expect("apply processd schema");
-        Some((pool, container))
-    }
-
     const TENANT: &str = mako_service::oidc::demo::TENANT;
     const NB: &str = "9900000000003";
 
@@ -74,9 +48,7 @@ mod db_scenarios {
     #[tokio::test]
     #[ignore = "needs Docker — just test-processd-db"]
     async fn one_query_reads_the_partners_period_and_the_fold_counts_it() {
-        let Some((pool, _c)) = pg_pool().await else {
-            panic!("Docker is required for this suite");
-        };
+        let (pool, _c) = crate::pg_pool(2).await;
         // 01.10.2026 00:30 Berlin is 30.09. 22:30 UTC: inside a period that
         // starts on the 1st, though its UTC date is the 30th.
         let start = datetime!(2026-09-30 22:30 UTC);
@@ -181,11 +153,8 @@ mod db_scenarios {
     async fn an_lf_caller_reads_no_nb_process_over_mcp() {
         use mako_service::oidc::demo;
 
-        let Some((pool, container)) = pg_pool().await else {
-            panic!("Docker is required for this suite");
-        };
-        let port = container.get_host_port_ipv4(5432).await.expect("port");
-        let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
+        let (pool, _container) = crate::pg_pool(2).await;
+        let url = mako_test_support::postgres::database_url(&pool);
         let mut cfg: toml::Value =
             toml::from_str(include_str!("../../../../../deploy/demo/processd.toml"))
                 .expect("parses");

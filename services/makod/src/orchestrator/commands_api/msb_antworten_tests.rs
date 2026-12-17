@@ -162,6 +162,13 @@ async fn a_blocking_answer_selects_one_open_addressed_order() {
         matches!(send(answer(None)).await, Err(DispatchError::MarketReferenceMismatch { ambiguous:false, candidates }) if candidates.is_empty())
     );
     seed_blocking_order(&state, "DOC-A").await;
+    let other = "51238696020";
+    super::seed_stale_alias(&state, MALO_ID, other, 1).await;
+    let mut wrong = answer(None);
+    wrong["malo_id"] = other.into();
+    assert!(
+        matches!(send(wrong).await, Err(DispatchError::MarketReferenceMismatch { ambiguous:false, candidates }) if candidates.is_empty())
+    );
     seed_blocking_order(&state, "DOC-B").await;
     let Err(DispatchError::MarketReferenceMismatch {
         ambiguous: true,
@@ -593,7 +600,7 @@ async fn seed_technik_auftrag(state: &CommandsApiState) {
             validation_passed: true,
             validation_errors: vec![],
         },
-        &auftrag_key(NB_MP_ID, "TECH-4711"),
+        &auftrag_key(NB_MP_ID, MSB_MP_ID, "TECH-4711"),
     )
     .await;
 }
@@ -616,6 +623,20 @@ fn technik_antwort(besteller: &str, code: &str) -> serde_json::Value {
 async fn the_confirmed_technik_auftrag_remains_open_until_the_field_report() {
     let state = state_for(MSB_MP_ID, &["MSB"]).await;
     seed_technik_auftrag(&state).await;
+    let mut other = state_for("9905550000005", &["MSB"]).await;
+    other.store = state.store.clone();
+    other.tenant_id = state.tenant_id;
+    assert!(matches!(
+        dispatch_command(
+            &other,
+            mako_engine::envelope::Akteur::System,
+            mako_markt::commands::WIM_TECHNIK_AENDERUNG_BEANTWORTEN,
+            &technik_antwort("NB", "A02"),
+        )
+        .await,
+        Err(DispatchError::ProcessNotFound { .. })
+    ));
+    assert!(outbox(&state, "ORDRSP").await.is_empty());
     dispatch_command(
         &state,
         mako_engine::envelope::Akteur::System,
@@ -631,7 +652,7 @@ async fn the_confirmed_technik_auftrag_remains_open_until_the_field_report() {
     assert_eq!(ordrsp[0].1["antwort_codeliste"], "E_0249");
     let current = current_state::<mako_wim::technik_aenderung::WimTechnikAenderungWorkflow>(
         &state,
-        &mako_wim::technik_aenderung::auftrag_key(NB_MP_ID, "TECH-4711"),
+        &mako_wim::technik_aenderung::auftrag_key(NB_MP_ID, MSB_MP_ID, "TECH-4711"),
         mako_wim::technik_aenderung::WORKFLOW_NAME,
     )
     .await
@@ -793,25 +814,56 @@ async fn reading_answers_select_only_the_addressed_msbs_open_pid() {
         )
         .await
     };
-    let mut body = serde_json::json!({"anfragender_mp_id":NB_MP_ID, "dokumentennummer":"SHARED","codeliste":"E_0219","antwortcode":"Z19"});
-    for request in [body.clone(), {
-        let mut other = body.clone();
-        other["orders_pid"] = 17_113.into();
-        other
-    }] {
-        assert!(
-            matches!(reject(request).await,Err(DispatchError::ReadingOrderMismatch { pids }) if pids == [17_004,17_102])
+    let reference = |pid: u32| {
+        serde_json::json!({
+            "anfragender_mp_id": NB_MP_ID, "dokumentennummer": "SHARED",
+            "msb_mp_id": MSB_MP_ID, "orders_pid": pid
+        })
+    };
+    let mut body = reference(17_004);
+    body["codeliste"] = "E_0219".into();
+    body["antwortcode"] = "Z19".into();
+    let mut ambiguous = body.clone();
+    ambiguous.as_object_mut().unwrap().remove("orders_pid");
+    let mut foreign = body.clone();
+    foreign["orders_pid"] = 17_113.into();
+    for request in [ambiguous, foreign] {
+        let Err(DispatchError::ReadingOrderMismatch { open_orders }) = reject(request).await else {
+            panic!("expected only the two local orders");
+        };
+        assert_eq!(
+            serde_json::to_value(open_orders).unwrap(),
+            serde_json::json!([reference(17_004), reference(17_102)])
         );
     }
     assert!(outbox(&state, "ORDRSP").await.is_empty());
-    body["orders_pid"] = 17_004.into();
     reject(body.clone()).await.unwrap();
-    assert!(
-        matches!(reject(body.clone()).await,Err(DispatchError::ReadingOrderMismatch { pids }) if pids == [17_102])
+    let Err(DispatchError::ReadingOrderMismatch { open_orders }) = reject(body.clone()).await
+    else {
+        panic!("a settled order cannot be answered twice");
+    };
+    assert_eq!(
+        serde_json::to_value(open_orders).unwrap(),
+        serde_json::json!([reference(17_102)])
     );
     body["orders_pid"] = 17_102.into();
     body["codeliste"] = "E_0442".into();
     body["antwortcode"] = "A04".into();
+    for (field, value) in [
+        ("orders_pid", serde_json::Value::Null),
+        ("msb_mp_id", serde_json::Value::Null),
+        ("msb_mp_id", NB_MP_ID.into()),
+        ("anfragender_mp_id", "unknown".into()),
+        ("dokumentennummer", " SHARED".into()),
+    ] {
+        let mut invalid = body.clone();
+        invalid[field] = value;
+        assert!(matches!(
+            reject(invalid).await,
+            Err(DispatchError::InvalidPayload(_))
+        ));
+    }
+    assert_eq!(outbox(&state, "ORDRSP").await.len(), 1);
     reject(body).await.unwrap();
     assert_eq!(outbox(&state, "ORDRSP").await.len(), 2);
 }
@@ -888,6 +940,21 @@ async fn an_anfrage_von_werten_is_answered_with_its_lastgang() {
               "dtm_to": "202611012330+00", "obis_code": "1-1:1.29.0" },
         ],
     });
+    for field in ["orders_pid", "msb_mp_id"] {
+        let mut invalid = body.clone();
+        invalid[field] = serde_json::Value::Null;
+        assert!(matches!(
+            dispatch_command(
+                &state,
+                mako_engine::envelope::Akteur::System,
+                mako_markt::commands::GPKE_DATENABRUF_WERTE_SENDEN,
+                &invalid
+            )
+            .await,
+            Err(DispatchError::InvalidPayload(_))
+        ));
+    }
+    assert!(outbox(&state, "MSCONS").await.is_empty());
     dispatch_command(
         &state,
         mako_engine::envelope::Akteur::System,

@@ -651,12 +651,14 @@ pub async fn upsert_identitaet(
 ) -> Result<PortalWrite> {
     let mut tx = pool.begin().await?;
     // Serialize the seat count with all other additions and erasure for this customer.
-    if sqlx::query_scalar::<_, Uuid>("SELECT id FROM kunden WHERE tenant=$1 AND id=$2 FOR UPDATE")
-        .bind(tenant)
-        .bind(customer_id)
-        .fetch_optional(&mut *tx)
-        .await?
-        .is_none()
+    if sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM kunden WHERE tenant=$1 AND id=$2 AND erased_at IS NULL FOR UPDATE",
+    )
+    .bind(tenant)
+    .bind(customer_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .is_none()
     {
         return Ok(PortalWrite::CustomerNotFound);
     }

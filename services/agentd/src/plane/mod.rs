@@ -370,6 +370,47 @@ mod tests {
         );
     }
 
+    #[test]
+    fn explaining_an_invoice_cannot_score_it_or_trigger_review() {
+        let model = find_manifest("billing-anomaly-agent").unwrap();
+        assert!(model.spec.memory.is_none());
+        assert!(model.spec.oversight.is_none());
+        let mut tools: Vec<_> = model
+            .spec
+            .tools
+            .iter()
+            .map(|t| t.reference.as_str())
+            .collect();
+        tools.sort_unstable();
+        assert_eq!(
+            tools,
+            [
+                "tool://billingd/explain_invoice_position",
+                "tool://billingd/get_billing_record"
+            ]
+        );
+        let schema = serde_json::to_value(model.output_schema().unwrap()).unwrap();
+        let fields = schema["properties"].as_object().unwrap();
+        assert_eq!(fields.len(), 3);
+        for key in ["record_id", "explanation", "position_explanation"] {
+            assert!(fields.contains_key(key));
+        }
+    }
+
+    #[test]
+    fn advisory_results_exclude_unverified_actions_and_amounts() {
+        for (name, field) in [
+            ("portald-agent", "notification_safe"),
+            ("portald-agent", "customer_portal_active"),
+            ("tariff-optimization-agent", "potential_annual_savings_eur"),
+            ("eeg-compliance-agent", "penalty_exposure_eur_month"),
+        ] {
+            let model = find_manifest(name).unwrap();
+            let schema = serde_json::to_string(model.output_schema().unwrap()).unwrap();
+            assert!(!schema.contains(field), "{name} cannot establish {field}");
+        }
+    }
+
     /// Every specialist returns a shape, not prose.
     ///
     /// A fenced `## OUTPUT FORMAT` block inside a prompt states the contract in
@@ -531,6 +572,8 @@ mod tests {
         // person's question across services; no service publishes that. The
         // Einrichtung's pre-fill reads a sentence and reads no service.
         const NO_PROMPT_NEEDED: &[&str] = &[
+            // The invoice preview prompt recalculates a bill. An explanation reads only stored evidence.
+            "billing-anomaly-agent",
             "deadline-alert-agent",
             "desk-assistant",
             "einrichtung-assistent",
@@ -585,17 +628,8 @@ mod tests {
         }
     }
 
-    /// A *literal* memory subject must be operator-global; anything about a
-    /// party must be a **binding**.
-    ///
-    /// `subject` is the unit `MemoryStore::forget_subject` erases. A literal one
-    /// on a per-customer specialist therefore pools every Marktlokation's facts
-    /// under one key: one customer's history is recalled into another's run, and
-    /// a GDPR Art. 17 erasure naming one person cannot be satisfied without
-    /// destroying everybody's.
-    ///
-    /// A binding (`$correlation/malo`) resolves per run, which is what makes
-    /// per-customer memory safe; a literal is one fixed pile for every run.
+    /// A literal subject pools recall and erasure across every Marktlokation.
+    /// Only operator-wide facts can share one.
     #[test]
     fn a_literal_memory_subject_must_be_operator_wide() {
         use agentplane::manifest::MemorySubject;

@@ -12,7 +12,7 @@
 //! ## Security model
 //!
 //! - **Inbound webhook** (`POST /webhook`): Standard Webhooks verification with
-//!   the configured `erp_hmac_secret`.
+//!   the configured `inbound_webhook_secret`.
 //! - **REST endpoints**: OIDC JWT via the `Claims` extractor, then a Cedar
 //!   check. Dev mode: synthetic claims.
 //! - **MCP tools**: protected by `McpAuth` (API-key bearer or OIDC).
@@ -675,9 +675,7 @@ pub struct LedgerQuery {
 ///
 /// ## Security
 ///
-/// When `erp_hmac_secret` is configured, the Standard Webhooks headers
-/// is verified before any processing. Requests without a valid signature are rejected
-/// with HTTP 403 to prevent fake invoice injection.
+/// With `inbound_webhook_secret` set, an invalid signature returns 401 before any ledger write.
 ///
 /// Supported event types:
 /// - `de.mako.billing.rechnung.erstellt` → debit entry
@@ -692,7 +690,10 @@ pub async fn ingest_webhook(
 ) -> impl IntoResponse {
     // ── Inbound Standard Webhooks verification ────────────────────────
     use secrecy::ExposeSecret;
-    let secret = cfg.erp_hmac_secret.as_ref().map(|s| s.expose_secret());
+    let secret = cfg
+        .inbound_webhook_secret
+        .as_ref()
+        .map(|s| s.expose_secret());
     let ce = match mako_service::webhook::verify_cloud_event(&cfg.tenant, secret, &headers, &body) {
         Ok(event) => event,
         Err(err) => return err.into_response(),

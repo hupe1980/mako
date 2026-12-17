@@ -6,6 +6,9 @@ pass-through costs in `marktd`, and issues the result as a BO4E `Rechnung` with
 an EN 16931 model (XRechnung CII, PEPPOL UBL, ZUGFeRD via `outputd`). It knows
 no grid topology, no EDIFACT and no customer master data.
 
+Billingd scores invoices in Rust before dispatch. Look up the stored findings
+by record ID. A model is never required to hold, review or release an invoice.
+
 | | |
 |---|---|
 | **Port** | 9280 (`deploy/ports.toml`) |
@@ -16,6 +19,8 @@ no grid topology, no EDIFACT and no customer master data.
 | **Depends on** | `productd`, `edmd`, `marktd`, `vertragd`, `outputd`, `accountingd` |
 
 `POST /api/v1/billing/charges/match` checks a complete set of charge references and evidence digests for one tenant, contract and MaLo. It returns a boolean.
+
+For `RATED_PRODUCT_UNREPRESENTABLE`, check the quantity and rate units. If a calculation returns `INVOICE_TOTAL_UNREPRESENTABLE`, check the amounts and advances before retrying. Keep the original quantities and prices at full precision.
 
 Read unrounded `rated-charge@1` documents in `rated_charges` on previews and billing records. Contract-rated lines identify the contract in `source_reference` as `mako:vertrag/<id>`. A supplier’s out-of-scope fee uses section `fees`. Municipal assessments use `energy.public-fee` and receive a separate Gebührenbescheid. A Storno reverses the booked lines. A revised reading emits the difference at the booked price. A price change reverses the outstanding quantity and issues the full new rating. Keep both lines together in that order. A retry returns the existing replacement ID.
 

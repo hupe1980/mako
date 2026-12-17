@@ -9,6 +9,12 @@
     "subject": {
       "$ref": "#/$defs/PartyReference"
     },
+    "also_known_as": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ContractAlias"
+      }
+    },
     "basis": {
       "type": "string",
       "const": "request"
@@ -42,6 +48,30 @@
         "id": {
           "type": "string",
           "format": "uuid"
+        }
+      },
+      "required": [
+        "kind",
+        "scheme",
+        "id"
+      ]
+    },
+    "ContractAlias": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "contract"
+        },
+        "scheme": {
+          "type": "string",
+          "const": "mako"
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^mako:vertrag/\\S+$",
+          "maxLength": 160
         }
       },
       "required": [

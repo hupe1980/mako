@@ -5,6 +5,17 @@ use serde_json::Value;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+/// Makod publishes under the UUID of its engine tenant.
+#[must_use]
+pub fn engine_source(tenant: &str) -> String {
+    // The ERP adapter test pins this wire namespace to TenantId::from_tenant.
+    const NAMESPACE: Uuid = Uuid::from_u128(0x7e4a_6b1c_2d3e_5f60_8a9b_0c1d_2e3f_4a5b);
+    source(
+        "makod",
+        &Uuid::new_v5(&NAMESPACE, tenant.as_bytes()).to_string(),
+    )
+}
+
 /// The source URN for a service and tenant.
 #[must_use]
 pub fn source(service: &str, tenant: &str) -> String {
@@ -577,6 +588,38 @@ pub async fn post_ce_for_reply(
     event: &CloudEvent,
     secret: Option<&[u8]>,
 ) -> Result<Option<serde_json::Value>, PublishError> {
+    deliver(client, url, event, secret.map(DeliveryKey::Raw)).await
+}
+
+enum DeliveryKey<'a> {
+    Raw(&'a [u8]),
+    Configured(&'a crate::webhook::SigningKeys),
+}
+
+impl crate::webhook::SigningKeys {
+    /// Deliver an event, choosing active keys again on every attempt.
+    ///
+    /// # Errors
+    /// As [`post_ce_with_retry`].
+    #[must_use = "delivery errors must reach the outbox"]
+    pub async fn post_ce_with_retry(
+        &self,
+        client: &reqwest::Client,
+        url: &str,
+        event: &CloudEvent,
+    ) -> Result<(), PublishError> {
+        deliver(client, url, event, Some(DeliveryKey::Configured(self)))
+            .await
+            .map(|_| ())
+    }
+}
+
+async fn deliver(
+    client: &reqwest::Client,
+    url: &str,
+    event: &CloudEvent,
+    secret: Option<DeliveryKey<'_>>,
+) -> Result<Option<serde_json::Value>, PublishError> {
     let body = event
         .to_bytes()
         .map_err(|e| PublishError::Serialise(e.to_string()))?;
@@ -586,9 +629,16 @@ pub async fn post_ce_for_reply(
             .post(url)
             .header("Content-Type", "application/cloudevents+json")
             .body(body.clone());
-        if let Some(key) = secret {
+        req = crate::webhook::with_traceparent(req, event.extensions.get("traceparent"));
+        if let Some(key) = &secret {
             let timestamp = time::OffsetDateTime::now_utc().unix_timestamp();
-            for (name, value) in crate::webhook::headers(key, &event.id, timestamp, &body)? {
+            let headers = match key {
+                DeliveryKey::Raw(bytes) => {
+                    crate::webhook::headers(bytes, &event.id, timestamp, &body)?
+                }
+                DeliveryKey::Configured(keys) => keys.headers(&event.id, timestamp, &body)?,
+            };
+            for (name, value) in headers {
                 req = req.header(name, value);
             }
         } else {

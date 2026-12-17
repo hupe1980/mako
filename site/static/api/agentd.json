@@ -10,7 +10,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.57.0"
+    "version": "0.58.0"
   },
   "paths": {
     "/api/v1/agents": {
@@ -78,7 +78,7 @@
         "tags": [
           "erasure"
         ],
-        "summary": "Destroy a case wrapping key and/or forget a memory subject.",
+        "summary": "Erase a closed case or forget one exact memory subject.",
         "operationId": "erase",
         "requestBody": {
           "content": {
@@ -109,8 +109,18 @@
               }
             }
           },
+          "404": {
+            "description": "Case not found in this tenant",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "409": {
-            "description": "This deployment holds no key ring",
+            "description": "Hold, unfinished work or missing key ring",
             "content": {
               "application/json": {
                 "schema": {
@@ -120,7 +130,7 @@
             }
           },
           "422": {
-            "description": "No reason, or neither `case_id` nor `memory_subject`",
+            "description": "Invalid target or missing reason",
             "content": {
               "application/json": {
                 "schema": {
@@ -603,28 +613,47 @@
       },
       "ErasureRequest": {
         "type": "object",
-        "description": "Destroy a case's wrapping key, forget a memory subject, or both.",
+        "description": "One independently authorized erasure target per request.",
         "required": [
+          "target",
           "reason"
         ],
         "properties": {
-          "case_id": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "memory_subject": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
           "reason": {
             "type": "string"
+          },
+          "target": {
+            "$ref": "#/components/schemas/ErasureTarget"
           }
         },
         "additionalProperties": false
+      },
+      "ErasureTarget": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "case_id"
+            ],
+            "properties": {
+              "case_id": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "memory_subject"
+            ],
+            "properties": {
+              "memory_subject": {
+                "type": "string"
+              }
+            }
+          }
+        ],
+        "description": "A case key and a memory subject have separate ownership and holds."
       },
       "RunRequest": {
         "type": "object",

@@ -11,6 +11,34 @@ use sqlx::ConnectOptions as _;
 use testcontainers::ContainerAsync;
 use testcontainers_modules::postgres::Postgres;
 
+/// Sign the serialized bytes sent to the ledger, including malformed event fixtures.
+pub(crate) fn post_json(
+    uri: &str,
+    body: &serde_json::Value,
+) -> axum::http::Request<axum::body::Body> {
+    let bytes = serde_json::to_vec(body).unwrap();
+    let mut request = axum::http::Request::post(uri).header("content-type", "application/json");
+    if uri == "/webhook" {
+        let cfg: toml::Value =
+            toml::from_str(include_str!("../../../../deploy/demo/accountingd.toml")).unwrap();
+        let id = body["id"]
+            .as_str()
+            .filter(|id| !id.trim().is_empty())
+            .unwrap_or("invalid-event-fixture");
+        for (name, value) in mako_service::webhook::configured_headers(
+            cfg["inbound_webhook_secret"].as_str().unwrap(),
+            id,
+            time::OffsetDateTime::now_utc().unix_timestamp(),
+            &bytes,
+        )
+        .unwrap()
+        {
+            request = request.header(name, value);
+        }
+    }
+    request.body(axum::body::Body::from(bytes)).unwrap()
+}
+
 /// Build the demo router and keep its disposable ledger database alive.
 pub(crate) async fn dev_app() -> (axum::Router, sqlx::PgPool, ContainerAsync<Postgres>) {
     let (pool, pg) = postgres(5).await;

@@ -567,7 +567,7 @@ async fn an_inbound_technikaenderung_auftrag_opens_the_msbs_process_with_its_ten
         matches!(outcome, IngestOutcome::Spawned { .. }),
         "{outcome:?}"
     );
-    let key = mako_wim::technik_aenderung::auftrag_key(NB_MP, "DOK17011");
+    let key = mako_wim::technik_aenderung::auftrag_key(NB_MP, OWN_MP, "DOK17011");
     let ids = processes_on(&store, &key, mako_wim::TECHNIK_AENDERUNG_WORKFLOW_NAME).await;
     assert_eq!(ids.len(), 1);
     assert_eq!(
@@ -598,6 +598,26 @@ async fn an_inbound_technikaenderung_auftrag_opens_the_msbs_process_with_its_ten
                 .expect("17011 has a published Antwortfrist")
         ],
         "10 WT — WiM Teil 1 Kap. 3.3.1.2 Nr. 2"
+    );
+    let second = "9905550000005";
+    let msg = parse(&skeleton(17_011).replace(OWN_MP, second));
+    let workflow = mako_wim::TECHNIK_AENDERUNG_WORKFLOW_NAME;
+    assert!(matches!(
+        dispatcher
+            .dispatch(&msg, workflow, 17_011, eingang)
+            .await
+            .unwrap(),
+        IngestOutcome::Spawned { .. }
+    ));
+    let other_key = mako_wim::technik_aenderung::auftrag_key(NB_MP, second, "DOK17011");
+    let other = processes_on(&store, &other_key, workflow).await;
+    assert_eq!(other.len(), 1);
+    assert_ne!(ids[0].process_id, other[0].process_id);
+    assert_eq!(
+        deadlines_labelled(&store, mako_wim::technik_aenderung::EINGANG_WINDOW_LABEL)
+            .await
+            .len(),
+        2
     );
 }
 

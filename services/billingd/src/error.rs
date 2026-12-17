@@ -311,6 +311,7 @@ impl From<crate::pg::InsertError> for BillingError {
                 message,
                 serde_json::json!({ "rechnungsnummer": nr, "legal_basis": "§14 Abs. 4 Nr. 4 UStG" }),
             ),
+            E::Invoice(error) => Self::from(error),
             E::Other(inner) => Self::Internal(inner),
         }
     }

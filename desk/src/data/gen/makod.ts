@@ -202,6 +202,10 @@ export interface MakodTools {
        */
       grund: string | null;
       /**
+       * Eligible market transactions when the supplied selectors do not identify one.
+       */
+      selection?: MarketSelection | null;
+      /**
        * The messages the door built; empty when it refused before building one.
        */
       nachrichten: ProbeNachricht[];
@@ -1002,6 +1006,13 @@ export interface DeadLetter {
   reason_detail: string;
 }
 /**
+ * Eligible answers for the authenticated role, in stable market address order.
+ */
+export interface MarketSelection {
+  code: string;
+  open_references: MarketReference[];
+}
+/**
  * One message the door built.
  */
 export interface ProbeNachricht {
@@ -1102,4 +1113,4 @@ export interface ProbeBefund {
 export const makodUntyped = ["get_format_impact","get_format_version_coverage","get_health","get_malo","get_outbox_status","get_partner","get_policy","list_active_processes","list_commands","list_overdue_deadlines","list_partners","submit_command"] as const;
 
 /** Each typed tool's fingerprint (src/data/oberflaeche.ts): what the drift banner compares. */
-export const makodOberflaeche: Record<string, string> = {"einrichtung_checkliste":"b587961a","einrichtung_vorschlag":"89453829","get_process":"b5de52f7","get_process_history":"9d6232ce","list_dead_letters":"1ca956fb","rehearse_command":"5f4a513c"};
+export const makodOberflaeche: Record<string, string> = {"einrichtung_checkliste":"b587961a","einrichtung_vorschlag":"89453829","get_process":"b5de52f7","get_process_history":"9d6232ce","list_dead_letters":"1ca956fb","rehearse_command":"2ebe5051"};

@@ -193,9 +193,8 @@ pub struct MaloSync {
     http: reqwest::Client,
     base_url: String,
     api_key: SecretString,
-    /// Standard Webhooks secret `marktd` signs deliveries with. `None`
-    /// accepts unsigned deliveries (development).
-    webhook_secret: Option<SecretString>,
+    /// Standard Webhooks verification key for marktd deliveries.
+    webhook_secret: SecretString,
     /// The cache, scoped by the engine tenant it was built for.
     cache: SlateDbMaloCache,
     registry: Arc<MpIdRegistry>,
@@ -212,7 +211,7 @@ impl MaloSync {
         http: reqwest::Client,
         base_url: impl Into<String>,
         api_key: SecretString,
-        webhook_secret: Option<SecretString>,
+        webhook_secret: SecretString,
         cache: SlateDbMaloCache,
         registry: Arc<MpIdRegistry>,
     ) -> Self {
@@ -393,7 +392,7 @@ async fn handle_webhook(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let secret = sync.webhook_secret.as_ref().map(|s| s.expose_secret());
+    let secret = Some(sync.webhook_secret.expose_secret());
     let event =
         match mako_service::webhook::verify_cloud_event(&sync.tenant, secret, &headers, &body) {
             Ok(event) => event,

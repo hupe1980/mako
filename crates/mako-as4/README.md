@@ -3,12 +3,21 @@
 [![Crates.io](https://img.shields.io/crates/v/mako-as4?label=mako-as4&color=f59e0b&logo=rust)](https://crates.io/crates/mako-as4)
 
 The BDEW AS4-Profil 1.2 for German Strom and Gas market communication, on
-[`asx`](https://crates.io/crates/asx) 0.21. `asx::Profile::bdew()` fixes
+[`asx`](https://crates.io/crates/asx) 0.24. `asx::Profile::bdew()` fixes
 every security and wire setting of the profile and its `build()` holds the
 certificate rules of the Regelungen zum Übertragungsweg für AS4 2.6; nothing
 here can relax either. This crate holds what a deployment decides: one identity
 and client per MP-ID, the partners, the AS4 service of a message, its part
 properties, file name and message id, and the retry window.
+
+Send one transfer file per BDEW business message. On readback,
+`Receipt::ref_to_message_id()` identifies the acknowledged message and
+`Receipt::references()` exposes the echoed digests. A missing reference to
+the message makes `Receipt::is_nrr()` false.
+
+For a connectivity check, send `asx::as4::Message::ping(partner).service(Service::Fahrplan.uri())`
+without a payload. Check `receipt.evidence().is_test()` before using a receipt
+as delivery evidence. [Fahrplan test](https://hupe1980.github.io/mako/docs/reference/as4-bdew/#how-do-i-test-fahrplan-connectivity)
 
 ## Example
 

@@ -75,9 +75,12 @@ fn completion(id: &str, date: &str, withdrawal: bool) -> Value {
     let changes = mako_markt::paket_assignment::decode_paket_changes(&u).unwrap();
     let process = mako_engine::ids::ProcessId::new();
     let engine_tenant = mako_engine::ids::TenantId::from_tenant(TENANT).to_string();
+    let references = json!([{"uri":"cid:payload","digest_algorithm":"sha256","digest":"AQID"}]);
     let audit = json!({"record_id":id,"protocol":"as4","direction":"inbound","outcome":"accepted",
+        "service":"https://www.bdew.de/as4/communication/services/MP",
+        "action":"http://docs.oasis-open.org/ebxml-msg/as4/200902/action","references":references,
         "partner":NBA,"local_party":RECEIVER,"message_id":id,"handed_off_at":"2026-12-12T10:00:00Z",
-        "signer":{"certificate_der":"synthetic-certificate"},"signal":{"signed":true,"ref_to_message_id":id,"bytes":"synthetic-signal"}});
+        "signer":{"certificate_der":"synthetic-certificate"},"signal":{"nrr":references,"signed":true,"ref_to_message_id":id,"bytes":"synthetic-signal"}});
     let origin = json!({"process_id":process,"tenant":engine_tenant,"malo_id":MALO,"nba":NBA,"receiver":RECEIVER,
         "pid":55691,"fv":format!("FV{}", profile.valid_from().unwrap()),"receipt_ref":format!("as4:{id}:0"),
         "receipt_digest":hex::encode(Sha256::digest(wire.as_bytes())),"wire_base64":base64::engine::general_purpose::STANDARD.encode(wire.as_bytes()),"audit":audit});
@@ -112,6 +115,26 @@ fn a_signed_completion_must_match_every_origin_binding_and_the_archived_operatio
     };
     assert!(check(good.clone(), true).is_ok());
     assert!(check(good.clone(), false).is_err());
+    for (field, value) in [
+        (
+            "/service",
+            json!("https://www.bdew.de/as4/communication/services/FP"),
+        ),
+        (
+            "/action",
+            json!("http://docs.oasis-open.org/ebxml-msg/ebms/v3.0/ns/core/200704/test"),
+        ),
+        ("/signal/nrr", json!([])),
+        ("/signal/nrr/0/digest", json!("BAUG")),
+        ("/references", json!([])),
+        ("/message_id", json!(null)),
+    ] {
+        let mut bad = good.clone();
+        *bad["data"]["paket"]["origin"]["audit"]
+            .pointer_mut(field)
+            .unwrap() = value;
+        assert!(check(bad, true).is_err(), "{field}");
+    }
     for (field, value) in [
         ("tenant", json!("other")),
         ("process_id", json!(mako_engine::ids::ProcessId::new())),
@@ -383,6 +406,19 @@ async fn invalid_bindings_and_changed_delivery_bytes_leave_corrected_delivery_re
     seed(&h).await;
     let good = completion("retriable", "202701010000?+00:303", false);
     let baseline = snapshot(&h).await;
+    for (field, value) in [
+        ("tenantid", json!("foreign")),
+        ("tenantid", Value::Null),
+        (
+            "source",
+            json!(mako_service::cloudevent::engine_source("foreign")),
+        ),
+    ] {
+        let mut bad = good.clone();
+        bad[field] = value;
+        assert_eq!(h.ingest(&bad).await.status(), 403, "{field}");
+        assert_eq!(snapshot(&h).await, baseline);
+    }
     for field in [
         "tenant",
         "process_id",

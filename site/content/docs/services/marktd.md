@@ -1062,7 +1062,8 @@ identifier and Z53 explicitly withdraws it at the associated SG6 DTM+Z25 instant
 operation. `marktd` verifies the signed completion, message bindings and the
 tenant's dated NBA network contract before committing the change, evidence,
 delivery marker and notification together. A conflicting source or change at
-an occupied instant returns `409`.
+an occupied instant returns `409`. A connectivity receipt or a mismatch between
+the signed references and the receipt returns `422` and leaves the timeline unchanged.
 
 `GET /api/v1/malos/{id}/paket-id?at=<RFC3339 instant>` and MCP `get_paket_id_at`
 require `read-utilmd-stammdaten`. They select the latest effective instant at or

@@ -89,27 +89,8 @@ spec:
     # therefore untrusted. A model that cannot call a tool is what should read it.
     quarantined: { provider: anthropic, model: claude-haiku-4-5 }
 
-  # Memory, bound to the party this run is about.
-  #
-  # `subject` is a **binding**, not a literal: `$correlation/malo` resolves to
-  # the Marktlokation this run was correlated on, so one declaration serves every
-  # customer without pooling their facts under one key.
-  #
-  # That distinction is not stylistic. A subject is the unit
-  # `MemoryStore::forget_subject` erases, so a literal subject here would mean
-  # one customer's history recalled into another customer's run, and a GDPR
-  # Art. 17 erasure naming one person unsatisfiable without destroying
-  # everybody's. A specialist that cannot bind its subject declares no memory at
-  # all rather than pooling one.
-  #
-  # A binding that cannot resolve fails the run rather than falling back to a
-  # default — a memory filed under the wrong scope is worse than none.
-  #
-  # Formation reads the agent's own answer, which is model output and therefore
-  # untrusted, so it runs on the **quarantined** model.
-  # `memory` also carries a `recall` channel this plane does not use: recall
-  # order is a ranking signal any writer can influence, so adopting it is a
-  # decision somebody makes deliberately.
+  # A MaLo scopes memory to a delivery point. Verify who occupied it
+  # during the relevant period before using it as a personal alias.
   memory:
     formation:
       subject: "$correlation/malo"

@@ -12,7 +12,7 @@ import billingWatch from "../fixtures/billing-watch.json" with { type: "json" };
 import lfAkte from "../fixtures/klaerfall-lf.json" with { type: "json" };
 import shadowReview from "../fixtures/shadow-review.json" with { type: "json" };
 import supplierChanges from "../fixtures/supplier-change-previews.json" with { type: "json" };
-import type { ProcessProjectionView } from "../src/data/gen/processd";
+import type { ProcessProjectionView } from "../src/data/gen/processd.ts";
 import { lesen } from "../src/test-support/aufzeichnung.ts";
 
 const desk = resolve(import.meta.dirname, "..");

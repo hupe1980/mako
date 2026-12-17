@@ -326,8 +326,9 @@ pub(super) async fn dispatch_wim_geraetewechsel_beauftragen(
 #[serde(deny_unknown_fields)]
 struct DeviceDecision {
     melo_id: MeloId,
+    #[serde(default, deserialize_with = "super::present_selector")]
     process_id: Option<ProcessId>,
-    #[serde(default, deserialize_with = "super::present_reference")]
+    #[serde(default, deserialize_with = "super::present_selector")]
     market_reference: Option<mako_service::market_reference::MarketReference>,
     #[serde(alias = "antwort_code")]
     antwortcode: Option<String>,
@@ -344,8 +345,9 @@ struct DeviceDecision {
 #[serde(deny_unknown_fields)]
 struct DeviceAcknowledgement {
     melo_id: MeloId,
+    #[serde(default, deserialize_with = "super::present_selector")]
     process_id: Option<ProcessId>,
-    #[serde(default, deserialize_with = "super::present_reference")]
+    #[serde(default, deserialize_with = "super::present_selector")]
     market_reference: Option<mako_service::market_reference::MarketReference>,
     #[serde(rename = "positiv", alias = "positive")]
     positive: bool,
@@ -381,7 +383,6 @@ async fn device_target(
         .try_with(|role| state.parties.mp_id_for_role(role))
         .ok();
     let mut candidates = Vec::new();
-    let mut api = Vec::new();
     for identity in state
         .store
         .as_process_registry()
@@ -403,13 +404,8 @@ async fn device_target(
             S::AperakSent(d) if !technical => d,
             _ => continue,
         };
-        if data.melo_id.as_str() != melo {
-            continue;
-        }
-        if data.device_category.is_some() {
-            if requested.is_none() && !technical {
-                api.push(identity);
-            }
+        // A REST order at the same MeLo cannot receive a UTILMD or APERAK.
+        if data.melo_id.as_str() != melo || data.device_category.is_some() {
             continue;
         }
         let receiver = data.grid_operator.as_str();
@@ -433,16 +429,6 @@ async fn device_target(
         if state.parties.ahb_rolle(receiver) == Some(reference.receiver.role.as_str()) {
             candidates.push((identity, reference));
         }
-    }
-    if !api.is_empty() {
-        let count = api.len() + candidates.len();
-        if count == 1 {
-            return Ok(api.remove(0));
-        }
-        return Err(DispatchError::AmbiguousProcess {
-            business_key: melo.to_owned(),
-            count,
-        });
     }
     super::select_market_reference(candidates, requested)
 }
@@ -844,7 +830,7 @@ pub(super) async fn dispatch_wim_aperak(
 #[serde(deny_unknown_fields)]
 struct ContinuationAnswer {
     melo_id: MeloId,
-    #[serde(default, deserialize_with = "super::present_reference")]
+    #[serde(default, deserialize_with = "super::present_selector")]
     market_reference: Option<mako_service::market_reference::MarketReference>,
     #[serde(alias = "antwort_code")]
     antwortcode: Option<String>,
@@ -881,7 +867,12 @@ pub(super) async fn dispatch_wim_weiterverpflichtung_beantworten(
             let WeiterverpflichtungState::AuftragEmpfangen(order) = current.offen() else {
                 return None;
             };
-            if !crate::adapters::continuation_responder(&state.parties, &role, order.msba.as_str())
+            if order.melo_id.as_str() != location
+                || !crate::adapters::continuation_responder(
+                    &state.parties,
+                    &role,
+                    order.msba.as_str(),
+                )
             {
                 return None;
             }
@@ -1195,11 +1186,15 @@ fn messtechnik_from(value: &str) -> Result<Messtechnik, DispatchError> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CommercialReplyBody {
-    #[serde(default, deserialize_with = "super::present_reference")]
+    #[serde(default, deserialize_with = "super::present_selector")]
     market_reference: Option<mako_service::market_reference::MarketReference>,
+    #[serde(default, deserialize_with = "super::present_selector")]
     process_id: Option<ProcessId>,
+    #[serde(default, deserialize_with = "super::present_selector")]
     location_id: Option<String>,
+    #[serde(default, deserialize_with = "super::present_selector")]
     melo_id: Option<MeloId>,
+    #[serde(default, deserialize_with = "super::present_selector")]
     malo_id: Option<MaloId>,
     nachricht: String,
 }
@@ -1412,6 +1407,7 @@ struct PreisanfrageBody {
     /// Complete commercial REQOTE, UNH through UNT.
     nachricht: Option<String>,
     /// Original location identifier.
+    #[serde(default, deserialize_with = "super::present_selector")]
     location_id: Option<String>,
     /// Required for the equipment takeover quotation.
     takeover: Option<mako_wim::preisanfrage::TakeoverRequest>,
@@ -1420,14 +1416,14 @@ struct PreisanfrageBody {
     /// MP-ID of the MSB asked for the Angebot.
     empfaenger_mp_id: String,
     /// The Messlokation the Anfrage addresses.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::present_selector")]
     melo_id: Option<MeloId>,
     /// The Marktlokation the Anfrage addresses.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::present_selector")]
     malo_id: Option<MaloId>,
     /// `NB` or `LF` — the role asking a 35004/35005; needed when the
     /// deployment plays both.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::present_selector")]
     anfragender: Option<String>,
 }
 
@@ -1990,6 +1986,22 @@ pub(super) async fn dispatch_wim_rechnungsabwicklung_antwort(
         },
     )
     .await
+}
+
+#[cfg(test)]
+mod commercial_reply_tests {
+    use super::CommercialReplyBody;
+
+    #[test]
+    fn commercial_reply_rejects_null_alongside_a_valid_location() {
+        let reply = serde_json::json!({"malo_id":"51238696012", "nachricht":"test"});
+        assert!(mako_service::json::from_value::<CommercialReplyBody>(reply.clone()).is_ok());
+        for selector in ["melo_id", "location_id", "process_id", "market_reference"] {
+            let mut invalid = reply.clone();
+            invalid[selector] = serde_json::Value::Null;
+            assert!(mako_service::json::from_value::<CommercialReplyBody>(invalid).is_err());
+        }
+    }
 }
 
 #[cfg(test)]

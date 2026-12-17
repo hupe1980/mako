@@ -3,10 +3,6 @@
 //!
 //! Run with `just test-processd-db`, or:
 //! `cargo test -p processd --test it -- webhook_delivery:: --include-ignored`
-#![expect(
-    clippy::disallowed_methods,
-    reason = "a test connects straight to its throwaway container; pool sizing and lifetimes are a deployment concern"
-)]
 
 use std::sync::{Arc, Mutex};
 
@@ -23,20 +19,8 @@ type Received = Arc<Mutex<Vec<(axum::http::HeaderMap, Vec<u8>)>>>;
 
 /// The isolated database used by the process and the delivery worker.
 async fn postgres() -> (PgPool, String, PgContainer) {
-    use testcontainers::ImageExt;
-    use testcontainers::runners::AsyncRunner;
-    use testcontainers_modules::postgres::Postgres;
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .expect("start PostgreSQL");
-    let port = container
-        .get_host_port_ipv4(5432)
-        .await
-        .expect("PostgreSQL port");
-    let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-    let pool = PgPool::connect(&url).await.expect("connect to PostgreSQL");
+    let (pool, container) = mako_test_support::postgres::postgres(4).await;
+    let url = mako_test_support::postgres::database_url(&pool);
     (pool, url, container)
 }
 

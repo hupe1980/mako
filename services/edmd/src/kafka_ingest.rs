@@ -1,15 +1,4 @@
-//! High-throughput Kafka ingest path for meter readings.
-//!
-//! The webhook path (marktd fan-out) and the direct-push REST endpoints cover
-//! MaKo-driven and per-gateway delivery. At fleet scale — hundreds of
-//! thousands of iMSys pushing quarter-hour values — per-request HTTP becomes
-//! the bottleneck; a head-end system or LoRaWAN network server streams batches
-//! into a Kafka topic instead, and this consumer drains it.
-//!
-//! ## Wire format
-//!
-//! One JSON document per Kafka record, the same batch shape the bulk REST
-//! endpoint accepts:
+//! One JSON document per Kafka record. Interval quantities are in kWh.
 //!
 //! ```json
 //! {
@@ -23,25 +12,8 @@
 //! }
 //! ```
 //!
-//! ## Delivery semantics
-//!
-//! At-least-once: offsets are committed only after the batch is stored. A
-//! replayed batch is idempotent — `store_reads` upserts on the primary key,
-//! and a value-changing replay leaves a § 147 Abs. 1 AO / § 146 Abs. 4 AO (GoBD) audit row like any other
-//! redelivery. Records that fail to parse, fail their signature, or whose
-//! content is refused are logged and skipped (a poison pill must not wedge the
-//! partition); records that fail to store abort the poll loop without
-//! committing, so they are redelivered. Every exit leaves the consumer group,
-//! and a commit refused for a rebalance in flight is retried after the next
-//! poll instead of reconnecting.
-//!
-//! Every batch runs the same `ValidatedReads::validate` pass and the same quality
-//! grading as the REST ingest doors, and records the verdict in
-//! `quality_assessments` — a "trusted" transport does not skip validation, and a
-//! head-end feed is the least supervised door there is. An unrecognised `sparte`
-//! or `source` is refused for the same reason: coercing them stored a gas batch
-//! as electricity, in the wrong unit, with `MSCONS` provenance on values that
-//! never went near EDIFACT.
+//! Commit after storage or definite refusal. Uncertain storage outcomes
+//! leave the offset uncommitted for redelivery.
 
 use std::time::Duration;
 
@@ -61,19 +33,12 @@ use crate::store::MeterStoreTimeSeriesRepository;
 
 /// One interval inside a Kafka batch document.
 #[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WireInterval {
     from: String,
     to: String,
-    /// Energy in kWh. The name is the wire contract and it is *deliberately*
-    /// `value_kwh` where `metering::MeterInterval` says `value`: that rename
-    /// exists because an interval's unit is the Sparte's own (m³ for gas), but
-    /// this wire carries no unit field and stores straight into `quantity_kwh` —
-    /// it is kWh by contract, and the name should say so. (A blanket rename
-    /// during the metering-0.17 migration changed this silently; head-end
-    /// producers would have had every batch rejected with a missing-field
-    /// error. Reverted, with this comment as the tripwire.)
     value_kwh: Decimal,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present_string")]
     quality: Option<String>,
     #[serde(default)]
     obis_code: Option<String>,
@@ -81,13 +46,14 @@ struct WireInterval {
 
 /// One Kafka record: a batch of intervals for one MaLo.
 #[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WireBatch {
     malo_id: String,
     #[serde(default)]
     melo_id: Option<String>,
     #[serde(default)]
     sparte: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present_string")]
     source: Option<String>,
     #[serde(default)]
     sender_mp_id: Option<String>,
@@ -100,6 +66,12 @@ struct WireBatch {
     #[serde(default)]
     max_plant_power_kw: Option<Decimal>,
     intervals: Vec<WireInterval>,
+}
+
+// A producer may omit a defaulted label. An explicit null cannot assert a measurement.
+#[must_use = "reject an invalid label"]
+fn present_string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    <String as serde::Deserialize>::deserialize(d).map(Some)
 }
 
 /// Spawn the Kafka ingest consumer. Runs until `shutdown` is cancelled.
@@ -139,19 +111,7 @@ async fn run_consumer(
     tenant: &str,
     shutdown: &CancellationToken,
 ) -> anyhow::Result<()> {
-    // Per-message HMAC (optional): resolve the secret before anything joins the
-    // group. `env:` refs are resolved here so the TOML never carries the raw key.
-    let message_secret = cfg
-        .message_hmac_secret
-        .as_deref()
-        .map(crate::config::resolve_env)
-        .transpose()
-        .map_err(|e| anyhow::anyhow!("kafka message_hmac_secret: {e}"))?
-        .as_deref()
-        .map(mako_service::webhook::signing_key)
-        .transpose()
-        .map_err(|e| anyhow::anyhow!("kafka message_hmac_secret: {e}"))?;
-
+    let message_secret = cfg.message_key()?;
     let kafka = Kafka::builder(cfg.bootstrap_servers.clone())
         .client_id("edmd-kafka-ingest")
         .connect()
@@ -176,7 +136,9 @@ async fn run_consumer(
         cfg,
         repo,
         tenant,
-        message_secret.as_deref(),
+        message_secret
+            .as_ref()
+            .map(secrecy::ExposeSecret::expose_secret),
         shutdown,
     )
     .await;
@@ -279,6 +241,15 @@ async fn consume(
                     stored_batches += 1;
                     tracing::debug!(intervals = n, "edmd kafka-ingest: batch stored");
                 }
+                Err(
+                    refusal @ (crate::domain::EdmError::Rejected { .. }
+                    | crate::domain::EdmError::MixedTierBatch { .. }
+                    | crate::domain::EdmError::InvalidMaloId { .. }),
+                ) => {
+                    warn!(topic = %record.topic, partition = record.partition,
+                        offset = record.offset, reason = %refusal,
+                        "edmd kafka-ingest: store refused record, skipping");
+                }
                 Err(e) => {
                     // Storage failure: abort without committing so the batch
                     // (and everything after it) is redelivered.
@@ -320,13 +291,11 @@ fn record_signature_verifies(record: &ConsumerRecord, value: &[u8], secret: &[u8
 
     let mut headers = axum::http::HeaderMap::new();
     for name in [ID_HEADER, TIMESTAMP_HEADER, SIGNATURE_HEADER] {
-        let Some(value) = record
-            .headers
-            .iter()
-            .find(|(key, _)| key == name)
-            .and_then(|(_, value)| value.as_deref())
-            .and_then(|bytes| axum::http::HeaderValue::from_bytes(bytes).ok())
-        else {
+        let mut values = record.headers.get_all(name);
+        let (Some(Some(raw)), None) = (values.next(), values.next()) else {
+            return false;
+        };
+        let Ok(value) = axum::http::HeaderValue::from_bytes(raw) else {
             return false;
         };
         headers.insert(name, value);
@@ -341,14 +310,11 @@ fn record_signature_verifies(record: &ConsumerRecord, value: &[u8], secret: &[u8
 /// redelivery would be refused again — from a storage failure, which is
 /// redelivered.
 fn to_reads(tenant: &str, batch: &WireBatch) -> anyhow::Result<Vec<MeterRead>> {
-    // An unrecognised Sparte or source is **refused**, not coerced — the same
-    // rule the REST doors follow. Falling back silently put a gas batch into an
-    // electricity store labelled STROM, and stamped `MSCONS` provenance on a
-    // head-end feed that never went near EDIFACT (`IngestionSource::from_db_str`
-    // is for read-back, where the column CHECK has already vouched for the
-    // value). A record refused here is a poison pill: it is skipped and logged
-    // like any other unparseable one, so one broken producer does not wedge the
-    // partition.
+    anyhow::ensure!(!batch.intervals.is_empty(), "empty interval batch");
+    batch.malo_id.parse::<metering::MaloId>()?;
+    if let Some(id) = &batch.melo_id {
+        id.parse::<metering::MeloId>()?;
+    }
     let sparte = match batch.sparte.as_deref() {
         None => {
             return Err(anyhow::anyhow!(
@@ -365,12 +331,7 @@ fn to_reads(tenant: &str, batch: &WireBatch) -> anyhow::Result<Vec<MeterRead>> {
             )
         })?,
     };
-    let source = match batch
-        .source
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+    let source = match batch.source.as_deref().map(str::trim) {
         None => IngestionSource::IotPush,
         Some(raw) => IngestionSource::parse_push_source(raw).ok_or_else(|| {
             anyhow::anyhow!(
@@ -442,10 +403,7 @@ async fn store_reads(
     tenant: &str,
     batch: &WireBatch,
     reads: Vec<MeterRead>,
-) -> anyhow::Result<usize> {
-    if reads.is_empty() {
-        return Ok(0);
-    }
+) -> Result<usize, crate::domain::EdmError> {
     let sparte = reads[0].sparte;
 
     // Same validation pass — and the same quality grade — as every REST ingest path.
@@ -463,9 +421,7 @@ async fn store_reads(
     let hampel = crate::server::score_batch(validated.as_slice());
 
     let n = validated.len();
-    repo.store_reads(validated)
-        .await
-        .map_err(|e| anyhow::anyhow!("store_reads: {e}"))?;
+    repo.store_reads(validated).await?;
     if let Some(q) = &hampel {
         q.record(repo.pool(), tenant, &malo_id).await;
     }
@@ -511,10 +467,27 @@ mod tests {
     }
 
     #[test]
-    fn unknown_fields_do_not_break_parsing() {
-        let json = r#"{"malo_id": "51238696781", "intervals": [], "extra": 1}"#;
-        let batch: WireBatch = serde_json::from_str(json).expect("lenient parse");
-        assert!(batch.intervals.is_empty());
+    fn misspelled_or_null_labels_cannot_default_to_measured_iot() {
+        let batch = serde_json::json!({
+            "malo_id":"51238696012", "sparte":"STROM",
+            "intervals":[{"from":"2026-07-01T00:00:00Z","to":"2026-07-01T00:15:00Z","value_kwh":"1.25"}]
+        });
+        for (field, value) in [
+            ("sorce", "MSCONS".into()),
+            ("source", serde_json::Value::Null),
+        ] {
+            let mut input = batch.clone();
+            input[field] = value;
+            assert!(serde_json::from_value::<WireBatch>(input).is_err());
+        }
+        for (field, value) in [
+            ("qualty", "ESTIMATED".into()),
+            ("quality", serde_json::Value::Null),
+        ] {
+            let mut input = batch.clone();
+            input["intervals"][0][field] = value;
+            assert!(serde_json::from_value::<WireBatch>(input).is_err());
+        }
     }
 
     /// A refusal is decided before any storage is touched, so the consumer can

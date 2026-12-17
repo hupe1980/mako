@@ -20,8 +20,9 @@
 use std::future::Future;
 use std::sync::Arc;
 
+pub use crate::models::electricity::RequestMeta;
 use axum::extract::{Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::{Router, routing};
 use serde::Deserialize;
@@ -47,8 +48,7 @@ pub trait WimOrderHandler: Send + Sync + 'static {
     /// within the statutory deadline.
     fn on_anmeldung(
         &self,
-        _tx_id: String,
-        _creation_dt: String,
+        _meta: RequestMeta,
         _request: WimAnmeldungRequest,
     ) -> impl Future<Output = Result<(), Error>> + Send {
         async {
@@ -65,8 +65,7 @@ pub trait WimOrderHandler: Send + Sync + 'static {
     /// confirmation from the MSB (PID 11022).
     fn on_bestaetigung(
         &self,
-        _tx_id: String,
-        _creation_dt: String,
+        _meta: RequestMeta,
         _response: WimBestaetigung,
     ) -> impl Future<Output = Result<(), Error>> + Send {
         async {
@@ -81,8 +80,7 @@ pub trait WimOrderHandler: Send + Sync + 'static {
     /// from the MSB (PID 11023).
     fn on_ablehnung(
         &self,
-        _tx_id: String,
-        _creation_dt: String,
+        _meta: RequestMeta,
         _response: WimAblehnung,
     ) -> impl Future<Output = Result<(), Error>> + Send {
         async {
@@ -114,24 +112,28 @@ where
             "/wimBestellung/v1/ablehnung/",
             routing::post(handle_ablehnung::<S>),
         )
+        .route_layer(axum::middleware::from_fn(super::empty_body))
         .with_state(state)
 }
 
 // ── Query extractors ──────────────────────────────────────────────────────────
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AnmeldungQuery {
     #[serde(rename = "anmeldung")]
     anmeldung: String,
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct BestaetigungQuery {
     #[serde(rename = "bestaetigung")]
     bestaetigung: String,
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AblehnungQuery {
     #[serde(rename = "ablehnung")]
     ablehnung: String,
@@ -139,30 +141,16 @@ struct AblehnungQuery {
 
 // ── Handlers ──────────────────────────────────────────────────────────────────
 
-fn str_header(h: &HeaderMap, name: &str) -> String {
-    h.get(name)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_owned()
-}
-
 async fn handle_anmeldung<S: WimOrderHandler>(
     State(svc): State<Arc<S>>,
-    headers: HeaderMap,
+    meta: RequestMeta,
     Query(q): Query<AnmeldungQuery>,
 ) -> Response {
     let request: WimAnmeldungRequest = match serde_json::from_str(&q.anmeldung) {
         Ok(r) => r,
         Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     };
-    match svc
-        .on_anmeldung(
-            str_header(&headers, "transactionId"),
-            str_header(&headers, "creationDateTime"),
-            request,
-        )
-        .await
-    {
+    match svc.on_anmeldung(meta, request).await {
         Ok(()) => StatusCode::ACCEPTED.into_response(),
         Err(e) => handler_error(e),
     }
@@ -170,21 +158,14 @@ async fn handle_anmeldung<S: WimOrderHandler>(
 
 async fn handle_bestaetigung<S: WimOrderHandler>(
     State(svc): State<Arc<S>>,
-    headers: HeaderMap,
+    meta: RequestMeta,
     Query(q): Query<BestaetigungQuery>,
 ) -> Response {
     let response: WimBestaetigung = match serde_json::from_str(&q.bestaetigung) {
         Ok(r) => r,
         Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     };
-    match svc
-        .on_bestaetigung(
-            str_header(&headers, "transactionId"),
-            str_header(&headers, "creationDateTime"),
-            response,
-        )
-        .await
-    {
+    match svc.on_bestaetigung(meta, response).await {
         Ok(()) => StatusCode::ACCEPTED.into_response(),
         Err(e) => handler_error(e),
     }
@@ -192,21 +173,14 @@ async fn handle_bestaetigung<S: WimOrderHandler>(
 
 async fn handle_ablehnung<S: WimOrderHandler>(
     State(svc): State<Arc<S>>,
-    headers: HeaderMap,
+    meta: RequestMeta,
     Query(q): Query<AblehnungQuery>,
 ) -> Response {
     let response: WimAblehnung = match serde_json::from_str(&q.ablehnung) {
         Ok(r) => r,
         Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     };
-    match svc
-        .on_ablehnung(
-            str_header(&headers, "transactionId"),
-            str_header(&headers, "creationDateTime"),
-            response,
-        )
-        .await
-    {
+    match svc.on_ablehnung(meta, response).await {
         Ok(()) => StatusCode::ACCEPTED.into_response(),
         Err(e) => handler_error(e),
     }

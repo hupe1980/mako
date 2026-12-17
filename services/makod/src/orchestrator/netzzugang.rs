@@ -43,8 +43,8 @@ use mako_engine::error::EngineError;
 use mako_engine::outbox::OutboxMessage;
 use mako_markt::marktd_client::MarktdClient;
 use mako_markt::repository::{NetzzugangAntrag, NetzzugangStatus};
+use mako_service::webhook::SigningKeys;
 use reqwest::Client;
-use secrecy::{ExposeSecret as _, SecretString};
 
 /// Outbox `message_type` for §20b requests.
 pub const NETZZUGANG_MESSAGE_TYPE: &str = "NetzzugangAntrag";
@@ -66,11 +66,7 @@ impl mako_service::EventPayload for GridAccessSubmission<'_> {
 pub struct NetzzugangSender {
     http: Client,
     /// ERP webhook — the operator submits via the NB Webportal.
-    webhook_url: Option<Arc<str>>,
-    /// Shared secret for the ERP webhook — when set, the fallback CloudEvent
-    /// body is signed with Standard Webhooks, matching
-    /// [`crate::erp_adapter::WebhookErpAdapter`].
-    webhook_secret: Option<Arc<SecretString>>,
+    webhook: Option<(String, SigningKeys)>,
     /// marktd projection (best-effort; delivery does not depend on it).
     marktd: Option<Arc<MarktdClient>>,
 }
@@ -79,14 +75,12 @@ impl NetzzugangSender {
     #[must_use]
     pub fn new(
         http: Client,
-        webhook_url: Option<String>,
-        webhook_secret: Option<SecretString>,
+        webhook: Option<(String, SigningKeys)>,
         marktd: Option<Arc<MarktdClient>>,
     ) -> Self {
         Self {
             http,
-            webhook_url: webhook_url.map(Into::into),
-            webhook_secret: webhook_secret.map(Arc::new),
+            webhook,
             marktd,
         }
     }
@@ -146,33 +140,30 @@ impl NetzzugangSender {
             }
         };
 
+        if mako_engine::ids::TenantId::from_tenant(&antrag.tenant) != msg.tenant_id {
+            return Err(EngineError::Serialization(
+                "Netzzugang tenant mismatch".into(),
+            ));
+        }
+
         // ── ERP webhook — operator submits via the NB Webportal ──────────────
-        if let Some(webhook) = &self.webhook_url {
+        if let Some((url, keys)) = &self.webhook {
             // The message id is the CloudEvent id, so an ERP deduplicating on
             // `webhook-id` deduplicates on what makod calls the message, and
             // every retry of it is the same event.
             let ce = mako_service::CloudEvent::typed(
-                mako_service::source("makod", &antrag.tenant),
+                mako_service::source("makod", &msg.tenant_id.to_string()),
                 antrag.id.to_string(),
                 &GridAccessSubmission(&antrag),
             )
             .map_err(|e| EngineError::Serialization(format!("netzzugang CloudEvent data: {e}")))?
-            .with_id(msg.message_id.to_string());
+            .with_id(msg.message_id.to_string())
+            .extension_opt("traceparent", msg.trace_context.as_deref());
             // durable: this runs inside the engine's outbox worker, which
             // retries the `NetzzugangAntrag` message until this returns Ok.
-            mako_service::post_ce_with_retry(
-                &self.http,
-                webhook.as_ref(),
-                &ce,
-                self.webhook_secret
-                    .as_ref()
-                    .map(|s| mako_service::webhook::signing_key(s.expose_secret()))
-                    .transpose()
-                    .map_err(|e| EngineError::store(format!("netzzugang webhook: {e}")))?
-                    .as_deref(),
-            )
-            .await
-            .map_err(|e| EngineError::store(format!("netzzugang webhook: {e}")))?;
+            keys.post_ce_with_retry(&self.http, url, &ce)
+                .await
+                .map_err(|e| EngineError::store(format!("netzzugang webhook: {e}")))?;
             self.project_status(antrag.id, NetzzugangStatus::Uebermittelt, None)
                 .await;
             return Ok(());
@@ -231,7 +222,7 @@ mod tests {
     /// loop) — misconfiguration must not poison the outbox.
     #[tokio::test]
     async fn unconfigured_sender_acknowledges_instead_of_poison_looping() {
-        let sender = NetzzugangSender::new(Client::new(), None, None, None);
+        let sender = NetzzugangSender::new(Client::new(), None, None);
         let msg = outbox_msg(serde_json::to_value(antrag()).expect("serialize"));
         sender.send(&msg).await.expect("acknowledged");
     }
@@ -241,7 +232,7 @@ mod tests {
     /// and acknowledged so the outbox does not poison-loop.
     #[tokio::test]
     async fn malformed_payload_is_acknowledged_not_retried() {
-        let sender = NetzzugangSender::new(Client::new(), None, None, None);
+        let sender = NetzzugangSender::new(Client::new(), None, None);
         let msg = outbox_msg(serde_json::json!({ "not": "an antrag" }));
         sender.send(&msg).await.expect("acknowledged");
     }
@@ -284,16 +275,24 @@ mod tests {
     /// **verifier**, not by rebuilding the signature here. Comparing an emitter
     /// against its own signer proves only that it is self-consistent.
     #[tokio::test]
-    async fn webhook_cloudevent_is_signed_when_secret_configured() {
+    async fn the_operator_can_verify_either_key_during_rotation() {
         let (addr, captured) = capture_one_webhook_request().await;
 
         let sender = NetzzugangSender::new(
             Client::new(),
-            Some(format!("http://{addr}/hook")),
-            Some("whsec_dGVzdC1zZWNyZXQ=".into()),
+            Some((
+                format!("http://{addr}/hook"),
+                SigningKeys::new("whsec_dGVzdC1zZWNyZXQ=", Some(("previous", i64::MAX))).unwrap(),
+            )),
             None,
         );
-        let msg = outbox_msg(serde_json::to_value(antrag()).expect("serialize"));
+        let mut msg = outbox_msg(serde_json::to_value(antrag()).expect("serialize"));
+        let trace = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+        msg.trace_context = Some(trace.into());
+        let mut foreign = msg.clone();
+        foreign.payload["tenant"] = "foreign".into();
+        assert!(sender.send(&foreign).await.is_err());
+        assert!(captured.lock().unwrap().is_none());
         sender.send(&msg).await.expect("delivered");
 
         let (headers, body) = captured
@@ -301,6 +300,7 @@ mod tests {
             .expect("lock")
             .take()
             .expect("request captured");
+        mako_service::webhook::verify_request(Some(b"previous"), &headers, &body).unwrap();
         let verified = mako_service::webhook::verify_request(Some(b"test-secret"), &headers, &body)
             .expect("the receiver's own verifier accepts what was sent");
         // The id is the message id, so an ERP deduplicating on `webhook-id`
@@ -312,35 +312,12 @@ mod tests {
         );
         // Sanity: the signed body is the expected CloudEvent.
         let ce: serde_json::Value = serde_json::from_slice(&body).expect("CloudEvent JSON");
+        assert_eq!(headers["traceparent"], trace);
+        assert_eq!(ce["traceparent"], trace);
+        assert_eq!(
+            ce["source"],
+            mako_service::cloudevent::engine_source(&antrag().tenant)
+        );
         assert_eq!(ce["type"], CE_TYPE_UEBERMITTLUNGSBEDARF);
-    }
-
-    /// Without a secret the fallback stays unsigned (current behaviour for
-    /// deployments that have not configured `--erp-webhook-secret`).
-    #[tokio::test]
-    async fn webhook_cloudevent_is_unsigned_without_secret() {
-        let (addr, captured) = capture_one_webhook_request().await;
-
-        let sender = NetzzugangSender::new(
-            Client::new(),
-            Some(format!("http://{addr}/hook")),
-            None,
-            None,
-        );
-        let msg = outbox_msg(serde_json::to_value(antrag()).expect("serialize"));
-        sender.send(&msg).await.expect("delivered");
-
-        let (headers, _body) = captured
-            .lock()
-            .expect("lock")
-            .take()
-            .expect("request captured");
-        assert!(
-            !headers.contains_key(mako_service::webhook::SIGNATURE_HEADER),
-            "no secret configured — no signature header"
-        );
-        // …but the id still travels, so a receiver deduplicates the same way
-        // whether or not a secret happens to be configured.
-        assert!(headers.contains_key(mako_service::webhook::ID_HEADER));
     }
 }

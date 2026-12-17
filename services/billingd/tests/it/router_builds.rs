@@ -38,7 +38,7 @@ async fn a_database_failure_answers_with_an_error_id_and_no_driver_text() {
     let url = format!("http://{addr}/api/v1/webhooks/vpp-dispatch");
     let client = reqwest::Client::new();
     let mut event = mako_service::CloudEvent::new(
-        mako_service::source("makod", "test"),
+        mako_service::cloudevent::engine_source("stadtwerke-musterstadt"),
         mako_events::vpp::DISPATCH_CONFIRMED,
         "dispatch",
         serde_json::json!({"tx_id":"tx-1"}),

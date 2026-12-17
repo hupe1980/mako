@@ -1,6 +1,6 @@
 +++
 title = "agentd Operator Guide"
-description = "agentd operator guide: 30 specialist manifests on agentplane — typed results, durable triage, semantic trust labels and journal-backed runs."
+description = "The agentd operator guide: 30 specialist manifests, MCP tool permissions, proposal review, case holds and key erasure."
 weight = 38
 +++
 `agentd` is the **AI automation layer**. It connects language models to
@@ -23,7 +23,7 @@ Port: **`:9580`**
 | Term | What it is |
 |---|---|
 | **Marktrolle** | the role an operator plays in the German energy market — **LF** (supplier), **NB** (grid operator), **MSB** (metering operator), **BKV** (balancing-group manager). `agentd` builds role-scoped, so an LF binary contains no NB specialist. See [Party Roles](@/docs/architecture/domain-model.md#party-roles-marktrollen) |
-| **Marktlokation (MaLo)** | the delivery point a run is correlated on, identified by an 11-digit MaLo-ID — the unit a case, a memory subject and a GDPR erasure are all scoped to. See [Identifier Formats](@/docs/architecture/domain-model.md#identifier-formats) |
+| **Marktlokation (MaLo)** | the delivery point a run is correlated on, identified by an 11-digit MaLo-ID. See [Identifier Formats](@/docs/architecture/domain-model.md#identifier-formats) |
 | **Frist / Werktag** | a regulated deadline counted in BDEW Werktage. Agent approval windows resolve through the same calendar the protocol daemon [`makod`](@/docs/services/makod.md) uses for an EDIFACT Antwortfrist |
 | **APERAK** | the EDIFACT technical acknowledgement of a received market message. A lapsed Antwortfrist is one of the events that wakes `mako-agent` |
 
@@ -37,7 +37,7 @@ Port: **`:9580`**
 | `POST /api/v1/runs/{run}/stopp` | The starter stops their run: no body or `{}`, `202` with `recorded` (`false` when a stop already stands); `409` `already_concluded` once the run has concluded. `api:run.start`, and only for the person who started the run |
 | `POST /api/v1/runs/{run}/bewertung` | `{hilfreich, begruendung?}` or `{vorschlag: sent\|edited\|dismissed}`: the caller's assessment of a concluded run; a later one replaces it. A Freigabe proposal's fate comes from processd's decided entry, the reported `vorschlag` is kept as the rationale. `204`; `409` while running or undecided. `api:run.assess` |
 | `POST /api/v1/runs` | Start a specialist by hand (OIDC JWT **and** Cedar `api:run.start`; honours `Idempotency-Key`). Admits durably, then answers `202` with the run ids; an unknown body field is `422` |
-| `POST /api/v1/erasure` | Destroy a case wrapping key and/or forget a memory subject (OIDC + `api:erasure.execute`; reason required). `409` when a case is named and no `[keyring]` is configured; a key-service or memory-store failure is a `500` carrying an `error_id` |
+| `POST /api/v1/erasure` | Erase one closed case or forget one memory subject (OIDC + `api:erasure.execute`) |
 | `GET /api/v1/agents` | Activated specialists and subscriptions. OIDC + `api:agent.list`; version and digest are in `/api/v1/agents/catalog` |
 | `GET /api/v1/agents/catalog` | Every specialist compiled in, as the Desk's Beipackzettel shows it: `titel`, `zweck`, active here or not, trigger, model, each tool with its reason, `nur_lesend`, and `bilanz` — agentplane's 30-day record (runs, outcomes, „hilfreich" verdicts, proposals `sent`/`edited`/`dismissed`), `null` when not active. OIDC + `api:agent.list` |
 | `GET /.well-known/agents/{name}` | A2A Agent Card, derived from the manifest |
@@ -222,7 +222,7 @@ A person enters an agent's loop in front of the answer or beside it:
 | What waits | the run suspends before the tool call | nothing; the run completes and returns |
 | Who is asked | `oversight.approvers` | the rule's `audience` |
 | When it fires | reaching a mutating tool | the answer matches a predicate over `output.schema` |
-| Used by | — no active manifest grants a mutating tool | 18 specialists, on a terminal finding |
+| Used by | — no active manifest grants a mutating tool | Specialists with a matching triage rule |
 
 The two coded specialists reach the same worklist from Rust through
 `StepCtx::open_task` (a manifest without `execution` cannot declare
@@ -407,7 +407,7 @@ Controls on that surface:
 The **sweeper** ticks every `sweep_interval_secs`: it warns on approaching
 obligations, breaches passed ones, applies each overdue task's `on_expiry`,
 wakes runs and dead-letters uncorrelated events. An approval expires with
-`deny` (an unanswered window sends nothing); all eighteen triage specialists
+`deny` (an unanswered window sends nothing); triage specialists
 declare `escalate` with an `escalate_to` audience, which joins the audience and
 keeps the row waiting. A triage-only block declares no block-level `deadline`
 and no `approvers`: each rule's own deadline bounds its row, and agentplane
@@ -419,17 +419,38 @@ Frist — and the calendar's digest is journaled with the instant it produced.
 
 ---
 
-## Cases, and erasure (GDPR Art. 17)
+## How do I erase a case or forget a memory subject?
 
-Every run is admitted with **correlation keys** from the event's re-validated
-identifiers — `malo`, `melo`, `process` — so every run about one Marktlokation
-joins one case; an event with none gets a case keyed on its CloudEvent id. The
-case is the matter an operator reads, the retention unit and the erasure unit.
+Send one target and a nonblank reason to `POST /api/v1/erasure`.
+Use a ticket reference and keep personal details out of the reason.
 
-Runs are sealed: a key ring wraps journal, case state, buffered events and task
-proposals, and erasing a case (`POST /api/v1/erasure`) destroys its wrapping
-key — reaching backups and replicas too. Specialists are handed identifiers,
-not customer records, and each declares `max_sensitivity_journaled`.
+**Case.** Copy the ID from the case record, finish all runs and close the case.
+
+```json
+{"target":{"case_id":"case_01ARZ3NDEKTSV4RRFFQ69G5FAV"},"reason":"review-42"}
+```
+
+With a configured key ring, agentd records the decision before destroying the
+wrapping key. The response is `{"case_erased":true}`. Retry the same request
+after an interrupted operation. The first recorded reason stands.
+
+**Memory.** Verify the exact subject and its full scope before requesting deletion.
+
+```json
+{"target":{"memory_subject":"51238696012"},"reason":"review-43"}
+```
+
+The response counts forgotten memories in `forgotten_memories`. A MaLo can
+span several households. If ownership or dates are unclear, keep the personal
+request on hold. Case erasure and memory deletion are independent operations.
+
+| Response | Action |
+|---|---|
+| 404 `case_not_found` | Check the case ID and tenant. |
+| 409 `erasure_held` | Preserve the target while the hold applies. |
+| 409 `erasure_case_open` or `erasure_run_active` | Finish active runs and close the case. |
+| 409 `erasure_keyring_missing` | Check the deployment’s key ring configuration. |
+| 422 `erasure_target_invalid` or `erasure_reason_required` | Correct the target or supply a reason. |
 
 > **Deployment note.** Each erasure scope has its own HashiCorp Vault transit
 > key, named `ap-` and the hex SHA-256 of the scope
@@ -497,21 +518,17 @@ names no substitution method and § 20 EnWG no straight-through rate.
 
 ### Knowledge is granted, not copied
 
-mako's MCP servers publish 54 step-by-step prompts across 11 servers, and 25
-specialists declare `context.prompts` against their own service instead of a
-paraphrase in `constraints`. A context grant authorises no action but is
-declared where a reviewer sees it. The three without one: the two coded skills,
-and `vpp-billing-agent`, whose steps are fixed before anything untrusted is read.
+mako's MCP servers publish 54 step-by-step prompts across 11 servers.
+A specialist lists the prompts it can read in `context.prompts`.
+Reading a prompt grants no permission to run a tool.
 
-### Memory, scoped to the party the run is about
+### What does a memory subject cover?
 
-`memory_formation.subject` is the unit `forget_subject` erases. Seven
-specialists form memories: **five bind `$correlation/malo`** (`billing-anomaly`,
-`grid-anomaly`, `meter-data`, `msb-history`, `payment-reconciliation`), so an
-Art. 17 erasure destroys exactly one customer's pile; **two carry a literal**
-(`compliance-agent`, `regulatory-reporting-agent`) because their subject is the
-operator itself. A lint refuses any other literal and any binding the labeller
-does not produce; an unresolvable binding fails the run. A plane registering a
+Four specialists bind `$correlation/malo` to the delivery point for each run
+(`grid-anomaly`, `meter-data`, `msb-history` and
+`payment-reconciliation`). Only `compliance-agent` and
+`regulatory-reporting-agent` use fixed operator-wide subjects.
+An unresolved binding fails the run. A plane registering a
 memory-forming manifest without a memory store refuses to start. Formation reads
 model output, so every remembering specialist declares a **quarantined** model;
 no other specialist declares one.
@@ -549,7 +566,7 @@ The `plane::` suite parses every manifest and refuses:
 outside the backticks, no negation, a tool-shaped backticked name — because a
 procedure naming an ungranted tool does not crash: agentplane reports the unknown
 tool to the model, which improvises. Run both ways, it holds the grants and the
-procedure to the **same set** — 161 grants across 30 manifests.
+procedure to the **same set** — 157 grants across 30 manifests.
 
 `cargo test -p agentd --test it` runs the suites under `tests/it/` against real
 stores with a fake provider: the golden run and its strict replay, every
@@ -616,26 +633,25 @@ graph TB
     MANIFEST -->|"read-only call"| tools
 ```
 
-### One event, one run per subscribing specialist
+### Who decides whether an invoice needs review?
 
-```mermaid
-sequenceDiagram
-    participant CE as CloudEvent
-    participant R as Router
-    participant A1 as billing-anomaly-agent
-    participant A2 as billing-regulatory-guard-agent
-    participant J as Journal
+Billingd scores each invoice when risk checks are enabled. Its stored findings
+determine the review band. Use the billing review queue to act on a finding.
+For a German explanation, start `billing-anomaly-agent` by name with the
+invoice’s `record_id` and an optional `position_number`. It reads billingd
+on demand and has no event subscription, memory or escalation rule.
 
-    CE->>R: de.mako.billing.rechnung.erstellt
-    Note over R: two specialists subscribe
-    R->>A1: run(billing.anomaly, payload)
-    R->>A2: run(billing.regulatory.guard, payload)
-    A1->>J: model call · tool call · result
-    A2->>J: model call · tool call · result
-    Note over A1,A2: separate runs, separate journals —<br/>independent opinions, neither abandoned
-    A1-->>CE: de.mako.agent.decision.made (outcome, run_id)
-    A2-->>CE: de.mako.agent.decision.made (outcome, run_id)
-```
+Each enabled subscriber to an invoice event gets its own run and journal.
+Replaying the event reuses each subscriber’s admission key.
+
+### What can an operator rely on?
+
+| Question | Evidence |
+|---|---|
+| Can I compare tariffs? | Check meter configuration, interval coverage and prices. The specialist reports readiness. Use a priced comparison for savings. |
+| Is the portal recipient authorized? | Verify the portal identity and its customer scope. Supply at a MaLo alone cannot establish access. |
+| What does the plant owe? | Read the plant-level monthly amount from einsd. Separate violations can share one cap. |
+| Has settlement run? | Check the recorded settlement state. The batch specialist has read access only. |
 
 ### Deterministic GaBi triage
 
@@ -674,7 +690,7 @@ procedure by `cargo xtask check-prompt-tools`.
 | `billing-agent` | `billing` | `tool-calling` | 9 on accountingd, billingd, invoicd, marktd | `de.mako.invoic.receipt.disputed`, `de.mako.accounting.mahnung.issued` |
 | `netzbilanz-agent` | `netzbilanz` | `tool-calling` | 7 on marktd, netzbilanzd | `de.mako.netzbilanz.invoic.drafted`, `de.mako.netzbilanz.invoic.dispatched`, `de.mako.netzbilanz.invoic.dispatch-overdue`, `de.mako.netzbilanz.invoic.disputed` |
 | `invoice-reconciliation-agent` | `invoice.reconciliation` | `tool-calling` | 6 on accountingd, billingd, invoicd | `de.mako.invoic.payment.overdue`, `de.mako.invoic.receipt.*` |
-| `billing-anomaly-agent` | `billing.anomaly` | `tool-calling` | 6 on billingd, edmd | `de.mako.billing.rechnung.erstellt` |
+| `billing-anomaly-agent` | `billing.anomaly` | `tool-calling` | 2 on billingd | _manual_ |
 | `billing-regulatory-guard-agent` | `billing.regulatory.guard` | `tool-calling` | 5 on billingd, marktd, productd, vertragd | `de.mako.billing.rechnung.erstellt` |
 | `jahresabrechnung-agent` | `jahresabrechnung` | `tool-calling` | 7 on accountingd, edmd, marktd, productd | _manual / scheduled_ |
 | `eeg-agent` | `eeg` | `tool-calling` | 4 on edmd, einsd, productd | `de.mako.eeg.anlage.foerderung-auslaufend`, `de.mako.messwert.reading.direct.stored` |
@@ -684,7 +700,7 @@ procedure by `cargo xtask check-prompt-tools`.
 | `msb-history-agent` | `msb.history` | `tool-calling` | 6 on edmd, marktd | `de.mako.messwert.reading.quality.warning`, `de.mako.messwert.reading.direct.stored`, `de.mako.engine.process.completed`, `de.mako.messwert.reading.order.failed`, `de.mako.messwert.reading.delivery.overdue` |
 | `meter-data-agent` | `meter.data` | `tool-calling` | 3 on edmd | `de.mako.messwert.reading.quality.warning`, `de.mako.engine.process.completed` |
 | `grid-anomaly-agent` | `grid.anomaly` | `tool-calling` | 3 on marktd | `de.mako.markt.nb-contract.updated`, `de.mako.markt.malo.updated` |
-| `tariff-optimization-agent` | `tariff.optimization` | `tool-calling` | 6 on billingd, edmd, productd | `de.mako.billing.rechnung.erstellt`, `de.mako.engine.process.completed` |
+| `tariff-optimization-agent` | `tariff.optimization` | `tool-calling` | 5 on billingd, edmd, productd | `de.mako.billing.rechnung.erstellt`, `de.mako.engine.process.completed` |
 | `vertragd-agent` | `vertragd` | `tool-calling` | 9 on marktd, processd, productd, vertragd | `de.mako.vertrag.*`, `de.mako.engine.aperak.rejected`, `de.mako.engine.process.failed`, `de.mako.vertrag.ablauf.ankuendigung`, `de.mako.vertrag.preisaenderung.ankuendigung` |
 | `productd-agent` | `productd` | `tool-calling` | 6 on productd | `de.mako.tarif.product.updated`, `de.mako.tarif.angebot.abgelaufen`, `de.mako.tarif.epex.missing` |
 | `processd-agent` | `processd` | `tool-calling` | 7 on marktd, processd | `de.mako.engine.process.initiated`, `de.mako.engine.aperak.rejected`, `de.mako.engine.process.failed` |
@@ -696,7 +712,7 @@ procedure by `cargo xtask check-prompt-tools`.
 | `smgw-diagnostics-agent` | `smgw.diagnostics` | `tool-calling` | 5 on edmd, marktd | `de.mako.messwert.cls.compliance-issue`, `de.mako.messwert.smgw.cert.expiry-warning`, `de.mako.messwert.reading.quality.warning`, `de.mako.messwert.reading.direct.stored`, `de.mako.engine.process.initiated`, `de.mako.markt.geraet.konfiguration.updated` |
 | `vpp-billing-agent` | `vpp.billing` | `tool-calling` | 3 on billingd, marktd | `de.mako.vpp.dispatch.confirmed`, `de.mako.vpp.settlement.berechnet` |
 | `gabi-gas-agent` | `gabi.gas.balancing` | **coded skill** (no model) | 0 | `de.mako.gabi.alocat.missing` |
-| `einsd-batch-agent` | `einsd.batch` | `tool-calling` | 8 on edmd, einsd, productd | `de.mako.eeg.settlement.batch-due`, `de.mako.eeg.compliance.*`, `de.mako.eeg.anlage.foerderung-auslaufend` |
+| `einsd-batch-agent` | `einsd.batch` | `tool-calling` | 9 on edmd, einsd, productd | `de.mako.eeg.settlement.batch-due`, `de.mako.eeg.compliance.*`, `de.mako.eeg.anlage.foerderung-auslaufend` |
 
 Activate them with `[bundled_agents]`. A role-scoped build contains only its own
 role's specialists, so `enable_all` never activates another Marktrolle's agents.
@@ -998,13 +1014,12 @@ curl -X POST http://agentd:9580/api/v1/runs \
   -H "Idempotency-Key: dispute-R2026-001" \
   -d '{
     "agent": "billing-anomaly-agent",
-    "event_type": "manual.billing.dispute-analysis",
-    "input": { "malo_id": "51238696012", "note": "Invoice R2026-001 disputed" }
+    "event_type": "manual.billing.explanation",
+    "input": { "record_id": "da5343db-ed18-4edd-aaf6-45481c8bf905", "position_number": 1 }
   }'
 ```
 
-The payload is labelled the same way a webhook's is: `malo_id` re-validates and
-is admitted trusted, `note` is free text and is not.
+Use the billing record UUID. Position numbers start at one.
 
 **Resolving triage** — what an operator's console does:
 

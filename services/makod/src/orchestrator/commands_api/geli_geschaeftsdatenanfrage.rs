@@ -21,6 +21,7 @@ struct AnfrageBody {
     /// MP-ID of the Gasnetzbetreiber asked.
     nb_mp_id: MarktpartnerId,
     /// The issuing MP-ID when the deployment represents both a Strom and a Gas MSB.
+    #[serde(default, deserialize_with = "super::present_selector")]
     sender_mp_id: Option<MarktpartnerId>,
     /// The Anfrage-Nummer (`BGM` DE 1004, `an..35`); generated when absent.
     #[serde(default)]

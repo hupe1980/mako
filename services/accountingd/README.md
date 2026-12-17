@@ -94,7 +94,8 @@ Netzbetreiber as SEPA debtor of every EEG pain.001 (without the first two a
 payout is refused `503 eeg_debtor_not_configured`; `payout_mode = "automatic"` refuses
 the start without `nb_mp_id`, `debtor_iban` or `debtor_name`); `makod_url` / `makod_api_key` (without
 them the Sperr-Sequenz does not run); `outputd_url`, `vertragd_url`;
-`erp_webhook_url` / `erp_hmac_secret`. `dunning_auto_enabled` requires
+`erp_webhook_url` / `erp_hmac_secret`. Set `inbound_webhook_secret` for
+`POST /webhook` and keep it distinct from the ERP signing key. `dunning_auto_enabled` requires
 `dunning_fee_stufe{1,2,3}_ct` and `dunning_zahlungsfrist_stufe{1,2,3}_tage`.
 accountingd has no `[policy]` reading.
 

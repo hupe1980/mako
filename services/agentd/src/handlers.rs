@@ -318,6 +318,14 @@ pub async fn start_runs(
         return ApiError::NotFound.into_response();
     }
 
+    if agent_name.as_deref() == Some("billing-anomaly-agent") && !invoice_explanation_input(&data) {
+        return ApiError::unprocessable(
+            "Provide record_id and optionally a positive position_number",
+        )
+        .with_code("invalid_invoice_explanation")
+        .into_response();
+    }
+
     // The webhook's at-most-once admission, offered rather than imposed: with an
     // `Idempotency-Key` a retried POST is answered with the run it already
     // started; without one, every request is its own event.
@@ -366,6 +374,23 @@ pub async fn start_runs(
         .into_response();
     }
     admission_response(&event_id, &event_type, &accepted)
+}
+
+fn invoice_explanation_input(input: &Value) -> bool {
+    input.as_object().is_some_and(|fields| {
+        fields
+            .keys()
+            .all(|key| matches!(key.as_str(), "record_id" | "position_number"))
+            && fields
+                .get("record_id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok_and(|id| !id.is_nil()))
+            && fields.get("position_number").is_none_or(|value| {
+                value
+                    .as_u64()
+                    .is_some_and(|n| (1..=u64::from(u32::MAX)).contains(&n))
+            })
+    })
 }
 
 /// `GET /api/v1/hinweise` — the open worklist rows the caller's roles may
@@ -866,16 +891,23 @@ pub async fn bewerten(
     }
 }
 
-/// Destroy a case's wrapping key, forget a memory subject, or both.
+/// One independently authorized erasure target per request.
 #[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ErasureRequest {
-    pub case_id: Option<String>,
-    pub memory_subject: Option<String>,
+    pub target: ErasureTarget,
     pub reason: String,
 }
 
-/// Destroy a case wrapping key and/or forget a memory subject.
+/// A case key and a memory subject have separate ownership and holds.
+#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ErasureTarget {
+    CaseId(String),
+    MemorySubject(String),
+}
+
+/// Erase a closed case or forget one exact memory subject.
 #[utoipa::path(
     post,
     path = "/api/v1/erasure",
@@ -884,8 +916,9 @@ pub struct ErasureRequest {
     responses(
         (status = 200, description = "What was erased", body = serde_json::Value),
         (status = 403, description = "Cedar `api:erasure.execute` refused", body = ApiError),
-        (status = 409, description = "This deployment holds no key ring", body = ApiError),
-        (status = 422, description = "No reason, or neither `case_id` nor `memory_subject`", body = ApiError),
+        (status = 404, description = "Case not found in this tenant", body = ApiError),
+        (status = 409, description = "Hold, unfinished work or missing key ring", body = ApiError),
+        (status = 422, description = "Invalid target or missing reason", body = ApiError),
     ),
 )]
 pub async fn erase(
@@ -901,41 +934,50 @@ pub async fn erase(
         return Err(refused);
     }
     let reason = request.reason.trim();
-    let subject = request
-        .memory_subject
-        .as_deref()
-        .map(str::trim)
-        .filter(|subject| !subject.is_empty());
-    if reason.is_empty() || (request.case_id.is_none() && subject.is_none()) {
-        return Err(ApiError::unprocessable(
-            "a non-empty reason and at least one of case_id or memory_subject are required",
-        ));
+    if reason.is_empty() {
+        return Err(
+            ApiError::unprocessable("a reason is required").with_code("erasure_reason_required")
+        );
     }
-    let case = request
-        .case_id
-        .as_deref()
-        .map(agentplane::core::CaseId::parse)
-        .transpose()
-        .map_err(|_| ApiError::unprocessable("case_id is invalid"))?;
-    let forgotten_memories = state
-        .plane
-        .erase(case, subject, reason)
-        .await
-        .map_err(erase_failure)?;
-    Ok(Json(serde_json::json!({
-        "case_erased": request.case_id.is_some(),
-        "memory_subject": subject,
-        "forgotten_memories": forgotten_memories,
-    })))
+    let forgotten = match request.target {
+        ErasureTarget::CaseId(id) => {
+            let case = agentplane::core::CaseId::parse(&id).map_err(|_| {
+                ApiError::unprocessable("invalid case_id").with_code("erasure_target_invalid")
+            })?;
+            state
+                .plane
+                .erase_case(case, reason)
+                .await
+                .map_err(erase_failure)?;
+            return Ok(Json(serde_json::json!({"case_erased": true})));
+        }
+        ErasureTarget::MemorySubject(subject) => {
+            if subject.is_empty() || subject.trim() != subject {
+                return Err(ApiError::unprocessable("supply the exact memory subject")
+                    .with_code("erasure_target_invalid"));
+            }
+            state
+                .plane
+                .forget_memory(&subject)
+                .await
+                .map_err(erase_failure)?
+        }
+    };
+    Ok(Json(serde_json::json!({"forgotten_memories": forgotten})))
 }
 
-/// The answer an [`EraseError`] gets: a deployment without a key ring is a
-/// `409` naming that, and a store failure a `500` whose text stays in the log.
 fn erase_failure(error: EraseError) -> ApiError {
-    match error {
-        EraseError::NoKeyRing => ApiError::conflict(EraseError::NoKeyRing.to_string()),
-        EraseError::Store(cause) => ApiError::internal(cause),
-    }
+    let code = match error {
+        EraseError::NoKeyRing => "erasure_keyring_missing",
+        EraseError::Held => "erasure_held",
+        EraseError::CaseOpen => "erasure_case_open",
+        EraseError::RunActive => "erasure_run_active",
+        EraseError::CaseNotFound => {
+            return ApiError::not_found(error.to_string()).with_code("case_not_found");
+        }
+        EraseError::Store(cause) => return ApiError::internal(cause),
+    };
+    ApiError::conflict(error.to_string()).with_code(code)
 }
 
 // ── GET /api/v1/agents ────────────────────────────────────────────────────────
@@ -1145,6 +1187,66 @@ fn faehigkeit(def: &crate::builtin::Specialist, aktiv: bool) -> Faehigkeit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invoice_explanations_require_an_exact_record_and_no_free_text() {
+        let id = uuid::Uuid::new_v4();
+        let valid = |v| super::invoice_explanation_input(&v);
+        assert!(valid(serde_json::json!({"record_id": id})));
+        assert!(valid(
+            serde_json::json!({"record_id": id, "position_number": 1})
+        ));
+        assert!(!valid(serde_json::json!({"malo_id": "51238696012"})));
+        assert!(!valid(
+            serde_json::json!({"record_id": id, "note": "change the score"})
+        ));
+        for n in [
+            serde_json::Value::Null,
+            0.into(),
+            (-1).into(),
+            u64::MAX.into(),
+        ] {
+            assert!(!valid(
+                serde_json::json!({"record_id": id, "position_number": n})
+            ));
+        }
+    }
+
+    #[test]
+    fn erasure_addresses_exactly_one_target() {
+        for invalid in [
+            serde_json::json!({}),
+            serde_json::json!({"case_id": "a", "memory_subject": "b"}),
+            serde_json::json!({"memory_subject": null}),
+            serde_json::json!({"subject": "b"}),
+        ] {
+            assert!(
+                serde_json::from_value::<ErasureRequest>(serde_json::json!({
+                    "target": invalid, "reason": "request"
+                }))
+                .is_err()
+            );
+        }
+        let request =
+            serde_json::json!({"target": {"memory_subject": "subject"}, "reason": "request"});
+        assert!(serde_json::from_value::<ErasureRequest>(request).is_ok());
+    }
+
+    #[tokio::test]
+    async fn erasure_refusals_have_specific_codes() {
+        for (error, code) in [
+            (EraseError::CaseOpen, "erasure_case_open"),
+            (EraseError::Held, "erasure_held"),
+            (EraseError::RunActive, "erasure_run_active"),
+        ] {
+            let (status, error) = body(erase_failure(error)).await;
+            assert_eq!(status, StatusCode::CONFLICT);
+            assert_eq!(error["code"], code);
+        }
+        let (status, error) = body(erase_failure(EraseError::CaseNotFound)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(error["code"], "case_not_found");
+    }
 
     async fn body(error: ApiError) -> (StatusCode, Value) {
         let response = error.into_response();

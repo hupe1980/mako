@@ -120,7 +120,7 @@ async fn harness() -> Harness {
         reqwest::Client::new(),
         url,
         SecretString::from("marktd-key"),
-        Some(SecretString::from(SECRET)),
+        SecretString::from(SECRET),
         cache.clone(),
         registry,
     ));

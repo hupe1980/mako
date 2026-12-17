@@ -128,9 +128,9 @@ dependencies = [
 
 [[package]]
 name = "asx"
-version = "0.21.0"
+version = "0.24.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "be0ed340a1d65c196418b864acc6fd5a386df70515823b199ca4b48debebc7e0"
+checksum = "6a0dc04e92915ca2bd68b201e1d979c8e71ec8fa8c4395b3ce867db149fc4b8d"
 dependencies = [
  "aes-gcm",
  "aes-kw",
@@ -201,9 +201,9 @@ dependencies = [
 
 [[package]]
 name = "billing"
-version = "0.20.0"
+version = "0.21.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5ee24668a6649ab245539cd7be78fea191bd5ca42a2279cdf9845c344eaf7796"
+checksum = "fe8b89d6b3393b2b4b9bc804fa51c17c8746cd343c37e18a5bf5cf6400c9ab1f"
 dependencies = [
  "rust_decimal",
  "serde",
@@ -551,7 +551,7 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "edi-energy"
-version = "0.57.0"
+version = "0.58.0"
 dependencies = [
  "edifact",
  "rubo4e",
@@ -621,7 +621,7 @@ dependencies = [
 
 [[package]]
 name = "energy-billing"
-version = "0.57.0"
+version = "0.58.0"
 dependencies = [
  "abgaben",
  "billing",
@@ -817,7 +817,7 @@ dependencies = [
 
 [[package]]
 name = "grid-billing"
-version = "0.57.0"
+version = "0.58.0"
 dependencies = [
  "abgaben",
  "bilarem",
@@ -1108,7 +1108,7 @@ dependencies = [
 
 [[package]]
 name = "mako-engine"
-version = "0.57.0"
+version = "0.58.0"
 dependencies = [
  "hex",
  "mako-fristen",
@@ -1127,7 +1127,7 @@ dependencies = [
 
 [[package]]
 name = "mako-fristen"
-version = "0.57.0"
+version = "0.58.0"
 dependencies = [
  "time",
  "time-tz",

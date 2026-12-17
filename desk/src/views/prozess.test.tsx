@@ -5,6 +5,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { RolleProvider } from "../app/rollen";
 import { createDeskRouter } from "../app/router";
 import { vergessen } from "../data/verweigert";
+import { entscheide } from "../test-support/entscheidung";
 
 // The Prozess page reads top to bottom the same way every time: crumbs, the
 // title with its state, one line of facts, the next Frist; the steps the
@@ -484,7 +485,7 @@ describe("the Prozess page", () => {
     expect(knoepfe.map((b) => b.textContent)).toEqual(["Entscheiden"]);
     fireEvent.click(knoepfe[0] as HTMLElement);
     fireEvent.click(await screen.findByRole("radio", { name: "Freigeben" }));
-    fireEvent.click(screen.getByRole("button", { name: "Freigeben" }));
+    await entscheide("Freigeben");
     expect(posts).toEqual([]);
     act(() => {
       window.dispatchEvent(new Event("pagehide"));

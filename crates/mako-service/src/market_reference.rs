@@ -4,7 +4,18 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// The document, transaction and addressed parties of the original message.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Clone,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    utoipa::ToSchema,
+)]
 #[serde(deny_unknown_fields)]
 #[schemars(extend("if" = serde_json::json!({"required":["pruefidentifikator"],"properties":{"pruefidentifikator":{"pattern":"^(15|17|19|35)[0-9]{3}$"}}}), "else" = serde_json::json!({"required":["transaction"]})))]
 pub struct MarketReference {
@@ -40,7 +51,18 @@ fn present_text<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<Str
 }
 
 /// A participant addressed in one market role.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Clone,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    utoipa::ToSchema,
+)]
 #[serde(deny_unknown_fields)]
 pub struct MarketParty {
     /// MP-ID on the original message.
@@ -52,7 +74,18 @@ pub struct MarketParty {
 }
 
 /// Direction from the perspective of the local party.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Clone,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    utoipa::ToSchema,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum Direction {
     /// Received by this deployment.

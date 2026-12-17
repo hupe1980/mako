@@ -8,14 +8,10 @@
 //!
 //! ```bash
 //! PostgreSQL is self-managed via testcontainers (only a Docker daemon is
-//! required); tests skip gracefully when Docker is unavailable:
+//! required):
 //!
 //! just test-marktd-db
 //! ```
-#![expect(
-    clippy::disallowed_methods,
-    reason = "a test connects straight to its throwaway container; pool sizing and lifetimes are a deployment concern"
-)]
 
 use mako_markt::domain::Lokationstyp;
 use mako_markt::{
@@ -30,24 +26,10 @@ use marktd::pg::{
 };
 use sqlx::PgPool;
 
-const SCHEMA: &str = include_str!("../../migrations/0001_initial.sql");
 const TENANT: &str = "9900357000004";
 const MALO_A: &str = "51238696012";
 const MALO_B: &str = "10001234558";
 const MELO: &str = "DE0001234567890123456789012345678";
-
-async fn test_pool(_test_name: &str) -> Option<(PgPool, PgContainer)> {
-    let (url, container) = pg_container().await?;
-    let pool = PgPool::connect(&url).await.ok()?;
-    sqlx::raw_sql(SCHEMA)
-        .execute(&pool)
-        .await
-        .expect("apply schema");
-    mako_service::outbox::ensure_schema(&pool)
-        .await
-        .expect("outbox schema");
-    Some((pool, container))
-}
 
 fn malo_id(s: &str) -> MaloId {
     s.parse().expect("valid MaLo-ID")
@@ -109,9 +91,7 @@ async fn open_parent_edges(
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn melo_put_keeps_fk_and_graph_in_agreement() {
-    let Some((pool, _pg)) = test_pool("fk_graph").await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     seed_malos(&pool).await;
     let melo_repo = PgMeloRepository::new(pool.clone(), TENANT);
     let lz = PgLokationszuordnungRepository::new(pool.clone());
@@ -235,9 +215,7 @@ async fn melo_put_keeps_fk_and_graph_in_agreement() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn melo_put_respects_existing_open_ended_edge() {
-    let Some((pool, _pg)) = test_pool("open_ended").await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     seed_malos(&pool).await;
     let melo_repo = PgMeloRepository::new(pool.clone(), TENANT);
     let lz = PgLokationszuordnungRepository::new(pool.clone());
@@ -286,9 +264,7 @@ async fn melo_put_respects_existing_open_ended_edge() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn lokationsbuendel_codes_are_extracted_into_typed_columns() {
-    let Some((pool, _pg)) = test_pool("buendel").await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     let malo_repo = PgMaloRepository::new(pool.clone());
     let melo_repo = PgMeloRepository::new(pool.clone(), TENANT);
     let lz = PgLokationszuordnungRepository::new(pool.clone());
@@ -391,9 +367,7 @@ async fn lokationsbuendel_codes_are_extracted_into_typed_columns() {
 async fn patch_stammdaten_updates_typed_columns_only() {
     use mako_markt::repository::MaloStammdatenPatch;
 
-    let Some((pool, _pg)) = test_pool("patch_stammdaten").await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     let repo = PgMaloRepository::new(pool.clone());
     let m = malo_id(MALO_A);
 
@@ -484,9 +458,7 @@ async fn patch_stammdaten_updates_typed_columns_only() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn melo_patch_stammdaten_updates_typed_columns_only() {
-    let Some((pool, _pg)) = test_pool("melo_patch").await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     let repo = PgMeloRepository::new(pool.clone(), TENANT);
     let m = melo_id(MELO);
 
@@ -537,9 +509,7 @@ async fn melo_patch_stammdaten_updates_typed_columns_only() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn nelo_patch_stammdaten_updates_netzebene() {
-    let Some((pool, _pg)) = test_pool("nelo_patch").await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     let repo = PgNeLoRepository::new(pool.clone());
     const NELO: &str = "E0000000019";
 
@@ -607,9 +577,7 @@ async fn nelo_patch_stammdaten_updates_netzebene() {
 async fn melo_msb_zuordnung_from_stammdatenaenderung() {
     use marktd::pg::PgMeloMsbRepository;
 
-    let Some((pool, _pg)) = test_pool("melo_msb").await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     // The melo_msb_zuordnungen FK requires the MeLo row to exist (the apply
     // path degrades to a non-fatal warn when it does not).
     PgMeloRepository::new(pool.clone(), TENANT)
@@ -670,9 +638,7 @@ async fn tr_patch_stammdaten_updates_fernschaltbarkeit() {
     use mako_markt::repository::TechnischeRessourceStammdatenPatch;
     use marktd::pg::PgTechnischeRessourceRepository;
 
-    let Some((pool, _pg)) = test_pool("tr_patch").await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     let repo = PgTechnischeRessourceRepository::new(pool.clone());
     const TR: &str = "TR000000000001";
 
@@ -778,9 +744,7 @@ async fn tr_patch_stammdaten_updates_fernschaltbarkeit() {
 async fn sr_konfigurationsprodukte_replace() {
     use marktd::pg::PgSteuerbareRessourceRepository;
 
-    let Some((pool, _pg)) = test_pool("sr_konfig").await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     let repo = PgSteuerbareRessourceRepository::new(pool.clone());
     const SR: &str = "SR000000000001";
 
@@ -844,9 +808,7 @@ async fn sr_konfigurationsprodukte_replace() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn tranche_patch_stammdaten_updates_typed_columns() {
-    let Some((pool, _pg)) = test_pool("tranche_patch").await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     let repo = PgTrancheRepository::new(pool.clone());
     let tranche_id = format!("{MALO_A}-T01");
 
@@ -908,25 +870,6 @@ async fn tranche_patch_stammdaten_updates_typed_columns() {
     assert_eq!(listed.total, 1);
     assert_eq!(before.version, 1);
 }
-/// The Postgres container guard a test holds until it ends — dropping it removes
-/// the container (testcontainers cleans up on `Drop`; no leak, no external reaper).
-type PgContainer = testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>;
-
-/// Start a fresh throwaway `postgres:17-alpine` and return its URL plus the
-/// container guard. `None` when Docker is unavailable (tests skip gracefully).
-async fn pg_container() -> Option<(String, PgContainer)> {
-    use testcontainers::ImageExt;
-    use testcontainers::runners::AsyncRunner;
-    use testcontainers_modules::postgres::Postgres;
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .ok()?;
-    let port = container.get_host_port_ipv4(5432).await.ok()?;
-    let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-    Some((url, container))
-}
 
 /// The MaLo PUT answers `201` exactly once, and the answer comes from the write.
 ///
@@ -944,9 +887,7 @@ async fn pg_container() -> Option<(String, PgContainer)> {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_upsert_reports_creation_exactly_once() {
-    let Some((pool, _pg)) = test_pool("malo_created_once").await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     let repo = PgMaloRepository::new(pool.clone());
     let id = malo_id(MALO_A);
     let body = |n: u32| bo4e_malo(serde_json::json!({ "marktlokationsId": MALO_A, "n": n }));

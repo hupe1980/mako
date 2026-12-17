@@ -291,20 +291,16 @@ dispatch_mode = "race"
     );
 }
 
-/// Every subscribing specialist runs; none is dropped.
-///
-/// The structural half of the guarantee above. Two specialists subscribe to
-/// `de.mako.billing.rechnung.erstellt` — an anomaly check and a regulatory guard —
-/// and both must appear in the routing table, because a fan-out that silently
-/// kept one opinion would lose the other specialist's finding without a trace.
+/// A named invoice explanation must never run on an invoice event.
 #[test]
 fn every_subscribing_specialist_is_routed_not_just_the_first() {
     let router = agentd::plane::Router::build(&agentd::plane::Activation::all()).expect("routes");
     let matched = router.matching(mako_events::billing::RECHNUNG_ERSTELLT);
     let names: Vec<&str> = matched.iter().map(|r| r.name).collect();
 
+    assert!(!names.contains(&"billing-anomaly-agent"));
     assert!(
-        names.contains(&"billing-anomaly-agent")
+        names.contains(&"tariff-optimization-agent")
             && names.contains(&"billing-regulatory-guard-agent"),
         "both opinions must be routed, got: {names:?}"
     );

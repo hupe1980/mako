@@ -107,11 +107,10 @@ pub struct PreflightInput<'a> {
     pub allow_no_as4_signing: bool,
     /// `--edifact-outbox-webhook-url`.
     pub edifact_outbox_webhook_url: Option<&'a str>,
-    /// Whether a webhook signing secret is configured at all.
-    ///
-    /// A bool rather than the value: the preflight decides whether the door is
-    /// credentialed, and never needs to read the credential.
-    pub erp_webhook_secret_set: bool,
+    pub erp_webhook_secret: Option<&'a str>,
+    pub erp_previous_secret: Option<&'a str>,
+    pub erp_previous_until: Option<&'a str>,
+    pub marktd_webhook_secret: Option<&'a str>,
     /// `--erp-webhook-url`.
     pub erp_webhook_url: Option<&'a str>,
     /// `--netzzugang-endpoint-url`.
@@ -146,6 +145,8 @@ pub struct PreflightInput<'a> {
 ///
 /// Producing one of these is the proof that the configuration is startable.
 pub struct Preflight {
+    /// Validated ERP keys shared by all outbound webhook workers.
+    pub erp_keys: Option<mako_service::webhook::SigningKeys>,
     /// One AS4 client per local MP-ID, each `As4::builder(..).build()` run —
     /// `None` when AS4 is not configured.
     pub as4: Option<As4Clients>,
@@ -719,24 +720,75 @@ pub fn pruefe(input: &PreflightInput<'_>) -> Result<Preflight, Vec<Befund>> {
         }
     }
 
-    if input.edifact_outbox_webhook_url.is_some() && !input.erp_webhook_secret_set {
-        // The body is the rendered market message — the MaLo-IDs, the
-        // counterparty and the customer data the Vorgang is about. Unsigned,
-        // the receiver cannot tell a mako delivery from anything else that can
-        // reach the URL, and mako cannot tell that it was read by the ERP it
-        // meant. This is the AS4 substitute: the real transport authenticates
-        // both ends, so the substitute has to authenticate one.
-        out.push(zugriff(
-            "erp.webhook_secret_file",
-            "--edifact-outbox-webhook-url is set but no webhook signing secret is \
-             configured. Outbound EDIFACT would be POSTed unsigned, carrying the \
-             rendered market message and the customer data in it. Set \
-             erp.webhook_secret_file in makod.toml (preferred), erp.webhook_secret, \
-             or --erp-webhook-secret."
-                .to_owned(),
-        ));
+    let previous = match (input.erp_previous_secret, input.erp_previous_until) {
+        (None, None) => None,
+        (Some(secret), Some(raw)) => {
+            match time::OffsetDateTime::parse(raw, &time::format_description::well_known::Rfc3339) {
+                Ok(until) if until.nanosecond() == 0 => Some((secret, until.unix_timestamp())),
+                _ => {
+                    out.push(zugriff(
+                        "erp.previous_webhook_secret_until",
+                        "Use an RFC 3339 timestamp with offset and whole seconds.".into(),
+                    ));
+                    None
+                }
+            }
+        }
+        _ => {
+            out.push(zugriff(
+                "erp.previous_webhook_secret_until",
+                "Set the previous webhook key and its expiry together.".into(),
+            ));
+            None
+        }
+    };
+    let erp_keys = match input.erp_webhook_secret {
+        Some(current) => match mako_service::webhook::SigningKeys::new(current, previous) {
+            Ok(keys) => Some(keys),
+            Err(error) => {
+                let field = match error {
+                    mako_service::webhook::KeyError::Current => "erp.webhook_secret",
+                    _ => "erp.previous_webhook_secret",
+                };
+                out.push(zugriff(field, error.to_string()));
+                None
+            }
+        },
+        None => {
+            if input.edifact_outbox_webhook_url.is_some()
+                || input.erp_webhook_url.is_some()
+                || input.erp_previous_secret.is_some()
+            {
+                out.push(zugriff("erp.webhook_secret_file",
+                    "There is no webhook signing secret. Set erp.webhook_secret_file to prevent unsigned ERP or EDIFACT deliveries.".into()));
+            }
+            None
+        }
+    };
+    if let Some(inbound) = input.marktd_webhook_secret {
+        let conflict = match &erp_keys {
+            Some(keys) => keys.contains(inbound),
+            None => mako_service::webhook::signing_key(inbound).map(|_| false),
+        };
+        match conflict {
+            Ok(false) if !inbound.trim().is_empty() => {}
+            Ok(true) => out.push(zugriff(
+                "marktd.webhook_secret",
+                "Use different keys for inbound marktd and outbound ERP deliveries.".into(),
+            )),
+            _ => out.push(zugriff(
+                "marktd.webhook_secret",
+                "Invalid marktd webhook signing key.".into(),
+            )),
+        }
     }
 
+    if input.marktd_url.is_some() && input.marktd_webhook_secret.is_none() {
+        out.push(zugriff(
+            "marktd.webhook_secret_file",
+            "Set marktd.webhook_secret_file to verify MaLo cache updates.".into(),
+        ));
+    }
     if input.marktd_url.is_some() && input.marktd_api_key.is_none_or(|k| k.trim().is_empty()) {
         // Credential failures disable the MSB's optional inbound checks and block ESA origination.
         out.push(zugriff(
@@ -749,6 +801,7 @@ pub fn pruefe(input: &PreflightInput<'_>) -> Result<Preflight, Vec<Befund>> {
 
     match auth_keys {
         Some(auth_keys) if out.is_empty() => Ok(Preflight {
+            erp_keys,
             as4,
             maloid_partners,
             verzeichnisdienst_url,
@@ -854,7 +907,10 @@ mod tests {
             webdienste_signing_key: false,
             allow_no_as4_signing: true,
             edifact_outbox_webhook_url: None,
-            erp_webhook_secret_set: true,
+            erp_webhook_secret: Some("outbound"),
+            erp_previous_secret: None,
+            erp_previous_until: None,
+            marktd_webhook_secret: None,
             erp_webhook_url: None,
             netzzugang_endpoint_url: None,
             maloid_partner: &[],
@@ -1501,7 +1557,7 @@ mod tests {
         let input = PreflightInput {
             auth_keys: &keys,
             edifact_outbox_webhook_url: Some("https://erp.example/edifact"),
-            erp_webhook_secret_set: false,
+            erp_webhook_secret: None,
             ..base()
         };
         let err = rejection(&input);
@@ -1518,14 +1574,14 @@ mod tests {
         let input = PreflightInput {
             auth_keys: &keys,
             edifact_outbox_webhook_url: Some("https://erp.example/edifact"),
-            erp_webhook_secret_set: true,
+            erp_webhook_secret: Some("outbound"),
             ..base()
         };
         preflight(&input).expect("a signed EDIFACT webhook is startable");
     }
 
     #[test]
-    fn marktd_with_an_api_key_passes() {
+    fn marktd_requires_a_verification_key_in_addition_to_its_api_key() {
         let keys = vec!["erp=token".to_owned()];
         let input = PreflightInput {
             auth_keys: &keys,
@@ -1533,7 +1589,12 @@ mod tests {
             marktd_api_key: Some("s3cret"),
             ..base()
         };
-        preflight(&input).expect("a credentialed marktd client is startable");
+        assert!(rejection(&input).contains("marktd.webhook_secret_file"));
+        preflight(&PreflightInput {
+            marktd_webhook_secret: Some("inbound"),
+            ..input
+        })
+        .expect("a credentialed marktd client is startable");
     }
 
     /// Delivery destinations are parsed at startup, not at first delivery: a
@@ -1546,7 +1607,7 @@ mod tests {
                 "--edifact-outbox-webhook-url",
                 PreflightInput {
                     edifact_outbox_webhook_url: Some("not a url"),
-                    erp_webhook_secret_set: true,
+                    erp_webhook_secret: Some("outbound"),
                     ..base()
                 },
             ),

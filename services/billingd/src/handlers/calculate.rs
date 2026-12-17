@@ -188,7 +188,7 @@ pub(super) async fn calculate(
     // A public-law Gebühr is issued as a Bescheid beside the supply invoice,
     // under one `billingRunId` — BR-O-11 ff. forbid the two on one e-invoice.
     let (fee_charges, rated_charges) = crate::rating::split_public_fees(rated_charges);
-    let mut belege = crate::gebuehrenbescheid::trennen(result);
+    let mut belege = crate::gebuehrenbescheid::trennen(result)?;
     crate::gebuehrenbescheid::eine_lauf_id(&mut belege);
     let bescheid = match belege.gebuehr.take() {
         Some(mut g) => {
@@ -278,13 +278,13 @@ pub(super) async fn calculate(
     let assessment = assess_risk(
         &pool,
         &cfg,
-        &malo_id,
+        (&malo_id, &req.lf_mp_id),
         &result,
         &rates,
         period_from,
         period_to,
     )
-    .await;
+    .await?;
     let held = assessment
         .as_ref()
         .is_some_and(|a| cfg.risk.hold_dispatch && a.band == crate::risk::RiskBand::Held);
@@ -293,7 +293,7 @@ pub(super) async fn calculate(
     // `de.mako.billing.rechnung.erstellt` outbox row live in one transaction, so a
     // crash can never leave a billed period without its ERP event. A HELD invoice
     // commits without the event (issuance waits for POST …/release).
-    let rechnung_json = result.to_rechnung_json();
+    let rechnung_json = result.to_rechnung_json()?;
     let mut tx = pool.begin().await?;
     let (correction, rated_charges, basis) = if let Some(cancellation) = &cancellation {
         if held {
@@ -467,50 +467,31 @@ pub(crate) async fn period_conflict(
 
 /// Score a freshly calculated invoice against its history (read-only).
 ///
-/// Pure of any write: the caller needs the band *before* opening the outbox
-/// transaction (a HELD band withholds the dispatch enqueue), and the record it
-/// scores does not exist yet when this runs. `risk_context` queries strictly
-/// earlier periods (`period_from < …`), so the result is identical whether the
-/// current record is inserted or not. Failures degrade to `None` (unscored)
-/// rather than failing the billing run — a broken history query must not block
-/// invoice creation. Persist the returned assessment with [`persist_risk`]
-/// **inside** the business transaction.
+/// An enabled risk gate must read prior periods before the invoice can be issued.
 pub(crate) async fn assess_risk(
     pool: &PgPool,
     cfg: &BillingdConfig,
-    malo_id: &str,
+    (malo_id, lf_mp_id): (&str, &str),
     invoice: &Invoice,
     rates: &RegulatoryRates,
     period_from: time::Date,
     period_to: time::Date,
-) -> Option<crate::risk::RiskAssessment> {
+) -> anyhow::Result<Option<crate::risk::RiskAssessment>> {
     if !cfg.risk.enabled {
-        return None;
+        return Ok(None);
     }
-    let ctx = match crate::pg::risk_context(pool, &cfg.tenant, malo_id, period_from).await {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::warn!(%malo_id, error = %e, "billingd: risk context unavailable — record unscored");
-            return None;
-        }
-    };
-    Some(crate::risk::assess(
+    let ctx = crate::pg::risk_context(pool, &cfg.tenant, malo_id, lf_mp_id, period_from).await?;
+    Ok(Some(crate::risk::assess(
         &cfg.risk,
         invoice,
         rates.mwst_rate,
         period_from,
         period_to,
         &ctx,
-    ))
+    )))
 }
 
-/// Persist a risk assessment on its record, inside the caller's transaction.
-///
-/// Not best-effort, and not after the commit. A HELD record is withheld from
-/// dispatch, and `POST …/release` only finds rows whose stored `risk_band` is
-/// `HELD` — so an assessment that failed to persist after the commit left the
-/// invoice held, invisible to the review queue and impossible to release. The
-/// band and the withheld dispatch are one decision and now commit as one.
+/// Persist the assessment in the invoice transaction so every held record appears in the queue.
 pub(crate) async fn persist_risk(
     executor: impl sqlx::PgExecutor<'_>,
     record_id: Uuid,
@@ -998,12 +979,13 @@ pub async fn post_preview(
 ) -> BillingResult<impl IntoResponse> {
     authorize(&cedar, &claims, "preview-billing", &deps.cfg.tenant)?;
     let preview = compute_preview(&deps, &malo_id, &req).await?;
-    Ok(Json(preview_json(&malo_id, &preview)))
+    Ok(Json(preview_json(&malo_id, &preview)?))
 }
 
 /// The dry-run answer, shared by the HTTP endpoint and the MCP tool.
-pub fn preview_json(malo_id: &str, p: &Preview) -> serde_json::Value {
-    serde_json::json!({
+#[must_use = "a preview must carry a valid invoice"]
+pub fn preview_json(malo_id: &str, p: &Preview) -> BillingResult<serde_json::Value> {
+    Ok(serde_json::json!({
         "preview": true,
         "rated_charges": crate::rating::delivery_lines(&p.rated_charges),
         "malo_id": malo_id,
@@ -1017,6 +999,6 @@ pub fn preview_json(malo_id: &str, p: &Preview) -> serde_json::Value {
             "severity": format!("{:?}", w.severity),
             "message": w.message,
         })).collect::<Vec<_>>(),
-        "rechnung": p.invoice.to_rechnung_json(),
-    })
+        "rechnung": p.invoice.to_rechnung_json()?,
+    }))
 }

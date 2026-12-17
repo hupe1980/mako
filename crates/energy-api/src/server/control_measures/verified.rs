@@ -1,6 +1,7 @@
 //! Authenticate the signed target and the EMT.API content certificate before dispatch.
 
-use super::{ControlMeasuresHandler, one_header};
+use super::ControlMeasuresHandler;
+use crate::server::{empty_body, one_header};
 use crate::{Error, transport::content_security as cs};
 use axum::{
     Router,
@@ -60,7 +61,7 @@ pub fn verified_router<S: ControlMeasuresHandler>(
     });
     Ok(super::routes(handler)
         .route_layer(middleware::from_fn_with_state(trust, verify))
-        .route_layer(middleware::from_fn(super::empty_body)))
+        .route_layer(middleware::from_fn(empty_body)))
 }
 
 struct Trust {

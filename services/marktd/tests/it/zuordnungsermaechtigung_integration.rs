@@ -11,10 +11,6 @@
 //! ```bash
 //! just test-marktd-db
 //! ```
-#![expect(
-    clippy::disallowed_methods,
-    reason = "a test connects straight to its throwaway container; pool sizing and lifetimes are a deployment concern"
-)]
 
 use mako_engine::types::{MarktpartnerCode, MessageRef, Pruefidentifikator};
 use mako_engine::workflow::Workflow;
@@ -28,25 +24,11 @@ use marktd::pg::PgZuordnungsermaechtigungRepository;
 use sqlx::PgPool;
 use time::macros::date;
 
-const SCHEMA: &str = include_str!("../../migrations/0001_initial.sql");
 const TENANT: &str = "9900357000004";
 const BKV: &str = "9900000000019";
 const LF: &str = "9900357000011";
 const BK: &str = "11XBK-LF-------9";
 const BG: &str = "11YB-TENNET----U";
-
-async fn test_pool() -> Option<(PgPool, PgContainer)> {
-    let (url, container) = pg_container().await?;
-    let pool = PgPool::connect(&url).await.ok()?;
-    sqlx::raw_sql(SCHEMA)
-        .execute(&pool)
-        .await
-        .expect("apply schema");
-    mako_service::outbox::ensure_schema(&pool)
-        .await
-        .expect("outbox schema");
-    Some((pool, container))
-}
 
 /// The `ProcessCompleted` payload the workflow queues for a 55071 / 55072 of
 /// the test key with `datum` (`YYYYMMDD`).
@@ -111,10 +93,7 @@ async fn on_file(pool: &PgPool) -> Vec<ZuordnungsermaechtigungRecord> {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_55071_activates_and_a_55072_ends_it() {
-    let Some((pool, _pg)) = test_pool().await else {
-        eprintln!("skipping: Docker unavailable");
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     ingest(&pool, ZpVorgang::Aktivierung, "20260801").await;
     let [z] = &on_file(&pool).await[..] else {
         panic!("one Ermächtigung");
@@ -153,10 +132,7 @@ async fn a_55071_activates_and_a_55072_ends_it() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_55072_without_an_active_ermaechtigung_writes_nothing() {
-    let Some((pool, _pg)) = test_pool().await else {
-        eprintln!("skipping: Docker unavailable");
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     ingest(&pool, ZpVorgang::Deaktivierung, "20261001").await;
     assert!(on_file(&pool).await.is_empty());
 }
@@ -166,10 +142,7 @@ async fn a_55072_without_an_active_ermaechtigung_writes_nothing() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn two_ermaechtigungen_of_one_key_cannot_overlap() {
-    let Some((pool, _pg)) = test_pool().await else {
-        eprintln!("skipping: Docker unavailable");
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     ingest(&pool, ZpVorgang::Aktivierung, "20260801").await;
     let err = sqlx::query(
         "INSERT INTO zuordnungsermaechtigungen (tenant, bkv_mp_id, lf_mp_id, bilanzkreis, \
@@ -203,10 +176,7 @@ async fn two_ermaechtigungen_of_one_key_cannot_overlap() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_55072_makes_the_walk_of_a_pending_anmeldung_refuse() {
-    let Some((pool, _pg)) = test_pool().await else {
-        eprintln!("skipping: Docker unavailable");
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     ingest(&pool, ZpVorgang::Aktivierung, "20260801").await;
 
     let walk = |ermaechtigungen: Vec<ZuordnungsermaechtigungRecord>| {
@@ -265,23 +235,4 @@ async fn a_55072_makes_the_walk_of_a_pending_anmeldung_refuse() {
     let nachher = walk(on_file(&pool).await);
     assert_eq!(nachher.antwortcode(), Some("A05"), "{nachher:?}");
     assert_eq!(nachher.ebd(), Some("E_0622"));
-}
-
-/// The Postgres container guard a test holds until it ends.
-type PgContainer = testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>;
-
-/// Start a fresh throwaway `postgres:17-alpine`; `None` when Docker is
-/// unavailable.
-async fn pg_container() -> Option<(String, PgContainer)> {
-    use testcontainers::ImageExt;
-    use testcontainers::runners::AsyncRunner;
-    use testcontainers_modules::postgres::Postgres;
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .ok()?;
-    let port = container.get_host_port_ipv4(5432).await.ok()?;
-    let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-    Some((url, container))
 }

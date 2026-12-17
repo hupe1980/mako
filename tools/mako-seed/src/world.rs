@@ -326,7 +326,7 @@ pub const NACHBAR_VERSPAETUNG_STUNDEN: i64 = 3;
 /// (44001, LF → GNB), dated relative to `now`: each Anmeldung's APERAK
 /// acceptance, then its answer. They carry no `process.initiated`, so no
 /// decision module of processd acts on them; only its read model does.
-pub fn nachbar_ereignisse(now: time::OffsetDateTime) -> Vec<Value> {
+pub fn nachbar_ereignisse(now: time::OffsetDateTime) -> Vec<mako_service::CloudEvent> {
     use mako_events::mako::{APERAK_ACCEPTED, PROCESS_COMPLETED};
     use mako_service::{CloudEvent, source};
     let heute = mako_fristen::berlin_date(now);
@@ -343,7 +343,7 @@ pub fn nachbar_ereignisse(now: time::OffsetDateTime) -> Vec<Value> {
             if let (Some(d), Value::Object(e)) = (data.as_object_mut(), extra) {
                 d.extend(e);
             }
-            let event = CloudEvent::new(
+            CloudEvent::new(
                 source("mako-seed", "stadtwerke-musterstadt"),
                 ce_type,
                 process,
@@ -353,8 +353,7 @@ pub fn nachbar_ereignisse(now: time::OffsetDateTime) -> Vec<Value> {
             .with_time(at)
             .extension("makopid", 44_001)
             .extension("makoworkflow", "geli-gas-lf-anmeldung")
-            .extension("marktrole", "LF");
-            serde_json::to_value(event).expect("serializable demo event")
+            .extension("marktrole", "LF")
         };
     let spaet_start = um(20);
     let frist =
@@ -594,7 +593,10 @@ mod tests {
     #[test]
     fn the_neighbours_answers_are_one_late_and_one_refusal() {
         let now = time::macros::datetime!(2026-11-17 12:00 UTC);
-        let events = nachbar_ereignisse(now);
+        let events = nachbar_ereignisse(now)
+            .into_iter()
+            .map(|e| serde_json::to_value(e).unwrap())
+            .collect::<Vec<_>>();
         assert_eq!(events.len(), 4);
         assert!(
             events

@@ -48,7 +48,7 @@ pub const REQUEST_BODY_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// How long an accepted dedup key is remembered: 8 days.
 ///
-/// `asx` 0.21 accepts an inbound `eb:Timestamp` up to 7 days old and
+/// `asx` 0.24 accepts an inbound `eb:Timestamp` up to 7 days old and
 /// requires a `DedupStore` to remember accepted keys for at least that long,
 /// so a sender's retry — BDEW retries for 72 hours — is answered as a duplicate
 /// rather than processed twice. One day above the floor for the daily purge.
@@ -432,7 +432,10 @@ impl BdewAs4IngestHandler {
         self.evidence
             .record_inbound(&self.local_mp_id, record)
             .await?;
-        if record.outcome() != asx::AuditOutcome::Accepted || record.handed_off_at().is_none() {
+        if record.is_test()
+            || record.outcome() != asx::AuditOutcome::Accepted
+            || record.handed_off_at().is_none()
+        {
             return Ok(());
         }
         let edifact = self.evidence.staged(record.record_id()).await?;

@@ -54,17 +54,17 @@ const GEMISCHT: &str = "GEBUEHR_UND_ENTGELT_AUF_EINEM_BELEG";
 ///
 /// An invoice without a public-law charge comes back unchanged as the supply
 /// invoice. The Abschläge the period settles stay on the supply invoice.
-#[must_use]
-pub fn trennen(invoice: Invoice) -> Belege {
+#[must_use = "each document must have representable totals"]
+pub fn trennen(invoice: Invoice) -> Result<Belege, energy_billing::EngineError> {
     if !invoice
         .positions
         .iter()
         .any(|p| p.is_public_law_fee() && bepreist(p))
     {
-        return Belege {
+        return Ok(Belege {
             lieferung: Some(invoice),
             gebuehr: None,
-        };
+        });
     }
     let (gebuehr, lieferung): (Vec<BillingPosition>, Vec<BillingPosition>) = invoice
         .positions
@@ -77,16 +77,20 @@ pub fn trennen(invoice: Invoice) -> Belege {
         .filter(|w| w.code != GEMISCHT)
         .cloned()
         .collect();
-    let lieferung = lieferung.iter().any(bepreist).then(|| {
-        let mut ctx = invoice.context.clone();
-        ctx.billing_run_id.clone_from(&invoice.billing_run_id);
-        Invoice::from_positions(ctx, lieferung, warnings.clone())
-    });
+    let lieferung = lieferung
+        .iter()
+        .any(bepreist)
+        .then(|| {
+            let mut ctx = invoice.context.clone();
+            ctx.billing_run_id.clone_from(&invoice.billing_run_id);
+            Invoice::from_positions(ctx, lieferung, warnings.clone())
+        })
+        .transpose()?;
     let mut ctx = invoice.context.clone();
     ctx.abschlage.clear();
     ctx.billing_run_id.clone_from(&invoice.billing_run_id);
-    let gebuehr = Some(Invoice::from_positions(ctx, gebuehr, warnings));
-    Belege { lieferung, gebuehr }
+    let gebuehr = Some(Invoice::from_positions(ctx, gebuehr, warnings)?);
+    Ok(Belege { lieferung, gebuehr })
 }
 
 /// The two documents of one period belong to one run: when the period was
@@ -217,7 +221,7 @@ pub async fn speichern(
     held: bool,
 ) -> Result<uuid::Uuid, crate::pg::InsertError> {
     let ctx = &gebuehr.context;
-    let rechnung_json = gebuehr.to_rechnung_json();
+    let rechnung_json = gebuehr.to_rechnung_json()?;
     let product_code = format!("{product_code}{PRODUCT_SUFFIX}");
     let id = crate::pg::insert_billing_record(
         &mut *tx,
@@ -343,7 +347,7 @@ mod tests {
             "as one document the period has no e-invoice"
         );
 
-        let mut belege = trennen(ganz.clone());
+        let mut belege = trennen(ganz.clone()).unwrap();
         eine_lauf_id(&mut belege);
         let lieferung = belege.lieferung.expect("the Trinkwasser invoice");
         let gebuehr = belege.gebuehr.expect("the Gebührenbescheid");
@@ -390,18 +394,17 @@ mod tests {
         .unwrap()
         .with_out_of_scope();
         let ctx = gemischt().context;
-        let commercial = trennen(Invoice::from_positions(
-            ctx.clone(),
-            vec![fee.clone()],
-            vec![],
-        ));
+        let commercial =
+            trennen(Invoice::from_positions(ctx.clone(), vec![fee.clone()], vec![]).unwrap())
+                .unwrap();
         assert!(commercial.gebuehr.is_none());
         let ordinary = commercial.lieferung.unwrap();
         assert_eq!(ordinary.brutto_eur, dec!(2.50));
 
         let mut mixed = gemischt();
         mixed.positions.push(fee);
-        let split = trennen(Invoice::from_positions(ctx, mixed.positions, vec![]));
+        let split =
+            trennen(Invoice::from_positions(ctx, mixed.positions, vec![]).unwrap()).unwrap();
         let supply = split.lieferung.unwrap();
         assert!(
             supply
@@ -425,7 +428,7 @@ mod tests {
     fn an_ordinary_invoice_is_not_split() {
         let mut ganz = gemischt();
         ganz.positions.retain(|p| !p.is_out_of_scope());
-        let belege = trennen(ganz);
+        let belege = trennen(ganz).unwrap();
         assert!(belege.lieferung.is_some() && belege.gebuehr.is_none());
     }
 
@@ -434,7 +437,7 @@ mod tests {
     /// operator's `[gebuehrenbescheid]`.
     #[test]
     fn the_view_states_what_section_157_ao_attaches() {
-        let gebuehr = trennen(gemischt()).gebuehr.expect("a Bescheid");
+        let gebuehr = trennen(gemischt()).unwrap().gebuehr.expect("a Bescheid");
         let err = view(&gebuehr, &cfg(false)).expect_err("no Rechtsbehelfsbelehrung");
         assert_eq!(err.code(), "GEBUEHRENBESCHEID_OHNE_RECHTSBEHELFSBELEHRUNG");
 

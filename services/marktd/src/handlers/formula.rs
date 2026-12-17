@@ -50,12 +50,11 @@ pub async fn receive_revision(
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| ApiError::unauthorized("no edmd revision signer configured"))?;
-    let signed_id = mako_service::webhook::verify_configured_request(Some(secret), &headers, &body)
-        .map_err(ApiError::from)?;
+    let envelope =
+        mako_service::webhook::verify_cloud_event(&tenant, Some(secret), &headers, &body)?;
     let ce: mako_service::CloudEvent =
-        serde_json::from_slice(&body).map_err(|e| ApiError::bad_request(e.to_string()))?;
-    if signed_id.as_ref().map(|id| id.as_str()) != Some(ce.id.as_str())
-        || ce.ce_type != mako_events::messwert::FORMULA_CHANGED
+        serde_json::from_value(envelope).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    if ce.ce_type != mako_events::messwert::FORMULA_CHANGED
         || ce.source != mako_service::source("edmd", &tenant)
     {
         return Err(ApiError::unauthorized(

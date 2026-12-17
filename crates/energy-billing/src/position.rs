@@ -95,15 +95,15 @@ pub struct PositionTrace {
 
 impl PositionTrace {
     /// Build a simple commodity trace (quantity × price = net).
-    #[must_use]
+    #[must_use = "the product must fit without rounding"]
     pub fn commodity(
         quantity: Decimal,
         unit: &str,
         unit_price_eur: Decimal,
         regulatory_basis: impl Into<String>,
-    ) -> Self {
-        let gross = quantity * unit_price_eur;
-        Self {
+    ) -> Result<Self, crate::EngineError> {
+        let gross = exact_line_amount(quantity, unit_price_eur)?;
+        Ok(Self {
             formula: format!(
                 "{quantity:.3} {unit} × {unit_price_eur:.5} EUR/{unit} = {:.5} EUR",
                 HalfAwayFromZero.round(gross, 5)
@@ -117,18 +117,18 @@ impl PositionTrace {
             rounding_note: None,
             quantity_source: None,
             estimated: false,
-        }
+        })
     }
 
     /// Build a tax trace (rate × base = tax amount).
-    #[must_use]
+    #[must_use = "the product must fit without rounding"]
     pub fn tax(
         rate: Decimal,
         netto_base_eur: Decimal,
         regulatory_basis: impl Into<String>,
-    ) -> Self {
-        let gross = netto_base_eur * rate;
-        Self {
+    ) -> Result<Self, crate::EngineError> {
+        let gross = exact_line_amount(netto_base_eur, rate)?;
+        Ok(Self {
             formula: format!(
                 "{rate:.4} × {netto_base_eur:.5} EUR = {:.5} EUR",
                 HalfAwayFromZero.round(gross, 5)
@@ -142,7 +142,7 @@ impl PositionTrace {
             rounding_note: None,
             quantity_source: None,
             estimated: false,
-        }
+        })
     }
 
     /// Attach a tariff source reference (product sheet ID).
@@ -363,7 +363,23 @@ pub(crate) fn exact_line_amount(
     quantity: Decimal,
     unit_price: Decimal,
 ) -> Result<Decimal, crate::EngineError> {
-    billing::exact::mul(quantity, unit_price).map_err(|_| crate::EngineError::UnrepresentableCharge)
+    billing::ExactDecimal::new(quantity)
+        .checked_mul(unit_price.into())
+        .map(billing::ExactDecimal::value)
+        .map_err(|_| crate::EngineError::UnrepresentableCharge)
+}
+
+#[must_use = "a total may exceed decimal precision"]
+pub(crate) fn exact_total(
+    values: impl IntoIterator<Item = Decimal>,
+) -> Result<Decimal, crate::EngineError> {
+    values
+        .into_iter()
+        .try_fold(billing::ExactDecimal::ZERO, |sum, value| {
+            sum.checked_add(value.into())
+        })
+        .map(billing::ExactDecimal::value)
+        .map_err(|_| crate::EngineError::UnrepresentableTotal)
 }
 
 impl BillingPosition {
@@ -549,20 +565,24 @@ impl BillingPosition {
         self.tags.iter().any(|t| t == tag)
     }
 
-    /// Sum of `net_eur` across all positions.
-    #[must_use]
-    pub fn net_total(positions: &[BillingPosition]) -> Decimal {
-        positions.iter().map(|p| p.net_eur).sum()
+    /// Exact sum of all position nets.
+    #[must_use = "a total may exceed decimal precision"]
+    pub fn net_total(positions: &[BillingPosition]) -> Result<Decimal, crate::EngineError> {
+        exact_total(positions.iter().map(|p| p.net_eur))
     }
 
-    /// Sum of `net_eur` for positions carrying the given tag.
-    #[must_use]
-    pub fn total_by_tag(positions: &[BillingPosition], tag: &str) -> Decimal {
-        positions
-            .iter()
-            .filter(|p| p.has_tag(tag))
-            .map(|p| p.net_eur)
-            .sum()
+    /// Exact sum of the positions carrying the given tag.
+    #[must_use = "a total may exceed decimal precision"]
+    pub fn total_by_tag(
+        positions: &[BillingPosition],
+        tag: &str,
+    ) -> Result<Decimal, crate::EngineError> {
+        exact_total(
+            positions
+                .iter()
+                .filter(|p| p.has_tag(tag))
+                .map(|p| p.net_eur),
+        )
     }
 }
 
@@ -588,11 +608,17 @@ pub(crate) fn grundpreis_position(
     .with_tag("grundpreis");
     // The trace is built here, where the inputs are, so every position going
     // through this helper explains itself without each caller remembering to.
-    p.trace = PositionTrace::commodity(Decimal::from(days), "Tage", daily_rate_eur, legal_basis);
+    p.trace = PositionTrace::commodity(Decimal::from(days), "Tage", daily_rate_eur, legal_basis)?;
     for tag in tags {
         p = p.with_tag(*tag);
     }
     Ok(p)
+}
+
+/// A cent rate must survive conversion before any tariff rounding.
+#[must_use = "a cent rate may exceed decimal precision in euros"]
+pub(crate) fn cents_to_euros(ct: Decimal) -> Result<Decimal, crate::EngineError> {
+    exact_line_amount(ct, dec!(0.01)).map(|eur| eur.normalize())
 }
 
 /// Build a commodity Arbeitspreis position (kWh × rate in ct/kWh).
@@ -604,17 +630,12 @@ pub(crate) fn arbeitspreis_position(
     legal_basis: &'static str,
     tags: &[&'static str],
 ) -> Result<BillingPosition, crate::EngineError> {
-    let mut p = BillingPosition::debit(
-        label,
-        kwh,
-        unit,
-        rate_ct_kwh / dec!(100),
-        PositionCategory::Commodity,
-    )?
-    .with_legal_basis(legal_basis)
-    .with_tag("commodity")
-    .with_tag("arbeitspreis");
-    p.trace = PositionTrace::commodity(kwh, unit, rate_ct_kwh / dec!(100), legal_basis);
+    let rate_eur = cents_to_euros(rate_ct_kwh)?;
+    let mut p = BillingPosition::debit(label, kwh, unit, rate_eur, PositionCategory::Commodity)?
+        .with_legal_basis(legal_basis)
+        .with_tag("commodity")
+        .with_tag("arbeitspreis");
+    p.trace = PositionTrace::commodity(kwh, unit, rate_eur, legal_basis)?;
     for tag in tags {
         p = p.with_tag(*tag);
     }
@@ -671,9 +692,11 @@ pub(crate) fn co2kostaufg_disclosures(
     ctx: &crate::BillingContext,
 ) -> Result<Vec<BillingPosition>, crate::EngineError> {
     let (preis_eur_per_t, preis_quelle) = co2kostaufg_preis_fuer(ctx)?;
-    let emissionen_kg = HalfAwayFromZero.round(menge_kwh * emissionsfaktor_kg_per_kwh, 2);
+    let emissionen_kg =
+        HalfAwayFromZero.round(exact_line_amount(menge_kwh, emissionsfaktor_kg_per_kwh)?, 2);
     let emissionen_t = (emissionen_kg / dec!(1000)).normalize();
-    let bestandteil_netto_eur = HalfAwayFromZero.round(emissionen_t * preis_eur_per_t, 2);
+    let bestandteil_netto_eur =
+        HalfAwayFromZero.round(exact_line_amount(emissionen_t, preis_eur_per_t)?, 2);
     let info = |description: String, legal: &str| BillingPosition {
         description,
         legal_basis: Some(legal.to_owned()),
@@ -703,7 +726,7 @@ pub(crate) fn co2kostaufg_disclosures(
         "t CO₂",
         preis_eur_per_t,
         "CO2KostAufG § 3 Abs. 3",
-    );
+    )?;
     Ok(vec![
         info(
             format!("Brennstoffemissionen der Lieferung: {emissionen_kg} kg CO₂"),
@@ -795,7 +818,7 @@ fn co2kostaufg_preis_fuer(
 pub(crate) fn state_co2kostaufg_umsatzsteuer(
     positions: &mut [BillingPosition],
     charged: Option<Decimal>,
-) {
+) -> Result<(), crate::EngineError> {
     let levy_rate = |tag: &str, positions: &[BillingPosition]| {
         positions
             .iter()
@@ -820,15 +843,21 @@ pub(crate) fn state_co2kostaufg_umsatzsteuer(
     for (i, rate) in pending {
         let Some(rate) = rate else { continue };
         let p = &mut positions[i];
-        let netto =
-            HalfAwayFromZero.round(p.trace.input_quantity * p.trace.input_unit_price_eur, 2);
-        let brutto = HalfAwayFromZero.round(netto * (Decimal::ONE + rate), 2);
-        let prozent = (rate * dec!(100)).normalize();
+        let netto = HalfAwayFromZero.round(
+            exact_line_amount(p.trace.input_quantity, p.trace.input_unit_price_eur)?,
+            2,
+        );
+        let brutto = HalfAwayFromZero.round(
+            exact_line_amount(netto, exact_total([Decimal::ONE, rate])?)?,
+            2,
+        );
+        let prozent = exact_line_amount(rate, dec!(100))?.normalize();
         p.description = format!(
             "{}, {brutto} EUR mit Umsatzsteuer ({prozent} %)",
             p.description
         );
     }
+    Ok(())
 }
 
 /// Build a per-unit levy position (quantity × rate in ct/unit).
@@ -840,16 +869,25 @@ pub(crate) fn levy_position(
     legal_basis: &'static str,
     tag: &'static str,
 ) -> Result<BillingPosition, crate::EngineError> {
-    let mut p = BillingPosition::debit(
-        label,
-        quantity,
-        unit,
-        rate_ct / dec!(100),
-        PositionCategory::Levy,
-    )?
-    .with_legal_basis(legal_basis)
-    .with_tag("levy")
-    .with_tag(tag);
-    p.trace = PositionTrace::commodity(quantity, unit, rate_ct / dec!(100), legal_basis);
+    let rate_eur = cents_to_euros(rate_ct)?;
+    let mut p = BillingPosition::debit(label, quantity, unit, rate_eur, PositionCategory::Levy)?
+        .with_legal_basis(legal_basis)
+        .with_tag("levy")
+        .with_tag(tag);
+    p.trace = PositionTrace::commodity(quantity, unit, rate_eur, legal_basis)?;
     Ok(p)
+}
+
+#[test]
+fn cent_rates_must_survive_conversion_to_euros() {
+    let smallest = Decimal::new(1, 28);
+    assert_eq!(cents_to_euros(Decimal::new(1, 26)).unwrap(), smallest);
+    assert!(matches!(
+        arbeitspreis_position("Energy", Decimal::ONE, smallest, "kWh", "", &[]),
+        Err(crate::EngineError::UnrepresentableCharge)
+    ));
+    assert!(matches!(
+        levy_position("Levy", Decimal::ONE, "kWh", smallest, "", "levy"),
+        Err(crate::EngineError::UnrepresentableCharge)
+    ));
 }

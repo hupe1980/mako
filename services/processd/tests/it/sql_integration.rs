@@ -1,72 +1,13 @@
-//! Integration tests for `processd` PostgreSQL queries using testcontainers.
-//!
-//! # Why testcontainers?
-//!
-//! All processd SQL queries use `sqlx::query(…)` — dynamic, untype-checked.
-//! This test module spins up a real PostgreSQL container, applies all migrations,
-//! and exercises every query in the `pg` module to catch:
-//!
-//! - Column name mismatches (e.g. after a rename migration)
-//! - Missing NOT NULL constraints surfaced at insert time
-//! - Type-binding errors (e.g. wrong type for a UUID column)
-//! - Missing rows / incorrect WHERE clauses
-//!
-//! These are exactly the errors that `sqlx::query!()` compile-time macros would
-//! catch statically. `processd`'s queries are the runtime `sqlx::query` form, so
-//! this suite is what checks them.
-//!
-//! # Running
-//!
-//! ```bash
-//! # Requires Docker running locally:
-//! cargo test --test sql_integration -p processd
-//! ```
-//!
-//! Moving to `sqlx::query_as!()` would replace it with a compile-time check,
-//! and needs an offline `.sqlx/` cache the workspace does not carry.
+//! PostgreSQL integration tests for processd. Run with Docker via `just test-processd-db`.
 
-use testcontainers::runners::AsyncRunner;
-use testcontainers_modules::postgres::Postgres;
 use uuid::Uuid;
-
-// ── Container lifecycle helper ────────────────────────────────────────────────
-
-/// Container guard the test holds until it ends — dropping it removes the
-/// container (no leak, no external reaper).
-///
-/// Every test here is `#[ignore]`d, which is what keeps `just ci` runnable
-/// without a Docker daemon: `just test-db` adds `--include-ignored`, and there
-/// Docker is a precondition rather than an option, so this helper panics
-/// instead of skipping.
-type PgContainer = testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>;
-
-async fn pg_pool() -> (sqlx::PgPool, PgContainer) {
-    use testcontainers::ImageExt;
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .expect("start postgres");
-    let port = container.get_host_port_ipv4(5432).await.expect("get port");
-    let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(2)
-        .connect(&url)
-        .await
-        .expect("connect");
-
-    processd::pg::MIGRATOR.run(&pool).await.expect("migrate");
-
-    (pool, container)
-}
 
 // ── Approval queue ────────────────────────────────────────────────────────────
 
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn approval_queue_enqueue_list_approve() {
-    let (pool, _pg) = pg_pool().await;
+    let (pool, _pg) = crate::pg_pool(2).await;
     let queue = processd::pg::PgApprovalQueue::new(pool.clone());
 
     let process_id = Uuid::new_v4();
@@ -224,7 +165,7 @@ async fn approval_queue_enqueue_list_approve() {
 #[ignore = "requires PostgreSQL"]
 async fn held_esa_documents_have_independent_decisions_on_one_subscription() {
     use processd::pg::approval::{ApprovalQueueEntry, PgApprovalQueue, QueueStatus};
-    let (pool, _pg) = pg_pool().await;
+    let (pool, _pg) = crate::pg_pool(2).await;
     let queue = PgApprovalQueue::new(pool.clone());
     let tenant = mako_service::oidc::demo::TENANT;
     let process = Uuid::new_v4();
@@ -289,7 +230,7 @@ async fn held_esa_documents_have_independent_decisions_on_one_subscription() {
 async fn approval_queue_lists_by_expires_at_and_keeps_its_ebd() {
     use processd::freigabe::{Freigabe, FreigabeArt};
     use processd::pg::approval::{ApprovalQueueEntry, QueueStatus};
-    let (pool, _pg) = pg_pool().await;
+    let (pool, _pg) = crate::pg_pool(2).await;
     let queue = processd::pg::PgApprovalQueue::new(pool.clone());
     let tenant = mako_service::oidc::demo::TENANT;
     let now = time::OffsetDateTime::now_utc();
@@ -393,7 +334,7 @@ async fn approval_queue_lists_by_expires_at_and_keeps_its_ebd() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn anmeldung_decisions_insert_and_list() {
-    let (pool, _pg) = pg_pool().await;
+    let (pool, _pg) = crate::pg_pool(2).await;
     let repo = processd::pg::PgAnmeldungRepository::new(pool.clone());
 
     use processd::pg::anmeldung::{AnmeldungDecision, AnmeldungDecisionRecord};
@@ -470,7 +411,7 @@ async fn neuanlage_pruflauf_defers_records_and_resolves() {
         set_identifikation,
     };
 
-    let (pool, _pg) = pg_pool().await;
+    let (pool, _pg) = crate::pg_pool(2).await;
     const TENANT: &str = mako_service::oidc::demo::TENANT;
     let process_id = Uuid::new_v4();
 
@@ -662,7 +603,7 @@ async fn neuanlage_pruflauf_defers_records_and_resolves() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_closed_neuanlage_case_must_state_its_antwortcode() {
-    let (pool, _pg) = pg_pool().await;
+    let (pool, _pg) = crate::pg_pool(2).await;
     let err = sqlx::query(
         r"INSERT INTO neuanlage_faelle
               (tenant, process_id, pid, lf_mp_id, marktlokationsart, uebertragungstag,
@@ -690,7 +631,7 @@ async fn a_closed_neuanlage_case_must_state_its_antwortcode() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_tranchierte_anmeldung_waits_for_every_lfa() {
-    let (pool, _pg) = pg_pool().await;
+    let (pool, _pg) = crate::pg_pool(2).await;
     let repo = processd::pg::abmeldeanfrage::PgAbmeldeanfrageRepository::new(pool);
     let tenant = mako_service::oidc::demo::TENANT;
     let process_id = Uuid::new_v4();
@@ -788,7 +729,7 @@ async fn gas_resolution_retries_the_same_command_after_a_failed_handoff() {
     use std::sync::{Arc, Mutex};
     use time::macros::datetime;
 
-    let (pool, _pg) = pg_pool().await;
+    let (pool, _pg) = crate::pg_pool(2).await;
     let pending = PgAbmeldeanfrageRepository::new(pool.clone());
     let decisions = PgAnmeldungRepository::new(pool.clone());
     let queue = PgApprovalQueue::new(pool);
@@ -911,7 +852,7 @@ async fn automatic_strom_notice_resumes_without_source_redelivery() {
     use std::sync::{Arc, Mutex};
     use time::macros::datetime;
 
-    let (pool, _pg) = pg_pool().await;
+    let (pool, _pg) = crate::pg_pool(2).await;
     let pending = PgAbmeldeanfrageRepository::new(pool.clone());
     let tenant = mako_service::oidc::demo::TENANT;
     let parent = Uuid::new_v4();
@@ -1046,7 +987,7 @@ async fn automatic_strom_notice_resumes_without_source_redelivery() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_lapsed_frist_resolves_a_tranchierte_anmeldung_at_once() {
-    let (pool, _pg) = pg_pool().await;
+    let (pool, _pg) = crate::pg_pool(2).await;
     let repo = processd::pg::abmeldeanfrage::PgAbmeldeanfrageRepository::new(pool);
     let tenant = mako_service::oidc::demo::TENANT;
     let process_id = Uuid::new_v4();
@@ -1093,7 +1034,7 @@ async fn a_lapsed_frist_resolves_a_tranchierte_anmeldung_at_once() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_waiting_anmeldung_carries_its_meldepflicht_facts() {
-    let (pool, _pg) = pg_pool().await;
+    let (pool, _pg) = crate::pg_pool(2).await;
     let repo = processd::pg::abmeldeanfrage::PgAbmeldeanfrageRepository::new(pool);
     let tenant = mako_service::oidc::demo::TENANT;
     let process_id = Uuid::new_v4();
@@ -1216,7 +1157,7 @@ async fn only_the_addressed_signed_confirmation_resumes_its_lfz_handoff() {
     use serde_json::{Value, json};
     use std::sync::{Arc, Mutex};
 
-    let (pool, _pg) = pg_pool().await;
+    let (pool, _pg) = crate::pg_pool(2).await;
     let calls = Arc::new(Mutex::new(Vec::new()));
     let captured = calls.clone();
     let endpoint = stand_in(Router::new().route(
@@ -1359,7 +1300,7 @@ async fn joint_tranche_approval_is_refused_in_preview_and_execution_without_clai
 
     use mako_pruefung::codes::{Cluster, EBD_ANMELDUNG_DIREKT_ABLEHNBAR, codes_im_cluster};
 
-    let (pool, _pg) = pg_pool().await;
+    let (pool, _pg) = crate::pg_pool(2).await;
     let queue = processd::pg::PgApprovalQueue::new(pool.clone());
     let mut entry = ApprovalQueueEntry::pending(
         Uuid::new_v4(),
@@ -1523,9 +1464,8 @@ async fn a_refused_agent_proposal_is_not_approvable_unchanged_over_rest() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    let (pool, pg) = pg_pool().await;
-    let port = pg.get_host_port_ipv4(5432).await.expect("port");
-    let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
+    let (pool, _pg) = crate::pg_pool(2).await;
+    let url = mako_test_support::postgres::database_url(&pool);
 
     let sent = Arc::new(AtomicUsize::new(0));
     let counter = sent.clone();
@@ -1621,9 +1561,8 @@ async fn a_refused_agent_proposal_is_not_approvable_unchanged_over_rest() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_approval_stores_the_fingerprint_of_what_it_sent() {
-    let (pool, pg) = pg_pool().await;
-    let port = pg.get_host_port_ipv4(5432).await.expect("port");
-    let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
+    let (pool, _pg) = crate::pg_pool(2).await;
+    let url = mako_test_support::postgres::database_url(&pool);
     let makod = stand_in(
         axum::Router::new()
             .route(
@@ -1730,7 +1669,7 @@ async fn a_held_strom_notice_resumes_with_its_original_operator_and_boundary() {
     use serde_json::{Value, json};
     use std::sync::{Arc, Mutex};
 
-    let (pool, pg) = pg_pool().await;
+    let (pool, _pg) = crate::pg_pool(2).await;
     let tenant = mako_service::oidc::demo::TENANT;
     let parent = Uuid::new_v4();
     let inquiry = Uuid::new_v4();
@@ -1790,11 +1729,9 @@ async fn a_held_strom_notice_resumes_with_its_original_operator_and_boundary() {
             .route("/api/v1/commands", commands),
     )
     .await;
-    let port = pg.get_host_port_ipv4(5432).await.unwrap();
     let mut settings: toml::Value =
         toml::from_str(include_str!("../../../../deploy/demo/processd.toml")).unwrap();
-    settings["database"]["url"] =
-        format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres").into();
+    settings["database"]["url"] = mako_test_support::postgres::database_url(&pool).into();
     settings["database"]
         .as_table_mut()
         .unwrap()
@@ -2009,9 +1946,8 @@ async fn a_resent_decision_dispatches_once() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    let (pool, pg) = pg_pool().await;
-    let port = pg.get_host_port_ipv4(5432).await.expect("port");
-    let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
+    let (pool, _pg) = crate::pg_pool(2).await;
+    let url = mako_test_support::postgres::database_url(&pool);
     let sent = Arc::new(AtomicUsize::new(0));
     let counter = sent.clone();
     let makod = stand_in(
@@ -2115,7 +2051,7 @@ async fn commercial_quotes_keep_the_request_receipt_and_prepare_only_the_address
         freigabe::Freigabe,
         pg::approval::{OperatorAnswer, PgApprovalQueue, decision_body},
     };
-    let (pool, _container) = pg_pool().await;
+    let (pool, _container) = crate::pg_pool(2).await;
     use mako_service::{mcp::conformance::Endpoint, oidc::demo};
     let queue = PgApprovalQueue::new(pool.clone());
     let mut cfg: processd::config::Config =

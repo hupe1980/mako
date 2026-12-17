@@ -371,11 +371,11 @@ pub(crate) async fn handle_command(
                 .with_code("invalid_payload")
                 .into_response();
         }
-        Err(DispatchError::ReadingOrderMismatch { pids }) => {
+        Err(DispatchError::ReadingOrderMismatch { open_orders }) => {
             return ApiError::conflict_with(
                 "reading_order_mismatch",
-                "Select the orders_pid of one open request for this document.".to_owned(),
-                serde_json::json!({"orders_pids":pids}),
+                "Select one of the open orders for this document.".to_owned(),
+                serde_json::json!({"open_orders":open_orders}),
             )
             .into_response();
         }
@@ -385,13 +385,13 @@ pub(crate) async fn handle_command(
         }) => {
             let error = if ambiguous {
                 ApiError::conflict("Select one open market transaction")
-                    .with_code("market_reference_ambiguous")
             } else {
                 ApiError::not_found("No open market transaction matches the supplied reference")
-                    .with_code("market_reference_not_found")
             };
             return error
-                .with_fields(serde_json::json!({"open_references":candidates}))
+                .with_fields(serde_json::json!(MarketSelection::new(
+                    ambiguous, candidates
+                )))
                 .into_response();
         }
         Err(DispatchError::ProcessNotFound {

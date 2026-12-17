@@ -1,4 +1,5 @@
-import { useQuery } from "@tanstack/react-query";
+import { skipToken, useQuery } from "@tanstack/react-query";
+import type { Aktion, Werte } from "../app/aktionen";
 import { useRolle } from "../app/rollen";
 import type { CodeAuswahl, Freigabe } from "../data/gen/processd";
 import { call, type ToolOutput } from "../data/mcp";
@@ -12,8 +13,8 @@ export type Entscheidungsprobe = ToolOutput<"processd", "rehearse_decision">;
  * and its hash, or the refusal the decision route would answer with. Asked
  * again whenever the choice changes; nothing is sent.
  */
-export function useEntscheidungsprobe(
-  f: Freigabe,
+function useEntscheidungsprobe(
+  f: Freigabe | null,
   gewaehlt: "freigeben" | "ablehnen" | null,
   code: string | null,
   codes: CodeAuswahl | null,
@@ -21,22 +22,24 @@ export function useEntscheidungsprobe(
   note: string,
 ) {
   const { rolle } = useRolle();
-  const bereit = gewaehlt !== null && (!codes || code !== null);
+  const bereit = f !== null && gewaehlt !== null && (!codes || code !== null);
   const facts = faktKoerper(
-    gewaehlt === "freigeben" ? f.fakten_freigeben : f.fakten_ablehnen,
+    (gewaehlt === "freigeben" ? f?.fakten_freigeben : f?.fakten_ablehnen) ?? [],
     values,
   );
   const bemerkung = note.trim() || undefined;
   return useQuery({
-    queryKey: [rolle, "processd", "rehearse_decision", f.id, gewaehlt, code, facts, bemerkung],
-    queryFn: () =>
-      call("processd", "rehearse_decision", {
-        id: f.id,
-        ...facts,
-        ...(bemerkung && { bemerkung }),
-        freigeben: gewaehlt === "freigeben",
-        ...(codes && code ? { antwort_code: code, antwort_tree: codes.ebd } : {}),
-      }),
+    queryKey: [rolle, "processd", "rehearse_decision", f?.id, gewaehlt, code, facts, bemerkung],
+    queryFn: f
+      ? () =>
+          call("processd", "rehearse_decision", {
+            id: f.id,
+            ...facts,
+            ...(bemerkung && { bemerkung }),
+            freigeben: gewaehlt === "freigeben",
+            ...(codes && code ? { antwort_code: code, antwort_tree: codes.ebd } : {}),
+          })
+      : skipToken,
     enabled: bereit,
   });
 }
@@ -95,4 +98,29 @@ export function useDarstellbar(
   if (nachricht.isError) return "nein";
   if (nachricht.data) return nachricht.data.urteil === "besteht" ? "ja" : "nein";
   return "offen";
+}
+
+/** The form and command palette must send the hash of the same checked choice. */
+export function useDecision(f: Freigabe | null, action: Aktion | undefined, values: Werte) {
+  const choice = action?.id === "freigeben" || action?.id === "ablehnen" ? action.id : null;
+  const probe = useEntscheidungsprobe(
+    f,
+    choice,
+    values.code,
+    action?.codes ?? null,
+    values.fakten ?? {},
+    action?.feld ? values.text : "",
+  );
+  const preview = useMarketPreview(probe.data);
+  const koerper = probe.data?.body_sha256 ?? null;
+  const needsWire = action?.fakten?.some((fact) => fact.feld === "nachricht");
+  const ready =
+    Boolean(action?.bereit(values)) &&
+    (!f ||
+      (!probe.isFetching &&
+        !preview.isFetching &&
+        probe.data?.urteil !== "abgelehnt" &&
+        preview.data?.urteil !== "abgelehnt" &&
+        (!needsWire || (Boolean(koerper) && preview.data?.urteil === "besteht"))));
+  return { probe, koerper, ready };
 }

@@ -489,13 +489,13 @@ proptest! {
         // line as the invoice states it: the exact amount, rounded once to the
         // cent (a five-decimal step first turns ….xx4995 into a cent too much).
         let line = |x: Decimal| billing::Rounding::HalfAwayFromZero.round(x, 2);
-        let levy = regel.total_by_tag("stromsteuer");
+        let levy = regel.total_by_tag("stromsteuer").unwrap();
         prop_assert_eq!(levy, line(kwh * dec!(0.0205)));
-        prop_assert_eq!(befreit.total_by_tag("stromsteuer"), Decimal::ZERO);
+        prop_assert_eq!(befreit.total_by_tag("stromsteuer").unwrap(), Decimal::ZERO);
         prop_assert_eq!(regel.netto_eur - befreit.netto_eur, levy);
 
         // The Ermäßigung keeps a levy line, at the statutory reduced rate.
-        let reduced = ermaessigt.total_by_tag("stromsteuer");
+        let reduced = ermaessigt.total_by_tag("stromsteuer").unwrap();
         prop_assert_eq!(reduced, line(kwh * dec!(0.01142)));
         prop_assert!(reduced > Decimal::ZERO || kwh.is_zero());
         prop_assert_eq!(regel.netto_eur - ermaessigt.netto_eur, levy - reduced);
@@ -640,7 +640,7 @@ proptest! {
             .build_engine(&GridInput::default(), &rates)
             .bill(base_ctx(), &quantities)
         {
-            let work = invoice.total_by_tag("arbeitspreis");
+            let work = invoice.total_by_tag("arbeitspreis").unwrap();
             prop_assert!(
                 work > Decimal::ZERO,
                 "billed {kwh} kWh and charged {work} EUR for the electricity; \
@@ -721,7 +721,7 @@ proptest! {
             .build_engine(&GridInput::default(), &rates)
             .bill(base_ctx(), &quantities)
         {
-            let work = invoice.total_by_tag("arbeitspreis");
+            let work = invoice.total_by_tag("arbeitspreis").unwrap();
             prop_assert!(
                 work > Decimal::ZERO,
                 "delivered {qty} and charged {work} EUR for the commodity; positions: {:?}",

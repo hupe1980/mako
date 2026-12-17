@@ -16,7 +16,7 @@ struct Request {
     effective_date: String,
     balancing_area: Option<mako_mabis::BilanzierungsgebietId>,
     ngz: Option<mako_mabis::MabisZaehlpunktId>,
-    #[serde(default, deserialize_with = "super::present_reference")]
+    #[serde(default, deserialize_with = "super::present_selector")]
     registration: Option<MarketReference>,
 }
 
@@ -24,7 +24,7 @@ struct Request {
 #[serde(deny_unknown_fields)]
 struct Answer {
     malo_id: MaloId,
-    #[serde(default, deserialize_with = "super::present_reference")]
+    #[serde(default, deserialize_with = "super::present_selector")]
     market_reference: Option<MarketReference>,
     codelist: String,
     code: String,
@@ -143,11 +143,11 @@ fn own_party<'a>(state: &'a CommandsApiState, expected: &str) -> Result<&'a str,
         })
 }
 
-fn open_request(current: &ModellwechselState) -> Option<MarketReference> {
+fn open_request(current: &ModellwechselState, malo: &str) -> Option<MarketReference> {
     let ModellwechselState::Erhalten(data) = current.offen() else {
         return None;
     };
-    Some(modell_2(Direction::Inbound, data))
+    (data.malo.as_str() == malo).then(|| modell_2(Direction::Inbound, data))
 }
 
 /// AWH Modell 2 v1.3, ch. 2.1.2 step 2, p. 19. A supplier paying network use keeps its assignment.
@@ -226,7 +226,7 @@ where
             EmobAnmeldungWorkflow::WORKFLOW_NAME,
             own,
             Some(reference),
-            open_request,
+            |current| open_request(current, malo),
         )
         .await?;
         let process = mako_engine::process::Process::<EmobAnmeldungWorkflow, _>::from_identity(
@@ -450,7 +450,7 @@ where
         workflow,
         own,
         body.market_reference.as_ref(),
-        open_request,
+        |current| open_request(current, malo),
     )
     .await?;
     if body.code == "A99"
@@ -473,7 +473,7 @@ where
             Arc::clone(&state.store),
             identity.clone(),
         );
-        let registration = open_request(&process.state().await?)
+        let registration = open_request(&process.state().await?, malo)
             .ok_or_else(|| DispatchError::InvalidPayload("registration is closed".into()))?;
         check_registration_decision(state, &registration, malo, &answer).await?;
     }

@@ -516,7 +516,11 @@ test-seed-payloads:
 
 # All database integration suites in one go.
 [group('database')]
-test-db: check-sql test-conformance-db test-edmd-db test-einsd-db test-accountingd-db test-billingd-db test-outputd-db test-vertragd-db test-productd-db test-marktd-db test-processd-db test-invoicd-db test-netzbilanzd-db test-outbox-db test-policy-db recovery-drill
+test-db: check-sql test-conformance-db test-agentd-db test-edmd-db test-einsd-db test-accountingd-db test-billingd-db test-outputd-db test-vertragd-db test-productd-db test-marktd-db test-processd-db test-invoicd-db test-netzbilanzd-db test-outbox-db test-policy-db recovery-drill
+
+[group('database')]
+test-agentd-db:
+    cargo test -p agentd ${CARGO_ARGS:-} --test it -- erasure:: --include-ignored --test-threads=1
 
 # Check the offline recovery reader against incomplete and redirected checkpoints
 [group('gate')]

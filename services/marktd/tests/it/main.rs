@@ -28,3 +28,15 @@ mod versorgung_integration;
 mod webhooks_integration;
 mod write_and_event_commit_together;
 mod zuordnungsermaechtigung_integration;
+
+async fn test_pool() -> mako_test_support::postgres::Database {
+    let (pool, container) = mako_test_support::postgres::postgres(4).await;
+    sqlx::raw_sql(include_str!("../../migrations/0001_initial.sql"))
+        .execute(&pool)
+        .await
+        .expect("apply schema");
+    mako_service::outbox::ensure_schema(&pool)
+        .await
+        .expect("outbox schema");
+    (pool, container)
+}

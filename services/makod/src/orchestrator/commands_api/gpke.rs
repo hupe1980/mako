@@ -438,6 +438,16 @@ pub(super) async fn dispatch_lf_anmeldung(
     pid_code: u32,
     process_date_key: &str,
 ) -> Result<DispatchOutcome, DispatchError> {
+    dispatch_addressed_anmeldung(state, payload, pid_code, process_date_key, None).await
+}
+
+async fn dispatch_addressed_anmeldung(
+    state: &CommandsApiState,
+    payload: &serde_json::Value,
+    pid_code: u32,
+    process_date_key: &str,
+    confirmed_nb: Option<&str>,
+) -> Result<DispatchOutcome, DispatchError> {
     // ── Extract ERP-supplied fields ───────────────────────────────────────────
     //
     // The Anmeldung 55001 is read as its typed body: `SG4 STS+7` and the
@@ -475,31 +485,12 @@ pub(super) async fn dispatch_lf_anmeldung(
         })?
         .to_owned();
 
-    // ── Resolve NB MP-ID from MaLo cache ───────────────────────────────────────
-    //
-    // `data_market_location_network_operators` is a time-sliced list of NBs.
-    // We take the entry with the latest `execution_time_from` that has no
-    // `execution_time_until` (i.e. the currently active NB).
     let malo_record = state
         .malo_cache
         .get(malo_id.as_str())
         .await
         .map_err(|e| DispatchError::Engine(mako_engine::error::EngineError::store(e.to_string())))?
         .ok_or_else(|| DispatchError::MaloNotFound(malo_id.to_string()))?;
-
-    let nb_mp_id = malo_record
-        .data_market_location
-        .data_market_location_network_operators
-        .iter()
-        // Prefer currently open time slice (no execution_time_until) or latest.
-        .max_by_key(|p| (p.execution_time_until.is_none(), &p.execution_time_from))
-        .map(|p| MarktpartnerCode::new(format!("{:013}", p.market_partner_id)))
-        .ok_or_else(|| {
-            DispatchError::InvalidPayload(format!(
-                "MaLo {malo_id} in cache has no network_operator entry — \
-             the NB MP-ID cannot be resolved",
-            ))
-        })?;
 
     // ── Receiver and the Abmeldung/Kündigung STS+7 ───────────────────────────
     //
@@ -521,7 +512,15 @@ pub(super) async fn dispatch_lf_anmeldung(
         })?;
         MarktpartnerCode::new(lfa.to_string())
     } else {
-        nb_mp_id
+        let day = super::eog_stammdaten::stichtag(&process_date)?;
+        let nb = crate::malo_cache::operator_at(&malo_record, mako_fristen::berlin_midnight(day))
+            .map_err(|reason| DispatchError::InvalidPayload(reason.into()))?;
+        if confirmed_nb.is_some_and(|expected| expected != nb.as_ref()) {
+            return Err(DispatchError::InvalidPayload(
+                "the network operator differs from the MaLo-ID result".into(),
+            ));
+        }
+        MarktpartnerCode::new(nb.as_ref())
     };
     let stated = |key: &str| {
         payload
@@ -723,65 +722,25 @@ fn kundendaten_55001(
     })
 }
 
-/// Dispatch `maloid.lieferbeginn.fortsetzen` — auto-continue to GPKE PID 55001
-/// after a MaLo-ID identification has completed.
-///
-/// ## Flow
-///
-/// 1. ERP receives `MaloIdentified` ERP event with `tx_id`.
-/// 2. ERP calls `POST /api/v1/commands`:
-///    ```json
-///    {
-///      "command": "maloid.lieferbeginn.fortsetzen",
-///      "marktrolle": "LF",
-///      "payload": {
-///        "tx_id":              "<tx_id from the maloId request>",
-///        "lieferbeginn_datum": "2026-10-01",
-///        "transaktionsgrund":  "E03",
-///        "bilanzkreis":        "11XBK-LF-------9",
-///        "haushaltskunde":     true,
-///        "enfg_grundlage":     "ZG1",
-///        "kunde":              { "nachname": "…", "anschrift": { … } }
-///      }
-///    }
-///    ```
-/// 3. `makod` looks up `(malo_id, nb_mp_id)` from the `mc_txres/` cache using
-///    the `tx_id` — no need for the ERP to track the MaLo-ID.
-/// 4. Dispatches `LfAnmeldungCommand::InitiateAnmeldung` (PID 55001) with the
-///    resolved MaLo and the caller's contract facts, exactly like
-///    `gpke.lieferbeginn.anmelden` — the same typed body, the same refusals.
-///
-/// ## Error cases
-///
-/// - `tx_id` unknown or result not yet cached → `422 tx_id_not_resolved`.
-/// - `tx_id` resolved but `nb_mp_id` is empty → falls back to MaLo cache lookup.
+/// Use only the MaLo and operator confirmed for this transaction.
 pub(super) async fn dispatch_maloid_lieferbeginn_fortsetzen(
     state: &CommandsApiState,
     payload: &serde_json::Value,
 ) -> Result<DispatchOutcome, DispatchError> {
-    // ── Extract tx_id and lieferbeginn_datum ──────────────────────────────────
-    let tx_id = payload
-        .get("tx_id")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| {
-            DispatchError::InvalidPayload(
-                "payload must contain \"tx_id\" (the MaLo-ID request transaction ID)".into(),
-            )
-        })?
-        .to_owned();
-
-    let lieferbeginn_datum = payload
-        .get("lieferbeginn_datum")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| {
-            DispatchError::InvalidPayload(
-                "payload must contain \"lieferbeginn_datum\" (ISO-8601 date, e.g. \"2026-10-01\")"
-                    .into(),
-            )
-        })?
-        .to_owned();
-
-    // ── Look up resolved result from tx_id cache ──────────────────────────────
+    let mut body = payload.clone();
+    let fields = body
+        .as_object_mut()
+        .ok_or_else(|| DispatchError::InvalidPayload("expected an object".into()))?;
+    if fields.contains_key("malo_id") || fields.contains_key("nb_mp_id") {
+        return Err(DispatchError::InvalidPayload(
+            "a continuation cannot override the identified address".into(),
+        ));
+    }
+    let tx_id = fields
+        .remove("tx_id")
+        .and_then(|v| v.as_str()?.parse::<uuid::Uuid>().ok())
+        .ok_or_else(|| DispatchError::InvalidPayload("expected a tx_id UUID".into()))?
+        .to_string();
     let resolved = state
         .maloid_result_cache
         .get_result(&state.tenant_id.to_string(), &tx_id)
@@ -796,38 +755,15 @@ pub(super) async fn dispatch_maloid_lieferbeginn_fortsetzen(
              gpke.lieferbeginn.anmelden with an explicit malo_id.",
         )))?;
 
-    // ── Build the synthetic ERP payload for dispatch_lf_anmeldung ────────────
-    //
-    // The caller's contract facts — `SG4 STS+7`, the Bilanzkreis and the
-    // Kunde, Muss on the 55001 — travel with it; the typed 55001 body refuses
-    // an absent one.
-    let mut synthetic_payload = serde_json::json!({
-        "malo_id":           resolved.malo_id,
-        "lieferbeginn_datum": lieferbeginn_datum,
-    });
-    for key in [
-        "transaktionsgrund",
-        "transaktionsgrund_ergaenzung",
-        "bilanzkreis",
-        "haushaltskunde",
-        "enfg_grundlage",
-        "enfg_grund",
-        "kunde",
-    ] {
-        if let Some(v) = payload.get(key) {
-            synthetic_payload[key] = v.clone();
-        }
-    }
-
-    tracing::info!(
-        tx_id            = %tx_id,
-        malo_id          = %resolved.malo_id,
-        nb_mp_id           = %resolved.nb_mp_id,
-        lieferbeginn_dat = %lieferbeginn_datum,
-        "maloid.lieferbeginn.fortsetzen: resolved tx_id — dispatching PID 55001"
-    );
-
-    dispatch_lf_anmeldung(state, &synthetic_payload, 55001, "lieferbeginn_datum").await
+    fields.insert("malo_id".into(), resolved.malo_id.into());
+    dispatch_addressed_anmeldung(
+        state,
+        &body,
+        55001,
+        "lieferbeginn_datum",
+        Some(&resolved.nb_mp_id),
+    )
+    .await
 }
 
 /// Read an LF answer out of an ERP command payload.
@@ -2164,8 +2100,10 @@ pub(super) async fn dispatch_gpke_sperrung_ausfuehrung(
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SupplierOrderBody {
+    #[serde(default, deserialize_with = "super::present_selector")]
     order_id: Option<mako_engine::ids::SupplierOrderId>,
     malo_id: rubo4e::identifiers::MaloId,
+    #[serde(default, deserialize_with = "super::present_selector")]
     lf_mp_id: Option<rubo4e::identifiers::MarktpartnerId>,
     contact: mako_engine::partner::ContactPerson,
     earliest_start: Option<String>,
@@ -2505,11 +2443,14 @@ pub(super) async fn dispatch_gpke_sperrung_lf_stornieren(
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Cancellation {
+        #[serde(default, deserialize_with = "super::present_selector")]
         order_id: Option<mako_engine::ids::SupplierOrderId>,
         malo_id: String,
+        #[serde(default, deserialize_with = "super::present_selector")]
         lf_mp_id: Option<rubo4e::identifiers::MarktpartnerId>,
+        #[serde(default, deserialize_with = "super::present_selector")]
         process_id: Option<mako_engine::ids::ProcessId>,
-        #[serde(default, deserialize_with = "super::present_reference")]
+        #[serde(default, deserialize_with = "super::present_selector")]
         market_reference: Option<mako_service::market_reference::MarketReference>,
     }
     let body: Cancellation = serde_json::from_value(payload.clone())
@@ -2553,6 +2494,9 @@ pub(super) async fn dispatch_gpke_sperrung_lf_stornieren(
                 else {
                     return None;
                 };
+                if order.location_id != malo_id {
+                    return None;
+                }
                 Some(crate::orchestrator::market_reference::supplier_order(
                     order.lf_mp_id.as_str(),
                     order.nb_mp_id.as_str(),

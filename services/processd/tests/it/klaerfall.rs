@@ -9,30 +9,6 @@ mod db_scenarios {
 
     type PgContainer = testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>;
 
-    async fn pg_pool() -> Option<(sqlx::PgPool, PgContainer)> {
-        use testcontainers::ImageExt;
-        use testcontainers::runners::AsyncRunner;
-        use testcontainers_modules::postgres::Postgres;
-
-        let container = Postgres::default()
-            .with_tag("17-alpine")
-            .start()
-            .await
-            .ok()?;
-        let port = container.get_host_port_ipv4(5432).await.ok()?;
-        let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .max_connections(2)
-            .connect(&url)
-            .await
-            .ok()?;
-        processd::pg::MIGRATOR
-            .run(&pool)
-            .await
-            .expect("apply processd schema");
-        Some((pool, container))
-    }
-
     const TENANT: &str = mako_service::oidc::demo::TENANT;
 
     fn every_role() -> Vec<String> {
@@ -49,9 +25,7 @@ mod db_scenarios {
     #[tokio::test]
     #[ignore = "requires Docker (testcontainers PostgreSQL)"]
     async fn signals_open_one_case_per_message_and_attach_further_ones() {
-        let Some((pool, _pg)) = pg_pool().await else {
-            return;
-        };
+        let (pool, _pg) = crate::pg_pool(2).await;
         let at = datetime!(2026-11-17 09:00 UTC);
         let a = Uuid::new_v4();
         let b = Uuid::new_v4();
@@ -144,9 +118,7 @@ mod db_scenarios {
     #[tokio::test]
     #[ignore = "requires Docker (testcontainers PostgreSQL)"]
     async fn signal_from_another_partner_does_not_touch_the_case() {
-        let Some((pool, _pg)) = pg_pool().await else {
-            return;
-        };
+        let (pool, _pg) = crate::pg_pool(2).await;
         let at = datetime!(2026-11-17 09:00 UTC);
         let process = Uuid::new_v4();
         let aperak = |sender: &str, code: &str| {
@@ -255,22 +227,8 @@ mod db_scenarios {
     async fn lf_role_lists_no_nb_cases() {
         use mako_service::oidc::demo;
 
-        let container = {
-            use testcontainers::ImageExt;
-            use testcontainers::runners::AsyncRunner;
-            testcontainers_modules::postgres::Postgres::default()
-                .with_tag("17-alpine")
-                .start()
-                .await
-                .expect("Docker is required for this suite")
-        };
-        let port = container.get_host_port_ipv4(5432).await.expect("port");
-        let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .max_connections(4)
-            .connect(&url)
-            .await
-            .expect("connect");
+        let (pool, _container) = mako_test_support::postgres::postgres(4).await;
+        let url = mako_test_support::postgres::database_url(&pool);
         let base = app_on(&pool, url).await;
 
         let at = time::OffsetDateTime::now_utc();
@@ -356,24 +314,8 @@ mod db_scenarios {
 
     /// A Docker PostgreSQL with processd's schema, its URL and its pool.
     async fn database() -> (sqlx::PgPool, String, PgContainer) {
-        use testcontainers::ImageExt;
-        use testcontainers::runners::AsyncRunner;
-        let container = testcontainers_modules::postgres::Postgres::default()
-            .with_tag("17-alpine")
-            .start()
-            .await
-            .expect("Docker is required for this suite");
-        let port = container.get_host_port_ipv4(5432).await.expect("port");
-        let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .max_connections(4)
-            .connect(&url)
-            .await
-            .expect("connect");
-        processd::pg::MIGRATOR
-            .run(&pool)
-            .await
-            .expect("apply processd schema");
+        let (pool, container) = crate::pg_pool(4).await;
+        let url = mako_test_support::postgres::database_url(&pool);
         (pool, url, container)
     }
 

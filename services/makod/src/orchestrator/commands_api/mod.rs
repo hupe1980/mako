@@ -570,6 +570,31 @@ mod geli_stammdaten_aenderung_tests;
 mod gpke_lf_anmeldung_tests;
 #[cfg(test)]
 mod invoic_stellen_tests;
+/// Deliberately corrupt only the index so replay must reject the wrong location.
+#[cfg(test)]
+async fn seed_stale_alias(state: &CommandsApiState, key: &str, alias: &str, expected: usize) {
+    let registry = state.store.as_process_registry();
+    let ids = registry
+        .lookup_correlated(state.tenant_id, key)
+        .await
+        .unwrap();
+    assert_eq!(ids.len(), expected);
+    for id in ids {
+        registry
+            .register_correlated(state.tenant_id, alias, id.process_id, id)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        registry
+            .lookup_correlated(state.tenant_id, alias)
+            .await
+            .unwrap()
+            .len(),
+        expected
+    );
+}
+
 #[cfg(test)]
 mod msb_antworten_tests;
 #[cfg(test)]
@@ -1068,12 +1093,11 @@ fn answering_strom_msb(state: &CommandsApiState) -> Result<&str, DispatchError> 
         })
 }
 
-// Only omission permits location-only selection. A null selector must not
-// authorize an answer to whichever transaction happens to remain open.
-fn present_reference<'de, D: serde::Deserializer<'de>>(
+// A null selector must never broaden a command to the last remaining order.
+fn present_selector<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     deserializer: D,
-) -> Result<Option<mako_service::market_reference::MarketReference>, D::Error> {
-    mako_service::market_reference::MarketReference::deserialize(deserializer).map(Some)
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
 }
 
 fn select_market_reference(

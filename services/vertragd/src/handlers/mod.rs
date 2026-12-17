@@ -284,3 +284,18 @@ pub(crate) fn is_exclusion_violation(e: &anyhow::Error) -> bool {
         .and_then(|d| d.code().map(std::borrow::Cow::into_owned))
         .is_some_and(|c| c == "23P01")
 }
+
+fn contract_write_error(error: anyhow::Error) -> ApiError {
+    if error.is::<crate::pg::vertraege::ContractOwnerConflict>() {
+        return ApiError::conflict(error.to_string()).with_code("contract_owner_conflict");
+    }
+    if error
+        .downcast_ref::<sqlx::Error>()
+        .and_then(sqlx::Error::as_database_error)
+        .is_some_and(|db| db.is_foreign_key_violation())
+    {
+        return ApiError::unprocessable("Invalid customer or contract reference")
+            .with_code("invalid_contract_reference");
+    }
+    ApiError::Internal(error)
+}

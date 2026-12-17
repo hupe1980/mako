@@ -258,7 +258,7 @@ const INVOICE_RECONCILIATION_AGENT: Specialist = Specialist {
 ))]
 const BILLING_ANOMALY_AGENT: Specialist = Specialist {
     name: "billing-anomaly-agent",
-    trigger_patterns: &[mako_events::billing::RECHNUNG_ERSTELLT],
+    trigger_patterns: &[],
 };
 
 #[cfg(any(
@@ -664,6 +664,10 @@ mod trigger_contract_tests {
     /// silent bug for anything else: an unsubscribed specialist looks exactly
     /// like one that ran and found nothing.
     const MANUAL_ONLY: &[(&str, &str)] = &[
+        (
+            "billing-anomaly-agent",
+            "billingd scores invoices. An operator requests an explanation by record ID.",
+        ),
         (
             "desk-assistant",
             "answers a person's question asked in the Desk; an event has no question",

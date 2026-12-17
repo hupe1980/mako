@@ -52,6 +52,8 @@
 
 mod api;
 mod core;
+#[path = "transport/fahrplan.rs"]
+mod fahrplan;
 mod format_impact;
 mod orchestrator;
 mod shadow;
@@ -719,8 +721,13 @@ struct Cli {
     marktd_api_key: Option<String>,
 
     /// Standard Webhooks secret marktd signs its fan-out deliveries to makod
-    /// with. Without it deliveries are accepted unsigned (development).
-    #[arg(long, value_name = "SECRET", env = "MAKOD_MARKTD_WEBHOOK_SECRET")]
+    /// with. Required when the marktd client is enabled.
+    #[arg(
+        long,
+        value_name = "SECRET",
+        env = "MAKOD_MARKTD_WEBHOOK_SECRET",
+        hide_env_values = true
+    )]
     marktd_webhook_secret: Option<String>,
 
     /// Shared secret for Standard Webhooks signing on ERP webhook POSTs.
@@ -729,7 +736,7 @@ struct Cli {
     /// `webhook-signature` header so the ERP can verify authenticity and refuse a replay.
     /// The ERP endpoint must verify the signature before processing.
     ///
-    /// When omitted, the webhook is sent without a signature header.
+    /// Required for ERP and EDIFACT webhook delivery.
     ///
     /// Can also be set via the `MAKOD_ERP_WEBHOOK_SECRET` environment variable.
     #[arg(
@@ -740,6 +747,11 @@ struct Cli {
         value_parser = |s: &str| Ok::<SecretString, std::convert::Infallible>(SecretString::new(s.into())),
     )]
     erp_webhook_secret: Option<SecretString>,
+    /// The overlap is configured as one pair in [erp].
+    #[arg(skip)]
+    erp_previous_secret: Option<SecretString>,
+    #[arg(skip)]
+    erp_previous_until: Option<String>,
 
     /// Number of Tokio worker threads.
     ///
@@ -882,6 +894,8 @@ enum CliCommand {
     /// makod --config makod.toml migrate
     /// ```
     Migrate,
+    /// Render a first ESS schedule from a frozen Flexpool nomination without sending it.
+    Fahrplan(fahrplan::Args),
     /// Rehearse a Strom NB occurrence with a private, local capture store.
     Shadow(shadow::Args),
 }
@@ -962,6 +976,10 @@ fn main() -> anyhow::Result<()> {
         return shadow::start(&shadow::Args::parse_from(args));
     }
 
+    if args.peek().is_some_and(|arg| arg == "fahrplan") {
+        return fahrplan::render(&fahrplan::Args::parse_from(args));
+    }
+
     // If MAKOD_DATA_DIR is set to an empty string (e.g. Docker `-e MAKOD_DATA_DIR=`
     // to clear the image's baked-in default), remove it from the environment before
     // clap parses arguments.  Clap treats an env var that is present-but-empty as
@@ -988,6 +1006,10 @@ fn main() -> anyhow::Result<()> {
     // A shadow process must enter its composition before live config, credentials or exporters load.
     if let Some(CliCommand::Shadow(args)) = &cli.command {
         return shadow::start(args);
+    }
+
+    if let Some(CliCommand::Fahrplan(args)) = &cli.command {
+        return fahrplan::render(args);
     }
 
     // Load and apply the TOML config file (if --config / MAKOD_CONFIG is set).
@@ -1075,10 +1097,16 @@ async fn async_main(
         webdienste_signing_key: cli.webdienste_signing_key_pem.is_some(),
         allow_no_as4_signing: cli.allow_no_as4_signing,
         edifact_outbox_webhook_url: cli.edifact_outbox_webhook_url.as_deref(),
-        erp_webhook_secret_set: cli
+        erp_webhook_secret: cli
             .erp_webhook_secret
             .as_ref()
-            .is_some_and(|s| !secrecy::ExposeSecret::expose_secret(s).trim().is_empty()),
+            .map(secrecy::ExposeSecret::expose_secret),
+        erp_previous_secret: cli
+            .erp_previous_secret
+            .as_ref()
+            .map(secrecy::ExposeSecret::expose_secret),
+        erp_previous_until: cli.erp_previous_until.as_deref(),
+        marktd_webhook_secret: cli.marktd_webhook_secret.as_deref(),
         erp_webhook_url: cli.erp_webhook_url.as_deref(),
         netzzugang_endpoint_url: cli.netzzugang_endpoint_url.as_deref(),
         maloid_partner: &cli.maloid_partner,
@@ -1377,7 +1405,11 @@ async fn async_main(
             mako_service::http::default_client(),
             url.clone(),
             SecretString::from(cli.marktd_api_key.clone().unwrap_or_default()),
-            cli.marktd_webhook_secret.clone().map(SecretString::from),
+            SecretString::from(
+                cli.marktd_webhook_secret
+                    .clone()
+                    .expect("preflight requires the marktd signing key"),
+            ),
             (*malo_cache).clone(),
             Arc::clone(&mp_id_registry),
         ))
@@ -1652,12 +1684,10 @@ async fn async_main(
         malo_cache: Arc::clone(&malo_cache),
         shutdown_token: shutdown_token.clone(),
         mp_id_registry: Arc::clone(&mp_id_registry),
-        tenant: Arc::clone(&tenant),
         tenant_id,
         checked,
         dead_letter_sink: dl_sink_workers,
         erp_webhook_url: cli.erp_webhook_url.clone(),
-        erp_webhook_secret: cli.erp_webhook_secret.clone(),
         edifact_outbox_webhook_url: cli.edifact_outbox_webhook_url.clone(),
         marktd_client: marktd_client.clone(),
         snapshot_interval: cli.snapshot_interval,
@@ -2136,6 +2166,13 @@ fn apply_config_file(
         {
             cli.erp_webhook_secret = Some(SecretString::new(secret.trim().to_owned().into()));
         }
+        cli.erp_previous_secret = either_inline_or_file(
+            "erp.previous_webhook_secret",
+            erp.previous_webhook_secret,
+            erp.previous_webhook_secret_file.as_ref(),
+        )?
+        .map(|s| SecretString::from(s.trim().to_owned()));
+        cli.erp_previous_until = erp.previous_webhook_secret_until;
         if cli.edifact_outbox_webhook_url.is_none() {
             cli.edifact_outbox_webhook_url = erp.edifact_outbox_webhook_url;
         }

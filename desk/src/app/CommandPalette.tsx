@@ -1,6 +1,8 @@
 import { useNavigate } from "@tanstack/react-router";
 import {
+  lazy,
   type KeyboardEvent as ReactKeyboardEvent,
+  Suspense,
   useEffect,
   useId,
   useRef,
@@ -35,7 +37,7 @@ import { useT } from "../i18n";
 import type { QuelleId } from "../inbox/model";
 import { useQuellen, useVorschlaege } from "../inbox/quellen";
 import { VorschlagBilanz } from "../views/Bilanz";
-import { useDarstellbar } from "../views/entscheidungsprobe";
+import { useDarstellbar, useDecision } from "../views/entscheidungsprobe";
 import { monogram, useKundenSuche } from "../views/kundenSuche";
 import {
   type Aktion,
@@ -413,6 +415,10 @@ function vorbelegt(
 }
 
 /** Whether a Freigabe's waiting proposal can be rendered; `ja` for anything that is no Freigabe. */
+const FreigabeVorschau = lazy(() =>
+  import("../views/FreigabeVorschau").then((m) => ({ default: m.FreigabeVorschau })),
+);
+
 function useDarstellbarFuer(g: Gefunden, wartend: Answer | undefined): "ja" | "nein" | "offen" {
   const f = g.ding.art === "freigabe" ? g.ding.f : null;
   const d = useDarstellbar(f, f ? (wartend?.vorschlag ?? null) : null);
@@ -603,12 +609,14 @@ export function AktionForm({
   // The mark stays while nothing the proposal filled in was changed.
   const marke =
     herkunft !== null && !(beruehrt.code && vor?.code != null) && !(beruehrt.text && vor?.text);
-  const bereit = !verweigert && a.bereit(werte);
   const f = g.ding.art === "freigabe" ? g.ding.f : null;
+
+  const { probe, koerper, ready } = useDecision(vorschau ? null : f, a, werte);
+  const bereit = !verweigert && ready;
 
   function halten() {
     if (!bereit) return;
-    halte(g.ding, a, werte, { herkunft });
+    halte(g.ding, a, { ...werte, koerper }, { herkunft });
     onGehalten();
   }
 
@@ -717,6 +725,11 @@ export function AktionForm({
               </>
             }
           />
+        )}
+        {probe.data && (
+          <Suspense fallback={<div className="skeleton h-24" />}>
+            <FreigabeVorschau probe={probe.data} />
+          </Suspense>
         )}
         <p className="m-0 text-caption text-text-2">{a.was}</p>
         <div className="flex items-center gap-2">

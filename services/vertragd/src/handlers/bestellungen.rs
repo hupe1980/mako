@@ -806,7 +806,7 @@ async fn schliesse_vertrag(
         Some(&online),
     )
     .await
-    .map_err(internal)?;
+    .map_err(super::contract_write_error)?;
     for (item, component) in input.items.iter().zip(&inserted.komponenten) {
         sqlx::query("UPDATE vertragskomponenten SET order_item_id=$3 WHERE id=$1 AND tenant=$2")
             .bind(component.id)

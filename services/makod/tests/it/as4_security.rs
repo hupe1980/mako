@@ -1,4 +1,4 @@
-//! The AS4 boundary on `asx` 0.21: makod's clients against a BDEW partner
+//! The AS4 boundary on `asx` 0.24: makod's clients against a BDEW partner
 //! client over an in-process loopback or a socket-bound TLS MSH, with test
 //! SM-PKI material.
 //!
@@ -599,6 +599,7 @@ fn aperak() -> mako_engine::outbox::OutboxMessage {
     let pending = mako_engine::outbox::PendingOutbox::aperak_anerkennung(OWN, PARTNER, "ORIGREF1");
     let mut msg =
         crate::support::outbox_message(&pending.message_type, &pending.recipient, pending.payload);
+    msg.tenant_id = mako_engine::ids::TenantId::from_tenant(OWN);
     msg.first_attempt_at = Some(
         time::OffsetDateTime::now_utc()
             .replace_millisecond(0)
@@ -950,6 +951,51 @@ async fn two_notices_in_one_delivery_keep_their_deadlines_on_redelivery() {
     }
 }
 
+#[tokio::test]
+async fn a_fahrplan_test_retains_the_receipt_without_a_market_handoff() {
+    use mako_engine::outbox::OutboxStore as _;
+    let pki = Pki::new();
+    let loopback = Loopback::new();
+    let inbox = mount_inbox(&pki, &loopback, UnbekannteAbsender::NurKonfigurierte, true).await;
+    let partner = pki.counterparty(&pki.partner, &loopback);
+    let receipt = partner
+        .send(
+            asx::as4::Message::ping(&pki.own.partner(OWN_URL))
+                .service(mako_as4::Service::Fahrplan.uri())
+                .message_id("connectivity@partner.test"),
+        )
+        .await
+        .unwrap();
+    assert!(receipt.is_nrr());
+    let kept = As4Evidence::new(
+        inbox.store.clone(),
+        mako_engine::ids::TenantId::from_tenant(OWN),
+    )
+    .inbound(OWN)
+    .await
+    .unwrap();
+    assert_eq!(kept.len(), 1);
+    assert!(kept[0].is_test());
+    assert_eq!(kept[0].receipt().as_ref(), Some(&*receipt));
+    assert!(inbox.store.pending_now(20).await.unwrap().is_empty());
+}
+
+/// A second transfer file must fail before any HTTP request.
+#[tokio::test]
+async fn bdew_rejects_a_second_transfer_file_before_sending() {
+    let pki = Pki::new();
+    let network = Loopback::new();
+    let sender = pki.counterparty(&pki.partner, &network);
+    let bytes = utilmd_55001(PARTNER, OWN);
+    let two = push(&pki.own.partner(OWN_URL), bytes.clone(), "two-files").payload(
+        asx::Payload::new(bytes, mako_as4::constants::PAYLOAD_MIME_TYPE),
+    );
+    let before = network.requests();
+    let error = sender.send(two).await.expect_err("two transfer files");
+    assert_eq!(error.kind(), asx::ErrorKind::Config);
+    assert_eq!(network.requests(), before);
+}
+
 /// A correctly signed interchange from a pinned partner, addressed to us,
 /// passes the UNB guards and spawns its process; the partner holds a verified
 /// receipt.
@@ -999,6 +1045,18 @@ async fn an_interchange_from_a_configured_partner_is_routed() {
     assert_eq!(Some(issued), receipt.evidence().signal());
     assert_eq!(kept[0].partner(), PARTNER);
     assert_eq!(kept[0].message_id(), receipt.evidence().message_id());
+    let stored = kept[0].receipt().unwrap();
+    assert_eq!(stored.ref_to_message_id(), Some(kept[0].message_id()));
+    assert_eq!(stored.references(), kept[0].references());
+    assert!(stored.is_nrr());
+    let audit = serde_json::to_value(&kept[0]).unwrap();
+    assert_eq!(audit["service"], mako_as4::Service::Marktprozesse.uri());
+    assert_eq!(
+        audit["action"],
+        "http://docs.oasis-open.org/ebxml-msg/as4/200902/action"
+    );
+    assert!(!kept[0].references().is_empty());
+    assert_eq!(audit["references"], audit["signal"]["nrr"]);
 
     use mako_engine::outbox::OutboxStore as _;
     let queued = inbox.store.pending_now(20).await.unwrap();
@@ -2004,12 +2062,12 @@ async fn a_signed_lieferbeginn_notice_belongs_to_its_exact_parent_and_first_rece
     let parent =
         super::erp_response_dispatch::spawn_supplier_change(&store, state.tenant_id, malo, 55_001)
             .await;
-    makod::commands_api::dispatch_command(
+    Box::pin(makod::commands_api::dispatch_command(
         &state, Akteur::System, "gpke.lieferbeginn.bestaetigen",
         &serde_json::json!({
             "malo_id": malo, "process_id": parent, "antwort_code": "A51", "antwort_codeliste": "E_0623",
         }),
-    ).await.unwrap();
+    )).await.unwrap();
     let confirmation = store
         .pending_now(100)
         .await
@@ -2035,23 +2093,41 @@ async fn a_signed_lieferbeginn_notice_belongs_to_its_exact_parent_and_first_rece
     let (sent, mut posted) = tokio::sync::mpsc::unbounded_channel();
     let receiver = axum::Router::new().route(
         "/",
-        axum::routing::post(move || {
-            let sent = sent.clone();
-            async move {
-                sent.send(()).unwrap();
-            }
-        }),
+        axum::routing::post(
+            move |headers: axum::http::HeaderMap, body: axum::body::Bytes| {
+                let sent = sent.clone();
+                async move {
+                    let trace = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+                    assert_eq!(headers["traceparent"], trace);
+                    let ce = mako_service::webhook::decode_event(OWN, &body).unwrap();
+                    assert_eq!(ce["source"], mako_service::cloudevent::engine_source(OWN));
+                    assert_eq!(
+                        serde_json::from_slice::<serde_json::Value>(&body).unwrap()["traceparent"],
+                        trace
+                    );
+                    for key in ["current", "previous"] {
+                        mako_service::webhook::verify_configured_request(
+                            Some(key),
+                            &headers,
+                            &body,
+                        )
+                        .unwrap();
+                    }
+                    sent.send(()).unwrap();
+                }
+            },
+        ),
     );
     tokio::spawn(async move { axum::serve(endpoint, receiver).await.unwrap() });
     let relay = makod::as4_sender::WebhookEdifactSender::new(
         format!("http://{addr}/"),
         registry(),
-        Arc::from(OWN),
         reqwest::Client::new(),
         malo_sender(&store),
-        None,
+        mako_service::webhook::SigningKeys::new("current", Some(("previous", i64::MAX))).unwrap(),
         evidence.clone(),
     );
+    msg.trace_context = Some("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01".into());
     let mut standalone = msg.clone();
     standalone.workflow_name = "gpke-zuordnungsmeldung".into();
     standalone
@@ -2068,6 +2144,15 @@ async fn a_signed_lieferbeginn_notice_belongs_to_its_exact_parent_and_first_rece
     assert!(relay.send(&msg).await.is_err());
     assert!(posted.try_recv().is_err());
     standalone.payload["transaktionsgrund"] = "ZD9".into();
+    let mut foreign = standalone.clone();
+    foreign.tenant_id = TenantId::from_tenant("foreign");
+    for err in [
+        sender.send(&foreign).await.unwrap_err(),
+        relay.send(&foreign).await.unwrap_err(),
+    ] {
+        assert!(err.to_string().contains("outbox tenant mismatch"));
+    }
+    assert!(posted.try_recv().is_err());
     relay.send(&standalone).await.unwrap();
     assert_eq!(posted.try_recv(), Ok(()));
 
@@ -2137,7 +2222,7 @@ async fn a_signed_lieferbeginn_notice_belongs_to_its_exact_parent_and_first_rece
     sender.send(&msg).await.unwrap();
     assert_eq!(
         evidence.delivery_leg(parent, 55037).await.unwrap(),
-        Some(leg)
+        Some(leg.clone())
     );
     assert_eq!(
         evidence
@@ -2147,17 +2232,108 @@ async fn a_signed_lieferbeginn_notice_belongs_to_its_exact_parent_and_first_rece
             .len(),
         2
     );
-    let ns = mako_engine::store_slatedb::KvNamespace::new("as4ev/");
     let key = format!(
         "{}/out/{}/{}",
         msg.tenant_id,
         msg.message_id,
         signed.record_id()
     );
-    let mut incomplete = serde_json::to_value(&signed).unwrap();
-    incomplete["signal"]["signed"] = false.into();
+    Box::pin(check_stored_delivery(
+        &store, &evidence, parent, key, signed, leg,
+    ))
+    .await;
+}
+
+async fn check_stored_delivery(
+    store: &SlateDbStore,
+    evidence: &As4Evidence,
+    parent: mako_engine::ids::ProcessId,
+    key: String,
+    signed: asx::AuditRecord,
+    leg: makod::as4_evidence::DeliveryLeg,
+) {
+    let ns = mako_engine::store_slatedb::KvNamespace::new("as4ev/");
+    let export = serde_json::to_value(&signed).unwrap();
+    assert!(signed.receipt().unwrap().is_nrr());
+    let mut unbound = export.clone();
+    unbound["signal"]
+        .as_object_mut()
+        .unwrap()
+        .remove("ref_to_message_id");
+    let stored: asx::AuditRecord = serde_json::from_value(unbound).unwrap();
+    let receipt = stored.receipt().unwrap();
+    assert_eq!(receipt.ref_to_message_id(), None);
+    assert!(!receipt.is_nrr(), "a receipt must identify its message");
+    for (field, invalid) in [
+        ("/signal/signed", false.into()),
+        ("/signal/ref_to_message_id", serde_json::Value::Null),
+        ("/signal/ref_to_message_id", "foreign@mako.test".into()),
+        (
+            "/signal/ref_to_message_id",
+            format!("<{}>", signed.message_id()).into(),
+        ),
+        ("/signal/nrr", serde_json::json!([])),
+        ("/signal/nrr/0/digest", "AQID".into()),
+        ("/signal/nrr/0/digest_algorithm", "other".into()),
+        ("/references", serde_json::json!([])),
+        ("/signer/certificate_der", "AQID".into()),
+        ("/direction", "inbound".into()),
+        ("/protocol", "as2".into()),
+        ("/local_party", "another-party".into()),
+    ] {
+        let mut incomplete = export.clone();
+        *incomplete.pointer_mut(field).unwrap() = invalid;
+        store
+            .kv_put(ns, &key, &serde_json::to_vec(&incomplete).unwrap())
+            .await
+            .unwrap();
+        assert!(
+            evidence.delivery_leg(parent, 55037).await.is_err(),
+            "{field}"
+        );
+    }
+    for key_name in ["references", "signal/nrr"] {
+        let mut duplicate = export.clone();
+        let refs = duplicate
+            .pointer_mut(&format!("/{key_name}"))
+            .unwrap()
+            .as_array_mut()
+            .unwrap();
+        refs[1] = refs[0].clone();
+        store
+            .kv_put(ns, &key, &serde_json::to_vec(&duplicate).unwrap())
+            .await
+            .unwrap();
+        assert!(
+            evidence.delivery_leg(parent, 55037).await.is_err(),
+            "{key_name}"
+        );
+    }
+    let mut extra = export.clone();
+    let echoes = extra["signal"]["nrr"].as_array_mut().unwrap();
+    let mut unexpected = echoes[0].clone();
+    unexpected["uri"] = "cid:extra".into();
+    echoes.push(unexpected);
     store
-        .kv_put(ns, &key, &serde_json::to_vec(&incomplete).unwrap())
+        .kv_put(ns, &key, &serde_json::to_vec(&extra).unwrap())
+        .await
+        .unwrap();
+    assert!(evidence.delivery_leg(parent, 55037).await.is_err());
+    let mut reordered = export.clone();
+    reordered["signal"]["nrr"].as_array_mut().unwrap().reverse();
+    store
+        .kv_put(ns, &key, &serde_json::to_vec(&reordered).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        evidence.delivery_leg(parent, 55037).await.unwrap(),
+        Some(leg)
+    );
+    let mut test = export;
+    test["service"] = mako_as4::Service::Fahrplan.uri().into();
+    test["action"] = "http://docs.oasis-open.org/ebxml-msg/ebms/v3.0/ns/core/200704/test".into();
+    store
+        .kv_put(ns, &key, &serde_json::to_vec(&test).unwrap())
         .await
         .unwrap();
     assert!(evidence.delivery_leg(parent, 55037).await.is_err());

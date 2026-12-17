@@ -181,7 +181,7 @@ async fn exercise(first: bool, port: u16, path: PathBuf) -> Result<()> {
         toml::from_str(include_str!("../../../deploy/demo/accountingd.toml"))?;
     cfg.database.url = url("accountingd");
     cfg.database.migration_url = None;
-    cfg.erp_hmac_secret = Some(signing_key.clone().into());
+    cfg.inbound_webhook_secret = Some(signing_key.clone().into());
     let billing = cfg
         .database
         .connect(&url("billingd"), "restore-billing")

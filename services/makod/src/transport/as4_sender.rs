@@ -118,47 +118,31 @@ pub struct WebhookEdifactSender {
     webhook_url: Arc<str>,
     evidence: As4Evidence,
     mp_id_registry: Arc<MpIdRegistry>,
-    /// `[deployment] tenant`, the CloudEvent source's tenant.
-    tenant: Arc<str>,
     http_client: reqwest::Client,
     malo_sender: MaloIdentSender,
     netzzugang_sender: Option<Arc<crate::netzzugang::NetzzugangSender>>,
-    /// Standard Webhooks signing key for the POSTed CloudEvent.
-    ///
-    /// The body carries the **rendered market message** — MaLo-IDs, the
-    /// counterparty and the customer data the Vorgang is about — so the
-    /// receiver has to be able to tell a mako delivery from anything else that
-    /// can reach the URL. The same key the ERP adapter uses, because the
-    /// receiver authenticates every mako CloudEvent the same way regardless of
-    /// which emitter sent it.
-    shared_secret: Option<secrecy::SecretString>,
+    keys: mako_service::webhook::SigningKeys,
 }
 
 impl WebhookEdifactSender {
-    /// Create a new `WebhookEdifactSender`.
-    ///
-    /// `shared_secret` signs every POST with Standard Webhooks. `None` sends
-    /// the market message unsigned, which the preflight refuses unless the
-    /// operator asked for it by name.
+    /// Relay rendered EDIFACT with the outbound ERP signing keys.
     #[must_use]
     pub fn new(
         webhook_url: impl Into<Arc<str>>,
         mp_id_registry: Arc<MpIdRegistry>,
-        tenant: Arc<str>,
         http_client: reqwest::Client,
         malo_sender: MaloIdentSender,
-        shared_secret: Option<secrecy::SecretString>,
+        keys: mako_service::webhook::SigningKeys,
         evidence: As4Evidence,
     ) -> Self {
         Self {
             webhook_url: webhook_url.into(),
             evidence,
             mp_id_registry,
-            tenant,
             http_client,
             malo_sender,
             netzzugang_sender: None,
-            shared_secret,
+            keys,
         }
     }
 
@@ -186,14 +170,14 @@ impl As4Sender for WebhookEdifactSender {
         let webhook_url = Arc::clone(&self.webhook_url);
         let evidence = self.evidence.clone();
         let mp_id_registry: Arc<MpIdRegistry> = Arc::clone(&self.mp_id_registry);
-        let tenant = Arc::clone(&self.tenant);
         let http_client = self.http_client.clone();
         let malo_sender = self.malo_sender.clone();
         let netzzugang_sender = self.netzzugang_sender.clone();
-        let shared_secret = self.shared_secret.clone();
+        let keys = self.keys.clone();
         let msg_owned = msg.clone();
 
         async move {
+            evidence.require_tenant(&msg_owned)?;
             // MaloIdentCallback: delegate to the MaLo-ID sender unchanged.
             if msg_owned.message_type.as_ref() == "MaloIdentCallback" {
                 return malo_sender.send(&msg_owned).await;
@@ -262,7 +246,7 @@ impl As4Sender for WebhookEdifactSender {
                 };
 
             let ce = mako_service::CloudEvent::typed(
-                mako_service::source("makod", &tenant),
+                mako_service::source("makod", &msg_owned.tenant_id.to_string()),
                 msg_owned.process_id.to_string(),
                 &EdifactOutbound {
                     message_type: &msg_owned.message_type,
@@ -272,6 +256,7 @@ impl As4Sender for WebhookEdifactSender {
             )
             .map_err(|e| EngineError::Serialization(e.to_string()))?
             .with_id(msg_owned.message_id.to_string())
+            .extension_opt("traceparent", msg_owned.trace_context.as_deref())
             .extension("makoconvid", msg_owned.conversation_id.to_string())
             .extension("makomessagetype", msg_owned.message_type.as_ref())
             .extension("makorecipient", msg_owned.recipient.as_ref());
@@ -286,21 +271,17 @@ impl As4Sender for WebhookEdifactSender {
                 .header("Content-Type", "application/cloudevents+json")
                 .header("X-Idempotency-Key", msg_owned.message_id.to_string());
 
-            // Standard Webhooks over the same body the receiver verifies, keyed
-            // on the idempotency key it already deduplicates by — the one
-            // canonical signer, shared with the ERP adapter.
-            if let Some(secret) = &shared_secret {
-                use secrecy::ExposeSecret as _;
-                for (name, value) in mako_service::webhook::configured_headers(
-                    secret.expose_secret(),
-                    &msg_owned.message_id.to_string(),
+            builder =
+                mako_service::webhook::with_traceparent(builder, ce.extensions.get("traceparent"));
+            for (name, value) in keys
+                .headers(
+                    &ce.id,
                     time::OffsetDateTime::now_utc().unix_timestamp(),
                     &body,
                 )
                 .map_err(|e| EngineError::Serialization(format!("webhook signing: {e}")))?
-                {
-                    builder = builder.header(name, value);
-                }
+            {
+                builder = builder.header(name, value);
             }
 
             let resp = builder
@@ -516,6 +497,7 @@ impl As4Sender for BdewAs4Sender {
         let netzzugang_sender = self.netzzugang_sender.clone();
         let loopback_hops = Arc::clone(&self.loopback_hops);
         async move {
+            evidence.require_tenant(&msg_owned)?;
             // Route MaloIdentCallback to the existing cache-lookup path.
             if message_type.as_ref() == "MaloIdentCallback" {
                 return malo_sender.send(&msg_owned).await;

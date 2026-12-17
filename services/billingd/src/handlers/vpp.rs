@@ -563,11 +563,9 @@ pub async fn post_vpp_webhook(
     }
 
     // ── 2. Parse CloudEvent ───────────────────────────────────────────────────
-    let event: serde_json::Value = match serde_json::from_slice(&body) {
+    let event = match mako_service::webhook::decode_event(&cfg.tenant, &body) {
         Ok(v) => v,
-        Err(e) => {
-            return ApiError::bad_request(format!("invalid JSON: {e}")).into_response();
-        }
+        Err(e) => return e.into_response(),
     };
     if event["type"] != mako_events::vpp::DISPATCH_CONFIRMED
         || !mako_service::cloudevent::accepts_handling(&event)
@@ -587,9 +585,7 @@ pub async fn post_vpp_webhook(
             .with_code("invalid_dispatch_identity")
             .into_response();
     };
-    if let Err(err) = mako_service::webhook::require_event_id(signed_id.as_ref(), id)
-        .and_then(|()| mako_service::webhook::require_event_tenant(&cfg.tenant, &event))
-    {
+    if let Err(err) = mako_service::webhook::require_event_id(signed_id.as_ref(), id) {
         return err.into_response();
     }
     let delivery = Delivery {

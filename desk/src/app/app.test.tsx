@@ -6,6 +6,7 @@ import { vergessen } from "../data/verweigert";
 import { ladeSprache, setSprache } from "../i18n";
 import { OHNE_WARUM, QUELLE_IDS } from "../inbox/model";
 import { QUELLEN } from "../inbox/quellen";
+import { entscheide } from "../test-support/entscheidung";
 import { refusalCode } from "./codes";
 import { SHORTCUTS } from "./keys";
 import { RolleProvider } from "./rollen";
@@ -1110,7 +1111,7 @@ describe("the Desk", () => {
     fireEvent.click(screen.getByRole("radio", { name: /A02/ }));
     // What sending does is said beside the send — there is no dialog to say it.
     expect(screen.getByText(/Sendet die Antwort als Marktnachricht/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Ablehnen" }));
+    await entscheide("Ablehnen");
     // A market message too is held, its ring on the entry; no dialog asks.
     expect(screen.queryByRole("alertdialog")).toBeNull();
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -1125,7 +1126,7 @@ describe("the Desk", () => {
     expect(posts).toEqual([]);
     expect((screen.getByRole("radio", { name: /A02/ }) as HTMLInputElement).checked).toBe(true);
     // Sent again, the hold's end sends the registry's request.
-    fireEvent.click(screen.getByRole("button", { name: "Ablehnen" }));
+    await entscheide("Ablehnen");
     expect(posts).toEqual([]);
     flush();
     await waitFor(() =>
@@ -1166,7 +1167,7 @@ describe("the Desk", () => {
       true,
     );
     fireEvent.click(screen.getByRole("radio", { name: /A02/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Ablehnen" }));
+    await entscheide("Ablehnen");
     flush();
     expect(await screen.findByText("Schon entschieden")).toBeTruthy();
     expect(
@@ -1199,7 +1200,7 @@ describe("the Desk", () => {
     expect((screen.getByRole("radio", { name: /A02/ }) as HTMLInputElement).checked).toBe(true);
     expect(screen.getByText(/Vom Assistenten vorgeschlagen/)).toBeTruthy();
     expect(posts).toEqual([]);
-    fireEvent.click(screen.getByRole("button", { name: "Ablehnen" }));
+    await entscheide("Ablehnen");
     flush();
     // The same request the manual form sends, then what became of the proposal.
     await waitFor(() =>
@@ -1261,7 +1262,7 @@ describe("the Desk", () => {
     );
     expect(screen.getByText(/Vom Assistenten vorgeschlagen/)).toBeTruthy();
     expect(posts).toEqual([]);
-    fireEvent.click(screen.getByRole("button", { name: "Ablehnen" }));
+    await entscheide("Ablehnen");
     flush();
     await waitFor(() =>
       expect(posts).toEqual([
@@ -1286,7 +1287,7 @@ describe("the Desk", () => {
     expect(screen.getByRole("heading", { name: "Heute", level: 1 })).toBeTruthy();
     fireEvent.click(screen.getByRole("radio", { name: "Ablehnen" }));
     fireEvent.click(screen.getByRole("radio", { name: /A02/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Ablehnen" }));
+    await entscheide("Ablehnen");
     flush();
     await waitFor(() =>
       expect(posts).toEqual([
@@ -1304,7 +1305,7 @@ describe("the Desk", () => {
     await screen.findByRole("heading", { name: /verbundenen Lieferanten/ });
     fireEvent.click(screen.getByRole("radio", { name: "Ablehnen" }));
     fireEvent.click(screen.getByRole("radio", { name: /A02/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Ablehnen" }));
+    await entscheide("Ablehnen");
     flush();
   }
 

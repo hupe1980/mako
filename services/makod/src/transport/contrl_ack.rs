@@ -549,9 +549,8 @@ impl ContrlAckService {
                 None => {
                     tracing::info!(
                         message_type = %notice.message_type,
-                        references = ?refs,
-                        "Quittung: no process holds the answered reference — the notice \
-                         keeps a process of its own",
+                        reference_count = refs.len(),
+                        "Quittung: no unique process for the notice",
                     );
                     notice
                 }
@@ -592,22 +591,30 @@ impl ContrlAckService {
             })
     }
 
-    /// The one process a Quittung answers: the first of `refs` that is a
-    /// correlation key of exactly one process. A lookup that fails leaves the
-    /// notice unattached rather than unannounced.
+    /// Attach only when all matched references identify the same process.
     async fn answered_process(&self, refs: &[String]) -> Option<mako_engine::ids::ProcessIdentity> {
         use mako_engine::registry::ProcessRegistry as _;
         let registry = self.outbox.as_process_registry();
+        let mut owner: Option<mako_engine::ids::ProcessIdentity> = None;
         for key in refs.iter().filter(|k| !k.is_empty()) {
-            match registry.lookup_correlated(self.tenant_id, key).await {
-                Ok(mut found) if found.len() == 1 => return found.pop(),
-                Ok(_) => {}
-                Err(e) => {
-                    tracing::warn!(error = %e, key, "Quittung: correlation lookup failed");
+            let found = registry
+                .lookup_correlated(self.tenant_id, key)
+                .await
+                .inspect_err(|e| tracing::warn!(error = %e, "Quittung: correlation lookup failed"))
+                .ok()?;
+            match found.as_slice() {
+                [] => continue,
+                [candidate]
+                    if owner
+                        .as_ref()
+                        .is_none_or(|p| p.process_id == candidate.process_id) =>
+                {
+                    owner = Some(candidate.clone());
                 }
+                _ => return None,
             }
         }
-        None
+        owner
     }
 
     /// The CONTRL Empfangsbestätigung half of
@@ -990,7 +997,7 @@ fn attach_to_process(
 /// a CONTRL by the Datenaustauschreferenz (`UCI` DE 0020) and each message's
 /// reference (`UCM` DE 0062).
 fn quittung_notice(msg: &AnyMessage, tenant_id: TenantId) -> Option<(OutboxMessage, Vec<String>)> {
-    let (message_type, recipient, payload, refs) = match msg {
+    let (message_type, recipient, payload, mut refs) = match msg {
         AnyMessage::Aperak(a) => {
             let error_code = a.errors().first().map(|e| e.erc.error_code.clone());
             let fehler = match a.bgm()?.document_code.as_str() {
@@ -1008,7 +1015,7 @@ fn quittung_notice(msg: &AnyMessage, tenant_id: TenantId) -> Option<(OutboxMessa
                     .map(str::to_owned)
             };
             let bezug = rff("ACE").or_else(|| rff("ACW"));
-            let mut refs: Vec<String> = a
+            let refs: Vec<String> = a
                 .segments()
                 .iter()
                 .filter(|s| {
@@ -1016,7 +1023,6 @@ fn quittung_notice(msg: &AnyMessage, tenant_id: TenantId) -> Option<(OutboxMessa
                 })
                 .filter_map(|s| s.component_str(0, 1).map(str::to_owned))
                 .collect();
-            refs.dedup();
             let sender = msg.nad_sender().unwrap_or_default().to_owned();
             let payload = serde_json::json!({
                 "message_ref": msg.message_ref(),
@@ -1071,6 +1077,8 @@ fn quittung_notice(msg: &AnyMessage, tenant_id: TenantId) -> Option<(OutboxMessa
         recipient,
         payload,
     );
+    refs.sort_unstable();
+    refs.dedup();
     Some((notice, refs))
 }
 
@@ -1318,6 +1326,43 @@ mod quittung_tests {
         );
         assert_eq!(&*pending[0].workflow_name, "gpke-lf-anmeldung");
         assert_eq!(pending[0].payload["process_resolved"], true);
+
+        let other = mako_engine::ids::ProcessId::new();
+        let workflow = mako_engine::version::WorkflowId::new("gpke-lf-anmeldung", "FV2026-10-01");
+        for (key, id) in [
+            ("alias", process),
+            ("other", other),
+            ("shared", process),
+            ("shared", other),
+        ] {
+            let identity = mako_engine::ids::ProcessIdentity::new(id, tenant, workflow.clone());
+            store
+                .as_process_registry()
+                .register_correlated(tenant, key, id, identity)
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            service
+                .answered_process(&["unknown".into(), "alias".into(), "00055001".into()])
+                .await
+                .unwrap()
+                .process_id,
+            process
+        );
+        for (a, b) in [
+            ("alias", "other"),
+            ("other", "alias"),
+            ("shared", "alias"),
+            ("alias", "shared"),
+        ] {
+            assert!(
+                service
+                    .answered_process(&[a.into(), b.into()])
+                    .await
+                    .is_none()
+            );
+        }
     }
 
     /// A Quittung whose reference no process holds keeps a process of its own,

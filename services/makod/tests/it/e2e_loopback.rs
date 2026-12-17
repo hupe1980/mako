@@ -146,7 +146,7 @@ async fn loopback_round_trip_spawns_process() {
 
     // A UTILMD 55001 addressed to OUR OWN NB MP-ID.
     let malo = "51238696781";
-    let msg = support::outbox_message(
+    let mut msg = support::outbox_message(
         "UTILMD",
         OWN_NB,
         serde_json::json!({
@@ -186,6 +186,7 @@ async fn loopback_round_trip_spawns_process() {
         );
     }
     use mako_engine::builder::As4Sender as _;
+    msg.tenant_id = tenant;
     sender.send(&msg).await.expect("loopback delivery succeeds");
 
     // The dispatch spawned a process — visible via the correlated (MaLo) index.

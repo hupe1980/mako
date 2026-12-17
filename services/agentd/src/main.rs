@@ -24,7 +24,7 @@
 //! | `GET /api/v1/hinweise` | Open worklist rows the caller may answer, each under its Anker |
 //! | `GET /api/v1/runs/{run}/antwort` | A run's answer, each sentence checked against the call it cites |
 //! | `POST /api/v1/runs` | Start a specialist by hand: `202` with the run ids (OIDC + `api:run.start`; honours `Idempotency-Key`) |
-//! | `POST /api/v1/erasure` | Destroy a case key and/or forget a memory subject (OIDC + `api:erasure.execute`) |
+//! | `POST /api/v1/erasure` | Erase a closed case or forget one memory subject (OIDC + `api:erasure.execute`) |
 //! | `GET /api/v1/agents` | What this deployment activated (OIDC + `api:agent.list`) |
 //! | `GET /api/v1/agents/catalog` | Everything compiled in (OIDC + `api:agent.list`) |
 //! | `GET /.well-known/agents/{name}` | A2A Agent Card, derived from the manifest |

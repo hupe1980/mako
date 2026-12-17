@@ -3,10 +3,6 @@
 //! write, fanned out to the `[[subscriptions.endpoints]]` whose filter matches,
 //! and delivered signed with the endpoint's configured secret — the shape
 //! makod's MaLo cache (`/webhooks/marktd`) verifies and reads.
-#![expect(
-    clippy::disallowed_methods,
-    reason = "a test connects straight to its throwaway container; pool sizing and lifetimes are a deployment concern"
-)]
 
 use std::sync::{Arc, Mutex};
 
@@ -50,19 +46,8 @@ struct Harness {
 /// `[[subscriptions.endpoints]]`, and the module it delivers through, driven
 /// here pass by pass rather than by the background worker.
 async fn harness(endpoints: &str) -> Harness {
-    use testcontainers::ImageExt;
-    use testcontainers::runners::AsyncRunner;
-    use testcontainers_modules::postgres::Postgres;
-    let pg = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .expect("start postgres");
-    let port = pg.get_host_port_ipv4(5432).await.expect("port");
-    let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-    let pool = PgPool::connect(&url).await.expect("connect");
+    let (pool, pg) = mako_test_support::postgres::postgres(4).await;
     let mut cfg = super::router_builds::load("../../deploy/demo/marktd.toml");
-    cfg.database.url = url;
     cfg.subscriptions = toml::from_str(endpoints).expect("the [subscriptions] section parses");
     let subs = mako_service::subscriptions::Subscriptions::new(
         pool.clone(),
@@ -179,6 +164,7 @@ async fn a_sparte_filter_drops_the_other_sparte() {
         r#"
         [[endpoints]]
         name = "gas-only"
+        secret = "{SECRET}"
         url = "{url}"
         event_types = ["de.mako.markt.malo.*"]
         extensions = {{ marktsparte = "GAS" }}

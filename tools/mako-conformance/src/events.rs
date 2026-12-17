@@ -316,7 +316,7 @@ fn judge_envelope(secret: &str, d: &Delivery) -> Result<Value, String> {
     let signed_id =
         mako_service::webhook::verify_configured_request(Some(secret), &d.headers, &d.body)
             .map_err(|e| format!("the signature does not verify (Standard Webhooks): {e}"))?;
-    let ce: Value = serde_json::from_slice(&d.body).map_err(|e| format!("not JSON: {e}"))?;
+    let ce = mako_service::webhook::parse_envelope(&d.body).map_err(|e| e.to_string())?;
     if ce["specversion"] != "1.0" {
         return Err("specversion is not \"1.0\"".to_owned());
     }

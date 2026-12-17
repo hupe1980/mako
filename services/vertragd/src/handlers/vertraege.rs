@@ -55,8 +55,7 @@ pub struct ByMaloQuery {
 /// the NB commit together; the registrations are then performed by the outbound
 /// worker, so neither a crash nor a `processd` outage loses one.
 ///
-/// Idempotent on `erp_contract_id`: a replay returns `200` and dispatches
-/// nothing.
+/// Replaying `erp_contract_id` for the same customer and framework returns `200` without dispatch.
 ///
 /// ## What is refused
 ///
@@ -79,6 +78,7 @@ pub struct ByMaloQuery {
         (status = 401, description = "No valid token", body = ApiError),
         (status = 403, description = "Cedar refused the action", body = ApiError),
         (status = 404, body = ApiError),
+        (status = 409, description = "ERP reference belongs to a different customer or framework", body = ApiError),
         (status = 422, description = "A refusal naming the rule that decided", body = ApiError),
     )
 )]
@@ -174,7 +174,7 @@ pub async fn create(
         &input,
     )
     .await
-    .map_err(ApiError::Internal)?;
+    .map_err(super::contract_write_error)?;
 
     let status = if inserted.dispatched > 0 {
         "IN_BEARBEITUNG"

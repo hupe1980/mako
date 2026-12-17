@@ -72,6 +72,59 @@ fn exact_sharing_credit_settles_to_the_same_invoice() {
 }
 
 #[test]
+fn invoice_and_tag_totals_refuse_a_lost_cent_or_an_overflow() {
+    use energy_billing::Invoice;
+    use rust_decimal::Decimal;
+    let line = |amount| {
+        BillingPosition::debit(
+            "Energy",
+            amount,
+            "kWh",
+            Decimal::ONE,
+            PositionCategory::Commodity,
+        )
+        .unwrap()
+        .with_tag("energy")
+    };
+    for extra in [dec!(0.01), Decimal::ONE] {
+        let lines = vec![line(Decimal::MAX), line(extra)];
+        assert!(BillingPosition::net_total(&lines).is_err());
+        assert!(BillingPosition::total_by_tag(&lines, "energy").is_err());
+        assert_eq!(
+            BillingPosition::total_by_tag(&lines, "other").unwrap(),
+            Decimal::ZERO
+        );
+        let error = Invoice::from_positions(context(), lines, vec![]).unwrap_err();
+        assert_eq!(error.code(), "INVOICE_TOTAL_UNREPRESENTABLE");
+    }
+    let cents = vec![line(dec!(0.005)), line(dec!(0.005))];
+    assert_eq!(BillingPosition::net_total(&cents).unwrap(), dec!(0.01));
+    assert_eq!(
+        Invoice::from_positions(context(), cents, vec![])
+            .unwrap()
+            .netto_eur,
+        dec!(0.02)
+    );
+}
+
+#[test]
+fn traces_require_an_exact_product_before_display_rounding() {
+    use energy_billing::PositionTrace;
+    use rust_decimal::Decimal;
+    let tiny = Decimal::new(1, 28);
+    for (quantity, price) in [(tiny, dec!(0.5)), (Decimal::MAX, dec!(2))] {
+        assert!(PositionTrace::commodity(quantity, "kWh", price, "contract").is_err());
+        assert!(PositionTrace::tax(price, quantity, "contract").is_err());
+    }
+    assert_eq!(
+        PositionTrace::commodity(tiny + tiny, "kWh", dec!(0.5), "contract")
+            .unwrap()
+            .gross_eur,
+        tiny
+    );
+}
+
+#[test]
 fn priced_positions_refuse_overflow_and_precision_loss_before_invoice_rounding() {
     use rust_decimal::Decimal;
     let tiny = Decimal::new(1, 28);
@@ -250,7 +303,12 @@ fn zero_rated_reverse_charge_and_public_fees_keep_their_classification() {
         assert_eq!(rated.charges().next().unwrap().tax_category.code(), code);
         let invoice = rated.into_invoice().unwrap();
         assert_eq!(invoice.brutto_eur, dec!(1.01));
-        assert_eq!(invoice.tax_subtotals(dec!(0.19))[0].category.code(), code);
+        assert_eq!(
+            invoice.tax_subtotals(dec!(0.19)).unwrap()[0]
+                .category
+                .code(),
+            code
+        );
     }
     let ctx = BillingContext {
         reverse_charge: true,

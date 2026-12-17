@@ -230,7 +230,7 @@ pub async fn post_tarifwechsel(
         dispatch_invoice_multi(&deps, &legs, &leg_req, &malo_id, &base_nr, RunId(None)).await?;
     let merged = billed.invoice;
 
-    let rechnung_json = merged.to_rechnung_json();
+    let rechnung_json = merged.to_rechnung_json()?;
     let netto = merged.netto_eur;
     let brutto = merged.brutto_eur;
     let summary = LegSummary::of(&legs);
@@ -250,13 +250,13 @@ pub async fn post_tarifwechsel(
     let assessment = assess_risk(
         &pool,
         &cfg,
-        &malo_id,
+        (&malo_id, &req.lf_mp_id),
         &merged,
         &rates_b,
         period_from,
         period_to,
     )
-    .await;
+    .await?;
     let held = assessment
         .as_ref()
         .is_some_and(|a| cfg.risk.hold_dispatch && a.band == crate::risk::RiskBand::Held);
@@ -673,13 +673,13 @@ pub async fn post_ggv_billing(
     let assessment = assess_risk(
         &pool,
         &cfg,
-        &ggv_id,
+        (&ggv_id, &req.lf_mp_id),
         &sammel_invoice,
         &rates,
         period_from,
         period_to,
     )
-    .await;
+    .await?;
     let held = assessment
         .as_ref()
         .is_some_and(|a| cfg.risk.hold_dispatch && a.band == crate::risk::RiskBand::Held);
@@ -705,7 +705,7 @@ pub async fn post_ggv_billing(
                 rechnungsnummer: &t.rechnungsnummer,
                 period_from,
                 period_to,
-                rechnung_json: &t.invoice.to_rechnung_json(),
+                rechnung_json: &t.invoice.to_rechnung_json()?,
                 total_netto_eur: t.invoice.netto_eur,
                 total_brutto_eur: t.invoice.brutto_eur,
                 steuerzeilen: &crate::steuerzeilen::aus_rechnung(&t.invoice),

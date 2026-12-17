@@ -82,6 +82,7 @@ webhook_secret = "dev-webhook-secret"
 # The MaLo-Ident cache follows marktd: marktd delivers to makod's endpoint in
 # deploy/demo/marktd.toml, at /webhooks/marktd.
 [marktd]
+webhook_secret = "dev-makod-webhook-secret"
 url     = "http://marktd:8180"
 api_key = "dev-marktd-key"
 

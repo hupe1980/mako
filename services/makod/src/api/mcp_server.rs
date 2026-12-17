@@ -1229,10 +1229,7 @@ impl MakodMcpHandler {
                     .map(|block| CallToolResult::success(vec![block]))
                     .map_err(|e| McpError::internal_error(e.message, None))
             }
-            Err(e) => {
-                let msg = dispatch_error_to_string(e);
-                Ok(CallToolResult::error(vec![ContentBlock::text(msg)]))
-            }
+            Err(e) => Ok(command_refusal(e)),
         }
     }
 
@@ -2802,6 +2799,22 @@ fn next_steps_hint(command: &str) -> String {
     format!("{lead}\n{}", render_fristen(pids))
 }
 
+pub(crate) fn command_refusal(error: crate::commands_api::DispatchError) -> CallToolResult {
+    use crate::commands_api::{DispatchError, MarketSelection};
+    match error {
+        DispatchError::MarketReferenceMismatch {
+            ambiguous,
+            candidates,
+        } => CallToolResult::structured_error(serde_json::json!(MarketSelection::new(
+            ambiguous, candidates
+        ))),
+        DispatchError::ReadingOrderMismatch { open_orders } => CallToolResult::structured_error(
+            serde_json::json!({"code":"reading_order_mismatch","open_orders":open_orders}),
+        ),
+        other => CallToolResult::error(vec![ContentBlock::text(dispatch_error_to_string(other))]),
+    }
+}
+
 pub(crate) fn dispatch_error_to_string(e: crate::commands_api::DispatchError) -> String {
     use crate::commands_api::DispatchError;
     match e {
@@ -2831,8 +2844,7 @@ pub(crate) fn dispatch_error_to_string(e: crate::commands_api::DispatchError) ->
             format!("invalid_payload: {msg}")
         }
         DispatchError::MarketReferenceMismatch { ambiguous, candidates } => {
-            let code = if ambiguous { "market_reference_ambiguous" } else { "market_reference_not_found" };
-            format!("{code}: {}", serde_json::json!({"open_references": candidates}))
+            serde_json::json!(crate::commands_api::MarketSelection::new(ambiguous,candidates)).to_string()
         }
         DispatchError::ProcessNotFound {
             business_key,
@@ -2843,8 +2855,8 @@ pub(crate) fn dispatch_error_to_string(e: crate::commands_api::DispatchError) ->
                  Initiate via the corresponding anmelden command first."
             )
         }
-        DispatchError::ReadingOrderMismatch { pids } => {
-            format!("reading_order_mismatch: select an open orders_pid from {pids:?}.")
+        DispatchError::ReadingOrderMismatch { open_orders } => {
+            format!("reading_order_mismatch: {}", serde_json::json!({"open_orders": open_orders}))
         }
         DispatchError::AmbiguousProcess {
             business_key,

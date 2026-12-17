@@ -221,6 +221,9 @@ pub struct Probe {
     /// The refusal in the door's own words — the sentence the real command
     /// would be answered with.
     pub grund: Option<String>,
+    /// Eligible market transactions when the supplied selectors do not identify one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection: Option<super::MarketSelection>,
     /// The messages the door built; empty when it refused before building one.
     pub nachrichten: Vec<ProbeNachricht>,
 }
@@ -376,6 +379,7 @@ pub async fn rehearse(
         urteil,
         stufe,
         grund,
+        selection: None,
         nachrichten,
     };
     match (outcome, outbox) {
@@ -398,6 +402,19 @@ pub async fn rehearse(
         // run answers it `409 invalid_state` — not a failure underneath it.
         (Err(DispatchError::Engine(e)), _) if e.as_workflow_error().is_none() => {
             Err(ProbeRefusal::Engine(e.to_string()))
+        }
+        (
+            Err(DispatchError::MarketReferenceMismatch {
+                ambiguous,
+                candidates,
+            }),
+            _,
+        ) => {
+            let selection = super::MarketSelection::new(ambiguous, candidates);
+            Ok(Probe {
+                selection: Some(selection),
+                ..probe(Urteil::Abgelehnt, Some(Stufe::Tuer), None, Vec::new())
+            })
         }
         (Err(e), _) => Ok(probe(
             Urteil::Abgelehnt,

@@ -2529,6 +2529,119 @@
             }
           ]
         },
+        "MarketSelection": {
+          "description": "Eligible answers for the authenticated role, in stable market address order.",
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "string"
+            },
+            "open_references": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/MarketReference"
+              }
+            }
+          },
+          "required": [
+            "code",
+            "open_references"
+          ]
+        },
+        "MarketReference": {
+          "description": "The document, transaction and addressed parties of the original message.",
+          "type": "object",
+          "properties": {
+            "document": {
+              "description": "BGM document number.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 35
+            },
+            "transaction": {
+              "description": "Original CNI or IDE, omitted for REQOTE, QUOTES, ORDERS and ORDRSP.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 35
+            },
+            "sender": {
+              "description": "Party sending the original.",
+              "$ref": "#/$defs/MarketParty"
+            },
+            "receiver": {
+              "description": "Party the original addresses.",
+              "$ref": "#/$defs/MarketParty"
+            },
+            "direction": {
+              "description": "Direction of the original from this deployment.",
+              "$ref": "#/$defs/Direction"
+            },
+            "pruefidentifikator": {
+              "description": "Prüfidentifikator when the message carries one.",
+              "type": "string",
+              "pattern": "^[0-9]{5}$"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "document",
+            "sender",
+            "receiver",
+            "direction"
+          ],
+          "if": {
+            "properties": {
+              "pruefidentifikator": {
+                "pattern": "^(15|17|19|35)[0-9]{3}$"
+              }
+            },
+            "required": [
+              "pruefidentifikator"
+            ]
+          },
+          "else": {
+            "required": [
+              "transaction"
+            ]
+          }
+        },
+        "MarketParty": {
+          "description": "A participant addressed in one market role.",
+          "type": "object",
+          "properties": {
+            "id": {
+              "description": "MP-ID on the original message.",
+              "type": "string",
+              "pattern": "^[0-9]{13}$"
+            },
+            "role": {
+              "description": "Market role on the original message.",
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 8
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "role"
+          ]
+        },
+        "Direction": {
+          "description": "Direction from the perspective of the local party.",
+          "oneOf": [
+            {
+              "description": "Received by this deployment.",
+              "type": "string",
+              "const": "inbound"
+            },
+            {
+              "description": "Sent by this deployment.",
+              "type": "string",
+              "const": "outbound"
+            }
+          ]
+        },
         "ProbeNachricht": {
           "description": "One message the door built.",
           "type": "object",
@@ -2741,6 +2854,17 @@
           "type": [
             "string",
             "null"
+          ]
+        },
+        "selection": {
+          "description": "Eligible market transactions when the supplied selectors do not identify one.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MarketSelection"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "nachrichten": {

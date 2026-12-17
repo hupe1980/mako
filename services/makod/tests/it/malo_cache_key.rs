@@ -198,7 +198,7 @@ async fn a_malo_delivered_by_the_marktd_fan_out_is_found_by_the_command_door() {
         reqwest::Client::new(),
         url,
         SecretString::from("marktd-key"),
-        None,
+        SecretString::from("marktd-fanout-key"),
         cache.clone(),
         registry,
     );

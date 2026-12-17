@@ -1,6 +1,6 @@
 +++
 title = "ERP Integration"
-description = "Integrate your ERP with mako over CloudEvents 1.0 webhooks, the Command API and typed BO4E market data — HMAC signatures, idempotency keys, topology."
+description = "Send ERP commands to mako and verify CloudEvents webhooks. Configure signing keys, rotate secrets and deduplicate deliveries by source and ID."
 weight = 10
 +++
 `makod` handles EDIFACT, AS4 delivery and market deadlines. The ERP receives
@@ -60,9 +60,9 @@ POST /mako/events
 Content-Type:      application/cloudevents+json
 X-Idempotency-Key: 01932a4f-7b3e-4c5d-8f6a-9e0b1c2d3e4f   ← always sent
 traceparent:       00-4bf92f…-00f067…-01                  ← when the inbound transport carried one
-webhook-id:        01932a4f-7b3e-4c5d-8f6a-9e0b1c2d3e4f   ┐
-webhook-timestamp: 1786012800                             ├ only when a secret is set
-webhook-signature: v1,K5oT9r8GKYqrTwjUPD8ILPZIo2LaLaSw…   ┘
+webhook-id:        01932a4f-7b3e-4c5d-8f6a-9e0b1c2d3e4f
+webhook-timestamp: 1786012800
+webhook-signature: v1,K5oT9r8GKYqrTwjUPD8ILPZIo2LaLaSw…
 ```
 
 Body (CloudEvents 1.0 structured-mode JSON):
@@ -92,9 +92,17 @@ Body (CloudEvents 1.0 structured-mode JSON):
 }
 ```
 
-`webhook-id`, `X-Idempotency-Key` and the CloudEvent `id` are the same value.
-`webhook-id` is what the signature covers; `X-Idempotency-Key` is sent
-unconditionally, for a deployment without a secret.
+`webhook-id`, `X-Idempotency-Key` and the CloudEvent `id` agree. Verify the
+signature before deduplicating on `(source, id)`.
+
+A Mako source is `urn:mako:<service>:tenant:<tenant>`. Makod uses the
+engine UUID for the last part, including AS4 forwarding and Netzzugang.
+Use `mako_service::cloudevent::engine_source(tenant)` to derive it from
+the deployment key. The optional `tenantid` always carries the deployment key.
+
+For `403 event_tenant_mismatch`, check both the source and `tenantid`.
+For `400 event_envelope_invalid`, send one JSON object with each envelope
+attribute exactly once. Correct and re-sign the delivery with its original ID.
 
 **Step 4 — Verify the signature**
 
@@ -178,8 +186,14 @@ service's config names is the endpoint `default`: listed, delivered to and
 replayable, and refused for writes with `endpoint_config_owned`. An
 in-cluster receiver — another mako service, whose private address the API
 refuses — is a `[[subscriptions.endpoints]]` entry (`name`, `url`, `secret`,
-which may be `env:VAR`, `event_types`, `extensions`), config-owned the same way
-and deactivated once the config drops it; the receiver registers nothing. A partner
+`event_types`, `extensions`). Removing the entry deactivates the endpoint.
+Choose a name unused by API endpoints. A collision rejects the entire update.
+Each named endpoint requires a signing `secret`, which can be `env:VAR`.
+For rotation, pair `previous_secret` with `previous_secret_until` (for example
+`"2027-01-15T12:00:00Z"`). Both keys sign each delivery before that instant.
+After the cutoff, remove both rotation fields.
+
+A partner
 credential sees only its own endpoints, and they receive only events whose
 `vertriebspartner` extension names it. Events stay replayable for
 `[subscriptions] retention_days` (default 7); older is `outside_retention`,
@@ -326,7 +340,11 @@ receipt's dispatch stamp and delivered to the endpoint `default`
 
 ### CloudEvents envelope schema
 
-**Required CloudEvents attributes:**
+The SDK verifier requires `specversion` equal to `1.0` and nonblank strings
+for `source`, `id` and `type`, including when signature checks are disabled.
+Deduplicate on the exact pair of source and ID.
+
+**Makod process event attributes**
 
 | Attribute | Value | Notes |
 |---|---|---|
@@ -348,6 +366,7 @@ receipt's dispatch stamp and delivered to the endpoint `default`
 
 | Extension | Type | Description |
 |---|---|---|
+| `traceparent` | string | Valid W3C version 00 context also travels in the HTTP header. |
 | `partitionkey` | string | Business aggregate used by the outbox for ordered delivery. Party erasure omits it. |
 | `dataclassification` | string | Minimum handling level from the event catalogue. Personal data also carries `dataregulation` and `datacategory`. |
 | `correlationid`, `causationid` | string | Conversation and direct cause on engine and derived market events. |
@@ -411,11 +430,28 @@ HTTP response codes:
 | `5xx` | Transient — rescheduled with back-off |
 | Network timeout / error | Transient — rescheduled with back-off |
 
-### No-secret mode
+### How do I rotate the makod webhook key?
 
-Without `--erp-webhook-secret` all three Standard Webhooks headers are omitted
-(`mako_service::webhook::headers` produces them as a set). Deduplicate on
-`(source, id)`. Use this only in local development.
+Use a dedicated key for outbound ERP traffic. The same key signs the EDIFACT
+relay and Netzzugang notices. Give incoming marktd deliveries a separate key.
+
+1. Mount the new and previous keys. Set an expiry with an explicit UTC offset.
+2. Run `makod --config /etc/makod/makod.toml --check` and restart the senders.
+3. Switch the receiver to the new key before the cutoff. Verify that every
+   replica delivers successfully, then remove both previous-key settings.
+
+```toml
+[erp]
+webhook_url = "https://erp.example.com/mako/events"
+webhook_secret_file = "/run/secrets/erp-current"
+previous_webhook_secret_file = "/run/secrets/erp-previous"
+previous_webhook_secret_until = "2027-01-03T11:00:00+01:00"
+```
+
+Before the cutoff, each attempt sends two space-separated signatures in
+one `webhook-signature` header. From the cutoff onward only the current key
+signs, including retries of older events. Keep the receiver's freshness and
+deduplication checks active throughout the switch.
 
 ### `LogErpAdapter` (development / logging only)
 

@@ -13,3 +13,12 @@ mod openapi_coverage;
 mod router_builds;
 mod schema_enum_guard;
 mod zahlungsziel;
+
+async fn pg_pool() -> mako_test_support::postgres::Database {
+    let (pool, container) = mako_test_support::postgres::postgres(4).await;
+    sqlx::migrate!("./migrations")
+        .run(&pool)
+        .await
+        .expect("apply netzbilanzd schema");
+    (pool, container)
+}

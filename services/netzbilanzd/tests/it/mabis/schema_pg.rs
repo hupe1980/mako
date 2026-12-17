@@ -17,46 +17,8 @@
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
-type PgContainer = testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>;
-
 const TENANT: &str = "9900357000004";
 const GEBIET: &str = "11YMAKO-TEST-01U";
-
-async fn pg_pool() -> Option<(sqlx::PgPool, PgContainer)> {
-    use testcontainers::ImageExt;
-    use testcontainers::runners::AsyncRunner;
-    use testcontainers_modules::postgres::Postgres;
-
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .ok()?;
-    let port = container.get_host_port_ipv4(5432).await.ok()?;
-    let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(4)
-        .connect(&url)
-        .await
-        .ok()?;
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("apply netzbilanzd schema");
-    Some((pool, container))
-}
-
-macro_rules! pool_or_skip {
-    () => {
-        match pg_pool().await {
-            Some(v) => v,
-            None => {
-                eprintln!("skipping: no Docker daemon");
-                return;
-            }
-        }
-    };
-}
 
 const PERIOD_FROM: time::Date = time::macros::date!(2026 - 06 - 01);
 const PERIOD_TO: time::Date = time::macros::date!(2026 - 06 - 30);
@@ -115,7 +77,7 @@ async fn skip_list(pool: &sqlx::PgPool, corrects: Option<Uuid>) -> Vec<String> {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_retry_does_not_re_file_what_the_biko_already_acked() {
-    let (pool, _guard) = pool_or_skip!();
+    let (pool, _guard) = crate::pg_pool().await;
     let first = a_run(&pool).await;
 
     let north = netzbilanzd::mabis::pg::insert_series(
@@ -187,7 +149,7 @@ async fn a_retry_does_not_re_file_what_the_biko_already_acked() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_correction_re_files_what_a_retry_would_skip() {
-    let (pool, _guard) = pool_or_skip!();
+    let (pool, _guard) = crate::pg_pool().await;
     let first = a_run(&pool).await;
     let filed = netzbilanzd::mabis::pg::insert_series(
         &pool,
@@ -253,7 +215,7 @@ async fn a_correction_re_files_what_a_retry_would_skip() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_run_that_filed_nothing_is_acked_without_a_reference() {
-    let (pool, _guard) = pool_or_skip!();
+    let (pool, _guard) = crate::pg_pool().await;
     let run_id = a_run(&pool).await;
 
     netzbilanzd::mabis::pg::mark_acked(&pool, run_id, None, None)
@@ -277,7 +239,7 @@ async fn a_run_that_filed_nothing_is_acked_without_a_reference() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_acked_series_cannot_omit_its_message_reference() {
-    let (pool, _guard) = pool_or_skip!();
+    let (pool, _guard) = crate::pg_pool().await;
     let run_id = a_run(&pool).await;
     let id = netzbilanzd::mabis::pg::insert_series(
         &pool,
@@ -308,7 +270,7 @@ async fn an_acked_series_cannot_omit_its_message_reference() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_territory_appears_at_most_once_per_run() {
-    let (pool, _guard) = pool_or_skip!();
+    let (pool, _guard) = crate::pg_pool().await;
     let run_id = a_run(&pool).await;
 
     netzbilanzd::mabis::pg::insert_series(&pool, run_id, GEBIET, "ZP1", 1, 96, &Decimal::ONE)
@@ -327,7 +289,7 @@ async fn a_territory_appears_at_most_once_per_run() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn series_are_owned_by_their_run() {
-    let (pool, _guard) = pool_or_skip!();
+    let (pool, _guard) = crate::pg_pool().await;
     let run_id = a_run(&pool).await;
     netzbilanzd::mabis::pg::insert_series(&pool, run_id, GEBIET, "ZP1", 1, 96, &Decimal::ONE)
         .await
@@ -355,7 +317,7 @@ async fn series_are_owned_by_their_run() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_aggregated_run_is_not_submitted_until_it_is_filed() {
-    let (pool, _pg) = pool_or_skip!();
+    let (pool, _pg) = crate::pg_pool().await;
     let run = a_run(&pool).await;
     netzbilanzd::mabis::pg::update_run_aggregated(
         &pool,

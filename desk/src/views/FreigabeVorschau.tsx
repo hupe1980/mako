@@ -1,7 +1,9 @@
 import { useId } from "react";
+import { AngabenListe } from "../design/ListDetail";
 import { Notice } from "../design/Panel";
 import { eintrag, useT } from "../i18n";
 import { type Entscheidungsprobe, useMarketPreview } from "./entscheidungsprobe";
+import { MarketReferenceFields } from "./MarketReferenceFields";
 import { QuickLook } from "./QuickLook";
 
 /**
@@ -16,6 +18,7 @@ export function FreigabeVorschau({ probe }: { probe: Entscheidungsprobe }) {
   const id = useId();
   const nachricht = useMarketPreview(probe);
   const refused = nachricht.data?.urteil === "abgelehnt";
+  const selection = refused ? nachricht.data?.selection : undefined;
   const reason = refused ? nachricht.data?.grund : probe.grund?.text;
   return (
     <section aria-labelledby={id} className="flex flex-col gap-2">
@@ -28,6 +31,27 @@ export function FreigabeVorschau({ probe }: { probe: Entscheidungsprobe }) {
         {refused ? k.nachrichtAbgelehnt : eintrag(k.urteil, probe.urteil)}
         {probe.grund && t.codes[probe.grund.code] && <> — {t.codes[probe.grund.code]}</>}
       </p>
+      {selection && (
+        <Notice
+          tone="refusal"
+          title={selection.code === "market_reference_ambiguous" ? k.ambiguous : k.unmatched}
+        >
+          {selection.open_references.length > 0 && (
+            <ol aria-label={k.references} className="m-0 flex list-none flex-col gap-3 p-0">
+              {selection.open_references.map((reference) => (
+                <li
+                  key={JSON.stringify(reference)}
+                  className="min-w-0 border-t border-separator pt-2"
+                >
+                  <AngabenListe>
+                    <MarketReferenceFields reference={reference} />
+                  </AngabenListe>
+                </li>
+              ))}
+            </ol>
+          )}
+        </Notice>
+      )}
       {reason && (
         <details>
           <summary className="cursor-default text-caption">{t.refusal.details}</summary>

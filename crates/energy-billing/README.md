@@ -5,13 +5,15 @@
 The Lieferant's retail billing engine for German energy supply: given a
 product, the meter quantities and the dated statutory rates, it computes the
 customer's invoice — Strom, Gas, Wärme, Wasser, § 14a EnWG modules, § 41a EnWG
-dynamic tariffs, Abschläge and Storno. Pure and synchronous, with no rate
-hard-coded and money in fixed-point `Amount`, never `f64`; a missing input is a
-refusal, never a zero. Payments, ledger and dunning are the caller's.
+dynamic tariffs, Abschläge and Storno. The engine runs synchronously without I/O.
+It checks decimal arithmetic and refuses missing inputs. The caller supplies
+rates and handles payments, ledger and dunning.
 
 `Product::rate` returns a `RatedPeriod`. Inspect the unrounded positions and their evidence digests with `charges()`, then call `into_invoice()` to settle VAT, advances and the gross minimum. Calendar proration rounds the exact quotient once to decimal working precision, with ties away from zero.
 
-`BillingPosition::debit` and `credit` return an error if the exact product of quantity and unit price exceeds decimal precision.
+Use `?` on priced positions, traces, totals, invoice assembly and BO4E export.
+`BillingPosition::net_total` adds the amounts supplied. `Invoice::from_positions`
+rounds each line to cents first. Both refuse a sum that would lose precision.
 
 ## Example
 

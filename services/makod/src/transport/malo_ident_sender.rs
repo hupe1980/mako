@@ -1,32 +1,5 @@
-//! Outbox sender that delivers `MaloIdentCallback` messages.
-//!
-//! ## Role
-//!
-//! When `makod` enqueues a `MaloIdentCallback` message (from
-//! `POST /maloId/request/v1`), the `OutboxWorker` calls
-//! `MaloIdentSender::send` for that message. This sender:
-//!
-//! 1. Deserialises the payload `{ tx_id, tenant_id, sender_market_partner_id, params }`.
-//! 2. Looks up the MaLo record in [`SlateDbMaloCache`].
-//! 3. Resolves the LF's callback URL using one of two paths (in priority order):
-//!    a. The static `partner_urls` override map (keyed by MP-ID) — for testing and Verzeichnisdienst outages.
-//!    b. A [`VerzeichnisdienstLookup`] that queries the BDEW Verzeichnisdienst and caches the result in the `SlateDbPartnerStore`.
-//! 4. Calls `MaloIdentClient::send_positive_response` or
-//!    `MaloIdentClient::send_negative_response` on the LF's callback endpoint.
-//! 5. On a positive callback, writes the resolved `(tx_id, malo_id, nb_mp_id)`
-//!    to the [`MaloIdentResultCache`] (`mc_txres/` prefix) so the ERP can
-//!    trigger `maloid.lieferbeginn.fortsetzen` without knowing the MaLo-ID
-//!    in advance.
-//!
-//! ## URL resolution priority
-//!
-//! | Priority | Source |
-//! |---|---|
-//! | 1 | `--maloid-partner MP-ID=URL` CLI override (static map) |
-//! | 2 | `PartnerStore` `"AW"` channel (previously cached Verzeichnisdienst entry) |
-//! | 3 | Live Verzeichnisdienst lookup via `DirectoryServiceClient` |
-//!
-//! All other message types fall through to a log-and-acknowledge path.
+//! MaLo-ID callbacks reference the authenticated request. A positive
+//! delivery publishes its ERP notice and continuation in the same commit.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -37,7 +10,7 @@ use energy_api::server::malo_ident::MaloRegistry as _;
 use mako_engine::builder::As4Sender;
 use mako_engine::error::EngineError;
 use mako_engine::ids::OutboxMessageId;
-use mako_engine::outbox::{OutboxMessage, OutboxStore as _};
+use mako_engine::outbox::OutboxMessage;
 use mako_engine::payload::{MaloIdentifiedPayload, OutboundPayload};
 use mako_engine::store_slatedb::SlateDbStore;
 use reqwest::{Client, Url};
@@ -54,12 +27,9 @@ use crate::verzeichnisdienst_worker::VerzeichnisdienstLookup;
 /// Serialised payload of a `MaloIdentCallback` outbox message.
 #[derive(Debug, Deserialize)]
 struct MaloIdentCallbackPayload {
-    tx_id: String,
+    tx_id: Uuid,
     tenant_id: String,
-    /// 13-digit market-partner code of the requesting Lieferant, extracted
-    /// from the `marketPartnerId` HTTP header on ingest.
-    #[serde(default)]
-    sender_market_partner_id: String,
+    sender_market_partner_id: rubo4e::identifiers::MarktpartnerId,
     params: IdentificationParameter,
 }
 
@@ -207,6 +177,14 @@ impl As4Sender for MaloIdentSender {
         let message_type = msg.message_type.to_string();
         let payload = msg.payload.clone();
         let message_id = msg.message_id.to_string();
+        let initial = msg.message_id.as_uuid();
+        let retry = (msg.attempt_count > 0).then_some(initial);
+        let transaction = if retry.is_some() {
+            Uuid::new_v4()
+        } else {
+            initial
+        };
+        let resolved_at = msg.first_attempt_at.unwrap_or(msg.created_at);
         // Capture correlation metadata for the downstream ERP outbox entry.
         let orig_stream_id = msg.stream_id.clone();
         let orig_process_id = msg.process_id;
@@ -227,28 +205,10 @@ impl As4Sender for MaloIdentSender {
                 return Ok(());
             }
 
-            // Deserialise the callback payload.
-            let cb: MaloIdentCallbackPayload = match serde_json::from_value(payload) {
-                Ok(v) => v,
-                Err(e) => {
-                    warn!(
-                        message_id,
-                        error = %e,
-                        "MaloIdentCallback: failed to deserialise payload — \
-                         acknowledging to avoid retry loop"
-                    );
-                    return Ok(());
-                }
-            };
-
-            if cb.sender_market_partner_id.is_empty() {
-                warn!(
-                    tx_id = %cb.tx_id,
-                    "MaloIdentCallback: sender_market_partner_id missing — \
-                     cannot deliver callback. Ensure the LF sends the \
-                     'marketPartnerId' header."
-                );
-                return Ok(());
+            let cb: MaloIdentCallbackPayload = serde_json::from_value(payload)
+                .map_err(|e| EngineError::outbox(format!("invalid MaLo-ID callback: {e}")))?;
+            if cb.tenant_id != orig_tenant_id.to_string() {
+                return Err(EngineError::outbox("MaLo-ID callback tenant mismatch"));
             }
 
             // Resolve the LF's callback base URL.
@@ -256,47 +216,47 @@ impl As4Sender for MaloIdentSender {
             // Priority:
             //   1. Static CLI override (`--maloid-partner MP-ID=URL`)
             //   2. Verzeichnisdienst lookup (caches result in partner store)
-            let lf_base_url: Url = if let Some(url) = partner_urls.get(&cb.sender_market_partner_id)
-            {
-                url.clone()
-            } else if let Some(ref vz) = verzeichnisdienst {
-                match vz.lookup_malo_ident_url(&cb.sender_market_partner_id).await {
-                    Ok(Some(url)) => url,
-                    Ok(None) => {
-                        warn!(
-                            tx_id         = %cb.tx_id,
-                            lf_partner_id = %cb.sender_market_partner_id,
-                            "MaloIdentCallback: LF not found in Verzeichnisdienst — \
-                             cannot deliver callback"
-                        );
-                        return Ok(());
+            let lf_base_url: Url =
+                if let Some(url) = partner_urls.get(cb.sender_market_partner_id.as_ref()) {
+                    url.clone()
+                } else if let Some(ref vz) = verzeichnisdienst {
+                    match vz
+                        .lookup_malo_ident_url(cb.sender_market_partner_id.as_ref())
+                        .await
+                    {
+                        Ok(Some(url)) => url,
+                        Ok(None) => {
+                            return Err(EngineError::transient_outbox(
+                                "no MaLo-ID callback route in directory",
+                            ));
+                        }
+                        Err(e) => {
+                            warn!(
+                                tx_id         = %cb.tx_id,
+                                lf_partner_id = %cb.sender_market_partner_id,
+                                error         = %e,
+                                "MaloIdentCallback: Verzeichnisdienst lookup error — \
+                                 rescheduling for retry"
+                            );
+                            return Err(EngineError::Transport {
+                                endpoint: "verzeichnisdienst".into(),
+                                message: e.to_string(),
+                            });
+                        }
                     }
-                    Err(e) => {
-                        warn!(
-                            tx_id         = %cb.tx_id,
-                            lf_partner_id = %cb.sender_market_partner_id,
-                            error         = %e,
-                            "MaloIdentCallback: Verzeichnisdienst lookup error — \
-                             rescheduling for retry"
-                        );
-                        return Err(EngineError::Transport {
-                            endpoint: "verzeichnisdienst".into(),
-                            message: e.to_string(),
-                        });
-                    }
-                }
-            } else {
-                warn!(
-                    tx_id         = %cb.tx_id,
-                    lf_partner_id = %cb.sender_market_partner_id,
-                    "MaloIdentCallback: no callback URL for this LF and Verzeichnisdienst \
-                     not configured. Add --maloid-partner {}=<URL> or \
-                     --verzeichnisdienst-url <URL>.",
-                    cb.sender_market_partner_id
-                );
-                // Acknowledge — retries will not help without operator intervention.
-                return Ok(());
-            };
+                } else {
+                    warn!(
+                        tx_id         = %cb.tx_id,
+                        lf_partner_id = %cb.sender_market_partner_id,
+                        "MaloIdentCallback: no callback URL for this LF and Verzeichnisdienst \
+                         not configured. Add --maloid-partner {}=<URL> or \
+                         --verzeichnisdienst-url <URL>.",
+                        cb.sender_market_partner_id
+                    );
+                    return Err(EngineError::transient_outbox(
+                        "missing MaLo-ID callback route",
+                    ));
+                };
 
             // The Inhaltsdatensicherung of Regelungen zum Übertragungsweg für
             // API-Webdienste 1.2, Kap. 3.3 applies to the MaLo Identification
@@ -312,25 +272,39 @@ impl As4Sender for MaloIdentSender {
 
             let now_dt = OffsetDateTime::now_utc()
                 .format(&time::format_description::well_known::Rfc3339)
-                .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_owned());
-            let reference_id = Uuid::new_v4();
-            let tx_uuid = Uuid::parse_str(&cb.tx_id).unwrap_or_else(|_| Uuid::new_v4());
+                .map_err(|e| EngineError::outbox(e.to_string()))?;
 
-            // Perform the cache lookup and deliver the appropriate callback.
-            match cache.lookup(&cb.tenant_id, &cb.params).await {
-                Ok(Some(result)) => {
+            // A retry can outlive a cache update. Never send two different
+            // answers under the same callback identity.
+            let answer = cache
+                .lookup(&cb.tenant_id, &cb.params)
+                .await
+                .map_err(|e| EngineError::transient_store(e.to_string()))?;
+            use sha2::{Digest as _, Sha256};
+            const ANSWERS: mako_engine::store_slatedb::KvNamespace =
+                mako_engine::store_slatedb::KvNamespace::new("malo-ident-answer/");
+            let key = format!("{orig_tenant_id}/{initial}");
+            let digest = Sha256::digest(
+                serde_json::to_vec(&answer).map_err(|e| EngineError::outbox(e.to_string()))?,
+            );
+            outbox_store
+                .kv_put_if_absent(ANSWERS, &key, &digest)
+                .await?;
+            if outbox_store.kv_get(ANSWERS, &key).await?.as_deref() != Some(&digest[..]) {
+                return Err(EngineError::outbox("MaLo-ID answer changed during retry"));
+            }
+            match answer {
+                Some(result) => {
                     let malo_id_str = result.data_market_location.malo_id.as_ref().to_owned();
 
-                    // Resolve the NB MP-ID from the MaLo record — needed both for
-                    // the result cache and for the `maloid.lieferbeginn.fortsetzen`
-                    // continuation path.
-                    let nb_mp_id_str = result
-                        .data_market_location
-                        .data_market_location_network_operators
-                        .iter()
-                        .max_by_key(|p| (p.execution_time_until.is_none(), &p.execution_time_from))
-                        .map(|p| format!("{:013}", p.market_partner_id))
-                        .unwrap_or_default();
+                    let at = OffsetDateTime::parse(
+                        &cb.params.identification_date_time,
+                        &time::format_description::well_known::Rfc3339,
+                    )
+                    .map_err(|_| EngineError::outbox("invalid identificationDateTime"))?;
+                    let nb_mp_id_str = crate::malo_cache::operator_at(&result, at)
+                        .map_err(EngineError::outbox)?
+                        .to_string();
 
                     info!(
                         tx_id     = %cb.tx_id,
@@ -340,7 +314,7 @@ impl As4Sender for MaloIdentSender {
                         "MaloIdentCallback: MaLo found — delivering positive callback to LF"
                     );
                     client
-                        .send_positive_response(tx_uuid, &now_dt, reference_id, &result, None)
+                        .send_positive_response(transaction, &now_dt, cb.tx_id, &result, retry)
                         .await
                         .map_err(|e| EngineError::Transport {
                             endpoint: "maloid-callback".into(),
@@ -352,10 +326,10 @@ impl As4Sender for MaloIdentSender {
                     // delivers the resolved MaLo data to the ERP system.
                     let erp_msg = malo_identified_entry(
                         MaloIdentifiedPayload {
-                            tx_id: cb.tx_id.clone(),
+                            tx_id: cb.tx_id.to_string(),
                             malo_id: malo_id_str.clone(),
                             nb_mp_id: nb_mp_id_str.clone(),
-                            sender_market_partner_id: cb.sender_market_partner_id.clone(),
+                            sender_market_partner_id: cb.sender_market_partner_id.to_string(),
                             tenant_id: cb.tenant_id.clone(),
                         },
                         OriginOfCallback {
@@ -367,43 +341,15 @@ impl As4Sender for MaloIdentSender {
                             causation_event_id: orig_causation_id,
                         },
                     );
-                    if let Err(e) = outbox_store.enqueue(&[erp_msg]).await {
-                        warn!(
-                            tx_id = %cb.tx_id,
-                            error = %e,
-                            "MaloIdentCallback: failed to enqueue MaloIdentified ERP event \
-                             — callback was delivered but ERP notification is delayed"
-                        );
-                    }
-
-                    // Persist resolved (tx_id → malo_id, nb_mp_id) so the ERP
-                    // can trigger `maloid.lieferbeginn.fortsetzen`
-                    // using only the tx_id without needing to know the malo_id
-                    // in advance.
                     let resolved = MaloIdentResolved {
-                        tx_id: cb.tx_id.clone(),
-                        malo_id: malo_id_str.clone(),
-                        nb_mp_id: nb_mp_id_str.clone(),
-                        resolved_at: OffsetDateTime::now_utc(),
+                        tx_id: cb.tx_id.to_string(),
+                        malo_id: malo_id_str,
+                        nb_mp_id: nb_mp_id_str,
+                        resolved_at,
                     };
-                    if let Err(e) = result_cache.store_result(&cb.tenant_id, &resolved).await {
-                        warn!(
-                            tx_id  = %cb.tx_id,
-                            error  = %e,
-                            "MaloIdentCallback: failed to persist result to tx_id cache — \
-                             ERP must supply malo_id explicitly for Lieferbeginn"
-                        );
-                    } else {
-                        info!(
-                            tx_id   = %cb.tx_id,
-                            malo_id = %malo_id_str,
-                            nb_mp_id  = %nb_mp_id_str,
-                            "MaloIdentCallback: resolved result cached — \
-                             ERP may now call maloid.lieferbeginn.fortsetzen"
-                        );
-                    }
+                    result_cache.publish_result(&resolved, &erp_msg).await?;
                 }
-                Ok(None) => {
+                None => {
                     info!(
                         tx_id     = %cb.tx_id,
                         tenant_id = %cb.tenant_id,
@@ -421,24 +367,13 @@ impl As4Sender for MaloIdentSender {
                         network_operator: None,
                     };
                     client
-                        .send_negative_response(tx_uuid, &now_dt, reference_id, &negative, None)
+                        .send_negative_response(transaction, &now_dt, cb.tx_id, &negative, retry)
                         .await
                         .map_err(|e| EngineError::Transport {
                             endpoint: "maloid-callback".into(),
                             message: e.to_string(),
                         })?;
                     info!(tx_id = %cb.tx_id, "MaloIdentCallback: negative callback delivered");
-                }
-                Err(e) => {
-                    warn!(
-                        tx_id     = %cb.tx_id,
-                        tenant_id = %cb.tenant_id,
-                        error     = %e,
-                        "MaloIdentCallback: cache lookup failed — rescheduling for retry"
-                    );
-                    return Err(EngineError::transient_store(format!(
-                        "malo cache lookup: {e}"
-                    )));
                 }
             }
 
@@ -477,5 +412,89 @@ mod tests {
         let payload = MaloIdentifiedPayload::from_payload(&entry.payload).expect("typed");
         assert_eq!(payload.malo_id, "51238696012");
         assert_eq!(&*entry.message_type, "MaloIdentified");
+    }
+    #[tokio::test]
+    async fn callback_retries_keep_the_original_request_and_one_erp_continuation() {
+        use axum::http::{HeaderMap, StatusCode, Uri};
+        use mako_engine::ids::{
+            ConversationId, CorrelationId, EventId, ProcessId, StreamId, TenantId,
+        };
+        use mako_engine::outbox::OutboxStore as _;
+        use serde_json::json;
+        let db = SlateDbStore::open_in_memory().await.unwrap();
+        let tenant = TenantId::new();
+        let cache = SlateDbMaloCache::new(db.clone(), tenant);
+        let lf = "9900357000004";
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap())
+            .parse()
+            .unwrap();
+        let (sent, mut seen) = tokio::sync::mpsc::unbounded_channel();
+        let app = axum::Router::new().fallback(move |uri: Uri, headers: HeaderMap| {
+            sent.send((uri, headers)).unwrap();
+            async { StatusCode::ACCEPTED }
+        });
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let sender = MaloIdentSender::new(
+            cache.clone(),
+            Client::new(),
+            HashMap::from([(lf.into(), url)]),
+            None,
+            db.clone(),
+            None,
+        );
+        let record = serde_json::from_value(serde_json::json!({
+            "dataMarketLocation":{
+                "maloId":"51238696012", "energyDirection":"consumption",
+                "measurementTechnologyClassification":"conventionalMeasuringSystem",
+                "optionalChangeForecastBasis":"notPossible", "dataMarketLocationProperties":[],
+                "dataMarketLocationNetworkOperators":[
+                    {"marketPartnerId":"9900357000003","executionTimeFrom":"2026-01-01T00:00:00Z","executionTimeUntil":"2027-01-01T00:00:00Z"},
+                    {"marketPartnerId":"9900357000004","executionTimeFrom":"2027-01-01T00:00:00Z"}
+                ], "dataMarketLocationTransmissionSystemOperators":[]
+            }
+        })).unwrap();
+        cache.upsert(&record).await.unwrap();
+        let request = Uuid::new_v4();
+        let mut msg = OutboxMessage::new(
+            StreamId::new("api-webdienste/maloid"),
+            ProcessId::new(),
+            tenant,
+            CorrelationId::new(),
+            ConversationId::new(),
+            EventId::new(),
+            "MaloIdentCallback",
+            "internal://malo-ident-callback",
+            json!({"tenant_id":tenant.to_string(),"sender_market_partner_id":lf,"tx_id":request,
+                "params":{"identificationDateTime":"2026-10-01T00:00:00Z","energyDirection":"consumption",
+                "identificationParameterId":{"maloId":"51238696012"},"identificationParameterAddress":{}}}),
+        );
+        let initial = msg.message_id.to_string();
+        for attempt in 0..2 {
+            msg.attempt_count = attempt;
+            sender.send(&msg).await.unwrap();
+            let (uri, headers) = seen.recv().await.unwrap();
+            assert_eq!(uri.path(), "/maloId/dataForMarketLocationPositive/v1");
+            assert_eq!(uri.query().unwrap(), format!("referenceId={request}"));
+            if attempt == 0 {
+                assert_eq!(headers["transactionId"], initial);
+                assert!(!headers.contains_key("initialTransactionId"));
+            } else {
+                assert_ne!(headers["transactionId"], initial);
+                assert_eq!(headers["initialTransactionId"], initial);
+            }
+        }
+        let resolved = sender
+            .result_cache
+            .get_result(&tenant.to_string(), &request.to_string())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(resolved.nb_mp_id, "9900357000003");
+        assert_eq!(db.pending_now(10).await.unwrap().len(), 1);
+        cache.remove("51238696012").await.unwrap();
+        assert!(sender.send(&msg).await.is_err());
+        assert!(seen.try_recv().is_err());
+        server.abort();
     }
 }

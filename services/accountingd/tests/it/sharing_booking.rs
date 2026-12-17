@@ -42,26 +42,47 @@ async fn the_sharing_invoice_is_booked_at_its_gross() {
         .expect("gesamtbrutto")
         .parse()
         .expect("a decimal");
-    let ce = serde_json::json!({
-        "specversion": "1.0",
-        "id": "ce-sharing-1",
-        "source": mako_service::source("billingd", TENANT),
-        "dataclassification": "confidential", "dataregulation": "GDPR", "datacategory": "standard",
-        "type": "de.mako.billing.rechnung.erstellt",
-        "time": "2026-08-03T08:00:00Z",
-        "subject": malo,
-        "datacontenttype": "application/json",
-        "data": data,
-    });
-    let response = app
-        .oneshot(
-            axum::http::Request::post("/webhook")
-                .header("content-type", "application/json")
-                .body(axum::body::Body::from(ce.to_string()))
-                .expect("request"),
-        )
-        .await
-        .expect("response");
+    let ce = mako_service::CloudEvent::new(
+        mako_service::source("billingd", TENANT),
+        "de.mako.billing.rechnung.erstellt",
+        &malo,
+        data,
+    )
+    .with_id("ce-sharing-1");
+    let body = ce.to_bytes().unwrap();
+    let request = |key: Option<&str>| {
+        let mut req = axum::http::Request::post("/webhook")
+            .header("content-type", "application/cloudevents+json");
+        if let Some(key) = key {
+            for (name, value) in mako_service::webhook::configured_headers(
+                key,
+                &ce.id,
+                time::OffsetDateTime::now_utc().unix_timestamp(),
+                &body,
+            )
+            .unwrap()
+            {
+                req = req.header(name, value);
+            }
+        }
+        req.body(axum::body::Body::from(body.clone())).unwrap()
+    };
+    for key in [None, Some("wrong-direction")] {
+        let refused = app.clone().oneshot(request(key)).await.unwrap();
+        assert_eq!(refused.status(), axum::http::StatusCode::UNAUTHORIZED);
+    }
+    let count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM accounts WHERE tenant=$1 AND malo_id=$2")
+            .bind(TENANT)
+            .bind(&malo)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(count, 0);
+    let producer: toml::Value =
+        toml::from_str(include_str!("../../../../deploy/demo/billingd.toml")).unwrap();
+    let key = producer["erp_hmac_secret"].as_str().unwrap();
+    let response = app.oneshot(request(Some(key))).await.unwrap();
     assert!(response.status().is_success(), "{}", response.status());
 
     let booked: i64 =

@@ -11,6 +11,7 @@
 allow_insecure_no_auth = true
 
 tenant = "stadtwerke-musterstadt"
+inbound_webhook_secret = "dev-accountingd-webhook-secret"
 
 # The Lieferant (Strom) whose customer accounts this ledger keeps — its own
 # MP-ID, not the tenant key, and not the Netzbetreiber's 9900357000004.

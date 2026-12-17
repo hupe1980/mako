@@ -65,11 +65,9 @@ pub async fn cloud_event(
     body: Bytes,
 ) -> ApiResult<StatusCode> {
     let signed_id = verify_signature(&ctx, &headers, &body)?;
-    let ce: serde_json::Value = serde_json::from_slice(&body)
-        .map_err(|e| ApiError::bad_request(format!("malformed CloudEvent: {e}")))?;
+    let ce = mako_service::webhook::decode_event(ctx.tenant(), &body)?;
 
     let (source, ce_id) = event_identity(&ce, signed_id.as_ref())?;
-    mako_service::webhook::require_event_tenant(ctx.tenant(), &ce)?;
     let ce_type = ce["type"]
         .as_str()
         .filter(|kind| !kind.trim().is_empty())
@@ -390,8 +388,7 @@ pub async fn angebot(
     body: Bytes,
 ) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
     let signed_id = verify_signature(&ctx, &headers, &body)?;
-    let ce: serde_json::Value = serde_json::from_slice(&body)
-        .map_err(|e| ApiError::bad_request(format!("malformed CloudEvent: {e}")))?;
+    let ce = mako_service::webhook::decode_event(ctx.tenant(), &body)?;
 
     if ce.get("type").and_then(serde_json::Value::as_str)
         != Some(mako_events::tarif::ANGEBOT_ANGENOMMEN)
@@ -402,7 +399,6 @@ pub async fn angebot(
         )));
     }
     let (source, ce_id) = event_identity(&ce, signed_id.as_ref())?;
-    mako_service::webhook::require_event_tenant(ctx.tenant(), &ce)?;
     let data = ce
         .get("data")
         .ok_or_else(|| ApiError::bad_request("missing data field"))?;
@@ -498,7 +494,7 @@ pub async fn angebot(
     let rahmenvertrag_id =
         pg::insert_rahmenvertrag(&mut *tx, customer_id, ctx.tenant(), &rahmen_input)
             .await
-            .map_err(ApiError::Internal)?;
+            .map_err(super::contract_write_error)?;
 
     // One Versorgungsvertrag per site. The supply points come from the accepted
     // variant when the quotation carried a BO4E `Angebot`; only a quotation
@@ -549,7 +545,7 @@ pub async fn angebot(
             None,
         )
         .await
-        .map_err(ApiError::Internal)?;
+        .map_err(super::contract_write_error)?;
         vertrag_ids.push(inserted.id);
     }
     tx.commit()

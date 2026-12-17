@@ -9,10 +9,6 @@
 //! ```bash
 //! cargo test -p marktd --test it -- lokationsbuendel_integration --include-ignored
 //! ```
-#![expect(
-    clippy::disallowed_methods,
-    reason = "a test connects straight to its throwaway container; pool sizing and lifetimes are a deployment concern"
-)]
 
 use mako_markt::domain::{Lokationstyp, MaloId, MeloId, Sparte};
 use mako_markt::error::MdmError;
@@ -24,7 +20,6 @@ use rubo4e::current::{Energierichtung, ZaehlertypSpezifikation};
 use sqlx::PgPool;
 use time::macros::date;
 
-const SCHEMA: &str = include_str!("../../migrations/0001_initial.sql");
 const TENANT: &str = "9900357000004";
 const OTHER_TENANT: &str = "9900000000003";
 const MALO: &str = "51238696012";
@@ -37,30 +32,6 @@ const STRUKTUR: &str = "9992000000026";
 const MALO_CODE: &str = "9992000001016";
 const MELO_CODE: &str = "9992000001032";
 const NELO_CODE: &str = "9992000001256";
-
-type PgContainer = testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>;
-
-async fn test_pool() -> Option<(PgPool, PgContainer)> {
-    use testcontainers::ImageExt;
-    use testcontainers::runners::AsyncRunner;
-    use testcontainers_modules::postgres::Postgres;
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .ok()?;
-    let port = container.get_host_port_ipv4(5432).await.ok()?;
-    let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-    let pool = PgPool::connect(&url).await.ok()?;
-    sqlx::raw_sql(SCHEMA)
-        .execute(&pool)
-        .await
-        .expect("apply schema");
-    mako_service::outbox::ensure_schema(&pool)
-        .await
-        .expect("outbox schema");
-    Some((pool, container))
-}
 
 async fn edge(
     pool: &PgPool,
@@ -206,9 +177,7 @@ fn angaben(valid_from: time::Date) -> BuendelAngaben {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_buendel_is_the_graph_of_the_stichtag() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     seed(&pool).await;
     let repo = PgLokationsbuendelRepository::new(pool.clone());
 
@@ -264,9 +233,7 @@ async fn the_buendel_is_the_graph_of_the_stichtag() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_angaben_of_the_stichtag_are_one_row() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     seed(&pool).await;
     let repo = PgLokationsbuendelRepository::new(pool.clone());
     let row = angaben(date!(2026 - 01 - 01));

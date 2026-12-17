@@ -87,7 +87,7 @@ fn build_vpp_settlement(
         energy_billing::RatedPeriod::from_priced_positions(tenant, product, ctx, positions)?;
     let charges = crate::rating::documents(&rated)?;
     let invoice = rated.into_invoice()?;
-    let mut rechnung = invoice.to_rechnung();
+    let mut rechnung = invoice.to_rechnung()?;
     if !extra_attrs.is_empty() {
         rechnung
             .zusatz_attribute
@@ -125,7 +125,7 @@ fn vpp_dispatch_position(
         "kWh",
         capacity_price_eur_per_kwh,
         BASIS,
-    );
+    )?;
     Ok(pos)
 }
 
@@ -199,7 +199,7 @@ fn build_aggregate_invoice(
     // returns the BO4E `Rechnung` as JSON, and a recipient attached afterwards
     // would reach only the EN 16931 model.
     rechnungsempfaenger: Option<energy_billing::Rechnungsempfaenger>,
-) -> anyhow::Result<(Invoice, serde_json::Value)> {
+) -> BillingResult<(Invoice, serde_json::Value)> {
     let mut ctx = BillingContext {
         malo_id: subject_id.to_owned(),
         lf_mp_id: lf_mp_id.to_owned(),
@@ -242,13 +242,15 @@ fn build_aggregate_invoice(
         warnings.extend(invoice.warnings);
     }
 
-    let tax = MwStProvider::new(ctx.regulatory_rates.mwst_rate)
-        .bill(&ctx, &Quantities::default(), &base)
-        .map_err(|e| anyhow::anyhow!("aggregate tax pass failed: {e}"))?;
+    let tax = MwStProvider::new(ctx.regulatory_rates.mwst_rate).bill(
+        &ctx,
+        &Quantities::default(),
+        &base,
+    )?;
     base.extend(tax);
-    let aggregate = Invoice::from_positions(ctx, base, warnings);
+    let aggregate = Invoice::from_positions(ctx, base, warnings)?;
 
-    let mut rechnung = aggregate.to_rechnung();
+    let mut rechnung = aggregate.to_rechnung()?;
     // BO4E `Rechnungsposition` has no per-position Marktlokation field, so the
     // provenance annotation rides as a `mako:`-namespaced `zusatzAttribut` —
     // which *is* a BO4E field — rather than as a bare extension key.
@@ -283,7 +285,7 @@ fn build_aggregate_invoice(
     // BO4E-stated rule, so it must not send one.
     mako_markt::bo4e::ensure_conformant(&rechnung)
         .map_err(|e| anyhow::anyhow!("the aggregate invoice is not a valid BO4E document: {e}"))?;
-    let json = serde_json::to_value(&rechnung)?;
+    let json = serde_json::to_value(&rechnung).map_err(anyhow::Error::from)?;
     Ok((aggregate, json))
 }
 

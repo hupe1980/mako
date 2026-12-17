@@ -20,7 +20,7 @@ fn check_weights(weights: &[Decimal]) -> Result<(), EngineError> {
         if w < Decimal::ZERO {
             return Err(EngineError::AllocationWeightsInvalid { sum: w });
         }
-        sum += w;
+        sum = crate::position::exact_total([sum, w])?;
     }
     if sum <= Decimal::ZERO {
         return Err(EngineError::AllocationWeightsInvalid { sum });
@@ -168,8 +168,8 @@ impl Invoice {
     /// Derived rather than stored, so it cannot drift from the positions.
     /// `default_rate` applies to positions with no explicit
     /// `applicable_tax_rate`.
-    #[must_use]
-    pub fn tax_subtotals(&self, default_rate: Decimal) -> Vec<TaxSubtotal> {
+    #[must_use = "tax totals must fit without rounding"]
+    pub fn tax_subtotals(&self, default_rate: Decimal) -> Result<Vec<TaxSubtotal>, EngineError> {
         tax_subtotals_of(&self.positions, default_rate)
     }
 
@@ -229,7 +229,7 @@ impl Invoice {
         &self,
         default_rate: Decimal,
     ) -> Result<Vec<TaxSubtotal>, EngineError> {
-        let mut residual = self.tax_subtotals(default_rate);
+        let mut residual = self.tax_subtotals(default_rate)?;
         for advance in self.advance_payments()? {
             let code = advance.vat.category().code();
             let rate = advance.vat.rate_percent().value().normalize();
@@ -242,8 +242,10 @@ impl Invoice {
                          and rate in this supply"
                     ),
                 })?;
-            group.taxable_base_eur -= advance.net;
-            group.tax_amount_eur -= advance.tax;
+            group.taxable_base_eur =
+                crate::position::exact_total([group.taxable_base_eur, -advance.net])?;
+            group.tax_amount_eur =
+                crate::position::exact_total([group.tax_amount_eur, -advance.tax])?;
         }
         Ok(residual)
     }
@@ -266,29 +268,32 @@ impl Invoice {
     /// - `abschlag_total_eur` = the advances `context.abschlage` states, signed
     ///   with the document
     /// - `zahlbetrag_eur` = brutto - abschlag_total_eur
-    #[must_use]
+    #[must_use = "invoice totals must fit without rounding"]
     pub fn from_positions(
         context: BillingContext,
         positions: Vec<BillingPosition>,
         warnings: Vec<BillingWarning>,
-    ) -> Self {
+    ) -> Result<Self, EngineError> {
+        use crate::position::exact_total;
         let positions: Vec<BillingPosition> = positions
             .into_iter()
             .map(BillingPosition::rounded_to_cents)
             .collect();
-        let netto_eur: Decimal = positions
-            .iter()
-            .filter(|p| {
-                p.category != PositionCategory::Tax && p.category != PositionCategory::Abschlag
-            })
-            .map(|p| p.net_eur)
-            .sum();
-        let mwst_eur: Decimal = positions
-            .iter()
-            .filter(|p| p.category == PositionCategory::Tax)
-            .map(|p| p.net_eur)
-            .sum();
-        let brutto_eur = netto_eur + mwst_eur;
+        let netto_eur: Decimal = exact_total(
+            positions
+                .iter()
+                .filter(|p| {
+                    p.category != PositionCategory::Tax && p.category != PositionCategory::Abschlag
+                })
+                .map(|p| p.net_eur),
+        )?;
+        let mwst_eur: Decimal = exact_total(
+            positions
+                .iter()
+                .filter(|p| p.category == PositionCategory::Tax)
+                .map(|p| p.net_eur),
+        )?;
+        let brutto_eur = exact_total([netto_eur, mwst_eur])?;
         // Sign-follows-the-document: a Stornorechnung is the exact negation of
         // the original (`−(B − A)`, not `−B − A`), so the advance total flips
         // with it.
@@ -303,30 +308,20 @@ impl Invoice {
         // several sets of positions but still one set of advances, so a sum over
         // the positions would deduct each advance once per leg.
         let abschlag_total_eur: Decimal = if context.invoice_type.settles_advances() {
-            context
-                .abschlage
-                .iter()
-                .map(|a| a.betrag_eur)
-                .sum::<Decimal>()
-                * reversal_sign
+            exact_total(context.abschlage.iter().map(|a| a.betrag_eur))? * reversal_sign
         } else {
             Decimal::ZERO
         };
-        let zahlbetrag_eur = brutto_eur - abschlag_total_eur;
+        let zahlbetrag_eur = exact_total([brutto_eur, -abschlag_total_eur])?;
         // The gross the customer paid carries its own tax at the rate the
         // advance was invoiced at, which the deduction states separately.
         let abschlag_ust_eur: Decimal = if context.invoice_type.settles_advances() {
-            context
-                .abschlage
-                .iter()
-                .map(AbschlagDeduction::ust_eur)
-                .sum::<Decimal>()
-                * reversal_sign
+            exact_total(context.abschlage.iter().map(AbschlagDeduction::ust_eur))? * reversal_sign
         } else {
             Decimal::ZERO
         };
         let billing_run_id = context.billing_run_id.clone();
-        Self {
+        Ok(Self {
             context,
             positions,
             netto_eur,
@@ -337,12 +332,12 @@ impl Invoice {
             zahlbetrag_eur,
             billing_run_id,
             warnings,
-        }
+        })
     }
 
     /// Sum of `net_eur` for positions carrying the given tag.
-    #[must_use]
-    pub fn total_by_tag(&self, tag: &str) -> Decimal {
+    #[must_use = "a total may exceed decimal precision"]
+    pub fn total_by_tag(&self, tag: &str) -> Result<Decimal, EngineError> {
         BillingPosition::total_by_tag(&self.positions, tag)
     }
 
@@ -423,7 +418,7 @@ impl Invoice {
     ///
     /// This is the single source of the invoice document shape; the JSONB stored
     /// by `billingd` and ingested by `accountingd` is exactly
-    /// `serde_json::to_value(self.to_rechnung())` (see [`Invoice::to_rechnung_json`]).
+    /// `serde_json::to_value(self.to_rechnung()?)` (see [`Invoice::to_rechnung_json`]).
     ///
     /// ## Rechnungsdatum
     ///
@@ -459,13 +454,13 @@ impl Invoice {
     /// Vorauszahlungen) is a `rust_decimal::Decimal` end to end — rubo4e
     /// serialises `Decimal` as a JSON string, so no value ever passes through
     /// an `f64`.
-    #[must_use]
+    #[must_use = "the VAT breakdown must fit without rounding"]
     #[expect(
         clippy::too_many_lines,
         reason = "one linear procedure; splitting it would scatter its steps across helpers used once"
     )]
     #[cfg(feature = "bo4e")]
-    pub fn to_rechnung(&self) -> rubo4e::current::Rechnung {
+    pub fn to_rechnung(&self) -> Result<rubo4e::current::Rechnung, EngineError> {
         use rubo4e::current as bo;
         let ctx = &self.context;
 
@@ -477,7 +472,7 @@ impl Invoice {
 
         // Derived from the positions, so the breakdown cannot drift from the totals.
         let steuerbetraege: Vec<bo::Steuerbetrag> = self
-            .tax_subtotals(ctx.regulatory_rates.mwst_rate)
+            .tax_subtotals(ctx.regulatory_rates.mwst_rate)?
             .iter()
             .map(TaxSubtotal::to_bo4e)
             .collect();
@@ -698,17 +693,17 @@ impl Invoice {
 
         // §40 EnWG — Kilowattstundenpreis (all-inclusive total price per kWh).
         // Compute from brutto_eur / billable kWh. Use total eligible kWh from positions.
-        let total_kwh_positions: Decimal = self
-            .positions
-            .iter()
-            .filter(|p| {
-                p.category == PositionCategory::Commodity
-                    && (p.has_tag("strom") || p.has_tag("arbeitspreis"))
-                    && p.unit == "kWh"
-                    && p.quantity > Decimal::ZERO
-            })
-            .map(|p| p.quantity)
-            .sum();
+        let total_kwh_positions = crate::position::exact_total(
+            self.positions
+                .iter()
+                .filter(|p| {
+                    p.category == PositionCategory::Commodity
+                        && (p.has_tag("strom") || p.has_tag("arbeitspreis"))
+                        && p.unit == "kWh"
+                        && p.quantity > Decimal::ZERO
+                })
+                .map(|p| p.quantity),
+        )?;
         let kilowattstundenpreis_ct = if total_kwh_positions > Decimal::ZERO {
             self.kilowattstundenpreis_brutto_ct(total_kwh_positions)
         } else {
@@ -784,7 +779,7 @@ impl Invoice {
             })
         });
 
-        bo::Rechnung {
+        Ok(bo::Rechnung {
             rechnungsnummer: Some(ctx.rechnungsnummer.clone()),
             rechnungstyp: ctx.invoice_type.rechnungstyp(),
             // BO4E marks a Stornorechnung with `istStorno`, not a Rechnungstyp.
@@ -854,36 +849,18 @@ impl Invoice {
             // The recipient — § 14 Abs. 4 Nr. 1 UStG's Leistungsempfänger, and
             // the same party the EN 16931 map puts in BG-7, off the same field.
             //
-            // The MaLo reference stays as a ZusatzAttribut whatever else is
-            // known: it is what ties the document back to the delivery point,
-            // and it is the *only* thing this BO carried before the recipient
-            // was placed on the context — so a BO4E consumer of a mako invoice
-            // found a Rechnungsempfänger with no name and no address while the
-            // EN 16931 view of the same invoice named the customer in full.
             rechnungsempfaenger: Some(Box::new(rechnungsempfaenger(ctx))),
             ..Default::default()
-        }
+        })
     }
 
-    /// The BO4E `Rechnung` as a `serde_json::Value` — exactly
-    /// `serde_json::to_value(self.to_rechnung())`.
-    ///
-    /// Kept for callers that store or transport the document as JSONB.
-    ///
-    /// # Panics
-    ///
-    /// Never, for any `Invoice` this crate can build. A `Rechnung` is a tree of
-    /// `Decimal`, `String`, BO4E enums and two timestamps; the first three
-    /// cannot fail, and the timestamps are produced by `as_bo4e_timestamp`,
-    /// which yields `None` rather than a date RFC 3339 cannot express. Stated
-    /// rather than defaulted, because the callers store and dispatch the result
-    /// — and PostgreSQL accepts a JSON `null` into a `JSONB NOT NULL` column, so
-    /// a defaulted failure would travel as the invoice.
-    #[must_use]
+    /// Serialize the checked BO4E invoice for transport or storage.
+    #[must_use = "the invoice must be representable as a BO4E document"]
     #[cfg(feature = "bo4e")]
-    pub fn to_rechnung_json(&self) -> serde_json::Value {
-        serde_json::to_value(self.to_rechnung())
-            .expect("a Rechnung is always serialisable; see the note on this method")
+    pub fn to_rechnung_json(&self) -> Result<serde_json::Value, EngineError> {
+        serde_json::to_value(self.to_rechnung()?).map_err(|e| {
+            EngineError::RatingInput(format!("BO4E invoice serialization failed: {e}"))
+        })
     }
 
     /// Merge two invoices for adjacent billing periods (§41 EnWG Tarifwechsel).
@@ -923,10 +900,10 @@ impl Invoice {
     /// // New tariff: Jan 15–31
     /// let inv_new = new_engine.bill(ctx_jan15_31, &quantities_new)?;
     /// // Combined January invoice
-    /// let merged = inv_old.merge(inv_new);
+    /// let merged = inv_old.merge(inv_new)?;
     /// ```
-    #[must_use]
-    pub fn merge(self, other: Invoice) -> Invoice {
+    #[must_use = "merged totals must fit without rounding"]
+    pub fn merge(self, other: Invoice) -> Result<Invoice, EngineError> {
         let mut ctx = self.context;
         // Extend period to cover both sub-periods
         if other.context.period_to() > ctx.period_to() {
@@ -939,7 +916,7 @@ impl Invoice {
             .chain(other.positions)
             .filter(|p| p.category != crate::position::PositionCategory::Tax)
             .collect();
-        let steuer = crate::providers::mwst_positions(&positions, None);
+        let steuer = crate::providers::mwst_positions(&positions, None)?;
         let vor_abschlag = positions
             .iter()
             .position(|p| p.category == crate::position::PositionCategory::Abschlag)
@@ -1055,7 +1032,7 @@ impl Invoice {
         // Every recipient inherits the source warnings: `has_errors()` gates
         // dispatch, and a §41a iMSys mismatch on the building invoice applies to
         // every share of it.
-        Ok(recipient_positions
+        recipient_positions
             .into_iter()
             .zip(contexts)
             .zip(recipient_advances)
@@ -1063,7 +1040,7 @@ impl Invoice {
                 ctx.abschlage = abschlage;
                 Invoice::from_positions(ctx, positions, self.warnings.clone())
             })
-            .collect())
+            .collect()
     }
 
     /// Returns `true` when any warning has `WarningSeverity::Error`.
@@ -1509,8 +1486,11 @@ impl TaxSubtotal {
 /// Groups by effective rate — a position's own `applicable_tax_rate` when set,
 /// otherwise `default_rate`. `Tax`, `Abschlag` and `Info` positions are excluded
 /// from the base: they are not supplies.
-#[must_use]
-pub fn tax_subtotals_of(positions: &[BillingPosition], default_rate: Decimal) -> Vec<TaxSubtotal> {
+#[must_use = "tax totals must fit without rounding"]
+pub fn tax_subtotals_of(
+    positions: &[BillingPosition],
+    default_rate: Decimal,
+) -> Result<Vec<TaxSubtotal>, EngineError> {
     use std::collections::BTreeMap;
 
     // Keyed on `(is_reverse_charge, rate-string)` so ordering is stable, 0.190
@@ -1532,16 +1512,20 @@ pub fn tax_subtotals_of(positions: &[BillingPosition], default_rate: Decimal) ->
             .or_insert((rate, Decimal::ZERO));
         // The rounded line, as `Invoice::from_positions` states it: the base
         // printed in the breakdown is the sum of the lines printed above it.
-        entry.1 += HalfAwayFromZero.round(p.net_eur, 2);
+        entry.1 = crate::position::exact_total([entry.1, HalfAwayFromZero.round(p.net_eur, 2)])?;
     }
 
     buckets
         .into_iter()
-        .map(|((category, _), (rate, base))| TaxSubtotal {
-            category,
-            rate_percent: (rate * Decimal::ONE_HUNDRED).normalize(),
-            taxable_base_eur: HalfAwayFromZero.round(base, 2),
-            tax_amount_eur: HalfAwayFromZero.round(base * rate, 2),
+        .map(|((category, _), (rate, base))| {
+            Ok(TaxSubtotal {
+                category,
+                rate_percent: crate::position::exact_line_amount(rate, Decimal::ONE_HUNDRED)?
+                    .normalize(),
+                taxable_base_eur: HalfAwayFromZero.round(base, 2),
+                tax_amount_eur: HalfAwayFromZero
+                    .round(crate::position::exact_line_amount(base, rate)?, 2),
+            })
         })
         .collect()
 }
@@ -1578,6 +1562,25 @@ mod tax_subtotal_tests {
         p
     }
 
+    #[test]
+    fn tax_totals_and_export_refuse_an_unrepresentable_base() {
+        let mut invoice =
+            Invoice::from_positions(BillingContext::default(), vec![], vec![]).unwrap();
+        invoice.positions = [Decimal::MAX, dec!(0.01)]
+            .map(|net| pos(net, Some(dec!(0.19)), PositionCategory::Commodity))
+            .into();
+        assert!(matches!(
+            invoice.tax_subtotals(dec!(0.19)),
+            Err(EngineError::UnrepresentableTotal)
+        ));
+        assert!(matches!(
+            crate::providers::mwst_positions(&invoice.positions, None),
+            Err(EngineError::UnrepresentableTotal)
+        ));
+        #[cfg(feature = "bo4e")]
+        assert!(invoice.to_rechnung_json().is_err());
+    }
+
     /// EN16931 BG-23 needs one entry per rate. A single aggregate cannot
     /// represent 19 % commodity next to 7 % Fernwärme.
     #[test]
@@ -1586,7 +1589,7 @@ mod tax_subtotal_tests {
             pos(dec!(1000), None, PositionCategory::Commodity),
             pos(dec!(500), Some(dec!(0.07)), PositionCategory::Commodity),
         ];
-        let subs = tax_subtotals_of(&positions, dec!(0.19));
+        let subs = tax_subtotals_of(&positions, dec!(0.19)).unwrap();
         assert_eq!(subs.len(), 2, "one entry per rate: {subs:?}");
 
         let standard = subs.iter().find(|s| s.rate_percent == dec!(19)).unwrap();
@@ -1609,7 +1612,7 @@ mod tax_subtotal_tests {
             // A zero-rated position.
             pos(dec!(250), Some(Decimal::ZERO), PositionCategory::Commodity),
         ];
-        let subs = tax_subtotals_of(&positions, dec!(0.19));
+        let subs = tax_subtotals_of(&positions, dec!(0.19)).unwrap();
         let zero = subs
             .iter()
             .find(|s| s.rate_percent.is_zero())
@@ -1643,7 +1646,7 @@ mod tax_subtotal_tests {
             .unwrap()
             .with_reverse_charge(),
         ];
-        let subs = tax_subtotals_of(&positions, dec!(0.19));
+        let subs = tax_subtotals_of(&positions, dec!(0.19)).unwrap();
 
         let ae = subs
             .iter()
@@ -1674,7 +1677,7 @@ mod tax_subtotal_tests {
             pos(dec!(-300), None, PositionCategory::Abschlag),
             pos(dec!(99), None, PositionCategory::Info),
         ];
-        let subs = tax_subtotals_of(&positions, dec!(0.19));
+        let subs = tax_subtotals_of(&positions, dec!(0.19)).unwrap();
         assert_eq!(subs.len(), 1);
         assert_eq!(subs[0].taxable_base_eur, dec!(1000));
         assert_eq!(subs[0].tax_amount_eur, dec!(190));
@@ -1684,7 +1687,7 @@ mod tax_subtotal_tests {
     #[test]
     fn credit_positions_yield_negative_tax() {
         let positions = vec![pos(dec!(-500), None, PositionCategory::Commodity)];
-        let subs = tax_subtotals_of(&positions, dec!(0.19));
+        let subs = tax_subtotals_of(&positions, dec!(0.19)).unwrap();
         assert_eq!(subs[0].taxable_base_eur, dec!(-500));
         assert_eq!(subs[0].tax_amount_eur, dec!(-95));
     }
@@ -1696,7 +1699,7 @@ mod tax_subtotal_tests {
             pos(dec!(100), Some(dec!(0.19)), PositionCategory::Commodity),
             pos(dec!(100), Some(dec!(0.190)), PositionCategory::Commodity),
         ];
-        let subs = tax_subtotals_of(&positions, dec!(0.19));
+        let subs = tax_subtotals_of(&positions, dec!(0.19)).unwrap();
         assert_eq!(subs.len(), 1, "0.19 and 0.190 are one rate: {subs:?}");
         assert_eq!(subs[0].taxable_base_eur, dec!(200));
     }
@@ -1774,7 +1777,7 @@ mod rechnung_json_tests {
             )
             .unwrap(),
         ];
-        Invoice::from_positions(ctx, positions, vec![])
+        Invoice::from_positions(ctx, positions, vec![]).unwrap()
     }
 
     /// The emitted keys must be the ones BO4E defines. `rubo4e` routes unknown
@@ -1784,7 +1787,7 @@ mod rechnung_json_tests {
     #[cfg(feature = "bo4e")]
     #[test]
     fn rechnung_json_uses_real_bo4e_field_names() {
-        let json = invoice_with_advance().to_rechnung_json();
+        let json = invoice_with_advance().to_rechnung_json().unwrap();
         let rechnung: rubo4e::current::Rechnung =
             serde_json::from_value(json).expect("emitted JSON is a BO4E Rechnung");
 
@@ -1871,8 +1874,8 @@ mod rechnung_json_tests {
             )
             .unwrap(),
         ];
-        let invoice = Invoice::from_positions(ctx, positions, vec![]);
-        let rechnung = invoice.to_rechnung();
+        let invoice = Invoice::from_positions(ctx, positions, vec![]).unwrap();
+        let rechnung = invoice.to_rechnung().unwrap();
 
         // Typed §40/§41 fields.
         assert_eq!(
@@ -1998,8 +2001,8 @@ mod rechnung_json_tests {
             )
             .unwrap(),
         ];
-        let invoice = Invoice::from_positions(ctx, positions, vec![]);
-        let json = invoice.to_rechnung_json();
+        let invoice = Invoice::from_positions(ctx, positions, vec![]).unwrap();
+        let json = invoice.to_rechnung_json().unwrap();
         let back: rubo4e::current::Rechnung =
             serde_json::from_value(json).expect("typed round-trip");
 
@@ -2048,6 +2051,7 @@ mod rechnung_json_tests {
         let invoice = invoice_with_advance();
         let sum: Decimal = invoice
             .tax_subtotals(invoice.context.regulatory_rates.mwst_rate)
+            .unwrap()
             .iter()
             .map(|s| s.tax_amount_eur)
             .sum();
@@ -2157,7 +2161,7 @@ mod settlement_tests {
             )
             .unwrap(),
         ];
-        Invoice::from_positions(ctx, positions, vec![])
+        Invoice::from_positions(ctx, positions, vec![]).unwrap()
     }
 
     /// The advance projects into `billing` carrying its own tax, which is the
@@ -2182,7 +2186,8 @@ mod settlement_tests {
             payments.as_slice(),
             [billing::Payment::Advance(_)]
         ));
-        let no_advances = Invoice::from_positions(BillingContext::default(), vec![], vec![]);
+        let no_advances =
+            Invoice::from_positions(BillingContext::default(), vec![], vec![]).unwrap();
         assert!(no_advances.payments().unwrap().is_empty());
     }
 
@@ -2261,7 +2266,10 @@ mod correction_tests {
             )
             .unwrap(),
         ];
-        let json = Invoice::from_positions(ctx, positions, vec![]).to_rechnung_json();
+        let json = Invoice::from_positions(ctx, positions, vec![])
+            .unwrap()
+            .to_rechnung_json()
+            .unwrap();
         let corrected = negate_rechnung_json_for_correction(&json, "ORIG-1", "KORR-1");
 
         let steuer = &corrected["steuerbetraege"][0];
@@ -2300,8 +2308,9 @@ mod trace_emission_tests {
         pos.trace.formula = "1000 kWh x 0.30 EUR/kWh".to_owned();
         pos.trace.regulatory_basis = vec!["§40 EnWG".to_owned()];
 
-        let invoice = Invoice::from_positions(BillingContext::default(), vec![pos], vec![]);
-        let json = invoice.to_rechnung_json();
+        let invoice =
+            Invoice::from_positions(BillingContext::default(), vec![pos], vec![]).unwrap();
+        let json = invoice.to_rechnung_json().unwrap();
 
         // Extract exactly the way the MCP explain tool does.
         let trace = json["rechnungspositionen"][0]["zusatzAttribute"]

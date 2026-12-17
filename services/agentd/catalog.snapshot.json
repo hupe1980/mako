@@ -282,38 +282,20 @@
     },
     {
       "name": "billing-anomaly-agent",
-      "titel": "Auffällige Rechnungen",
-      "zweck": "Sucht Rechnungen, die stark vom Verlauf der letzten Monate abweichen, und nennt die wahrscheinliche Ursache.",
-      "version": "2.0.0",
-      "digest": "d876842c7ac99ce1c9338674b183f53ed959d741f9781c240587f7daf9c6abf6",
-      "ausloeser": [
-        "de.mako.billing.rechnung.erstellt"
-      ],
+      "titel": "Rechnungsprüfung erklären",
+      "zweck": "Erklärt dir die gespeicherten Prüfergebnisse einer Rechnung und auf Wunsch eine einzelne Position.",
+      "version": "3.0.0",
+      "digest": "661e0703a54aada1b2cf31aacee5f70b8bc940fe24aeb4d9351a84a547477b69",
+      "ausloeser": [],
       "modell": "anthropic/claude-sonnet-5",
       "liest": [
         {
           "werkzeug": "billingd/get_billing_record",
-          "wozu": "The invoice and the deterministic risk gate's own verdict on it."
-        },
-        {
-          "werkzeug": "billingd/check_billing_anomaly",
-          "wozu": "The rolling three-month baseline this specialist triages against."
+          "wozu": "Read the invoice and its recorded risk assessment."
         },
         {
           "werkzeug": "billingd/explain_invoice_position",
-          "wozu": "Which position moved, once the total is known to have moved."
-        },
-        {
-          "werkzeug": "edmd/get_timeseries",
-          "wozu": "Metered consumption for the period, to tell a data error from a real change."
-        },
-        {
-          "werkzeug": "edmd/get_quality_assessments",
-          "wozu": "Whether the period was billed on substituted values (QUALITY_SUBSTITUTION)."
-        },
-        {
-          "werkzeug": "edmd/get_device_history",
-          "wozu": "Whether a meter exchange falls in the period (METER_EXCHANGE)."
+          "wozu": "Read the calculation of the requested invoice position."
         }
       ],
       "nur_lesend": true,
@@ -434,9 +416,9 @@
     {
       "name": "eeg-compliance-agent",
       "titel": "EEG-Pflichten",
-      "zweck": "Prüft die Pflichtzahlungen und Vermarktungspflichten der Anlagen auf Verstöße.",
-      "version": "2.0.0",
-      "digest": "6e191025cf77888e0bbafc9a51ce70b64c760e3e65d4cc6e7d23e39a6bb2cfe0",
+      "zweck": "Erklärt dir die Prüfergebnisse und die ausgewiesene Pflichtzahlung einer Anlage.",
+      "version": "3.0.0",
+      "digest": "6e8a8d91c310613f57dedebbf822a732c376d522ea986d1c1bb27968c346f27b",
       "ausloeser": [
         "de.mako.eeg.anlage.*",
         "de.mako.eeg.verguetung.*",
@@ -650,9 +632,9 @@
     {
       "name": "tariff-optimization-agent",
       "titel": "Dynamische Tarife",
-      "zweck": "Findet Kunden mit intelligentem Messsystem, für die ein dynamischer Tarif in Frage kommt.",
-      "version": "2.0.0",
-      "digest": "011c0df1a2a3682dbab18b83970ae85bcae34b9f3e54b5d9d77557e24e41a2e5",
+      "zweck": "Prüft, ob die Daten für einen Vergleich mit einem dynamischen Tarif ausreichen.",
+      "version": "3.0.0",
+      "digest": "8bdc5b595fe56563cd128cb27d60eff6979dba0a0805fe447cef83ce66e6f39e",
       "ausloeser": [
         "de.mako.billing.rechnung.erstellt",
         "de.mako.engine.process.completed"
@@ -660,16 +642,12 @@
       "modell": "anthropic/claude-sonnet-5",
       "liest": [
         {
-          "werkzeug": "billingd/get_billing_summary",
-          "wozu": "The MaLo's rolling three-month average, the baseline for a saving estimate."
-        },
-        {
-          "werkzeug": "billingd/preview_billing",
-          "wozu": "What the same consumption would cost on the candidate product."
+          "werkzeug": "billingd/validate_tariff_config",
+          "wozu": "Check a candidate tariff against the documented metering mode."
         },
         {
           "werkzeug": "edmd/get_timeseries",
-          "wozu": "Whether 15-minute readings exist — the § 41a Abs. 2 EnWG iMSys precondition."
+          "wozu": "Check interval coverage for the requested period."
         },
         {
           "werkzeug": "productd/check_41a_epex_status",
@@ -873,9 +851,9 @@
     {
       "name": "portald-agent",
       "titel": "Kundenbenachrichtigungen",
-      "zweck": "Stößt Benachrichtigungen im Kundenportal an, etwa zur neuen Rechnung oder zum Tarifwechsel.",
-      "version": "2.0.0",
-      "digest": "791ad86191e30f6686ca9d1ec4c439b2c30522289c3571134380fb5539cca647",
+      "zweck": "Fasst Belege für eine mögliche Portalnachricht zusammen. Du prüfst den Empfänger und entscheidest über den Versand.",
+      "version": "3.0.0",
+      "digest": "5c8c878229adb23ba764edcd8da0a177e538ff5577a684d495bdc3ebd1556da7",
       "ausloeser": [
         "de.mako.billing.rechnung.erstellt",
         "de.mako.eeg.anlage.foerderung-auslaufend",
@@ -1117,9 +1095,9 @@
     {
       "name": "einsd-batch-agent",
       "titel": "Monatliche EEG-Abrechnung",
-      "zweck": "Startet die monatliche Abrechnung aller Anlagen und meldet, was dabei auffällt.",
-      "version": "2.0.0",
-      "digest": "a17e87ed85133e4c346be269d111105349e834251ecd576884de98fff3ccb319",
+      "zweck": "Prüft, welche Anlagen zur Abrechnung bereit sind und wo Nachweise fehlen.",
+      "version": "3.0.0",
+      "digest": "0b68f86351d6a1d9093465ba37583e6f1b400074663c39cb90b8cfa82ada23b4",
       "ausloeser": [
         "de.mako.eeg.settlement.batch-due",
         "de.mako.eeg.compliance.*",
@@ -1130,6 +1108,10 @@
         {
           "werkzeug": "einsd/list_unsettled_plants",
           "wozu": "The batch's work list: plants not yet settled for the billing month."
+        },
+        {
+          "werkzeug": "einsd/get_compliance_status",
+          "wozu": "Recorded violations and plant-level Pflichtzahlung."
         },
         {
           "werkzeug": "einsd/get_plant",

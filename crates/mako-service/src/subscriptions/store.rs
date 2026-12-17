@@ -29,8 +29,17 @@ CREATE TABLE IF NOT EXISTS webhook_endpoints (
     created_at                 TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at                 TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (tenant, name),
-    -- The config URL may run unsigned in development; an API endpoint never.
-    CONSTRAINT webhook_endpoints_api_signed CHECK (owner = 'config' OR secret IS NOT NULL),
+    -- Only the service's default ERP receiver can run unsigned in development.
+    CONSTRAINT webhook_endpoints_signed CHECK (
+        (owner = 'config' AND name = 'default' AND secret IS NULL)
+        OR (secret IS NOT NULL AND btrim(secret) <> '')
+    ),
+    CONSTRAINT webhook_endpoints_rotation CHECK (
+        (previous_secret IS NULL AND previous_secret_expires_at IS NULL)
+        OR (secret IS NOT NULL AND previous_secret IS NOT NULL
+            AND btrim(previous_secret) <> '' AND previous_secret <> secret
+            AND previous_secret_expires_at IS NOT NULL)
+    ),
     CONSTRAINT webhook_endpoints_partner_api CHECK (owner = 'api' OR partner IS NULL)
 );
 CREATE TABLE IF NOT EXISTS webhook_deliveries (
@@ -384,13 +393,12 @@ pub(crate) fn new_secret() -> String {
     )
 }
 
-/// Write the config-owned `default` endpoint: upsert it when the config names
-/// a URL, deactivate it when the config no longer does.
 /// One config-owned endpoint as [`sync_config`] writes it.
 pub(crate) struct ConfigOwned<'a> {
     pub name: &'a str,
     pub url: &'a str,
     pub secret: Option<&'a str>,
+    pub previous: Option<(&'a str, OffsetDateTime)>,
     pub event_types: &'a [String],
     pub extensions: serde_json::Value,
 }
@@ -405,20 +413,24 @@ pub(crate) async fn sync_config(
     let mut tx = pool.begin().await?;
     for e in owned {
         sqlx::query(
-            "INSERT INTO webhook_endpoints (id, tenant, name, url, owner, secret, event_types, extensions)
-             VALUES ($1, $2, $3, $4, 'config', $5, $6, $7)
+            "INSERT INTO webhook_endpoints (id, tenant, name, url, owner, secret, event_types, extensions, previous_secret, previous_secret_expires_at)
+             VALUES ($1, $2, $3, $4, 'config', $5, $6, $7, $8, $9)
              ON CONFLICT (tenant, name) DO UPDATE
-                SET url = EXCLUDED.url, secret = EXCLUDED.secret, owner = 'config',
-                    partner = NULL, event_types = EXCLUDED.event_types,
+                SET url = EXCLUDED.url, secret = EXCLUDED.secret,
+                    previous_secret = EXCLUDED.previous_secret,
+                    previous_secret_expires_at = EXCLUDED.previous_secret_expires_at,
+                    event_types = EXCLUDED.event_types,
                     extensions = EXCLUDED.extensions,
                     active = true, deactivated_reason = NULL,
                     version = webhook_endpoints.version + 1, updated_at = now()
-              WHERE webhook_endpoints.url IS DISTINCT FROM EXCLUDED.url
+              WHERE webhook_endpoints.owner = 'config' AND (
+                    webhook_endpoints.url IS DISTINCT FROM EXCLUDED.url
                  OR webhook_endpoints.secret IS DISTINCT FROM EXCLUDED.secret
+                 OR webhook_endpoints.previous_secret IS DISTINCT FROM EXCLUDED.previous_secret
+                 OR webhook_endpoints.previous_secret_expires_at IS DISTINCT FROM EXCLUDED.previous_secret_expires_at
                  OR webhook_endpoints.event_types IS DISTINCT FROM EXCLUDED.event_types
                  OR webhook_endpoints.extensions IS DISTINCT FROM EXCLUDED.extensions
-                 OR webhook_endpoints.owner <> 'config'
-                 OR NOT webhook_endpoints.active",
+                 OR NOT webhook_endpoints.active)",
         )
         .bind(Uuid::new_v4())
         .bind(tenant)
@@ -427,10 +439,27 @@ pub(crate) async fn sync_config(
         .bind(e.secret)
         .bind(e.event_types)
         .bind(&e.extensions)
+        .bind(e.previous.map(|p| p.0))
+        .bind(e.previous.map(|p| p.1))
         .execute(&mut *tx)
         .await?;
     }
     let names: Vec<&str> = owned.iter().map(|e| e.name).collect();
+    // ON CONFLICT locks even the skipped rows until commit. A name collision
+    // must never transfer a partner's queued deliveries to a different receiver.
+    if let Some(name) = sqlx::query_scalar::<_, String>(
+        "SELECT name FROM webhook_endpoints
+          WHERE tenant = $1 AND owner = 'api' AND name = ANY($2) ORDER BY name LIMIT 1",
+    )
+    .bind(tenant)
+    .bind(&names)
+    .fetch_optional(&mut *tx)
+    .await?
+    {
+        return Err(sqlx::Error::Protocol(format!(
+            "webhook endpoint {name:?} is owned by the API"
+        )));
+    }
     sqlx::query(
         "UPDATE webhook_endpoints
             SET active = false, deactivated_reason = 'config_removed',

@@ -8,10 +8,6 @@
 //! ```bash
 //! just test-marktd-db
 //! ```
-#![expect(
-    clippy::disallowed_methods,
-    reason = "a test connects straight to its throwaway container; pool sizing and lifetimes are a deployment concern"
-)]
 
 use mako_markt::referenzreihen::{Reihe, WertStatus, Zeitraum};
 use marktd::referenzimport::Format;
@@ -19,21 +15,6 @@ use marktd::referenzreihen::{ImportQuery, importiere, wert_fuer};
 use rust_decimal::dec;
 use sqlx::PgPool;
 use time::OffsetDateTime;
-
-const SCHEMA: &str = include_str!("../../migrations/0001_initial.sql");
-
-async fn test_pool() -> Option<(PgPool, PgContainer)> {
-    let (url, container) = pg_container().await?;
-    let pool = PgPool::connect(&url).await.ok()?;
-    sqlx::raw_sql(SCHEMA)
-        .execute(&pool)
-        .await
-        .expect("apply schema");
-    mako_service::outbox::ensure_schema(&pool)
-        .await
-        .expect("outbox schema");
-    Some((pool, container))
-}
 
 fn query(status: WertStatus, vorschau: bool) -> ImportQuery {
     ImportQuery {
@@ -69,9 +50,7 @@ async fn jetzt(pool: &PgPool) -> OffsetDateTime {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_correction_keeps_the_superseded_row_and_an_earlier_stand_reads_it() {
-    let Some((pool, _c)) = test_pool().await else {
-        return;
-    };
+    let (pool, _c) = crate::test_pool().await;
     let reihe = Reihe::KavGrenzpreisStrom;
     let jahr = Zeitraum::Jahr { jahr: 2025 };
 
@@ -123,9 +102,7 @@ async fn a_correction_keeps_the_superseded_row_and_an_earlier_stand_reads_it() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_twice_imported_file_adds_rows_once() {
-    let Some((pool, _c)) = test_pool().await else {
-        return;
-    };
+    let (pool, _c) = crate::test_pool().await;
     let q = query(WertStatus::Endgueltig, false);
     let body = "zeitraum;dim;wert\n2024;;16,1\n2025;;17,5\n".as_bytes();
     let erst = importiere(&pool, Reihe::KavGrenzpreisStrom, &q, body)
@@ -150,9 +127,7 @@ async fn a_twice_imported_file_adds_rows_once() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_preview_writes_nothing() {
-    let Some((pool, _c)) = test_pool().await else {
-        return;
-    };
+    let (pool, _c) = crate::test_pool().await;
     let vorschau = importiere(
         &pool,
         Reihe::KavGrenzpreisStrom,
@@ -180,9 +155,7 @@ async fn a_preview_writes_nothing() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_missing_value_is_refused_by_name() {
-    let Some((pool, _c)) = test_pool().await else {
-        return;
-    };
+    let (pool, _c) = crate::test_pool().await;
     importiere(
         &pool,
         Reihe::KavGrenzpreisStrom,
@@ -213,9 +186,7 @@ async fn a_missing_value_is_refused_by_name() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_bitemporal_key_refuses_two_current_values_for_one_period() {
-    let Some((pool, _c)) = test_pool().await else {
-        return;
-    };
+    let (pool, _c) = crate::test_pool().await;
     let insert = "INSERT INTO referenzwerte (reihe, dim, gilt, wert, status, quelle_url, herkunft)
                   VALUES ('kav_grenzpreis_strom', '',
                           tstzrange('2025-01-01 00:00+01', '2026-01-01 00:00+01', '[)'),
@@ -234,23 +205,4 @@ async fn the_bitemporal_key_refuses_two_current_values_for_one_period() {
         err.as_database_error().and_then(|d| d.code()).as_deref(),
         Some("23P01")
     );
-}
-
-/// The Postgres container guard a test holds until it ends.
-type PgContainer = testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>;
-
-/// Start a fresh throwaway `postgres:17-alpine`; `None` when Docker is
-/// unavailable.
-async fn pg_container() -> Option<(String, PgContainer)> {
-    use testcontainers::ImageExt;
-    use testcontainers::runners::AsyncRunner;
-    use testcontainers_modules::postgres::Postgres;
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .ok()?;
-    let port = container.get_host_port_ipv4(5432).await.ok()?;
-    let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-    Some((url, container))
 }

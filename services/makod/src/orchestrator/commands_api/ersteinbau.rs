@@ -26,7 +26,7 @@ struct AntwortBody {
     /// The Messlokation the Vorabinformation named.
     melo_id: String,
     /// Omit only when one eligible announcement is open for this party and location.
-    #[serde(default, deserialize_with = "super::present_reference")]
+    #[serde(default, deserialize_with = "super::present_selector")]
     market_reference: Option<MarketReference>,
     /// The `E_0233` code — `A03` rides 21030, `A01`/`A02`/`A04` ride 21031.
     antwortcode: String,
@@ -39,7 +39,7 @@ struct ScheiternBody {
     /// The Messlokation of the failed Eigenausbau.
     melo_id: String,
     /// Omit only when one eligible announcement is open for this party and location.
-    #[serde(default, deserialize_with = "super::present_reference")]
+    #[serde(default, deserialize_with = "super::present_selector")]
     market_reference: Option<MarketReference>,
     /// `SG15 STS` DE 9013 — `Z74` kein Zugang or `Z75` Kommunikationsstörung.
     grund: String,
@@ -225,6 +225,7 @@ async fn dispatch_wim_ersteinbau_scheitern(
     let identity = select_announcement(
         state,
         &key,
+        &melo_id,
         own,
         body.market_reference.as_ref(),
         Decision::OwnInstallation,
@@ -320,7 +321,7 @@ async fn versorgung_der_messlokation(
 struct MarktpartnerinformationBody {
     continuation: Option<mako_wim::ersteinbau::ContinuedAttempt>,
     melo_id: String,
-    #[serde(default, deserialize_with = "super::present_reference")]
+    #[serde(default, deserialize_with = "super::present_selector")]
     market_reference: Option<MarketReference>,
     preisreferenz: mako_engine::types::Preisreferenz,
 }
@@ -357,6 +358,7 @@ pub(super) async fn dispatch_wim_ersteinbau_information(
     let identity = select_announcement(
         state,
         melo.as_str(),
+        &melo,
         own,
         body.market_reference.as_ref(),
         if body.continuation.is_some() {
@@ -511,6 +513,7 @@ async fn dispatch_wim_ersteinbau_antwort(
     let identity = select_announcement(
         state,
         &key,
+        &melo_id,
         own,
         body.market_reference.as_ref(),
         Decision::Answer,
@@ -533,6 +536,7 @@ enum Decision {
 async fn select_announcement(
     state: &CommandsApiState,
     location: &str,
+    melo: &MeLo,
     own: &str,
     requested: Option<&MarketReference>,
     decision: Decision,
@@ -582,6 +586,9 @@ async fn select_announcement(
             }
             _ => continue,
         };
+        if &data.melo_id != melo {
+            continue;
+        }
         let reference = crate::orchestrator::market_reference::announcement(
             direction,
             data.gmsb.as_str(),

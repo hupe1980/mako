@@ -4,14 +4,10 @@
 //!
 //! ```bash
 //! PostgreSQL is self-managed via testcontainers (only a Docker daemon is
-//! required); tests skip gracefully when Docker is unavailable:
+//! required):
 //!
 //! just test-marktd-db
 //! ```
-#![expect(
-    clippy::disallowed_methods,
-    reason = "a test connects straight to its throwaway container; pool sizing and lifetimes are a deployment concern"
-)]
 
 use mako_markt::domain::{MarktpartnerId, Sparte};
 use mako_markt::{
@@ -24,27 +20,12 @@ use marktd::pg::{
     msb_rahmenvertrag::{FASSUNG_GAS, MsbRvBefund, MsbRvFilter, MsbRvStatus, MsbRvUpsertRequest},
     nb_energiemix::NbEnergiemixWrite,
 };
-use sqlx::PgPool;
 use uuid::Uuid;
 
-const SCHEMA: &str = include_str!("../../migrations/0001_initial.sql");
 const TENANT: &str = "9900357000004";
 const GNB: &str = "9870112700007";
 const MSB: &str = "9900357000004";
 const NB: &str = "9900987654321";
-
-async fn test_pool(_test_name: &str) -> Option<(PgPool, PgContainer)> {
-    let (url, container) = pg_container().await?;
-    let pool = PgPool::connect(&url).await.ok()?;
-    sqlx::raw_sql(SCHEMA)
-        .execute(&pool)
-        .await
-        .expect("apply schema");
-    mako_service::outbox::ensure_schema(&pool)
-        .await
-        .expect("outbox schema");
-    Some((pool, container))
-}
 
 // ── Authorization scopes ──────────────────────────────────────────────────────
 
@@ -155,9 +136,7 @@ fn the_upsert_body_gates_its_bo4e_vertrag() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn msb_rv_upsert_is_idempotent_on_natural_key() {
-    let Some((pool, _pg)) = test_pool("rv_idempotent").await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     let repo = PgMsbRahmenvertragRepository::new(pool);
 
     let (id1, v1) = repo
@@ -200,9 +179,7 @@ async fn msb_rv_upsert_is_idempotent_on_natural_key() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn msb_rv_stale_version_is_rejected() {
-    let Some((pool, _pg)) = test_pool("rv_conflict").await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     let repo = PgMsbRahmenvertragRepository::new(pool);
 
     repo.upsert(TENANT, &rv(Sparte::Gas, MsbRvStatus::Angeboten))
@@ -236,9 +213,7 @@ async fn msb_rv_stale_version_is_rejected() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn msb_rv_valid_from_is_part_of_the_key_and_windows_do_not_overlap() {
-    let Some((pool, _pg)) = test_pool("rv_key").await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     let repo = PgMsbRahmenvertragRepository::new(pool);
 
     let open = rv(Sparte::Gas, MsbRvStatus::Abgeschlossen);
@@ -272,9 +247,7 @@ async fn msb_rv_valid_from_is_part_of_the_key_and_windows_do_not_overlap() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_strom_row_is_stored_and_a_gas_row_does_not_answer_a_strom_lookup() {
-    let Some((pool, _pg)) = test_pool("rv_sparte").await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     let repo = PgMsbRahmenvertragRepository::new(pool);
     let day = time::macros::date!(2026 - 11 - 09);
 
@@ -322,9 +295,7 @@ async fn a_strom_row_is_stored_and_a_gas_row_does_not_answer_a_strom_lookup() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_schema_limits_the_gas_only_columns_to_gas() {
-    let Some((pool, _pg)) = test_pool("rv_gas_only").await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     let insert = |sparte: &'static str, fassung: Option<&'static str>, status: &'static str| {
         sqlx::query(
             "INSERT INTO msb_rahmenvertraege \
@@ -355,9 +326,7 @@ async fn the_schema_limits_the_gas_only_columns_to_gas() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_lookup_is_true_only_for_a_concluded_contract_valid_that_day() {
-    let Some((pool, _pg)) = test_pool("rv_lookup").await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     let repo = PgMsbRahmenvertragRepository::new(pool);
     let check = async |msb: &str, day: time::Date| {
         repo.pruefe(TENANT, Sparte::Strom, &mp(NB), &mp(msb), day)
@@ -442,9 +411,7 @@ fn antrag() -> NetzzugangAntrag {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn netzzugang_created_at_is_persisted() {
-    let Some((pool, _pg)) = test_pool("nz_created_at").await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     let repo = PgNetzzugangRepository::new(pool);
 
     let (id, v) = repo.upsert(&antrag()).await.unwrap();
@@ -471,9 +438,7 @@ async fn netzzugang_created_at_is_persisted() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn netzzugang_upsert_by_id_increments_version() {
-    let Some((pool, _pg)) = test_pool("nz_upsert").await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     let repo = PgNetzzugangRepository::new(pool);
 
     let (id, v1) = repo.upsert(&antrag()).await.unwrap();
@@ -496,9 +461,7 @@ async fn netzzugang_upsert_by_id_increments_version() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn netzzugang_set_status_guards_the_version() {
-    let Some((pool, _pg)) = test_pool("nz_status").await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     let repo = PgNetzzugangRepository::new(pool);
 
     let (id, _) = repo.upsert(&antrag()).await.unwrap(); // version 1
@@ -560,25 +523,6 @@ async fn netzzugang_set_status_guards_the_version() {
             .is_none()
     );
 }
-/// The Postgres container guard a test holds until it ends — dropping it removes
-/// the container (testcontainers cleans up on `Drop`; no leak, no external reaper).
-type PgContainer = testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>;
-
-/// Start a fresh throwaway `postgres:17-alpine` and return its URL plus the
-/// container guard. `None` when Docker is unavailable (tests skip gracefully).
-async fn pg_container() -> Option<(String, PgContainer)> {
-    use testcontainers::ImageExt;
-    use testcontainers::runners::AsyncRunner;
-    use testcontainers_modules::postgres::Postgres;
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .ok()?;
-    let port = container.get_host_port_ipv4(5432).await.ok()?;
-    let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-    Some((url, container))
-}
 
 // ── Trading partners ─────────────────────────────────────────────────────────
 
@@ -588,9 +532,7 @@ async fn pg_container() -> Option<(String, PgContainer)> {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_partner_reads_back_with_every_endpoint_and_its_edi_agreement() {
-    let Some((pool, _pg)) = test_pool("partner_roundtrip").await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     let repo = marktd::pg::PgPartnerRepository::new(pool.clone(), "operator".to_owned());
     let mp_id = mako_markt::domain::MarktpartnerId::try_from(NB).expect("an MP-ID");
     let partner: mako_markt::repository::PartnerRecord =
@@ -660,9 +602,7 @@ fn mix_write<'a>(
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_energiemix_reads_back_latest_and_by_year() {
-    let Some((pool, _pg)) = test_pool("energiemix_roundtrip").await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     let repo = PgNbEnergiemixRepository::new(pool);
     let (mix_2024, mix_2025) = (energiemix(2024, "KOHLE"), energiemix(2025, "WIND"));
     repo.upsert(&mix_write(TENANT, 2025, &mix_2025, Some(123_456_789)))
@@ -712,9 +652,7 @@ async fn an_energiemix_reads_back_latest_and_by_year() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn republishing_a_year_replaces_the_mix_and_keeps_an_omitted_total() {
-    let Some((pool, _pg)) = test_pool("energiemix_republish").await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     let repo = PgNbEnergiemixRepository::new(pool);
     let (first, second) = (energiemix(2025, "KOHLE"), energiemix(2025, "SOLAR"));
     repo.upsert(&mix_write(TENANT, 2025, &first, Some(42)))
@@ -739,9 +677,7 @@ async fn republishing_a_year_replaces_the_mix_and_keeps_an_omitted_total() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_energiemix_is_scoped_to_its_tenant() {
-    let Some((pool, _pg)) = test_pool("energiemix_tenant").await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     let repo = PgNbEnergiemixRepository::new(pool);
     let other = "9900000000003";
     let (ours, theirs) = (energiemix(2024, "WIND"), energiemix(2026, "KOHLE"));
@@ -803,9 +739,7 @@ async fn the_put_commits_the_contract_and_its_event_together() {
     use mako_service::{Json, oidc::JwtClaims};
     use marktd::handlers::{Claims, Tenant, msb_rahmenvertrag as h};
 
-    let Some((pool, _pg)) = test_pool("rv_put_tx").await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     let repo = Arc::new(PgMsbRahmenvertragRepository::new(pool.clone()));
     let enforcer = Arc::new(
         CedarEnforcer::from_policy_str(include_str!("../../policies/marktd.cedar"))

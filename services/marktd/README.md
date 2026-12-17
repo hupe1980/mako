@@ -16,6 +16,8 @@ records `makod`'s process events and fans them out; `processd` decides.
 | **Consumes** | `de.mako.engine.*` from `makod` at `[webhook] inbound_path` (HMAC) |
 | **Depends on** | makod |
 
+The event endpoint checks the source tenant and any `tenantid` before recording a delivery. A rejected envelope leaves its ID available for a corrected, signed retry.
+
 A signed Anmeldung retains its original receipt time. The supply view lists unresolved applications in `unmeasured_applications` until the NB assigns a share or decides the application.
 
 marktd matches signed edmd formula revisions and new MeLo/MSB assignments to the dated Lokationsbündel. Each owed formula and recipient is recorded for makod.
@@ -36,7 +38,8 @@ nonblank Gas identifier as supplied.
 `GET /api/v1/malos/{id}/paket-id?at=<RFC3339 instant>` and MCP `get_paket_id_at`
 return the authoritative assignment, withdrawal or unrecorded state at that
 instant. Recorded state includes the effective instant, retained signed makod
-completion and originating AS4 archive. Both reads require
+completion and originating AS4 archive. The receipt must echo the signed
+references of a Marktprozesse business message. Both reads require
 `read-utilmd-stammdaten` and use the deployment tenant. NBA authority comes from
 that tenant's dated Strom network contract immediately before the change;
 missing authority refuses ingest. Future and out-of-order deliveries do not

@@ -10,7 +10,7 @@
     "license": {
       "name": "MIT OR Apache-2.0"
     },
-    "version": "0.57.0"
+    "version": "0.58.0"
   },
   "paths": {
     "/admin/malo/stats": {
@@ -1320,6 +1320,14 @@
           }
         }
       },
+      "Direction": {
+        "type": "string",
+        "description": "Direction from the perspective of the local party.",
+        "enum": [
+          "inbound",
+          "outbound"
+        ]
+      },
       "ErpCommand": {
         "type": "object",
         "description": "Inbound ERP command envelope.\n\nThe ERP explicitly names the MaKo process command it wants to trigger and\nits own Marktrolle.  The BO4E object(s) carrying domain data are placed in\n`payload` — they are never used for routing.",
@@ -1670,6 +1678,87 @@
           }
         }
       },
+      "MarketParty": {
+        "type": "object",
+        "description": "A participant addressed in one market role.",
+        "required": [
+          "id",
+          "role"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "MP-ID on the original message."
+          },
+          "role": {
+            "type": "string",
+            "description": "Market role on the original message."
+          }
+        },
+        "additionalProperties": false
+      },
+      "MarketReference": {
+        "type": "object",
+        "description": "The document, transaction and addressed parties of the original message.",
+        "required": [
+          "document",
+          "sender",
+          "receiver",
+          "direction"
+        ],
+        "properties": {
+          "direction": {
+            "$ref": "#/components/schemas/Direction",
+            "description": "Direction of the original from this deployment."
+          },
+          "document": {
+            "type": "string",
+            "description": "BGM document number."
+          },
+          "pruefidentifikator": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Prüfidentifikator when the message carries one."
+          },
+          "receiver": {
+            "$ref": "#/components/schemas/MarketParty",
+            "description": "Party the original addresses."
+          },
+          "sender": {
+            "$ref": "#/components/schemas/MarketParty",
+            "description": "Party sending the original."
+          },
+          "transaction": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Original CNI or IDE, omitted for REQOTE, QUOTES, ORDERS and ORDRSP."
+          }
+        },
+        "additionalProperties": false
+      },
+      "MarketSelection": {
+        "type": "object",
+        "description": "Eligible answers for the authenticated role, in stable market address order.",
+        "required": [
+          "code",
+          "open_references"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "open_references": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MarketReference"
+            }
+          }
+        }
+      },
       "MessageResult": {
         "type": "object",
         "required": [
@@ -1827,6 +1916,17 @@
               "$ref": "#/components/schemas/ProbeNachricht"
             },
             "description": "The messages the door built; empty when it refused before building one."
+          },
+          "selection": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MarketSelection",
+                "description": "Eligible market transactions when the supplied selectors do not identify one."
+              }
+            ]
           },
           "stufe": {
             "oneOf": [

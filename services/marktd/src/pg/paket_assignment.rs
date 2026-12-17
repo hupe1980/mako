@@ -51,13 +51,25 @@ pub fn verify(event: &InboundMakoEvent, signed: bool, tenant: &str) -> ApiResult
         return Err(invalid());
     }
     let audit = &origin.audit;
-    let receipt_id = audit["record_id"].as_str().ok_or_else(invalid)?;
+    let receipt_id = audit["record_id"]
+        .as_str()
+        .filter(|id| !id.trim().is_empty())
+        .ok_or_else(invalid)?;
     let index = origin
         .receipt_ref
         .strip_prefix(&format!("as4:{receipt_id}:"))
         .and_then(|s| s.parse::<usize>().ok())
         .ok_or_else(invalid)?;
+    // A signed connectivity receipt cannot attest to an EDIFACT handoff.
     if audit["protocol"] != "as4"
+        || audit["service"] != "https://www.bdew.de/as4/communication/services/MP"
+        || audit["action"] != "http://docs.oasis-open.org/ebxml-msg/as4/200902/action"
+        || audit["message_id"]
+            .as_str()
+            .is_none_or(|id| id.trim().is_empty())
+        || audit["references"].as_array().is_none_or(Vec::is_empty)
+        || audit["signal"]["nrr"].as_array().is_none_or(Vec::is_empty)
+        || audit["signal"]["nrr"] != audit["references"]
         || audit["direction"] != "inbound"
         || audit["outcome"] != "accepted"
         || audit["partner"] != origin.nba.as_ref()

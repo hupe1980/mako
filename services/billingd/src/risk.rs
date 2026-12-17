@@ -199,6 +199,18 @@ pub struct RiskContext {
     pub recent_estimated_count: i64,
 }
 
+/// Compare before formatting, so a one-cent excess still crosses the threshold.
+pub(crate) fn deviation(gross: Decimal, mean: Decimal) -> Option<Decimal> {
+    if mean <= Decimal::ZERO {
+        return None;
+    }
+    HalfAwayFromZero
+        .round(gross, 2)
+        .checked_sub(mean)?
+        .checked_div(mean)?
+        .checked_mul(dec!(100))
+}
+
 // ── Scoring ───────────────────────────────────────────────────────────────────
 
 /// The findings that hold an invoice on their own, whatever the score says.
@@ -242,9 +254,32 @@ pub fn assess(
     // ── Content checks ────────────────────────────────────────────────────────
     // Σ steuerbetraege must equal the invoice tax total (EN16931 BR-CO-14
     // discipline at runtime, not just by construction).
-    let subtotals = invoice.tax_subtotals(default_mwst_rate);
-    let tax_sum: Decimal = subtotals.iter().map(|s| s.tax_amount_eur).sum();
-    if (tax_sum - HalfAwayFromZero.round(invoice.mwst_eur, 2)).abs() > dec!(0.01) {
+    let invalid_breakdown = || RiskAssessment {
+        score: 100,
+        band: RiskBand::Held,
+        findings: vec![RiskFinding {
+            code: "INVOICE_TOTAL_UNREPRESENTABLE".to_owned(),
+            weight: 100,
+            message: "Die Steuerbeträge lassen sich nicht exakt darstellen.".to_owned(),
+            blocking: true,
+        }],
+    };
+    let Ok(subtotals) = invoice.tax_subtotals(default_mwst_rate) else {
+        return invalid_breakdown();
+    };
+    let Ok(tax_sum) = subtotals
+        .iter()
+        .try_fold(billing::ExactDecimal::ZERO, |sum, s| {
+            sum.checked_add(s.tax_amount_eur.into())
+        })
+    else {
+        return invalid_breakdown();
+    };
+    let stated = HalfAwayFromZero.round(invoice.mwst_eur, 2);
+    if !tax_sum
+        .checked_sub(stated.into())
+        .is_ok_and(|difference| difference.value().abs() <= dec!(0.01))
+    {
         add(
             "TAX_BREAKDOWN_MISMATCH",
             60,
@@ -368,25 +403,15 @@ pub fn assess(
 
     // ── History checks ────────────────────────────────────────────────────────
     if let Some(avg) = ctx.rolling_avg_brutto_eur
-        && avg > Decimal::ZERO
+        && let Some(pct) = deviation(invoice.brutto_eur, avg)
+        && pct.abs() > dec!(20)
     {
-        {
-            let brutto = HalfAwayFromZero.round(invoice.brutto_eur, 2);
-            let deviation_pct = HalfAwayFromZero.round((brutto - avg) / avg * dec!(100), 1);
-            if deviation_pct.abs() > dec!(50) {
-                add(
-                    "ROLLING_DEVIATION",
-                    35,
-                    format!("Brutto {brutto} € weicht {deviation_pct} % vom Mittel {avg} € ab"),
-                );
-            } else if deviation_pct.abs() > dec!(20) {
-                add(
-                    "ROLLING_DEVIATION",
-                    20,
-                    format!("Brutto {brutto} € weicht {deviation_pct} % vom Mittel {avg} € ab"),
-                );
-            }
-        }
+        let brutto = HalfAwayFromZero.round(invoice.brutto_eur, 2);
+        add(
+            "ROLLING_DEVIATION",
+            if pct.abs() > dec!(50) { 35 } else { 20 },
+            format!("Brutto {brutto} € weicht {pct:.2} % vom Mittel {avg} € ab"),
+        );
     }
     if let Some(prev_to) = ctx.prev_period_to {
         if prev_to >= period_from {
@@ -609,6 +634,27 @@ mod tests {
     }
 
     #[test]
+    fn a_tax_breakdown_that_loses_a_cent_blocks_release() {
+        let mut inv = invoice(dec!(300));
+        let mut line = inv.positions[0].clone();
+        line.net_eur = Decimal::MAX;
+        let mut cent = line.clone();
+        cent.net_eur = dec!(0.01);
+        inv.positions = vec![line, cent];
+        let result = assess(
+            &RiskConfig::default(),
+            &inv,
+            dec!(0.19),
+            date!(2026 - 06 - 01),
+            date!(2026 - 06 - 30),
+            &RiskContext::default(),
+        );
+        assert_eq!(result.band, RiskBand::Held);
+        assert!(result.findings[0].blocking);
+        assert_eq!(result.findings[0].code, "INVOICE_TOTAL_UNREPRESENTABLE");
+    }
+
+    #[test]
     fn a_clean_invoice_auto_releases() {
         let cfg = RiskConfig::default();
         let inv = invoice(dec!(300));
@@ -638,6 +684,39 @@ mod tests {
         );
         assert!(a.findings.iter().any(|f| f.code == "ZERO_ENERGY"));
         assert_eq!(a.band, RiskBand::Sample);
+    }
+
+    #[test]
+    fn only_a_strict_excess_raises_the_deviation_weight() {
+        for (gross, weight) in [
+            (dec!(120), None),
+            (dec!(120.01), Some(20)),
+            (dec!(79.99), Some(20)),
+            (dec!(150), Some(20)),
+            (dec!(150.01), Some(35)),
+        ] {
+            let mut bill = invoice(dec!(100));
+            bill.brutto_eur = gross;
+            let ctx = RiskContext {
+                rolling_avg_brutto_eur: Some(dec!(100)),
+                ..Default::default()
+            };
+            let risk = assess(
+                &RiskConfig::default(),
+                &bill,
+                dec!(0.19),
+                date!(2026 - 06 - 01),
+                date!(2026 - 06 - 30),
+                &ctx,
+            );
+            assert_eq!(
+                risk.findings
+                    .iter()
+                    .find(|f| f.code == "ROLLING_DEVIATION")
+                    .map(|f| f.weight),
+                weight
+            );
+        }
     }
 
     #[test]

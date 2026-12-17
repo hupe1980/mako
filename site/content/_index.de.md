@@ -5,7 +5,7 @@ template = "home.html"
 
 [extra]
 translated_from = "templates/index.html"
-source_sha256 = "d3281a0a3f71149d2f0b43cd4089cef2173cd134c78e6928e517c5d98626a75d"
+source_sha256 = "505a54bcb5d984726b8495f41e3bb31736895e0851a553c9816d710ec4214a82"
 
 eyebrow = "Rust · MIT oder Apache-2.0 · BDEW EDI@Energy"
 hero_title = "Marktkommunikation und Abrechnung<br>für Strom und Gas."
@@ -14,10 +14,10 @@ hero_sub = "mako ist Open-Source-Software für die deutsche Marktkommunikation (
 scope_label = "Umfang"
 scope_note = """Welche Prüfidentifikatoren ein Workflow verarbeitet, zeigt dir die [PID-Referenz](@/docs/regulatory/pid-reference.md). Die aktuellen Zahlen findest du auf der [englischen Startseite](@/_index.md)."""
 
-roles_title = "Wer das betreibt"
+roles_title = "Wer nutzt mako?"
 roles_lead = "Du wählst die Marktrollen für deine Installation. mako registriert deren Prozesse. Cedar-Regeln legen fest, wer die Prozesse einer Rolle lesen darf."
 
-cards_title = "Was du bekommst"
+cards_title = "Was macht mako?"
 why_title = "So läuft ein Formatwechsel ab"
 why_lead = "In jedem datierten Profil findest du die Dateinamen und SHA-256-Prüfsummen der BDEW-Quelldokumente. Laufende Prozesse behalten beim Formatwechsel ihre ursprüngliche Formatversion."
 
@@ -111,14 +111,11 @@ lang = "en"
 link = "makod — Redispatch-Nachrichten →"
 
 [[extra.cards]]
-title = "Protokoll und Prozess"
-text = """Alle EDI@Energy-EDIFACT-Typen und die DVGW-Gasformate lesen, prüfen und bauen, und \
-jeden gerouteten MaKo-Prozess als ereignisbasierten, wiederholbar abspielbaren Workflow über \
-AS4/ebMS3 ausführen — BDEW-AS4-Profil, signiert und verschlüsselt, signierte Quittungen, \
-Wiederholung mit Duplikaterkennung."""
-path = "@/docs/services/makod.md"
+title = "EDIFACT und AS4"
+text = "Prüfe EDI@Energy-Nachrichten und DVGW-Gasformate. Versende signierte und verschlüsselte Nachrichten über AS4 und prüfe die signierten Quittungen. Ordne jede Antwort der richtigen Anfrage zu, auch bei mehreren Vorgängen an einer Messlokation."
+path = "@/docs/services/makod.md#answer-an-ims-vorabinformation"
 lang = "en"
-link = "makod · processd →"
+link = "WiM-Vorabinformation beantworten →"
 
 [[extra.cards]]
 title = "Marktdaten"

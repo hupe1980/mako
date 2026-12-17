@@ -44,6 +44,16 @@ export type AccountingdQuelle = "flat" | "camt052" | "camt053" | "camt054";
  * Bank documents available to the tenant's SEPA operator.
  */
 export type AccountingdSepaFormat = "pain001" | "pain008";
+/**
+ * A case key and a memory subject have separate ownership and holds.
+ */
+export type AgentdErasureTarget =
+  | {
+      case_id: string;
+    }
+  | {
+      memory_subject: string;
+    };
 export type BillingdResellerParty = "issuer" | "recipient";
 export type BillingdResellerEvidenceReason = "missing" | "expired" | "outside_validity";
 /**
@@ -145,6 +155,10 @@ export type InvoicdDeliveryStatus = "pending" | "delivered" | "dead_lettered";
 export type MakodPartnerResponse = {} & {
   updated_at: string;
 };
+/**
+ * Direction of the original from this deployment.
+ */
+export type MakodDirection = "inbound" | "outbound";
 /**
  * Where the refusal came from; absent when the message passes.
  */
@@ -420,6 +434,10 @@ export type InvoicdOwner2 = "config" | "api";
  * How a market message reached its recipient.
  */
 export type MakodDeliveryKind1 = "signed_as4" | "local";
+/**
+ * Direction from the perspective of the local party.
+ */
+export type MakodDirection1 = "inbound" | "outbound";
 export type MakodMessageStatus1 =
   "routed" | "unknown_pid" | "no_pid" | "missing_party" | "missing_pid" | "parse_error" | "dispatch_failed";
 /**
@@ -3560,6 +3578,14 @@ export interface Api {
             };
           };
           403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": AgentdApiError;
+            };
+          };
+          404: {
             headers: {
               [k: string]: unknown | undefined;
             };
@@ -25135,6 +25161,14 @@ export interface Api {
               "application/json": VertragdApiError;
             };
           };
+          409: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": VertragdApiError;
+            };
+          };
           422: {
             headers: {
               [k: string]: unknown | undefined;
@@ -25233,6 +25267,14 @@ export interface Api {
             };
           };
           404: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": VertragdApiError;
+            };
+          };
+          409: {
             headers: {
               [k: string]: unknown | undefined;
             };
@@ -27275,6 +27317,7 @@ export interface Api {
       "accountingd.Zuordnungskandidat": AccountingdZuordnungskandidat;
       "agentd.ApiError": AgentdApiError;
       "agentd.ErasureRequest": AgentdErasureRequest;
+      "agentd.ErasureTarget": AgentdErasureTarget;
       "agentd.RunRequest": AgentdRunRequest;
       "billingd.ApiError": BillingdApiError;
       "billingd.ChargeMatch": BillingdChargeMatch;
@@ -27406,6 +27449,7 @@ export interface Api {
       "makod.DeleteResponse": MakodDeleteResponse;
       "makod.DeliveryKind": MakodDeliveryKind1;
       "makod.DeliveryLeg": MakodDeliveryLeg2;
+      "makod.Direction": MakodDirection1;
       "makod.ErpCommand": MakodErpCommand;
       "makod.HealthResponse": MakodHealthResponse;
       "makod.Impact": MakodImpact;
@@ -27414,6 +27458,9 @@ export interface Api {
       "makod.IngestResponse": MakodIngestResponse;
       "makod.LieferbeginnReceipts": MakodLieferbeginnReceipts;
       "makod.ListResponse": MakodListResponse;
+      "makod.MarketParty": MakodMarketParty2;
+      "makod.MarketReference": MakodMarketReference;
+      "makod.MarketSelection": MakodMarketSelection1;
       "makod.MessageResult": MakodMessageResult;
       "makod.MessageStatus": MakodMessageStatus1;
       "makod.PartnerResponse": MakodPartnerResponse;
@@ -28779,12 +28826,11 @@ export interface AgentdApiError {
   [k: string]: unknown | undefined;
 }
 /**
- * Destroy a case's wrapping key, forget a memory subject, or both.
+ * One independently authorized erasure target per request.
  */
 export interface AgentdErasureRequest {
-  case_id?: string | null;
-  memory_subject?: string | null;
   reason: string;
+  target: AgentdErasureTarget;
 }
 /**
  * What a person asks a run for. Every field is named: an unknown one is a
@@ -31817,6 +31863,7 @@ export interface MakodProbe {
    * The messages the door built; empty when it refused before building one.
    */
   nachrichten: MakodProbeNachricht[];
+  selection?: null | MakodMarketSelection;
   stufe?: null | MakodStufe;
   urteil: MakodUrteil;
 }
@@ -31915,6 +31962,59 @@ export interface MakodProbeSegment {
    * The segment as it goes on the wire, terminator included.
    */
   text: string;
+}
+/**
+ * Eligible market transactions when the supplied selectors do not identify one.
+ */
+export interface MakodMarketSelection {
+  code: string;
+  open_references: MakodMarketReference[];
+}
+/**
+ * The document, transaction and addressed parties of the original message.
+ */
+export interface MakodMarketReference {
+  direction: MakodDirection;
+  /**
+   * BGM document number.
+   */
+  document: string;
+  /**
+   * Prüfidentifikator when the message carries one.
+   */
+  pruefidentifikator?: string | null;
+  receiver: MakodMarketParty;
+  sender: MakodMarketParty1;
+  /**
+   * Original CNI or IDE, omitted for REQOTE, QUOTES, ORDERS and ORDRSP.
+   */
+  transaction?: string | null;
+}
+/**
+ * Party the original addresses.
+ */
+export interface MakodMarketParty {
+  /**
+   * MP-ID on the original message.
+   */
+  id: string;
+  /**
+   * Market role on the original message.
+   */
+  role: string;
+}
+/**
+ * Party sending the original.
+ */
+export interface MakodMarketParty1 {
+  /**
+   * MP-ID on the original message.
+   */
+  id: string;
+  /**
+   * Market role on the original message.
+   */
+  role: string;
 }
 export interface MakodLieferbeginnReceipts {
   confirmation?: null | MakodDeliveryLeg;
@@ -37113,6 +37213,26 @@ export interface MakodDeliveryLeg2 {
    * Receiving market participant.
    */
   recipient: string;
+}
+/**
+ * A participant addressed in one market role.
+ */
+export interface MakodMarketParty2 {
+  /**
+   * MP-ID on the original message.
+   */
+  id: string;
+  /**
+   * Market role on the original message.
+   */
+  role: string;
+}
+/**
+ * Eligible answers for the authenticated role, in stable market address order.
+ */
+export interface MakodMarketSelection1 {
+  code: string;
+  open_references: MakodMarketReference[];
 }
 /**
  * The first and last day read.

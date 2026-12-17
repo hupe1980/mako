@@ -2213,6 +2213,12 @@ async fn erasure_waits_for_the_contract_to_end_and_survives_several_logins() {
             pg::PortalWrite::Saved(_)
         ));
     }
+    for scope in [tenant, "other-tenant"] {
+        let other = make_kunde(&pool, scope).await;
+        pg::insert_versorgungsvertrag(&pool, other, scope, tenant, &vertrag_input("other-account"))
+            .await
+            .unwrap();
+    }
     let created =
         pg::insert_versorgungsvertrag(&pool, kunde, tenant, tenant, &vertrag_input("G-1"))
             .await
@@ -2292,6 +2298,7 @@ async fn erasure_waits_for_the_contract_to_end_and_survives_several_logins() {
         event["data"],
         serde_json::json!({
             "profile":"erasure@1", "subject":{"kind":"party","scheme":"mako","id":kunde},
+            "also_known_as":[{"kind":"contract","scheme":"mako","id":format!("mako:vertrag/{}",created.vertrags_nr)}],
             "basis":"request","erased_at":event["time"]
         })
     );
@@ -2337,6 +2344,23 @@ async fn erasure_waits_for_the_contract_to_end_and_survives_several_logins() {
 
 // ── Sammelrechnung site enumeration ──────────────────────────────────────────
 
+fn framework_input() -> pg::CreateRahmenvertragInput {
+    pg::CreateRahmenvertragInput {
+        gueltig_von: time::macros::date!(2026 - 01 - 01),
+        gueltig_bis: None,
+        kuendigungsfrist_monate: None,
+        auto_renewal: None,
+        renewal_monate: None,
+        preisanpassungsformel: None,
+        portfolio_rabatt_prozent: None,
+        rechnungsstellung: Some("SAMMEL".to_owned()),
+        sammelrechnung_intervall: None,
+        erp_rahmenvertrag_id: Some("RV-1".to_owned()),
+        angebot_id: None,
+        notizen: None,
+    }
+}
+
 /// Every site of a Rahmenvertrag must report the product **that site** is on.
 /// Reading the contract's `bundle_code` here gave billingd a bundle name where
 /// it needed a tariff, and gave every site of the framework the same one.
@@ -2346,27 +2370,9 @@ async fn each_sammelrechnung_site_reports_its_own_product() {
     let (pool, _pg) = test_pool().await;
     let tenant = "9800000000014";
     let kunde = make_kunde(&pool, tenant).await;
-    let rahmen = pg::insert_rahmenvertrag(
-        &pool,
-        kunde,
-        tenant,
-        &pg::CreateRahmenvertragInput {
-            gueltig_von: time::macros::date!(2026 - 01 - 01),
-            gueltig_bis: None,
-            kuendigungsfrist_monate: None,
-            auto_renewal: None,
-            renewal_monate: None,
-            preisanpassungsformel: None,
-            portfolio_rabatt_prozent: None,
-            rechnungsstellung: Some("SAMMEL".to_owned()),
-            sammelrechnung_intervall: None,
-            erp_rahmenvertrag_id: Some("RV-1".to_owned()),
-            angebot_id: None,
-            notizen: None,
-        },
-    )
-    .await
-    .expect("rahmenvertrag");
+    let rahmen = pg::insert_rahmenvertrag(&pool, kunde, tenant, &framework_input())
+        .await
+        .expect("rahmenvertrag");
 
     for (i, (malo, produkt)) in [
         (MALO, "STROM-NORD-2026"),
@@ -3749,13 +3755,16 @@ async fn the_sect14a_module_state_is_stored_and_served_per_period() {
     ));
 }
 
-/// A portal login cannot change customer or broaden its site scope through a customer update.
+/// umbrella-handoff/SR-217. A portal login cannot change customer or broaden its site scope through a customer update.
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn portal_subject_ownership_survives_collisions_and_erasure() {
+    use mako_service::oidc::{OidcVerifier, demo};
     use pg::PortalWrite;
+    use std::sync::Arc;
+    use tower::ServiceExt as _;
     let (pool, _db) = test_pool().await;
-    let tenant = "north";
+    let tenant = demo::TENANT;
     let other = "south";
     let owner = make_kunde(&pool, tenant).await;
     let second = make_kunde(&pool, tenant).await;
@@ -3795,12 +3804,13 @@ async fn portal_subject_ownership_survives_collisions_and_erasure() {
         pg::upsert_kunde(&pool, tenant, &primary, 1).await.unwrap(),
         PortalWrite::SubjectTaken
     );
-    let updated = sqlx::query("UPDATE kunden SET erp_customer_id='primary' WHERE id=$1")
+    let updated = sqlx::query("UPDATE kunden SET erp_customer_id='primary' WHERE id IN ($1,$2)")
         .bind(owner)
+        .bind(foreign)
         .execute(&pool)
         .await
         .unwrap();
-    assert_eq!(updated.rows_affected(), 1);
+    assert_eq!(updated.rows_affected(), 2);
     assert_eq!(
         pg::upsert_kunde(&pool, tenant, &primary, 1).await.unwrap(),
         PortalWrite::Saved(owner)
@@ -3824,9 +3834,75 @@ async fn portal_subject_ownership_survives_collisions_and_erasure() {
         .await
         .is_err()
     );
-    pg::anonymize_kunde(&pool, owner, tenant, "dpo", None, false)
+    let identity: Uuid = sqlx::query_scalar("UPDATE kunden_identitaeten SET eingeladen_am=now(), letzter_login=now() WHERE customer_id=$1 RETURNING id")
+        .bind(owner).fetch_one(&pool).await.unwrap();
+    let mut cfg: vertragd::config::VertragdConfig =
+        toml::from_str(include_str!("../../../../deploy/demo/vertragd.toml")).unwrap();
+    cfg.allow_insecure_no_auth = false;
+    let app = vertragd::handlers::router(
+        Arc::new(vertragd::handlers::Ctx {
+            pool: pool.clone(),
+            cfg: Arc::new(cfg),
+            http: reqwest::Client::new(),
+        }),
+        Arc::new(
+            mako_service::cedar::CedarEnforcer::from_policy_str(include_str!(
+                "../../policies/vertragd.cedar"
+            ))
+            .unwrap(),
+        ),
+    )
+    .layer(axum::Extension(mako_service::oidc::ExpectedTenant(
+        tenant.to_owned(),
+    )))
+    .layer(axum::Extension(OidcVerifier::from_jwks_for_testing(
+        demo::ISSUER,
+        demo::AUDIENCE,
+        demo::jwks(),
+    )));
+    let operator = demo::persona("lf").unwrap();
+    let erase = async |id: Uuid, persona: Option<&demo::Persona>| {
+        let mut request = axum::http::Request::post(format!("/api/v1/kunden/{id}/anonymize"));
+        if let Some(persona) = persona {
+            request = request.header("authorization", format!("Bearer {}", demo::mint(persona)));
+        }
+        app.clone()
+            .oneshot(request.body(axum::body::Body::empty()).unwrap())
+            .await
+            .unwrap()
+            .status()
+            .as_u16()
+    };
+    assert_eq!(erase(owner, None).await, 401);
+    assert_eq!(erase(owner, demo::persona("nb")).await, 403);
+    assert_eq!(erase(foreign, Some(operator)).await, 404);
+    assert_eq!(erase(owner, Some(operator)).await, 200);
+    let audits: Vec<(String, Uuid, String)> =
+        sqlx::query_as("SELECT tenant, customer_id, requested_by FROM anonymization_log")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        audits,
+        [(tenant.to_owned(), owner, operator.sub.to_owned())]
+    );
+    let remaining: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM kunden WHERE erp_customer_id='primary'")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(remaining, [foreign]);
+    assert_eq!(
+        pg::upsert_identitaet(&pool, owner, tenant, &login, 1)
+            .await
+            .unwrap(),
+        PortalWrite::CustomerNotFound
+    );
+    pg::update_letzter_login(&pool, identity, tenant)
         .await
         .unwrap();
+    assert!(sqlx::query_scalar::<_, bool>("SELECT NOT aktiv AND eingeladen_am IS NULL AND letzter_login IS NULL FROM kunden_identitaeten WHERE id=$1")
+        .bind(identity).fetch_one(&pool).await.unwrap());
     assert!(
         pg::fetch_kunde_by_sub(&pool, &login.oidc_sub, tenant)
             .await
@@ -3931,4 +4007,97 @@ async fn portal_subject_requires_active_supply_on_the_scoped_contract() {
             .unwrap()
     );
     assert!(read().await.unwrap().is_none());
+}
+
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn contract_ownership_includes_the_tenant_on_every_foreign_key() {
+    let (pool, _db) = test_pool().await;
+    let unsafe_keys: Vec<String> = sqlx::query_scalar(
+        "SELECT fk.conname::text FROM pg_constraint fk
+         JOIN pg_attribute child ON child.attrelid=fk.conrelid AND child.attname='tenant'
+         JOIN pg_attribute parent ON parent.attrelid=fk.confrelid AND parent.attname='tenant'
+         WHERE fk.contype='f' AND fk.connamespace=current_schema()::regnamespace
+           AND NOT EXISTS (SELECT 1 FROM unnest(fk.conkey, fk.confkey) AS link(src,dst)
+                           WHERE link.src=child.attnum AND link.dst=parent.attnum)",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!(unsafe_keys.is_empty(), "{unsafe_keys:?}");
+}
+
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn contract_ownership_binds_frameworks_and_erp_retries() {
+    let (pool, _db) = test_pool().await;
+    let tenant = "9800000000014";
+    let owner = make_kunde(&pool, tenant).await;
+    let second = make_kunde(&pool, tenant).await;
+    let foreign = make_kunde(&pool, "south").await;
+    let mut framework = framework_input();
+    framework.notizen = Some("private".into());
+    let create = |id| pg::insert_rahmenvertrag(&pool, id, tenant, &framework);
+    let parent = create(owner).await.unwrap();
+    assert_eq!(create(owner).await.unwrap(), parent);
+    assert!(
+        create(second)
+            .await
+            .unwrap_err()
+            .is::<pg::vertraege::ContractOwnerConflict>()
+    );
+    let mut input = vertrag_input("erp");
+    input.standort_bezeichnung = Some("private".into());
+    input.rahmenvertrag_id = Some(parent);
+    for id in [second, foreign] {
+        let err = pg::insert_versorgungsvertrag(&pool, id, tenant, tenant, &input)
+            .await
+            .unwrap_err();
+        assert!(
+            err.downcast_ref::<sqlx::Error>()
+                .unwrap()
+                .as_database_error()
+                .unwrap()
+                .is_foreign_key_violation()
+        );
+    }
+    let count =
+        || sqlx::query_scalar::<_, i64>("SELECT count(*) FROM event_outbox").fetch_one(&pool);
+    let original = pg::insert_versorgungsvertrag(&pool, owner, tenant, tenant, &input)
+        .await
+        .unwrap();
+    let before = count().await.unwrap();
+    assert_eq!(
+        pg::insert_versorgungsvertrag(&pool, owner, tenant, tenant, &input)
+            .await
+            .unwrap()
+            .id,
+        original.id
+    );
+    input.rahmenvertrag_id = None;
+    for id in [owner, second] {
+        let err = pg::insert_versorgungsvertrag(&pool, id, tenant, tenant, &input)
+            .await
+            .unwrap_err();
+        assert!(err.is::<pg::vertraege::ContractOwnerConflict>());
+    }
+    assert_eq!(before, count().await.unwrap());
+    sqlx::query("UPDATE kunden SET edi_zustimmung=true, edi_extrahierbar=true, zustimmung_sonstige_erechnung=true WHERE id=$1").bind(owner).execute(&pool).await.unwrap();
+    pg::anonymize_kunde(&pool, owner, tenant, "dpo", Some("test"), true)
+        .await
+        .unwrap();
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT v.standort_bezeichnung IS NULL AND r.notizen IS NULL AND NOT k.sepa_erlaubt
+             AND num_nonnulls(k.edi_zustimmung,k.edi_extrahierbar,k.zustimmung_sonstige_erechnung)=0
+         FROM versorgungsvertraege v JOIN rahmenvertraege r ON r.id=v.rahmenvertrag_id
+         JOIN kunden k ON k.id=v.customer_id WHERE v.id=$1 AND k.id=$2 AND r.id=$3"
+        )
+        .bind(original.id)
+        .bind(owner)
+        .bind(parent)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    );
 }

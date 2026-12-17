@@ -2,7 +2,7 @@
 //!
 //! The AS4 port is the only door a counterparty knocks on directly, and every
 //! control on it fails in the same quiet way: the code exists, reads as though
-//! it runs, and does not. `asx` 0.21 owns the cryptography, mutual TLS and
+//! it runs, and does not. `asx` 0.24 owns the cryptography, mutual TLS and
 //! the certificate rules — `Profile::bdew()` cannot be relaxed — so what remains
 //! on mako's side is the call sites that make the library's checks apply to the
 //! deployment that boots, and the settlement order the inbox depends on.

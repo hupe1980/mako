@@ -18,6 +18,7 @@ name = "makod"
 path = "src/lib.rs"
 
 [dependencies]
+entsoe = { version = "0.2", default-features = false, features = ["schedule"] }
 hex.workspace = true
 mako-fristen = { workspace = true }
 mako-events = { workspace = true }
@@ -117,7 +118,6 @@ mako-geli-gas = { path = "../../crates/mako-geli-gas", features = ["testing"] }
 mako-wim = { path = "../../crates/mako-wim", features = ["testing"] }
 mako-gpke = { path = "../../crates/mako-gpke", features = ["testing"] }
 mako-test-support.workspace = true
-entsoe = { version = "0.1", default-features = false, features = ["schedule"] }
 marktd = { path = "../marktd" }
 # Exercise the WiM sender and each recipient through the processd PostgreSQL projection.
 processd = { path = "../processd", default-features = false }

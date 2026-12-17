@@ -1297,7 +1297,7 @@ fn received_reference(sender: &str, receiver: &str, document: &str) -> serde_jso
         "pruefidentifikator":"21029","sender":{"id":sender,"role":"MSB"},"receiver":{"id":receiver,"role":"MSB"}})
 }
 
-/// The wMSB's `E_0233` answer: `A03` rides 21030, `A04` rides 21031 — the
+/// umbrella-handoff/SR-213. The wMSB's `E_0233` answer: `A03` rides 21030, `A04` rides 21031 — the
 /// code's cluster chooses, and the answer goes to the gMSB.
 #[tokio::test]
 async fn the_wmsb_answers_the_vorabinformation_with_21030_or_21031() {
@@ -1329,6 +1329,18 @@ async fn the_wmsb_answers_the_vorabinformation_with_21030_or_21031() {
         };
         let before = deadlines().await;
         assert_eq!(before.len(), 2);
+        // A stale correlation must neither expose another MeLo's references nor authorize an answer.
+        let other = "DE0001000001234567890000000000002";
+        let key = crate::adapters::announcement_location(OWN_MP_ID, MELO_ID);
+        let wrong_key = crate::adapters::announcement_location(OWN_MP_ID, other);
+        super::seed_stale_alias(&state, &key, &wrong_key, 2).await;
+        for mut wrong in [location_only.clone(), body.clone()] {
+            wrong["melo_id"] = other.into();
+            assert!(matches!(
+                dispatch_command(&state, Akteur::System, "wim.ersteinbau.beantworten", &wrong).await,
+                Err(DispatchError::MarketReferenceMismatch { ambiguous:false, candidates }) if candidates.is_empty()
+            ));
+        }
         // A second tenant may operate the same MSB and MeLo in this store.
         let mut foreign = state.clone();
         foreign.tenant = "other-tenant".into();
@@ -4595,6 +4607,64 @@ async fn each_verpflichtungsanfrage_keeps_its_own_receipt_and_assignment_end() {
         panic!("location alone must return the open references");
     };
     assert_eq!(candidates.len(), 2);
+    let app = super::handler::router(Arc::new(state.clone()));
+    let post = async |url: &str, body: serde_json::Value| {
+        use tower::ServiceExt as _;
+        let request = axum::http::Request::post(url)
+            .header("content-type", "application/json")
+            .header("idempotency-key", "inquiry-selection")
+            .body(axum::body::Body::from(body.to_string()))
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        let status = response.status().as_u16();
+        let bytes = axum::body::to_bytes(response.into_body(), 65536)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+        )
+    };
+    let command = |payload: &serde_json::Value| {
+        serde_json::json!({
+            "command":"wim.geraetewechsel.ablehnen","marktrolle":"MSB","payload":payload
+        })
+    };
+    let (status, denied) = post("/api/v1/commands", command(&answer)).await;
+    assert_eq!(status, 409, "{denied}");
+    assert_eq!(denied["code"], "market_reference_ambiguous");
+    let references = &denied["open_references"];
+    assert_eq!(references[0]["transaction"], "INQUIRY-1");
+    assert_eq!(references[1]["transaction"], "INQUIRY-2");
+    let (status, probe) = post(
+        "/api/v1/probe/wim.geraetewechsel.ablehnen",
+        serde_json::json!({"marktrolle":"MSB","payload":answer}),
+    )
+    .await;
+    assert_eq!(status, 200, "{probe}");
+    assert_eq!(probe["urteil"], "abgelehnt");
+    assert_eq!(probe["selection"]["code"], denied["code"]);
+    assert_eq!(probe["selection"]["open_references"], *references);
+    assert_eq!(probe["nachrichten"], serde_json::json!([]));
+    let tool = crate::api::mcp_server::command_refusal(
+        send(answer.clone()).await.expect_err("ambiguous request"),
+    );
+    assert_eq!(tool.is_error, Some(true));
+    assert_eq!(tool.structured_content.unwrap(), probe["selection"]);
+    assert_eq!(deadlines().await, before);
+    let outbox_after = state.store.pending_now(100).await.unwrap();
+    assert_eq!(
+        outbox_after
+            .iter()
+            .filter(|o| o.message_type.as_ref() == "ProcessInitiated")
+            .count(),
+        2
+    );
+    assert!(
+        !outbox_after
+            .iter()
+            .any(|o| o.message_type.as_ref() == "UTILMD")
+    );
     let reference = candidates
         .iter()
         .find(|r| r.transaction.as_deref() == Some("INQUIRY-1"))
@@ -4642,7 +4712,12 @@ async fn each_verpflichtungsanfrage_keeps_its_own_receipt_and_assignment_end() {
     ack["market_reference"] = serde_json::json!(reference);
     acknowledge(ack.clone()).await.unwrap();
     assert!(acknowledge(ack).await.is_err());
-    send(addressed.clone()).await.unwrap();
+    let (status, accepted) = post("/api/v1/commands", command(&addressed)).await;
+    assert_eq!(status, 202, "{accepted}");
+    assert_eq!(accepted["process_id"], cases[0].3.to_string());
+    let (status, replay) = post("/api/v1/commands", command(&addressed)).await;
+    assert_eq!(status, 202, "{replay}");
+    assert_eq!(replay["process_id"], accepted["process_id"]);
     assert!(send(addressed).await.is_err());
     assert_eq!(deadlines().await[1], before[1]);
     let responses = state.store.pending_now(100).await.unwrap();

@@ -42,26 +42,8 @@
 //! terminate mTLS at a fronting proxy and enforce access there, and `makod`
 //! refuses to start the port without either.
 //!
-//! **Who is calling.** BDEW API-Webdienste identify the market participant by
-//! their mTLS client certificate, which the proxy validates and terminates —
-//! nothing in the request body carries it. The proxy forwards the certificate's
-//! Marktpartner-ID in [`CLIENT_MP_ID_HEADER`], and the Control Measures
-//! handlers refuse a request without it: the Endantwort to a §14a EnWG
-//! Steuerungsauftrag is addressed to whoever sent it, so an unattributable
-//! order cannot be accepted.
-//!
-//! ```nginx
-//! # Nginx terminating BDEW PKI mTLS
-//! proxy_set_header X-Mako-Client-MP-ID $ssl_client_s_dn_cn;
-//! ```
-//!
-//! The WiM Order API carries `netzbetreiber_id` in its request body as well.
-//! That is an *assertion*, not an authentication: whoever holds a client
-//! certificate can put any Netzbetreiber's Marktpartner-ID in it. The handler
-//! therefore requires the header like the others and refuses the request when
-//! the two disagree — the same rule `edi-energy` enforces between `UNB` and
-//! `NAD+MS` (Allgemeine Festlegungen Kap. 2.13), for the same reason: the transport
-//! authenticates the envelope while the business logic reads the body.
+//! The mTLS proxy supplies the caller in [`CLIENT_MP_ID_HEADER`] and strips
+//! client-supplied copies. WiM and MaLo-ID claims must match that identity.
 
 use std::sync::Arc;
 
@@ -72,7 +54,7 @@ use energy_api::server::{control_measures, malo_ident, wim_order};
 use mako_engine::ids::InboxClaimId;
 use mako_engine::ids::{ConversationId, CorrelationId, EventId, ProcessId, StreamId, TenantId};
 use mako_engine::inbox::{InboxClaim, InboxStore as _};
-use mako_engine::outbox::{OutboxMessage, OutboxStore as _};
+use mako_engine::outbox::OutboxMessage;
 use mako_engine::store_slatedb::SlateDbStore;
 use mako_engine::types::MeLo;
 use mako_wim::geraetewechsel::{
@@ -83,7 +65,6 @@ use mako_wim::steuerungsauftrag::{
     WimSteuerungsauftragWorkflow,
 };
 use serde_json::json;
-use tracing::info;
 
 // ── Caller identity ───────────────────────────────────────────────────────────
 
@@ -115,18 +96,11 @@ fn caller_mp_id() -> Option<String> {
     CLIENT_MP_ID.try_with(Clone::clone).ok().flatten()
 }
 
-/// Error returned when the authenticated caller and the party named in the
-/// request body are different market participants.
-///
-/// The certificate is the authenticated fact; the body field is a claim. A
-/// mismatch means one participant is placing an order in another's name, and
-/// the MSB's answer — the UTILMD Bestätigung and the APERAK — would be
-/// addressed to the party named in the body, who never ordered anything.
 fn caller_mismatch_error(caller: &str, claimed: &str) -> energy_api::Error {
     tracing::warn!(
         caller_mp_id = %caller,
         claimed_mp_id = %claimed,
-        "API-Webdienste: request body names a different Marktpartner than the \
+        "API-Webdienste: request names a different Marktpartner than the \
          authenticated client certificate — refusing",
     );
     energy_api::Error::Http {
@@ -135,7 +109,7 @@ fn caller_mismatch_error(caller: &str, claimed: &str) -> energy_api::Error {
         // client certificate, so naming which value we expected tells them
         // nothing they do not know, and naming the other party would confirm
         // an identifier they merely guessed.
-        body: "the Marktpartner-ID in the request body does not match the \
+        body: "the Marktpartner-ID in the request does not match the \
                authenticated client certificate"
             .to_owned(),
     }
@@ -183,53 +157,47 @@ pub struct MakodApiHandler {
 // ── MaloIdentHandler ──────────────────────────────────────────────────────────
 
 impl malo_ident::MaloIdentHandler for MakodApiHandler {
-    /// NB receives a MaLo-ID identification request from the LF.
-    ///
-    /// 1. Inbox idempotency guard — rejects duplicate `tx_id` values.
-    /// 2. Enqueues a `MaloIdentCallback` message for the outbox worker.
-    /// 3. Returns `Ok(())` → axum sends `202 Accepted` to the LF.
+    /// Deliver the lookup result only to the authenticated caller.
     fn on_request(
         &self,
-        tx_id: String,
-        _creation_dt: String,
-        sender_market_partner_id: String,
+        meta: malo_ident::RequestMeta,
+        claimed: Option<rubo4e::identifiers::MarktpartnerId>,
         params: IdentificationParameter,
     ) -> impl std::future::Future<Output = Result<(), energy_api::Error>> + Send {
         let store = self.store.clone();
         let tenant_id = self.tenant_id;
+        let caller = caller_mp_id();
         async move {
-            // Idempotency check — `accept` returns true the first time only.
-            let inbox_key = format!("maloid:{tenant_id}:{tx_id}");
-            let claim = match claim_inbox(&store, &inbox_key).await? {
-                InboxClaim::Duplicate => {
-                    info!(
-                        tx_id,
-                        "duplicate MaLo-ID request — returning early (idempotent)"
-                    );
-                    return Ok(());
-                }
-                InboxClaim::InFlight => {
-                    // A concurrent request holds an unsettled claim. Not a
-                    // duplicate — nothing is recorded yet — so answering `Ok`
-                    // would report work that may still fail.
-                    info!(
-                        tx_id,
-                        "MaLo-ID request already in flight — refusing the concurrent request"
-                    );
-                    return Err(energy_api::Error::Http {
-                        status: 409,
-                        body: "a request with this transactionId is already in flight".to_owned(),
-                    });
-                }
-                InboxClaim::Claimed(claim) => claim,
-            };
-
-            // Enqueue outbox message for async callback delivery.
+            use sha2::{Digest as _, Sha256};
+            let caller = caller
+                .and_then(|id| id.parse::<rubo4e::identifiers::MarktpartnerId>().ok())
+                .ok_or_else(missing_caller_error)?;
+            if let Some(claimed) = claimed
+                && claimed != caller
+            {
+                return Err(caller_mismatch_error(caller.as_ref(), claimed.as_ref()));
+            }
+            time::OffsetDateTime::parse(
+                &params.identification_date_time,
+                &time::format_description::well_known::Rfc3339,
+            )
+            .map_err(|_| energy_api::Error::Http {
+                status: 422,
+                body: "Invalid identificationDateTime".into(),
+            })?;
+            let tx_id = meta.reference_id();
+            // The ERP continuation identifies a result by tenant and transaction alone.
+            let key = format!("{tenant_id}/{tx_id}");
+            let bytes =
+                serde_json::to_vec(&(&caller, &params)).map_err(|_| energy_api::Error::Http {
+                    status: 422,
+                    body: "Invalid identification parameters".into(),
+                })?;
             let payload = json!({
-                "tx_id":                    tx_id,
-                "tenant_id":                tenant_id.to_string(),
-                "sender_market_partner_id": sender_market_partner_id,
-                "params":                   serde_json::to_value(&params).unwrap_or_default(),
+                "tx_id": tx_id,
+                "tenant_id": tenant_id.to_string(),
+                "sender_market_partner_id": caller.to_string(),
+                "params": params,
             });
             let msg = OutboxMessage::new(
                 StreamId::new("api-webdienste/maloid"),
@@ -242,37 +210,39 @@ impl malo_ident::MaloIdentHandler for MakodApiHandler {
                 "internal://malo-ident-callback",
                 payload,
             );
-            if let Err(e) = enqueue_callback(&store, msg).await {
-                settle_abandoned(&store, &inbox_key, claim).await;
-                tracing::error!("outbox enqueue error: {e}");
-                return Err(energy_api::Error::Http {
-                    status: 500,
-                    body: "internal error".to_string(),
-                });
+            match enqueue_callback(&store, &key, &Sha256::digest(bytes), &msg).await {
+                Ok(true) => Ok(()),
+                Ok(false) => Err(energy_api::Error::Http {
+                    status: 409,
+                    body: "MaLo-ID request differs from the original transaction".into(),
+                }),
+                Err(e) => {
+                    tracing::error!(%e, "MaLo-ID callback enqueue failed");
+                    Err(energy_api::Error::Http {
+                        status: 503,
+                        body: "Callback store unavailable".into(),
+                    })
+                }
             }
-            settle_accepted(&store, &inbox_key, claim).await;
-
-            info!(
-                tx_id,
-                "MaLo-ID request accepted and queued for async lookup"
-            );
-            Ok(())
         }
     }
 }
 
-/// Enqueue the MaLo-ID callback for the outbox worker.
 async fn enqueue_callback(
     store: &SlateDbStore,
-    msg: OutboxMessage,
-) -> Result<(), mako_engine::error::EngineError> {
+    key: &str,
+    binding: &[u8],
+    msg: &OutboxMessage,
+) -> Result<bool, mako_engine::error::EngineError> {
+    use mako_engine::store_slatedb::KvNamespace;
+    const REQUESTS: KvNamespace = KvNamespace::new("malo-ident-request/");
     #[cfg(test)]
     if OUTBOX_FAULT.try_with(|f| *f).unwrap_or(false) {
         return Err(mako_engine::error::EngineError::outbox(
             "injected outbox fault",
         ));
     }
-    store.enqueue(&[msg]).await
+    store.enqueue_bound_once(REQUESTS, key, binding, msg).await
 }
 
 #[cfg(test)]
@@ -417,18 +387,16 @@ async fn accept_control(
         InboxClaim::Claimed(claim) => Some(claim),
     };
     let result = async {
-        let processes = store
+        let mut processes = store
             .as_process_registry()
             .lookup_correlated(tenant, tx_id)
             .await
             .map_err(unavailable)?;
-        let mut matches = processes
-            .iter()
-            .filter(|p| p.workflow_id.name.as_ref() == STEUERUNGSAUFTRAG_WORKFLOW_NAME);
-        if let Some(process) = matches.next() {
-            if matches.next().is_some() {
+        processes.retain(|p| p.workflow_id.name.as_ref() == STEUERUNGSAUFTRAG_WORKFLOW_NAME);
+        if !processes.is_empty() {
+            let [process] = processes.as_slice() else {
                 return Err(conflict());
-            }
+            };
             let existing = store.load(process.stream_id()).await.map_err(unavailable)?;
             let expected =
                 WimSteuerungsauftragWorkflow::handle(&SteuerungsauftragState::New, command)
@@ -462,34 +430,17 @@ async fn accept_control(
 // ── WimOrderHandler ───────────────────────────────────────────────────────────
 
 impl wim_order::WimOrderHandler for MakodApiHandler {
-    /// MSB receives an iMS Universalbestellprozess order from a NB via REST
-    /// (PID 55042 — WiM MSB Anmeldung Strom, REST transport).
-    ///
-    /// 1. Attribution — the client certificate's Marktpartner-ID must be
-    ///    present and equal to `netzbetreiber_id` in the body.
-    /// 2. Inbox idempotency guard — rejects duplicate `tx_id` values.
-    /// 3. Converts the REST payload to a `DeviceChangeCommand::ReceiveRestOrder`.
-    /// 4. Spawns a `WimDeviceChangeWorkflow` process.
-    /// 5. Writes the per-PID response deadline (BDEW WiM / BK6-24-174) and
-    ///    the `tx_id` correlation key in the same batch as the events.
-    /// 6. Returns `Ok(())` → axum sends `202 Accepted`.
+    /// Admit a WiM order once per authenticated sender and original transaction.
     fn on_anmeldung(
         &self,
-        tx_id: String,
-        _creation_dt: String,
+        meta: wim_order::RequestMeta,
         request: WimAnmeldungRequest,
     ) -> impl std::future::Future<Output = Result<(), energy_api::Error>> + Send {
         let store = self.store.clone();
         let tenant_id = self.tenant_id;
         let caller = caller_mp_id();
         async move {
-            // Attribution first, and above the idempotency guard: `accept`
-            // consumes the tx_id, so checking afterwards would let a spoofed
-            // request burn the key and turn the legitimate order into a
-            // silently-swallowed duplicate.
-            //
-            // `netzbetreiber_id` is a claim in the body; the client certificate
-            // is the authenticated fact. Both must name the same participant.
+            let tx_id = meta.reference_id().to_string();
             let claimed = request.netzbetreiber_id.to_string();
             let caller = caller.ok_or_else(missing_caller_error)?;
             if caller != claimed {
@@ -505,32 +456,19 @@ impl wim_order::WimOrderHandler for MakodApiHandler {
                 body: "processDate must be a calendar date in YYYY-MM-DD format".into(),
             })?;
 
-            // Idempotency — accept only the first delivery of this tx_id.
-            let inbox_key = format!("wim-order:{tenant_id}:{tx_id}");
-            let claim = match claim_inbox(&store, &inbox_key).await? {
-                InboxClaim::Duplicate => {
-                    info!(
-                        tx_id,
-                        "duplicate WiM Anmeldung — returning early (idempotent)"
-                    );
-                    return Ok(());
+            use sha2::{Digest as _, Sha256};
+            rubo4e::identifiers::MeloId::new(&request.melo_id).map_err(|_| {
+                energy_api::Error::Http {
+                    status: 422,
+                    body: "Invalid Messlokation".into(),
                 }
-                InboxClaim::InFlight => {
-                    // A concurrent request holds an unsettled claim. Not a
-                    // duplicate — nothing is recorded yet — so answering `Ok`
-                    // would report work that may still fail.
-                    info!(
-                        tx_id,
-                        "WiM Anmeldung already in flight — refusing the concurrent request"
-                    );
-                    return Err(energy_api::Error::Http {
-                        status: 409,
-                        body: "a request with this transactionId is already in flight".to_owned(),
-                    });
-                }
-                InboxClaim::Claimed(claim) => claim,
-            };
-
+            })?;
+            let key = format!("wim-order:{caller}:{tx_id}");
+            let bytes = serde_json::to_vec(&request).map_err(|_| energy_api::Error::Http {
+                status: 422,
+                body: "Invalid WiM order".into(),
+            })?;
+            let fingerprint = format!("wim-request:{tx_id}:{}", hex::encode(Sha256::digest(bytes)));
             let sender_mp_id = party_id_to_marktpartner(caller);
             let melo_id = MeLo::new(&*request.melo_id);
             use energy_api::models::electricity::WimDeviceCategory;
@@ -547,29 +485,80 @@ impl wim_order::WimOrderHandler for MakodApiHandler {
                 process_date,
             };
 
-            let process_id =
-                match spawn_device_change(store.clone(), tenant_id, &tx_id, domain_cmd).await {
-                    Ok(id) => id,
-                    Err(e) => {
-                        settle_abandoned(&store, &inbox_key, claim).await;
-                        return Err(energy_api::Error::Http {
-                            status: 500,
-                            body: e.to_string(),
-                        });
-                    }
-                };
-            settle_accepted(&store, &inbox_key, claim).await;
-
-            info!(
-                tx_id,
-                melo_id = %request.melo_id,
-                process_date = %request.process_date,
-                %process_id,
-                "WiM Anmeldung accepted — WimDeviceChangeWorkflow (PID 55042, REST channel) spawned"
-            );
-            Ok(())
+            accept_wim_order(
+                &store,
+                tenant_id,
+                [&tx_id, &request.melo_id, &key, &fingerprint],
+                domain_cmd,
+            )
+            .await
         }
     }
+}
+
+/// Persist the order fingerprint with the process so a retry after a lost inbox
+/// settlement can prove acceptance without opening a second answer window.
+async fn accept_wim_order(
+    store: &SlateDbStore,
+    tenant: TenantId,
+    correlations: [&str; 4],
+    command: DeviceChangeCommand,
+) -> Result<(), energy_api::Error> {
+    use mako_engine::registry::ProcessRegistry as _;
+    let [_, _, key, fingerprint] = correlations;
+    let inbox = format!("{tenant}:{key}");
+    let conflict = || energy_api::Error::Http {
+        status: 409,
+        body: "WiM transaction is in flight or differs from its original order".into(),
+    };
+    let unavailable = |e: mako_engine::error::EngineError| {
+        tracing::error!(%e, "WiM admission store unavailable");
+        energy_api::Error::Http {
+            status: 503,
+            body: "WiM admission store unavailable".into(),
+        }
+    };
+    let claim = match claim_inbox(store, &inbox).await? {
+        InboxClaim::InFlight => return Err(conflict()),
+        InboxClaim::Duplicate => None,
+        InboxClaim::Claimed(id) => Some(id),
+    };
+    let result = async {
+        let registry = store.as_process_registry();
+        let owners = registry
+            .lookup_correlated(tenant, key)
+            .await
+            .map_err(unavailable)?;
+        match owners.as_slice() {
+            [] if claim.is_some() => {
+                spawn_device_change(store.clone(), tenant, &correlations, command)
+                    .await
+                    .map_err(unavailable)?;
+                Ok(())
+            }
+            [owner] if owner.workflow_id.name.as_ref() == DEVICE_CHANGE_WORKFLOW_NAME => {
+                let matches = registry
+                    .lookup_correlated(tenant, fingerprint)
+                    .await
+                    .map_err(unavailable)?;
+                if matches.as_slice() == std::slice::from_ref(owner) {
+                    Ok(())
+                } else {
+                    Err(conflict())
+                }
+            }
+            _ => Err(conflict()),
+        }
+    }
+    .await;
+    if let Some(id) = claim {
+        if result.is_ok() {
+            settle_accepted(store, &inbox, id).await;
+        } else {
+            settle_abandoned(store, &inbox, id).await;
+        }
+    }
+    result
 }
 
 /// The business-answer Frist for the order this command opens.
@@ -621,7 +610,7 @@ fn device_change_window_label(command: &DeviceChangeCommand) -> &'static str {
 async fn spawn_device_change(
     store: SlateDbStore,
     tenant_id: TenantId,
-    tx_id: &str,
+    correlations: &[&str],
     command: DeviceChangeCommand,
 ) -> Result<ProcessId, mako_engine::error::EngineError> {
     use mako_engine::version::WorkflowId;
@@ -644,9 +633,6 @@ async fn spawn_device_change(
         mako_fristen::HolidayCalendar::BdewMaKo,
     );
     let label = device_change_window_label(&command);
-    // Events, the Frist and the `tx_id` key in one write: the ERP's
-    // `wim.geraetewechsel.*` answer finds the process only by `tx_id`.
-    // An inbound order from the counterparty: the system acts.
     crate::commands_api::als(
         mako_engine::envelope::Akteur::System,
         crate::commands_api::spawn_process::<WimDeviceChangeWorkflow>(
@@ -655,7 +641,7 @@ async fn spawn_device_change(
             workflow_id,
             command,
             &[(label, due_at)],
-            &[tx_id],
+            correlations,
         ),
     )
     .await
@@ -1194,7 +1180,7 @@ mod retry_tests {
     const CALLER: &str = "9900001000001";
     const TX: &str = "f81d4fae-7dec-11d0-a765-00a0c91e6bf6";
 
-    fn control_meta() -> control_measures::RequestMeta {
+    fn request_meta() -> control_measures::RequestMeta {
         control_measures::RequestMeta {
             transaction_id: TX.parse().unwrap(),
             initial_transaction_id: None,
@@ -1280,7 +1266,7 @@ mod retry_tests {
         let store = store().await;
         let first = as_caller(async {
             failing(&store)
-                .on_konfiguration(control_meta(), location(), control())
+                .on_konfiguration(request_meta(), location(), control())
                 .await
         })
         .await;
@@ -1289,7 +1275,7 @@ mod retry_tests {
 
         as_caller(async {
             handler(store.clone())
-                .on_konfiguration(control_meta(), location(), control())
+                .on_konfiguration(request_meta(), location(), control())
                 .await
         })
         .await
@@ -1298,7 +1284,7 @@ mod retry_tests {
 
         as_caller(async {
             handler(store.clone())
-                .on_konfiguration(control_meta(), location(), control())
+                .on_konfiguration(request_meta(), location(), control())
                 .await
         })
         .await
@@ -1311,12 +1297,12 @@ mod retry_tests {
         let store = store().await;
         let h = handler(store.clone());
         as_caller(async {
-            h.on_konfiguration(control_meta(), location(), control())
+            h.on_konfiguration(request_meta(), location(), control())
                 .await
         })
         .await
         .unwrap();
-        let retry = || control_measures::RequestMeta::new(Some(control_meta().transaction_id));
+        let retry = || control_measures::RequestMeta::new(Some(request_meta().transaction_id));
         as_caller(async { h.on_konfiguration(retry(), location(), control()).await })
             .await
             .unwrap();
@@ -1342,8 +1328,10 @@ mod retry_tests {
             .lookup_correlated(TenantId::from_tenant(TENANT), TX)
             .await
             .unwrap();
-        assert_eq!(processes.len(), 1);
-        assert_eq!(processes[0].rolle.as_deref(), Some("MSB"));
+        let [process] = processes.as_slice() else {
+            panic!("expected exactly one process")
+        };
+        assert_eq!(process.rolle.as_deref(), Some("MSB"));
     }
 
     #[tokio::test]
@@ -1351,7 +1339,7 @@ mod retry_tests {
         let store = store().await;
         let first = as_caller(async {
             failing(&store)
-                .on_initial_zustand(control_meta(), location(), regular())
+                .on_initial_zustand(request_meta(), location(), regular())
                 .await
         })
         .await;
@@ -1360,7 +1348,7 @@ mod retry_tests {
 
         as_caller(async {
             handler(store.clone())
-                .on_initial_zustand(control_meta(), location(), regular())
+                .on_initial_zustand(request_meta(), location(), regular())
                 .await
         })
         .await
@@ -1369,7 +1357,7 @@ mod retry_tests {
 
         as_caller(async {
             handler(store.clone())
-                .on_initial_zustand(control_meta(), location(), regular())
+                .on_initial_zustand(request_meta(), location(), regular())
                 .await
         })
         .await
@@ -1384,7 +1372,7 @@ mod retry_tests {
         order.process_date = "2026-02-30".into();
         let result = as_caller(async {
             handler(store.clone())
-                .on_anmeldung(TX.into(), String::new(), order)
+                .on_anmeldung(request_meta(), order)
                 .await
         })
         .await;
@@ -1395,7 +1383,7 @@ mod retry_tests {
         assert_eq!(processes_under(&store, TX).await, 0);
         as_caller(async {
             handler(store.clone())
-                .on_anmeldung(TX.into(), String::new(), anmeldung())
+                .on_anmeldung(request_meta(), anmeldung())
                 .await
         })
         .await
@@ -1408,7 +1396,7 @@ mod retry_tests {
         let store = store().await;
         let first = as_caller(async {
             failing(&store)
-                .on_anmeldung(TX.into(), String::new(), anmeldung())
+                .on_anmeldung(request_meta(), anmeldung())
                 .await
         })
         .await;
@@ -1417,7 +1405,7 @@ mod retry_tests {
 
         as_caller(async {
             handler(store.clone())
-                .on_anmeldung(TX.into(), String::new(), anmeldung())
+                .on_anmeldung(request_meta(), anmeldung())
                 .await
         })
         .await
@@ -1426,12 +1414,45 @@ mod retry_tests {
 
         as_caller(async {
             handler(store.clone())
-                .on_anmeldung(TX.into(), String::new(), anmeldung())
+                .on_anmeldung(request_meta(), anmeldung())
                 .await
         })
         .await
         .expect("duplicate");
         assert_eq!(processes_under(&store, TX).await, 1);
+    }
+
+    #[tokio::test]
+    async fn wim_binds_retries_to_the_frozen_order_and_indexes_concurrent_orders() {
+        let store = store().await;
+        let api = handler(store.clone());
+        let original = request_meta();
+        let retry = || wim_order::RequestMeta::new(Some(original.transaction_id));
+        let melo = anmeldung().melo_id;
+        as_caller(async {
+            api.on_anmeldung(original, anmeldung()).await.unwrap();
+            api.on_anmeldung(retry(), anmeldung()).await.unwrap();
+            let mut date = anmeldung();
+            date.process_date = "2026-10-02".into();
+            let mut notes = anmeldung();
+            notes.notes = Some("different access instructions".into());
+            for changed in [date, notes] {
+                assert!(matches!(
+                    api.on_anmeldung(retry(), changed).await,
+                    Err(energy_api::Error::Http { status: 409, .. })
+                ));
+            }
+            assert_eq!(processes_under(&store, TX).await, 1);
+            assert_eq!(processes_under(&store, &melo).await, 1);
+            let next = wim_order::RequestMeta::new(None);
+            api.on_anmeldung(next, anmeldung()).await.unwrap();
+            assert_eq!(
+                processes_under(&store, &next.transaction_id.to_string()).await,
+                1
+            );
+            assert_eq!(processes_under(&store, &melo).await, 2);
+        })
+        .await;
     }
 
     #[tokio::test]
@@ -1441,30 +1462,40 @@ mod retry_tests {
             store.pending_now(100).await.expect("outbox").len()
         };
 
-        let first = OUTBOX_FAULT
-            .scope(
-                true,
-                handler(store.clone()).on_request(
-                    TX.into(),
-                    String::new(),
-                    CALLER.into(),
-                    identification(),
-                ),
-            )
-            .await;
-        assert!(first.is_err(), "the enqueue failed, so the request failed");
-        assert_eq!(queued(store.clone()).await, 0);
-
-        handler(store.clone())
-            .on_request(TX.into(), String::new(), CALLER.into(), identification())
-            .await
-            .expect("the retry is processed");
-        assert_eq!(queued(store.clone()).await, 1);
-
-        handler(store.clone())
-            .on_request(TX.into(), String::new(), CALLER.into(), identification())
-            .await
-            .expect("duplicate");
-        assert_eq!(queued(store.clone()).await, 1, "no second callback");
+        let api = handler(store.clone());
+        let meta = request_meta();
+        let retry = || malo_ident::RequestMeta::new(Some(meta.transaction_id));
+        assert!(api.on_request(meta, None, identification()).await.is_err());
+        as_caller(async {
+            let other = "9900357000004".parse().unwrap();
+            assert!(matches!(
+                api.on_request(meta, Some(other), identification()).await,
+                Err(energy_api::Error::Http { status: 403, .. })
+            ));
+            assert!(
+                OUTBOX_FAULT
+                    .scope(true, api.on_request(meta, None, identification()))
+                    .await
+                    .is_err()
+            );
+            assert_eq!(queued(store.clone()).await, 0);
+            api.on_request(retry(), None, identification())
+                .await
+                .unwrap();
+            api.on_request(retry(), Some(CALLER.parse().unwrap()), identification())
+                .await
+                .unwrap();
+            let mut changed = identification();
+            changed.identification_parameter_address.name = Some(Default::default());
+            assert!(matches!(
+                api.on_request(retry(), None, changed).await,
+                Err(energy_api::Error::Http { status: 409, .. })
+            ));
+            let messages = store.pending_now(100).await.unwrap();
+            assert_eq!(messages.len(), 1);
+            assert_eq!(messages[0].payload["sender_market_partner_id"], CALLER);
+            assert_eq!(messages[0].payload["tx_id"], TX);
+        })
+        .await;
     }
 }

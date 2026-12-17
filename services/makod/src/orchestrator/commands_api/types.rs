@@ -207,6 +207,39 @@ pub enum DispatchOutcome {
     },
 }
 
+/// The ORDERS fields that select a Datenabruf at the answering MSB.
+#[derive(Debug, Serialize)]
+pub struct ReadingOrderReference {
+    pub anfragender_mp_id: rubo4e::identifiers::MarktpartnerId,
+    pub msb_mp_id: rubo4e::identifiers::MarktpartnerId,
+    pub dokumentennummer: String,
+    pub orders_pid: u32,
+}
+
+/// Eligible answers for the authenticated role, in stable market address order.
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema, utoipa::ToSchema)]
+pub struct MarketSelection {
+    pub code: &'static str,
+    pub open_references: Vec<mako_service::market_reference::MarketReference>,
+}
+
+impl MarketSelection {
+    pub(crate) fn new(
+        ambiguous: bool,
+        mut candidates: Vec<mako_service::market_reference::MarketReference>,
+    ) -> Self {
+        candidates.sort_unstable();
+        Self {
+            code: if ambiguous {
+                "market_reference_ambiguous"
+            } else {
+                "market_reference_not_found"
+            },
+            open_references: candidates,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum DispatchError {
     /// The addressed suspension already has an execution report, or a cancellation in progress.
@@ -240,13 +273,12 @@ pub enum DispatchError {
         business_key: String,
         workflow_name: &'static str,
     },
-    /// More than one active process exists for the given business key.
-    ///
-    /// This should not occur under normal operation — it indicates a bug in
-    /// the process-initiation path that registered the same MaLo twice.
+    /// Several processes share the supplied key and require a more specific selector.
     AmbiguousProcess { business_key: String, count: usize },
-    /// Open PIDs for the exact sender, document and answering MSB.
-    ReadingOrderMismatch { pids: Vec<u32> },
+    /// Open orders for the exact sender, document and answering MSB.
+    ReadingOrderMismatch {
+        open_orders: Vec<ReadingOrderReference>,
+    },
     /// Authorized open transactions at the addressed location.
     MarketReferenceMismatch {
         ambiguous: bool,

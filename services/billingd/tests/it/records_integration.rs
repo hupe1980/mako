@@ -980,6 +980,30 @@ async fn risk_context_reads_baseline_continuity_and_estimates() {
     )
     .await;
 
+    let thin = pg::check_billing_anomaly(&pool, TENANT, MALO, TENANT, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        (thin.sample_count, thin.is_anomaly, thin.deviation_pct),
+        (1, None, None)
+    );
+    let foreign = pg::risk_context(&pool, TENANT, MALO, "9900357000004", date!(2026 - 06 - 01))
+        .await
+        .unwrap();
+    assert!(foreign.rolling_avg_brutto_eur.is_none() && foreign.prev_period_to.is_none());
+    let latest = insert_period(
+        &pool,
+        date!(2026 - 06 - 01),
+        date!(2026 - 06 - 30),
+        dec!(132.01),
+    )
+    .await;
+    let report = pg::check_billing_anomaly(&pool, TENANT, MALO, TENANT, None)
+        .await
+        .unwrap();
+    assert_eq!(report.latest_record_id, Some(latest));
+    assert_eq!((report.sample_count, report.is_anomaly), (2, Some(true)));
+    assert_eq!(report.rolling_avg_brutto_eur, Some(dec!(110)));
     // Mark both prior invoices as estimate-based via their persisted findings.
     for id in [a, b] {
         pg::set_risk(
@@ -1000,7 +1024,7 @@ async fn risk_context_reads_baseline_continuity_and_estimates() {
         .expect("set risk");
     }
 
-    let ctx = pg::risk_context(&pool, "9910000000002", "51238696781", date!(2026 - 06 - 01))
+    let ctx = pg::risk_context(&pool, TENANT, MALO, TENANT, date!(2026 - 06 - 01))
         .await
         .expect("context");
     assert_eq!(
@@ -1153,7 +1177,7 @@ async fn reads_are_tenant_scoped() {
         .await
         .expect("other anomaly");
     assert!(
-        !other_report.is_anomaly && other_report.deviation_pct.is_none(),
+        other_report.is_anomaly.is_none() && other_report.deviation_pct.is_none(),
         "anomaly baseline must be tenant-scoped"
     );
 }
@@ -1910,7 +1934,7 @@ async fn a_gebuehr_is_stored_as_a_bescheid_beside_its_invoice() {
     }))
     .expect("config");
 
-    let mut belege = billingd::gebuehrenbescheid::trennen(invoice);
+    let mut belege = billingd::gebuehrenbescheid::trennen(invoice).unwrap();
     billingd::gebuehrenbescheid::eine_lauf_id(&mut belege);
     let lieferung = belege.lieferung.expect("supply");
     let mut gebuehr = belege.gebuehr.expect("Gebühr");
@@ -1918,7 +1942,7 @@ async fn a_gebuehr_is_stored_as_a_bescheid_beside_its_invoice() {
     let view = billingd::gebuehrenbescheid::view(&gebuehr, &cfg).expect("view");
 
     let mut tx = pool.begin().await.expect("begin");
-    let json = lieferung.to_rechnung_json();
+    let json = lieferung.to_rechnung_json().unwrap();
     let supply = pg::insert_billing_record(
         &mut *tx,
         &pg::NewBillingRecord {
@@ -2069,7 +2093,7 @@ async fn a_mixed_periods_run_delivers_both_documents() {
             },
         )
         .expect("bills");
-    let mut belege = billingd::gebuehrenbescheid::trennen(invoice);
+    let mut belege = billingd::gebuehrenbescheid::trennen(invoice).unwrap();
     billingd::gebuehrenbescheid::eine_lauf_id(&mut belege);
     let lieferung = belege.lieferung.expect("supply");
     let mut gebuehr = belege.gebuehr.expect("Gebühr");
@@ -2079,7 +2103,7 @@ async fn a_mixed_periods_run_delivers_both_documents() {
     // The run's write: the invoice issued with its e-invoice model, the
     // Bescheid beside it.
     let mut tx = pool.begin().await.expect("begin");
-    let json = lieferung.to_rechnung_json();
+    let json = lieferung.to_rechnung_json().unwrap();
     let supply = pg::insert_billing_record(
         &mut *tx,
         &pg::NewBillingRecord {
@@ -2911,7 +2935,7 @@ async fn vpp_delivery_binds_the_source_and_dispatch_atomically() {
     };
     let send = |event: &serde_json::Value| signed(event, event["id"].as_str().unwrap());
     let mut event = serde_json::to_value(mako_service::CloudEvent::new(
-        mako_service::source("makod", TENANT),
+        mako_service::cloudevent::engine_source(TENANT),
         mako_events::vpp::DISPATCH_CONFIRMED,
         "dispatch",
         json!({"location_type":"nelo"}),
@@ -2932,6 +2956,10 @@ async fn vpp_delivery_binds_the_source_and_dispatch_atomically() {
     event["datacategory"] = "sensitive".into();
     assert_eq!(send(&event).await.unwrap().status(), 400);
     event["data"]["tx_id"] = "one".into();
+    let mut foreign = event.clone();
+    foreign["source"] = mako_service::source("billingd", "foreign").into();
+    foreign["tenantid"] = TENANT.into();
+    assert_eq!(send(&foreign).await.unwrap().status(), 403);
     let mismatch = signed(&event, "other").await.unwrap();
     assert_eq!(mismatch.status(), 400);
     assert_eq!(

@@ -390,13 +390,28 @@ async fn the_nbs_55003_reaches_the_read_model_with_its_wording() {
     assert_eq!(row.state, processd::obs::domain::ProcessState::Rejected);
 }
 
+fn signed_delivery(ce: &serde_json::Value) -> axum::http::Request<axum::body::Body> {
+    let cfg: toml::Value =
+        toml::from_str(include_str!("../../../../../deploy/demo/processd.toml")).unwrap();
+    let body = serde_json::to_vec(ce).unwrap();
+    let mut request = axum::http::Request::post("/webhook")
+        .header("content-type", "application/cloudevents+json");
+    for (name, value) in mako_service::webhook::configured_headers(
+        cfg["webhook"]["inbound_secret"].as_str().unwrap(),
+        ce["id"].as_str().unwrap(),
+        time::OffsetDateTime::now_utc().unix_timestamp(),
+        &body,
+    )
+    .unwrap()
+    {
+        request = request.header(name, value);
+    }
+    request.body(axum::body::Body::from(body)).unwrap()
+}
+
 async fn deliver(app: &axum::Router, ce: &serde_json::Value) {
-    use axum::{body::Body, http::Request};
     use tower::ServiceExt as _;
-    let request = Request::post("/webhook")
-        .header("content-type", "application/json")
-        .body(Body::from(ce.to_string()))
-        .unwrap();
+    let request = signed_delivery(ce);
     let response = app.clone().oneshot(request).await.unwrap();
     assert!(response.status().is_success(), "{}", response.status());
 }
@@ -771,10 +786,7 @@ async fn db_scenarios_ersteinbau_distinguishes_both_sides_notices_and_unknown_co
     assert_eq!(replayed.deadline_at, row.deadline_at);
     let mut missing_time = initiation.clone();
     missing_time["time"] = serde_json::Value::Null;
-    let request = Request::post("/webhook")
-        .header("content-type", "application/json")
-        .body(Body::from(missing_time.to_string()))
-        .unwrap();
+    let request = signed_delivery(&missing_time);
     assert_eq!(
         app.clone().oneshot(request).await.unwrap().status(),
         axum::http::StatusCode::BAD_REQUEST
@@ -788,10 +800,7 @@ async fn db_scenarios_ersteinbau_distinguishes_both_sides_notices_and_unknown_co
         project(&obs, &contradictory).await,
         Err(processd::obs::error::ObsError::ConflictingProjection(_))
     ));
-    let request = Request::post("/webhook")
-        .header("content-type", "application/json")
-        .body(Body::from(contradictory.to_string()))
-        .unwrap();
+    let request = signed_delivery(&contradictory);
     let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status(), axum::http::StatusCode::CONFLICT);
     let refusal: serde_json::Value =

@@ -45,7 +45,7 @@ struct Claimed {
     owner: String,
     secret: Option<String>,
     previous_secret: Option<String>,
-    previous_active: bool,
+    previous_secret_expires_at: Option<time::OffsetDateTime>,
 }
 
 /// What one attempt came to.
@@ -194,7 +194,7 @@ impl Subscriptions {
              )
              SELECT c.id, c.endpoint_id, c.event_id, c.attempts, o.envelope, w.url, w.owner,
                     w.secret, w.previous_secret,
-                    COALESCE(w.previous_secret_expires_at > now(), false) AS previous_active
+                    w.previous_secret_expires_at
                FROM claimed c
                JOIN webhook_endpoints w ON w.id = c.endpoint_id
                JOIN event_outbox o ON o.seq = c.event_seq",
@@ -216,8 +216,10 @@ impl Subscriptions {
     }
 
     async fn attempt(&self, c: Claimed) {
+        let now = time::OffsetDateTime::now_utc();
         let mut secrets: Vec<&str> = c.secret.iter().map(String::as_str).collect();
-        if c.previous_active
+        if c.previous_secret_expires_at
+            .is_some_and(|until| now < until)
             && let Some(prev) = c.previous_secret.as_deref()
         {
             secrets.push(prev);
@@ -229,6 +231,7 @@ impl Subscriptions {
                 &c.event_id,
                 &secrets,
                 &c.envelope,
+                now.unix_timestamp(),
             )
             .await;
         if let Err(e) = self.record(&c, &outcome).await {
@@ -248,6 +251,7 @@ impl Subscriptions {
         event_id: &str,
         secrets: &[&str],
         envelope: &serde_json::Value,
+        now: i64,
     ) -> Outcome {
         let client = if config_owned {
             &self.inner.config_client
@@ -271,12 +275,12 @@ impl Subscriptions {
                 };
             }
         };
-        let now = time::OffsetDateTime::now_utc().unix_timestamp();
         let mut req = client
             .post(url)
             .header("Content-Type", "application/cloudevents+json")
             .header(crate::webhook::ID_HEADER, event_id)
             .header(crate::webhook::TIMESTAMP_HEADER, now.to_string());
+        req = crate::webhook::with_traceparent(req, envelope.get("traceparent"));
         if !secrets.is_empty() {
             let signature = match crate::webhook::sign_all(secrets, event_id, now, &body) {
                 Ok(signature) => signature,
@@ -582,6 +586,7 @@ pub(crate) async fn send_test(
             &event.id,
             secrets,
             &envelope,
+            time::OffsetDateTime::now_utc().unix_timestamp(),
         )
         .await;
     match outcome {

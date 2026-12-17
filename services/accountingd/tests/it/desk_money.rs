@@ -6,6 +6,7 @@
 //! just test-accountingd-db
 //! ```
 
+use crate::router_builds::post_json as post;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use serde_json::{Value, json};
@@ -20,13 +21,6 @@ const MALO: &str = "51238696012";
 
 fn get(uri: &str) -> Request<Body> {
     Request::get(uri).body(Body::empty()).expect("request")
-}
-
-fn post(uri: &str, body: &Value) -> Request<Body> {
-    Request::post(uri)
-        .header("content-type", "application/json")
-        .body(Body::from(body.to_string()))
-        .expect("request")
 }
 
 async fn account(pool: &sqlx::PgPool) {
@@ -191,7 +185,7 @@ async fn an_invoice_uses_its_deployment_source_and_explicit_issuer() {
         event["source"] = json!(source);
         let (status, body) = call(app.clone(), post("/webhook", &event)).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-        assert_eq!(body["code"], "invoice_source_mismatch");
+        assert_eq!(body["code"], "event_tenant_mismatch");
     }
     event["source"] = json!(mako_service::source("billingd", TENANT));
     for invalid_id in [Value::Null, json!(""), json!(" ")] {

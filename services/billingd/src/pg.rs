@@ -166,6 +166,8 @@ pub enum InsertError {
     #[error("the original invoice already has a correction")]
     AlreadyCorrected,
     #[error(transparent)]
+    Invoice(#[from] energy_billing::EngineError),
+    #[error(transparent)]
     Other(#[from] anyhow::Error),
 }
 
@@ -892,11 +894,7 @@ pub async fn link_to_sammelrechnung(
 
 // ── Billing Anomaly Detection (B6 / L1) ──────────────────────────────────────
 
-/// Rolling 3-month baseline and deviation for a MaLo's billing amounts.
-///
-/// Used by the `billing-anomaly-agent` in `agentd` to detect invoices that
-/// deviate >20 % from the rolling baseline. Surfaced by the `check_billing_anomaly`
-/// MCP tool.
+/// A diagnostic comparison for one supplier and MaLo. The stored risk assessment governs release.
 #[derive(Debug, serde::Serialize)]
 pub struct BillingAnomalyReport {
     pub malo_id: String,
@@ -908,21 +906,17 @@ pub struct BillingAnomalyReport {
     /// Rolling average of the prior N records (up to 3).
     pub rolling_avg_brutto_eur: Option<Decimal>,
     /// Deviation as percentage: `(latest - avg) / avg * 100`.
-    /// Positive = over-billing; negative = under-billing.
+    /// The sign indicates direction, not a billing error.
     pub deviation_pct: Option<Decimal>,
     /// `true` when `|deviation_pct| > threshold_pct`.
-    pub is_anomaly: bool,
-    /// Number of historical records used for the average (0 = insufficient baseline).
+    pub is_anomaly: Option<bool>,
+    /// Number of historical records available for the average (two required).
     pub sample_count: i64,
     /// Anomaly threshold used (default 20.0 %).
     pub threshold_pct: Decimal,
 }
 
-/// Compute the rolling billing anomaly score for a MaLo.
-///
-/// Compares the most recent original (non-correction) record against the rolling
-/// average of the 3 preceding records.  Returns a report with `is_anomaly = false`
-/// and `sample_count = 0` when there are fewer than 2 historical records.
+/// Compare the latest live period with two or three earlier positive invoices.
 pub async fn check_billing_anomaly(
     pool: &PgPool,
     tenant: &str,
@@ -933,91 +927,46 @@ pub async fn check_billing_anomaly(
     use rust_decimal::dec;
     let threshold = threshold_pct.unwrap_or(dec!(20));
 
-    // The same population the risk baseline and the summary use: live
-    // originals and consolidated documents, never the per-MaLo children of a
-    // bundle alongside the bundle itself, and never a reversed document. This
-    // query counted both halves of a Sammelrechnung and kept cancelled
-    // invoices in the baseline, so the "rolling average" it compared against
-    // was not the one the risk gate had scored.
-    //
-    // Ordered by `period_to`, not `created_at`: a back-dated catch-up run
-    // inserts an *older* period last, and "latest invoice" means the latest
-    // period billed, not the row most recently written.
-    let rows = sqlx::query(
-        r"SELECT id, total_brutto_eur
-          FROM billing_records
-          WHERE tenant = $3
-            AND malo_id = $1
-            AND lf_mp_id = $2
-            AND is_correction = FALSE
-            AND sammelrechnung_id IS NULL
-            AND outcome <> 'cancelled'
-            AND total_brutto_eur > 0
-          ORDER BY period_to DESC
-          LIMIT 4",
+    anyhow::ensure!(threshold >= Decimal::ZERO, "negative anomaly threshold");
+    let row: Option<(Uuid, Decimal, Option<Decimal>, i64)> = sqlx::query_as(
+        r"WITH live AS NOT MATERIALIZED (
+            SELECT id, period_from, period_to, total_brutto_eur
+              FROM billing_records
+             WHERE tenant=$1 AND malo_id=$2 AND lf_mp_id=$3
+               AND is_correction = FALSE AND sammelrechnung_id IS NULL
+               AND outcome <> 'cancelled' AND total_brutto_eur > 0
+          ), latest AS (
+            SELECT * FROM live ORDER BY period_to DESC, period_from DESC, id DESC LIMIT 1
+          )
+          SELECT latest.id, latest.total_brutto_eur, history.average, history.samples
+          FROM latest CROSS JOIN LATERAL (
+            SELECT CASE WHEN count(*) >= 2 THEN avg(total_brutto_eur) END AS average, count(*) AS samples
+            FROM (SELECT total_brutto_eur FROM live WHERE period_from < latest.period_from
+                  ORDER BY period_to DESC, period_from DESC, id DESC LIMIT 3) prior
+          ) history",
     )
+    .bind(tenant)
     .bind(malo_id)
     .bind(lf_mp_id)
-    .bind(tenant)
-    .fetch_all(pool)
+    .fetch_optional(pool)
     .await
     .context("check_billing_anomaly")?;
-
-    if rows.is_empty() {
-        return Ok(BillingAnomalyReport {
-            malo_id: malo_id.to_owned(),
-            lf_mp_id: lf_mp_id.to_owned(),
-            latest_record_id: None,
-            latest_brutto_eur: None,
-            rolling_avg_brutto_eur: None,
-            deviation_pct: None,
-            is_anomaly: false,
-            sample_count: 0,
-            threshold_pct: threshold,
-        });
-    }
-
-    let latest_id: Uuid = rows[0].try_get("id")?;
-    let latest: Decimal = rows[0].try_get("total_brutto_eur")?;
-
-    let prior: Vec<Decimal> = rows[1..]
-        .iter()
-        .filter_map(|r| r.try_get::<Decimal, _>("total_brutto_eur").ok())
-        .collect();
-
-    if prior.is_empty() {
-        return Ok(BillingAnomalyReport {
-            malo_id: malo_id.to_owned(),
-            lf_mp_id: lf_mp_id.to_owned(),
-            latest_record_id: Some(latest_id),
-            latest_brutto_eur: Some(latest),
-            rolling_avg_brutto_eur: None,
-            deviation_pct: None,
-            is_anomaly: false,
-            sample_count: 0,
-            threshold_pct: threshold,
-        });
-    }
-
-    let sum: Decimal = prior.iter().copied().sum();
-    let count = Decimal::from(prior.len() as u64);
-    let avg = sum / count;
-    let deviation_pct = if avg > Decimal::ZERO {
-        ((latest - avg) / avg) * dec!(100)
-    } else {
-        Decimal::ZERO
-    };
-    let is_anomaly = deviation_pct.abs() > threshold;
-
+    let avg = row
+        .and_then(|r| r.2)
+        .map(|amount| HalfAwayFromZero.round(amount, 2));
+    let latest = row.map(|r| r.1);
+    let deviation_pct = latest
+        .zip(avg)
+        .and_then(|(amount, mean)| crate::risk::deviation(amount, mean));
     Ok(BillingAnomalyReport {
         malo_id: malo_id.to_owned(),
         lf_mp_id: lf_mp_id.to_owned(),
-        latest_record_id: Some(latest_id),
-        latest_brutto_eur: Some(latest),
-        rolling_avg_brutto_eur: Some(HalfAwayFromZero.round(avg, 2)),
-        deviation_pct: Some(HalfAwayFromZero.round(deviation_pct, 2)),
-        is_anomaly,
-        sample_count: prior.len() as i64,
+        latest_record_id: row.map(|r| r.0),
+        latest_brutto_eur: latest,
+        rolling_avg_brutto_eur: avg,
+        deviation_pct,
+        is_anomaly: deviation_pct.map(|pct| pct.abs() > threshold),
+        sample_count: row.map_or(0, |r| r.3),
         threshold_pct: threshold,
     })
 }
@@ -1639,6 +1588,7 @@ pub async fn risk_context(
     pool: &PgPool,
     tenant: &str,
     malo_id: &str,
+    lf_mp_id: &str,
     period_from: Date,
 ) -> anyhow::Result<crate::risk::RiskContext> {
     // Baseline: mean gross of the up-to-3 latest previous invoices (≥2 needed).
@@ -1646,17 +1596,18 @@ pub async fn risk_context(
         r"SELECT CASE WHEN count(*) >= 2 THEN avg(total_brutto_eur) END
           FROM (SELECT total_brutto_eur
                 FROM billing_records
-                WHERE tenant = $1 AND malo_id = $2
+                WHERE tenant = $1 AND malo_id = $2 AND lf_mp_id = $4
                   AND is_correction = FALSE AND sammelrechnung_id IS NULL
                   AND outcome <> 'cancelled'
                   AND total_brutto_eur > 0
                   AND period_from < $3
-                ORDER BY period_to DESC
+                ORDER BY period_to DESC, period_from DESC, id DESC
                 LIMIT 3) t",
     )
     .bind(tenant)
     .bind(malo_id)
     .bind(period_from)
+    .bind(lf_mp_id)
     .fetch_one(pool)
     .await
     .context("risk rolling baseline")?;
@@ -1664,7 +1615,7 @@ pub async fn risk_context(
     // Continuity: the latest previous invoice's period end.
     let prev_period_to: Option<Date> = sqlx::query_scalar(
         r"SELECT max(period_to) FROM billing_records
-          WHERE tenant = $1 AND malo_id = $2
+          WHERE tenant = $1 AND malo_id = $2 AND lf_mp_id = $4
             AND is_correction = FALSE AND sammelrechnung_id IS NULL
             AND outcome <> 'cancelled'
             AND period_from < $3",
@@ -1672,6 +1623,7 @@ pub async fn risk_context(
     .bind(tenant)
     .bind(malo_id)
     .bind(period_from)
+    .bind(lf_mp_id)
     .fetch_one(pool)
     .await
     .context("risk prev period")?;
@@ -1680,16 +1632,17 @@ pub async fn risk_context(
     let recent_estimated_count: i64 = sqlx::query_scalar(
         r#"SELECT count(*) FROM (
               SELECT risk_findings FROM billing_records
-              WHERE tenant = $1 AND malo_id = $2
+              WHERE tenant = $1 AND malo_id = $2 AND lf_mp_id = $4
                 AND is_correction = FALSE AND sammelrechnung_id IS NULL
                 AND outcome <> 'cancelled'
                 AND period_from < $3
-              ORDER BY period_to DESC LIMIT 3) t
+              ORDER BY period_to DESC, period_from DESC, id DESC LIMIT 3) t
           WHERE t.risk_findings @> '[{"code": "ESTIMATED_READING"}]'"#,
     )
     .bind(tenant)
     .bind(malo_id)
     .bind(period_from)
+    .bind(lf_mp_id)
     .fetch_one(pool)
     .await
     .context("risk estimated count")?;

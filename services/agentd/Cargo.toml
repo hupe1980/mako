@@ -86,6 +86,7 @@ async-trait = "0.1.91"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 
 [dev-dependencies]
+mako-test-support.workspace = true
 mako-service = { workspace = true, features = ["testing", "mcp"] }
 # The startup test answers the MCP handshake `build` performs with every peer.
 rmcp = { version = "3.1", features = ["server", "transport-streamable-http-server"] }

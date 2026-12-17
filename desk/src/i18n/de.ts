@@ -1667,6 +1667,10 @@ export const de = {
     },
   },
   freigabeVorschau: {
+    ambiguous:
+      "Mehrere Anfragen sind offen. Vergleiche die Vorgangsnummern und öffne die passende Freigabe.",
+    unmatched: "Keine offene Anfrage passt zu dieser Freigabe. Prüfe die Marktreferenz.",
+    references: "Offene Marktreferenzen",
     nachrichtAbgelehnt: "Die Marktkommunikation lehnt diese Nachricht ab.",
     titel: "Was gesendet wird",
     urteil: {
@@ -2015,10 +2019,18 @@ export const de = {
       "Diese Kennung ist nicht verfügbar. Prüfe die Zuordnung zum Kunden.",
     portal_identity_limit: "Deaktiviere zuerst einen Portalzugang für diesen Kunden.",
     reseller_evidence_invalid: "Gib die Nachweisreferenz und einen gültigen Zeitraum an.",
+    INVOICE_TOTAL_UNREPRESENTABLE:
+      "Die Rechnungssumme lässt sich nicht exakt darstellen. Prüfe die Positionen und Abschläge.",
     RATED_PRODUCT_UNREPRESENTABLE:
-      "Menge und Einzelpreis ergeben einen Betrag, der sich nicht exakt abrechnen lässt.",
+      "Die Position lässt sich nicht exakt abrechnen. Prüfe Menge, Preis und Einheiten.",
     RATED_ORIGINAL_INVALID:
       "Für die Korrektur fehlt eine gültige ursprüngliche Position dieses Mandanten.",
+    contract_owner_conflict:
+      "Die ERP-Vertragsnummer ist bereits vergeben. Prüfe Kunde und Rahmenvertrag im ERP.",
+    invalid_contract_reference:
+      "Prüfe, ob Kunde und Rahmenvertrag in diesem Mandanten zusammengehören.",
+    event_envelope_invalid: "Prüfe das Ereignis auf ungültiges JSON oder doppelte Felder.",
+    event_tenant_mismatch: "Prüfe den Mandanten in der Ereignisquelle und im Feld tenantid.",
     invalid_request_body: "Prüfe die Eingaben und das Datenformat.",
     unsupported_media_type: "Sende die Daten als JSON.",
     unknown_field: "Entferne das unbekannte Feld.",
@@ -2048,7 +2060,15 @@ export const de = {
     foreign_catalogue: "Dieser Katalog gehört zu einem anderen Lieferanten als diesem Dienst.",
     mp_id_ungueltig: "Das ist keine gültige Marktpartner-ID — 13 Ziffern, Strom 99…, Gas 98….",
     partner_not_found: "Dieser Marktpartner ist nicht bekannt.",
-    reading_order_mismatch: "Wähle den Prüfidentifikator des offenen Auftrags.",
+    erasure_reason_required: "Gib einen Grund für die Löschung an.",
+    erasure_target_invalid: "Prüfe die Fall-ID oder den genauen Speicherschlüssel.",
+    erasure_keyring_missing: "Für die Löschung fehlt der Schlüsselbund.",
+    erasure_held: "Eine Aufbewahrungssperre verhindert die Löschung.",
+    erasure_case_open: "Schließe den Fall vor der Löschung.",
+    erasure_run_active: "Beende zuerst alle Läufe für diesen Fall.",
+    case_not_found: "Der Fall wurde nicht gefunden.",
+    reading_order_mismatch:
+      "Prüfe Absender, MSB und Dokumentennummer. Wähle die PID des offenen Auftrags.",
     ambiguous_process:
       "Der Schlüssel passt auf mehr als einen Prozess. Such genauer, etwa nach der Prozess-ID.",
     duplicate_process: "Für diesen Vorgang läuft schon ein Prozess.",

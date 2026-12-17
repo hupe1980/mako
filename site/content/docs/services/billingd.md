@@ -1,6 +1,6 @@
 +++
 title = "billingd Operator Guide"
-description = "Operator guide for billingd, the LF multi-product billing engine: 13 product categories, §41a dynamic tariffs, §14a modules and EN 16931 e-invoicing."
+description = "Configure dynamic tariffs, check line rounding and invoice totals, and export EN 16931 electronic invoices with billingd."
 weight = 32
 +++
 `billingd` is the LF's **billing service**, on port **`:9280`**. It holds no
@@ -51,6 +51,16 @@ Forward the ordered `rated_charges` array in one `POST /v1/charges` or one order
 
 Line references are unique per tenant. Quantity and price appear together when their exact product equals the net amount. Calendar fees use the agreed tariff times the share of active days. A recurring share converts once to decimal working precision. A product or correction difference that exceeds decimal precision stops issuance with HTTP 422 (`RATED_PRODUCT_UNREPRESENTABLE` or `RATED_DIFFERENCE_UNREPRESENTABLE`).
 
+### Why did billing refuse the calculation?
+
+`RATED_PRODUCT_UNREPRESENTABLE` means a rate conversion or line calculation
+would lose precision. Check the units first, especially cents versus euros.
+
+`INVOICE_TOTAL_UNREPRESENTABLE` means a sum or difference would lose digits.
+Check the line amounts, VAT groups and advances. Keep quantities and prices
+at full precision. For example, two lines of €0.005 each total €0.01 before
+settlement and €0.02 on the invoice because each line rounds to a cent.
+
 ## The `energy-billing` engine
 
 The arithmetic lives in the pure **`energy-billing`** crate (no I/O, no async):
@@ -75,8 +85,8 @@ billingd (HTTP service)
             └── MwStProvider                 per-position VAT (19 / 7 / 0 %)
 ```
 
-`BillingEngine::bill()` returns `Result<Invoice, EngineError>`; every error has a
-stable `code()` that billingd surfaces. `Invoice::to_rechnung()` yields a typed
+`BillingEngine::bill()` and `Invoice::to_rechnung()` return `Result`.
+Billingd exposes the engine error’s stable `code()`. A successful export yields a typed
 `rubo4e::current::Rechnung` (`rechnungstyp`, `istStorno`,
 `originalRechnungsnummer`, `faelligkeitsdatum`, `zuZahlen`, typed
 `marktlokation`/`zaehler`/`vertrag`; mako facts as `zusatzAttribute`).
@@ -597,11 +607,20 @@ cancelled document's tax lines net to zero.
 
 ### Risk gate
 
-Every outgoing document — including Sammelrechnung and GGV bundles — is scored
-by `billingd::risk` (`[risk]`, on by default) from coded findings: tax-sum
+**What puts an invoice in review?** Billingd scores invoices and bundles in
+Rust before dispatch (`[risk]`, on by default). The coded findings cover tax-sum
 reconciliation, VAT-rate validity, zero energy or negative consumption (moved
 energy, so feed-in credits count), estimate chains (§ 40a Abs. 2 EnWG), period
 overlap or gap to the previous invoice, rolling deviation. The score is 0–100.
+
+Compare gross totals with the mean of two or three earlier positive invoices
+for the same tenant, supplier and location. A deviation above 20% adds 20 points,
+above 50% adds 35 instead. Reversals, corrections and bundle children are excluded.
+Insufficient history skips the deviation check. A failed history query stops issuance
+when scoring is enabled. Use `get_billing_record` with the invoice UUID for the
+stored decision. `check_billing_anomaly` compares the latest period and returns
+`is_anomaly: null` for insufficient history. Its optional `threshold_pct` is a
+decimal string.
 
 | Band | Default threshold | Effect |
 |---|---|---|
@@ -1099,7 +1118,7 @@ Rechnung is a legally binding act for an OIDC identity, not a model.
 | `get_billing_record` | Full `Rechnung` of one record |
 | `preview_billing` | The `/preview` pipeline |
 | `get_xrechnung` | CII from the stored model |
-| `check_billing_anomaly` | Rolling 3-month deviation check |
+| `check_billing_anomaly` | Compare the latest period with two or three prior invoices |
 | `list_vpp_settlements` | § 41e settlements (filtered in the query) |
 | `list_corrections` | Storno chains (filtered in the query) |
 | `list_product_categories` | The 13 categories and their fields |

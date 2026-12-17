@@ -1,12 +1,12 @@
 +++
 title = "BDEW AS4 Guide"
-description = "Configure makod for BDEW AS4-Profil 1.2 on asx 0.21: one identity per MP-ID, the SM-PKI trust anchor, partners, the sender policy, and testing."
+description = "Configure BDEW AS4 in makod. Set up SM-PKI trust and partner identities, test Fahrplan connectivity and verify signed receipts."
 weight = 17
 +++
 AS4 has been the mandatory BDEW MaKo transport since **1 April 2024** (Strom, BK6-22-024)
 and **1 April 2025** (Gas, BK7-22-023). This guide covers operating `makod` on it.
 
-`makod` speaks AS4 through [`asx`](https://crates.io/crates/asx) 0.21 and its
+`makod` speaks AS4 through [`asx`](https://crates.io/crates/asx) 0.24 and its
 `Profile::bdew()` preset, which fixes every security and wire setting of BDEW
 AS4-Profil 1.2. Nothing in a `makod` configuration can relax it; what an operator
 configures is who the parties are and which PKI they belong to.
@@ -305,9 +305,10 @@ sequenceDiagram
     end
 ```
 
-An unsigned message is answered `EBMS:0103`, a signature that does not verify
-`EBMS:0101`, a decryption failure `EBMS:0102`. Accepted dedup keys are kept for
-8 days: `asx` 0.21 accepts an `eb:Timestamp` up to 7 days old and requires
+A missing or invalid signature returns `EBMS:0101`. A decryption failure
+returns `EBMS:0102`. A signed but unencrypted business message returns
+`EBMS:0103`. Accepted dedup keys are kept for
+8 days: `asx` 0.24 accepts an `eb:Timestamp` up to 7 days old and requires
 the store to remember accepted keys at least that long.
 
 Each local MP-ID retains the signed receipt for every accepted delivery and retransmission. The first accepted leg supplies the timestamp for all routed EDIFACT messages in the interchange. Compare its receipt ID and timestamp with the partner’s copy. A duplicate can have a different receipt ID and time. GPKE Teil 1, chapter 7, p. 27 uses the positive Zustellquittung for ÜT and ÜZ.
@@ -316,20 +317,20 @@ A Lieferbeginn confirmation with an open incumbent inquiry uses native AS4,
 including delivery to a hosted applicant. Configure the applicant as a partner
 so the sender can obtain and retain its signed receipt. If that receipt is
 missing, the dependent 55037 stays held. The NB case keeps the first retained
-evidence for each leg. A completed internal delivery is labeled local.
+evidence for each leg. The receipt’s `RefToMessageId` must match the AS4 message ID exactly. Each signed reference must appear once with the same digest and algorithm. Reference order can differ. A completed internal delivery is labeled local.
 [GPKE Teil 2, chapter 2.1.2 step 10, pp. 23–24](https://www.bundesnetzagentur.de/DE/Beschlusskammern/1_GZ/BK6-GZ/2024/BK6-24-174/Beschluss/BK6-24-174_GPKE_Teil2_Lesefassung.pdf?__blob=publicationFile#page=23)
 
 One limit, `mako_as4::constants::MAX_MESSAGE_BYTES` (64 MiB), bounds both the
 request an inbox reads and what its payloads decompress to: gzip expanding the
 whole message beyond it is refused with `EBMS:0303` before the handler sees
-anything. A message carries exactly one payload part — Regelungen zum
+anything. An EDIFACT message carries exactly one payload part — Regelungen zum
 Übertragungsweg für AS4 2.6 Kap. 7.2 (S. 8): „Es wird genau eine
 Übertragungsdatei übermittelt." — and its `eb:PartProperties` are recorded on
 the receive log line. They are not checked: BDEW AS4-Profil 1.2 Kap. 2.3.5
 (S. 18) says a receiving party „KANN die durch diese Eigenschaften gegebenen
 Informationen nutzen" and gives it no duty.
 
-A refused message is dead-lettered **before** its claim is released, with the
+A message refused by the application is dead-lettered **before** its claim is released, with the
 write awaited, and the refusal is permanent (`EBMS:0004`); `check-as4-controls`
 keeps every permanent refusal behind its dead letter. When the dead letter
 itself cannot be written, the refusal is the retryable `EBMS:0202`, so the
@@ -402,50 +403,24 @@ a real MSH on 127.0.0.1 that requires a client certificate, reached by
 `Builder::resolve(host, msh.addr())`, with `pki::CRL_HOST` pinned to
 `msh.crl_addr()`.
 
-```toml
-[dev-dependencies]
-asx = { version = "0.21", features = ["test-util"] }
-```
+### How do I test Fahrplan connectivity?
+
+With a configured BDEW client and ÜNB partner, send a payload-free test:
 
 ```rust
-#[tokio::test]
-async fn a_push_is_receipted() {
-    let ca = asx::testkit::pki::TestCa::sm_pki();
-    let url = "https://lf.test/as4/inbox/9900357000005";
-    let nb = ca.bdew_party("9900357000004");
-    let lf = ca.bdew_party_at("9900357000005", url);
-    let loopback = asx::testkit::loopback::Loopback::new();
-
-    let lf_client = asx::as4::As4::builder(asx::Profile::bdew())
-        .local(lf.local())
-        .trust_anchor(ca.anchor())
-        .http_client(loopback.clone())
-        .build()
-        .unwrap();
-    loopback.mount(
-        url,
-        lf_client.inbound(
-            asx::MemoryDedup::default(),
-            |_msg: asx::Verified<asx::as4::UserMessage>| async { Ok(()) },
-        ),
-    );
-
-    let nb_client = asx::as4::As4::builder(asx::Profile::bdew())
-        .local(nb.local())
-        .trust_anchor(ca.anchor())
-        .partner(lf.partner(url))
-        .http_client(loopback.clone())
-        .build()
-        .unwrap();
-    let message = asx::as4::Message::to(&lf.partner(url))
-        .service(mako_as4::Service::Marktprozesse.uri())
-        .payload(asx::Payload::new(b"UNB+...".to_vec(), "application/octet-stream"));
-    nb_client.send(message).await.unwrap();
-}
+let ping = asx::as4::Message::ping(partner).service(mako_as4::Service::Fahrplan.uri());
+let receipt = client.send(ping).await?;
+assert!(receipt.evidence().is_test() && receipt.is_nrr());
 ```
 
-`services/makod/tests/it/as4_security.rs` drives makod's own clients, sender and
-inbox this way.
+The signed test reaches the FP service without invoking the document handler.
+Its receipt proves connectivity only. The offline loopback test also checks
+that adding a payload fails before transmission.
+[German TSOs, secure exchange v2.3, §§4.3.1 and 5.3, pp. 11–12 and 14](https://www.netztransparenz.de/de-de/Systemdienstleistungen/Betriebsfuehrung/Fahrplanmanagement)
+
+```sh
+cargo test -p makod --test it -- ess_fahrplan:: as4_security::
+```
 
 ### Certificate expiry and rotation
 
@@ -618,7 +593,9 @@ Static `--maloid-partner GLN=URL` entries always take priority.
 | Every inbound message refused as malformed behind a proxy | A repeated `Content-Type` | The terminator in front of `--as4-addr` must pass the request through unaltered |
 | Counterparty rejects our signature | Its OU check fails | The signing certificate of the MP-ID in UNB DE0004 must carry that MP-ID as OU |
 | Counterparty cannot decrypt | Wrong encryption certificate on our side | `[[as4.partner]] encryption_cert_pem_file` is the partner's **encryption** certificate |
-| Every inbound message `EBMS:0101` | Trust or revocation | `trust_anchor_pem_file` is the SM-PKI root, `crl_signer_pem_file` the CCRL-S(Root), the CDPs are reachable (WARN events `ca.fingerprint`) |
+| Inbound `EBMS:0003` for `eb:To` | Wrong recipient | Match the recipient MP-ID to the receiving endpoint |
+| Inbound `EBMS:0010` for multiple parts | More than one transfer file | Send one transfer file per AS4 business message |
+| Inbound `EBMS:0101` | Missing or invalid signature | Check the signature and revocation data. `trust_anchor_pem_file` is the SM-PKI root, `crl_signer_pem_file` the CCRL-S(Root), the CDPs are reachable (WARN events `ca.fingerprint`) |
 | Inbound `EBMS:0202` "not a configured partner" | `unbekannte_absender = nur_konfigurierte` | Add the `[[as4.partner]]`, or choose `bdew_ou_zulassen` |
 | Inbound `EBMS:0004` | The message was refused and dead-lettered | The dead letter names the reason (`makod_dead_letter_recorded_total`) |
 | `PartnerUnknown` dead letters | The recipient is no `[[as4.partner]]` with an encryption certificate | Add it; a Gas MP-ID is its own partner |

@@ -1,6 +1,6 @@
 +++
 title = "vertragd Operator Guide"
-description = "Operator guide for vertragd, contract and customer management: B2C and B2B Verträge, Rahmenverträge, Kündigungsfristen and §41 EnWG price-change duties."
+description = "Manage customers and contracts in vertragd. Link sites to framework contracts, control portal access and handle erasure requests by tenant."
 weight = 35
 +++
 `vertragd` is the **customer registry and retail contract lifecycle engine** for
@@ -193,6 +193,12 @@ There is no job-function split (`mako_roles` carries market roles only);
 overrides attributable.
 
 ## Data model
+
+A supply contract and its Rahmenvertrag must belong to the same customer in
+the same tenant. For `422 invalid_contract_reference`, check the customer and
+framework IDs in that tenant. For `409 contract_owner_conflict`, reconcile the
+ERP reference with the original customer and framework before retrying.
+Neither refusal queues a delivery.
 
 ```text
 Kunde (B2C: Haushalt/SLP, B2B: Unternehmen/RLM/HV)
@@ -848,15 +854,21 @@ curl -X POST http://vertragd:9780/api/v1/kunden/{id}/anonymize \
   -d '{}'
 ```
 
-Erasure queues `erasure@1` in the same transaction. The event names the party by its mako customer UUID. The audit records the authenticated operator and the reason locally. Repeating the request publishes a new event only if more data was erased.
+Erasure queues `erasure@1` in the same transaction. Match `subject.id` to
+the mako customer UUID. When the customer has contracts, `also_known_as`
+lists their `mako:vertrag/<number>` references for this tenant. The operator
+and reason stay in the local audit. A retry emits another event only if it
+erases more data.
 
 **`409` while supply runs**: the data is needed to perform the contract
 (Art. 6 Abs. 1 lit. b DSGVO; Art. 17 Abs. 3 lit. b), and the response names the
 contracts. `force` covers Art. 17 Abs. 1 lit. d and requires a `request_reason`.
-One transaction then pseudonymises Geschäftspartner, Person,
-Zahlungsinformation, VAT-ID, notes, supply address and every portal login (each
-its own pseudonym). Contract rows survive without personal data for § 147 Abs. 3
-AO; `anonymization_log` records what, by whom and why.
+The same transaction pseudonymises the Geschäftspartner and each portal login.
+It clears Person, Zahlungsinformation, VAT ID, e-invoicing choices, site labels,
+supply addresses, customer and contract notes, invitation and login times.
+It disables SEPA and portal access. An erased customer ID cannot receive
+another login. Contract rows remain and `anonymization_log` records the fields,
+requester and reason.
 
 ## Background workers
 
@@ -921,7 +933,7 @@ Route by `dataschema` after verifying the signature. Deduplicate deliveries by `
 
 | `type` | When | Payload |
 |---|---|---|
-| `de.mako.contract.party-erased` | Party erasure commits | `erasure@1` with the customer UUID under `data.subject` |
+| `de.mako.contract.party-erased` | Party erasure commits | `erasure@1` with the customer UUID and any contract aliases |
 | `de.mako.vertrag.aktiv` | The contract enters active supply | `product-lifecycle@1` active from the confirmed supply start |
 | `de.mako.vertrag.lieferbeginn.bestaetigt` | The grid operator confirmed one component's Anmeldung | `product-lifecycle@1` in state `pendingActive`. For an ordered component, a separate `order@1` reports all item states. |
 | `de.mako.vertrag.lieferbeginn.abgelehnt` | The grid operator refused one component | `order@1` with reason `market.rejected` for an ordered component. An operator-created component uses the native event. |

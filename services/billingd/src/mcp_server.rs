@@ -126,7 +126,7 @@ pub struct AnomalyParams {
     /// LF MP-ID (BDEW-Codenummer).
     pub lf_mp_id: String,
     /// Anomaly threshold in percent (default 20 — alert when deviation > 20%).
-    pub threshold_pct: Option<f64>,
+    pub threshold_pct: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -400,6 +400,7 @@ CloudEvent. Runs the same pipeline as POST /api/v1/billing/{malo_id}/preview, in
         // `internal_error`, and the body carries the same `error.code`.
         let preview = crate::handlers::compute_preview(&self.state.deps, &params.malo_id, &req)
             .await
+            .and_then(|preview| crate::handlers::preview_json(&params.malo_id, &preview))
             .map_err(|e| {
                 let body = e.body().to_string();
                 if e.status().is_client_error() {
@@ -408,7 +409,7 @@ CloudEvent. Runs the same pipeline as POST /api/v1/billing/{malo_id}/preview, in
                     McpError::internal_error(body, None)
                 }
             })?;
-        ContentBlock::json(crate::handlers::preview_json(&params.malo_id, &preview))
+        ContentBlock::json(preview)
             .map(|b| CallToolResult::success(vec![b]))
             .map_err(|e| McpError::internal_error(e.message, None))
     }
@@ -474,16 +475,7 @@ before anything is sent to ZRE / OZG-RE."
     // ── Billing Anomaly Detection (B6 / L1) ──────────────────────────────────
 
     #[tool(
-        description = "Statistical anomaly check: compare latest invoice against the rolling average for a MaLo. \
-NOTE: every calculated invoice is also scored inline by the deterministic risk gate — \
-`list_billing_records`/`get_billing_record` expose `risk_score` (0-100), `risk_band` \
-(AUTO_RELEASED/SAMPLE/REVIEW/HELD) and the coded `risk_findings`; HELD records are not \
-dispatched until released via POST /api/v1/billing/{id}/release. \
-Returns deviation percentage, rolling average, and is_anomaly flag. \
-Flags invoices where |deviation| > threshold_pct (default 20%). The baseline counts live \
-originals and consolidated documents only — reversed invoices and the per-MaLo children of a \
-bundle are excluded, so it is the same population the risk gate scored against. \
-agentd billing-anomaly-agent calls this on every de.mako.billing.rechnung.erstellt event.",
+        description = "Compare the latest live positive invoice for this supplier and MaLo with two or three earlier ones. is_anomaly is null without a baseline. Supply threshold_pct as a nonnegative decimal string (default 20). For an issued record use get_billing_record and its stored risk findings.",
         meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
@@ -496,7 +488,19 @@ agentd billing-anomaly-agent calls this on every de.mako.billing.rechnung.erstel
         use std::str::FromStr;
         let threshold = p
             .threshold_pct
-            .and_then(|f| Decimal::from_str(&f.to_string()).ok());
+            .as_deref()
+            .map(|value| {
+                Decimal::from_str(value)
+                    .ok()
+                    .filter(|n| *n >= Decimal::ZERO)
+                    .ok_or_else(|| {
+                        McpError::invalid_params(
+                            "threshold_pct must be a nonnegative decimal",
+                            None,
+                        )
+                    })
+            })
+            .transpose()?;
         match check_billing_anomaly(
             &self.state.pool,
             &self.state.tenant,
@@ -507,14 +511,10 @@ agentd billing-anomaly-agent calls this on every de.mako.billing.rechnung.erstel
         .await
         {
             Ok(report) => {
-                let anomaly_msg = if report.is_anomaly {
-                    format!(
-                        "ANOMALY DETECTED: {:.1}% deviation (threshold {:.0}%). Investigate with get_billing_record + list_billing_records.",
-                        report.deviation_pct.unwrap_or_default(),
-                        report.threshold_pct,
-                    )
-                } else {
-                    "No anomaly detected.".to_owned()
+                let anomaly_msg = match report.is_anomaly {
+                    None => "Insufficient billing history.",
+                    Some(true) => "Deviation exceeds the threshold.",
+                    Some(false) => "Deviation within the threshold.",
                 };
                 ContentBlock::json(serde_json::json!({
                     "malo_id": report.malo_id,

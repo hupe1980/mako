@@ -24,6 +24,7 @@ use axum::{Json, Router, routing};
 use serde::Deserialize;
 
 use crate::error::Error;
+pub use crate::models::electricity::RequestMeta;
 use crate::models::electricity::{
     IdentificationParameter, MaloIdentResultNegative, MaloIdentResultPositive,
 };
@@ -137,16 +138,12 @@ impl MaloRegistry for StaticMaloRegistry {
 pub trait MaloIdentHandler: Send + Sync + 'static {
     /// `POST /maloId/request/v1` — NB receives a MaLo-ID identification request.
     ///
-    /// `sender_market_partner_id` is the 13-digit BDEW code of the requesting
-    /// Lieferant, extracted from the `marketPartnerId` HTTP header.  The NB
-    /// must use this to discover the LF's callback URL (e.g. from the BDEW
-    /// Verzeichnisdienst or a static partner map) and deliver the result via
-    /// `MaloIdentClient::send_positive_response` / `send_negative_response`.
+    /// The optional `marketPartnerId` claim must agree with the authenticated
+    /// caller. Derive the callback recipient from the authenticated identity.
     fn on_request(
         &self,
-        _tx_id: String,
-        _creation_dt: String,
-        _sender_market_partner_id: String,
+        _meta: RequestMeta,
+        _sender_market_partner_id: Option<rubo4e::identifiers::MarktpartnerId>,
         _params: IdentificationParameter,
     ) -> impl Future<Output = Result<(), Error>> + Send {
         async {
@@ -161,9 +158,8 @@ pub trait MaloIdentHandler: Send + Sync + 'static {
     /// positive identification result from the NB.
     fn on_positive_result(
         &self,
-        _tx_id: String,
-        _creation_dt: String,
-        _reference_id: String,
+        _meta: RequestMeta,
+        _reference_id: uuid::Uuid,
         _result: MaloIdentResultPositive,
     ) -> impl Future<Output = Result<(), Error>> + Send {
         async {
@@ -178,9 +174,8 @@ pub trait MaloIdentHandler: Send + Sync + 'static {
     /// negative identification result from the NB.
     fn on_negative_result(
         &self,
-        _tx_id: String,
-        _creation_dt: String,
-        _reference_id: String,
+        _meta: RequestMeta,
+        _reference_id: uuid::Uuid,
         _result: MaloIdentResultNegative,
     ) -> impl Future<Output = Result<(), Error>> + Send {
         async {
@@ -214,33 +209,28 @@ where
 
 // ── Handlers ──────────────────────────────────────────────────────────────────
 
-fn str_header(h: &HeaderMap, name: &str) -> String {
-    h.get(name)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_owned()
-}
-
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ReferenceQuery {
     #[serde(rename = "referenceId")]
-    reference_id: String,
+    reference_id: uuid::Uuid,
 }
 
 async fn handle_request<S: MaloIdentHandler>(
     State(svc): State<Arc<S>>,
+    meta: RequestMeta,
     headers: HeaderMap,
     Json(params): Json<IdentificationParameter>,
 ) -> Response {
-    match svc
-        .on_request(
-            str_header(&headers, "transactionId"),
-            str_header(&headers, "creationDateTime"),
-            str_header(&headers, "marketPartnerId"),
-            params,
-        )
-        .await
-    {
+    let sender = match super::one_header(&headers, "marketPartnerId") {
+        Ok(Some(raw)) => match raw.parse() {
+            Ok(id) => Some(id),
+            Err(_) => return StatusCode::BAD_REQUEST.into_response(),
+        },
+        Ok(None) => None,
+        Err(status) => return status.into_response(),
+    };
+    match svc.on_request(meta, sender, params).await {
         Ok(()) => StatusCode::ACCEPTED.into_response(),
         Err(e) => handler_error(e),
     }
@@ -248,19 +238,11 @@ async fn handle_request<S: MaloIdentHandler>(
 
 async fn handle_positive<S: MaloIdentHandler>(
     State(svc): State<Arc<S>>,
-    headers: HeaderMap,
+    meta: RequestMeta,
     Query(q): Query<ReferenceQuery>,
     Json(result): Json<MaloIdentResultPositive>,
 ) -> Response {
-    match svc
-        .on_positive_result(
-            str_header(&headers, "transactionId"),
-            str_header(&headers, "creationDateTime"),
-            q.reference_id,
-            result,
-        )
-        .await
-    {
+    match svc.on_positive_result(meta, q.reference_id, result).await {
         Ok(()) => StatusCode::ACCEPTED.into_response(),
         Err(e) => handler_error(e),
     }
@@ -268,19 +250,11 @@ async fn handle_positive<S: MaloIdentHandler>(
 
 async fn handle_negative<S: MaloIdentHandler>(
     State(svc): State<Arc<S>>,
-    headers: HeaderMap,
+    meta: RequestMeta,
     Query(q): Query<ReferenceQuery>,
     Json(result): Json<MaloIdentResultNegative>,
 ) -> Response {
-    match svc
-        .on_negative_result(
-            str_header(&headers, "transactionId"),
-            str_header(&headers, "creationDateTime"),
-            q.reference_id,
-            result,
-        )
-        .await
-    {
+    match svc.on_negative_result(meta, q.reference_id, result).await {
         Ok(()) => StatusCode::ACCEPTED.into_response(),
         Err(e) => handler_error(e),
     }

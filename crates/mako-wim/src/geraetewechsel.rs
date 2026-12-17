@@ -677,6 +677,11 @@ fn handle_answer(
             ));
         }
     };
+    if data.device_category.is_some() {
+        return Err(WorkflowError::rejected(
+            "a REST order cannot receive a UTILMD answer",
+        ));
+    }
     let request_pid = data.pruefidentifikator.as_u32();
 
     // The code decides the PID, not the other way round: an EBD
@@ -2432,6 +2437,11 @@ impl Workflow for WimDeviceChangeWorkflow {
                         ));
                     }
                 };
+                if data.device_category.is_some() {
+                    return Err(WorkflowError::rejected(
+                        "a REST order cannot receive an APERAK",
+                    ));
+                }
                 // The APERAK is the **technical** acknowledgement and decides
                 // nothing about the business case; the Bestätigung/Ablehnung is
                 // `DispatchAntwort`, on its own 3/5/7/1-Werktage clock.
@@ -3411,11 +3421,26 @@ mod tests {
         let state = events
             .iter()
             .fold(DeviceChangeState::New, WimDeviceChangeWorkflow::apply);
-        let DeviceChangeState::ValidationPassed(data) = state else {
+        let DeviceChangeState::ValidationPassed(data) = &state else {
             panic!("expected a validated order")
         };
         assert_eq!(data.device_category.as_deref(), Some("mME+KME"));
         assert_eq!(data.document_date, requested_date.to_string());
+        for command in [
+            DeviceChangeCommand::DispatchAperak {
+                positive: true,
+                reason: None,
+            },
+            DeviceChangeCommand::DispatchAntwort {
+                bestaetigt: true,
+                antwort_code: "E15".to_owned(),
+                bemerkung: None,
+                closure_includes_malo: None,
+                abweichender_termin: None,
+            },
+        ] {
+            assert!(WimDeviceChangeWorkflow::handle(&state, command).is_err());
+        }
     }
 
     #[test]

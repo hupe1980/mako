@@ -1710,6 +1710,9 @@ async fn signed_gateway_state_matches_the_installation_and_discards_household_me
         send(&event, "other-publisher").await.0,
         StatusCode::UNAUTHORIZED
     );
+    let mut foreign = event.clone();
+    foreign["tenantid"] = json!("foreign");
+    assert_eq!(send(&foreign, key).await.0, StatusCode::FORBIDDEN);
     let response = send(&event, key).await;
     assert_eq!(response.0, StatusCode::NO_CONTENT, "{}", response.1);
     assert_eq!(send(&event, key).await.0, StatusCode::NO_CONTENT);

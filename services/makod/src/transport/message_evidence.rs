@@ -41,15 +41,8 @@ pub(crate) async fn bind_paket_origin(
         .receiver()
         .and_then(|n| n.party_id.as_deref())
         .unwrap_or_default();
-    if audit["protocol"] != "as4"
-        || audit["direction"] != "inbound"
-        || audit["outcome"] != "accepted"
-        || audit["partner"] != sender
-        || audit["local_party"] != receiver
-        || audit["signal"]["signed"] != true
-        || audit["signer"]["certificate_der"]
-            .as_str()
-            .is_none_or(str::is_empty)
+    if crate::as4_evidence::market_receipt(record, asx::Direction::Inbound, receiver, sender)
+        .is_none()
     {
         return Err(EngineError::Deserialization(
             "Paket change lacks authenticated NBA evidence".into(),

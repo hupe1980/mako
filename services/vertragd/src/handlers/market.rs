@@ -336,7 +336,7 @@ async fn ersatzversorgung(ctx: &Ctx, tx: &mut sqlx::PgConnection, data: &Value) 
         None,
     )
     .await
-    .map_err(internal)?;
+    .map_err(super::contract_write_error)?;
     sqlx::query(
         "INSERT INTO ersatzversorgung_eroeffnungen (tenant, malo_id, zuordnungsbeginn, vertrag_id)
          VALUES ($1, $2, $3, $4)",

@@ -2166,6 +2166,8 @@ mod tests {
 
         let (state, server) = marktd_broken_under("/api/v1").await;
         let event = serde_json::json!({
+            "specversion": "1.0",
+            "source": mako_service::cloudevent::engine_source(&state.tenant),
             "id": "invoice-delivery",
             "dataclassification": "confidential", "dataregulation": "GDPR", "datacategory": "standard",
             "type": mako_events::mako::PROCESS_INITIATED,
@@ -2200,6 +2202,8 @@ mod tests {
     async fn invoice_receipt_requires_a_signed_representable_original_occurrence() {
         let state = state_with_marktd("http://127.0.0.1:1");
         let mut event = serde_json::json!({
+            "specversion": "1.0",
+            "source": mako_service::cloudevent::engine_source(&state.tenant),
             "id": "invoice-delivery",
             "dataclassification": "confidential", "dataregulation": "GDPR", "datacategory": "standard",
             "type": mako_events::mako::PROCESS_INITIATED,

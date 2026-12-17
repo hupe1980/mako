@@ -37,6 +37,52 @@ fn write_config(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
     path
 }
 
+#[test]
+fn erp_rotation_requires_distinct_directional_keys_and_a_cutoff() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = dir.path().join("previous.key");
+    std::fs::write(&old, "previous-key\n").unwrap();
+    let base = r#"
+[deployment]
+tenant = "stadtwerke-test"
+rollen = ["nb-strom"]
+[[party]]
+mp_id = "9900001000001"
+roles = ["NB"]
+primary = true
+[erp]
+webhook_url = "https://erp.example/events"
+"#;
+    let current = format!("{base}webhook_secret = 'current-key'\n");
+    let pair = format!(
+        "{current}previous_webhook_secret_file = '{}'\n",
+        old.display()
+    );
+    let cutoff = "previous_webhook_secret_until = '2027-01-03T11:00:00+01:00'";
+    let valid = format!("{pair}{cutoff}");
+    let (ok, log) = check(&valid, &[]);
+    assert!(ok, "{log}");
+    for invalid in [
+        base.to_owned(),
+        format!("{base}webhook_secret = 'whsec_!'"),
+        pair.clone(),
+        format!("{current}{cutoff}"),
+        format!("{pair}previous_webhook_secret_until = 'tomorrow'"),
+        format!("{current}previous_webhook_secret = 'whsec_Y3VycmVudC1rZXk='\n{cutoff}"),
+        format!("{valid}\n[marktd]\nwebhook_secret = 'previous-key'"),
+        format!("{valid}\n[marktd]\nwebhook_secret = 'whsec_Y3VycmVudC1rZXk='"),
+    ] {
+        let (ok, log) = check(&invalid, &[]);
+        assert!(!ok && log.contains("webhook"), "{log}");
+        for key in ["previous-key", "current-key", "whsec_Y3VycmVudC1rZXk="] {
+            assert!(
+                !log.contains(key),
+                "credential disclosed in configuration findings"
+            );
+        }
+    }
+}
+
 /// A valid volatile config passes `--check` with exit code 0.
 #[test]
 fn check_exits_zero_on_valid_config() {

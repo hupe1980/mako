@@ -140,9 +140,6 @@ mako-test-support.workspace = true
 rubo4e        = { workspace = true }
 tower         = { workspace = true }
 tokio         = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "net"] }
-# Real-PostgreSQL integration tests for the transactional outbox.
-testcontainers         = { workspace = true }
-testcontainers-modules = { workspace = true }
 
 [lints]
 workspace = true

@@ -22,7 +22,8 @@ use std::time::Duration;
 
 use edmd::domain::{TimeSeriesQuery, TimeSeriesRepository};
 use krafka::Record;
-use krafka::testing::FakeBroker;
+use krafka::testing::{ApiKey, FakeBroker, KafkaVersion};
+use mako_service::webhook::{ID_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tokio_util::sync::CancellationToken;
@@ -45,12 +46,42 @@ fn interval(from: OffsetDateTime, value: &str) -> serde_json::Value {
     })
 }
 
+fn signed(id: &str, value: Vec<u8>) -> Record {
+    let headers = mako_service::webhook::headers(SECRET.as_bytes(), id, 1_700_000_000, &value)
+        .expect("sign retained record");
+    let mut record = Record::new(TOPIC, value).key(&b"51238696012"[..]);
+    for (name, value) in headers {
+        record = record.header(name, value);
+    }
+    record
+}
+
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
-async fn produced_batches_are_stored_and_poison_pills_committed_past() {
+async fn classic_group_drains_signed_backlog() {
+    check_ingest(KafkaVersion::V3_9, ApiKey::JoinGroup).await;
+}
+
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn coordinator_without_finalized_feature_uses_classic_group() {
+    check_ingest(KafkaVersion::V4_0, ApiKey::JoinGroup).await;
+}
+
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn consumer_group_drains_signed_backlog() {
+    check_ingest(KafkaVersion::V4_0, ApiKey::ConsumerGroupHeartbeat).await;
+}
+
+async fn check_ingest(version: KafkaVersion, join: ApiKey) {
     let (repo, pool, _pg, _wh) = setup().await;
 
     let broker = FakeBroker::start().await.expect("fake broker");
+    broker.emulate(version);
+    if join == ApiKey::ConsumerGroupHeartbeat {
+        broker.set_finalized_feature("group.version", 1);
+    }
     broker.create_topic(TOPIC, 1);
     let kafka = broker.kafka().connect().await.expect("connect");
     let producer = kafka.producer().build().await.expect("producer");
@@ -82,19 +113,12 @@ async fn produced_batches_are_stored_and_poison_pills_committed_past() {
         valid.to_string().into_bytes(),
         b"{ this is not json".to_vec(),
         refused.to_string().into_bytes(),
-        anomalous.to_string().into_bytes(),
     ]
     .into_iter()
     .enumerate()
     {
         let id = format!("reading-{index}");
-        let headers = mako_service::webhook::headers(SECRET.as_bytes(), &id, 1_700_000_000, &value)
-            .expect("sign retained record");
-        let mut record = Record::new(TOPIC, value).key(&b"51238696012"[..]);
-        for (name, value) in headers {
-            record = record.header(name, value);
-        }
-        let _metadata = producer.send(record).await.expect("produce");
+        let _metadata = producer.send(signed(&id, value)).await.expect("produce");
     }
     let mut unsigned = valid.clone();
     unsigned["intervals"] = serde_json::json!([interval(t + time::Duration::hours(1), "99")]);
@@ -102,6 +126,28 @@ async fn produced_batches_are_stored_and_poison_pills_committed_past() {
         .send(Record::new(TOPIC, unsigned.to_string()))
         .await
         .expect("produce unsigned record");
+    for name in [ID_HEADER, TIMESTAMP_HEADER, SIGNATURE_HEADER] {
+        let record = || signed(name, unsigned.to_string().into_bytes());
+        let _duplicate = producer
+            .send(record().header(name, "duplicate"))
+            .await
+            .expect("duplicate");
+        let _null = producer
+            .send(record().null_header(name))
+            .await
+            .expect("null duplicate");
+    }
+    let mut excessive = unsigned.clone();
+    excessive["intervals"][0]["value_kwh"] = "0.000001".into();
+    let _refused = producer
+        .send(signed("precision", excessive.to_string().into_bytes()))
+        .await
+        .expect("unrepresentable quantity");
+    let last = producer
+        .send(signed("warning", anomalous.to_string().into_bytes()))
+        .await
+        .expect("last batch");
+    let expected = last.offset + 1;
     producer.close().await.expect("producer close");
 
     let cfg = edmd::config::KafkaIngestConfig {
@@ -117,15 +163,16 @@ async fn produced_batches_are_stored_and_poison_pills_committed_past() {
 
     // Malformed, refused and unsigned records must all leave the partition consumable.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-    while broker.committed_offset(GROUP, TOPIC, 0) != Some(5) {
+    while broker.committed_offset(GROUP, TOPIC, 0) != Some(expected) {
         assert!(
             tokio::time::Instant::now() < deadline,
-            "expected committed offset 5, got {:?}",
+            "expected committed offset {expected}, got {:?}",
             broker.committed_offset(GROUP, TOPIC, 0)
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     shutdown.cancel();
+    assert!(broker.request_count(join) > 0, "missing {join:?}");
 
     let reads = repo
         .query(&TimeSeriesQuery {

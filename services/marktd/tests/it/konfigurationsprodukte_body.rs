@@ -4,10 +4,6 @@
 //! An untyped `serde_json::Value` body has no fields, so `mako_service::Json`'s
 //! unknown-key refusal has nothing to refuse: a misspelt key is read as absent.
 //! These tests fail if the handler goes back to one.
-#![expect(
-    clippy::disallowed_methods,
-    reason = "a test connects straight to its throwaway container; pool sizing is a deployment concern"
-)]
 use marktd::daemon::Marktd;
 use marktd::pg::PgSteuerbareRessourceRepository;
 use tower::ServiceExt as _;
@@ -100,18 +96,8 @@ async fn a_bare_array_is_refused() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_valid_body_replaces_the_list() {
-    use testcontainers::ImageExt as _;
-    use testcontainers::runners::AsyncRunner as _;
-    use testcontainers_modules::postgres::Postgres;
-
-    let Ok(pg) = Postgres::default().with_tag("17-alpine").start().await else {
-        return;
-    };
-    let port = pg.get_host_port_ipv4(5432).await.expect("port");
-    let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-    let pool = sqlx::PgPool::connect(&url).await.expect("connect");
-    let mut cfg = load("../../deploy/demo/marktd.toml");
-    cfg.database.url = url;
+    let (pool, _pg) = mako_test_support::postgres::postgres(4).await;
+    let cfg = load("../../deploy/demo/marktd.toml");
     let app = mako_service::build_for_test_on::<Marktd>(cfg, pool.clone())
         .await
         .expect("the router builds");

@@ -280,18 +280,15 @@ impl Envelope<'_> {
 const NO_TRUSTED_INPUT: &str = "The event carried no identifier this plane could re-validate, so a planned specialist \
      had no trusted input to compile a plan from.";
 
-/// Whether this dispatch is the one that admitted the run.
-///
-/// Why [`Plane::erase`] did not complete.
-///
-/// Two kinds, because they are two answers: a deployment without a key ring
-/// cannot erase a case however often it is asked (`409`), while a key service
-/// or memory store that failed is this service's fault, and its text names
-/// store internals the caller is not shown (`500`).
+/// A policy refusal leaves the target intact. Store errors are private.
 #[derive(Debug)]
 pub enum EraseError {
     /// Case erasure was asked for and no `[keyring]` is configured.
     NoKeyRing,
+    CaseNotFound,
+    Held,
+    CaseOpen,
+    RunActive,
     /// The key service or the memory store failed.
     Store(anyhow::Error),
 }
@@ -300,6 +297,10 @@ impl std::fmt::Display for EraseError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NoKeyRing => f.write_str("case erasure requires a configured key ring"),
+            Self::CaseNotFound => f.write_str("case not found"),
+            Self::Held => f.write_str("the erasure target is under a hold"),
+            Self::CaseOpen => f.write_str("close the case before erasure"),
+            Self::RunActive => f.write_str("conclude the case's runs before erasure"),
             Self::Store(error) => write!(f, "{error:#}"),
         }
     }
@@ -307,9 +308,7 @@ impl std::fmt::Display for EraseError {
 
 impl std::error::Error for EraseError {}
 
-/// Recorded rather than inferred: "the same decision twice in the log" and "a
-/// redelivery answered with the original run" look identical without it, and
-/// only the first is a fault.
+/// Whether this dispatch admitted a run or found an existing one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Admitted {
@@ -718,7 +717,7 @@ pub struct Stores {
     pub quotas: Arc<dyn agentplane::quota::QuotaStore>,
     /// Where `memory_formation` writes and `Recall` reads.
     ///
-    /// Not optional: seven specialists declare `memory_formation`, and a
+    /// Not optional: specialists declare `memory_formation`, and a
     /// memory-forming agent on a plane without a memory store is a **build
     /// refusal**, so a suite that activates only `gabi-gas-agent` (no memory
     /// block) assembles while `enable_all` — the documented default — cannot
@@ -935,7 +934,7 @@ impl Plane {
             .tasks(stores.tasks)
             .timers(stores.timers)
             .events(stores.events)
-            // Where the seven memory-forming specialists write and recall.
+            // Where memory-forming specialists write and recall.
             // A manifest declaring `memory_formation` on a plane without this
             // is refused at build — the refusal that found the seam missing.
             .memory(stores.memory)
@@ -1044,34 +1043,47 @@ impl Plane {
         Arc::clone(&self.runtime)
     }
 
-    /// Destroy a case's wrapping key and/or forget one memory subject.
-    ///
-    /// # Errors
-    ///
-    /// Refuses case erasure when no key ring is configured and propagates key
-    /// service or memory-store failures.
-    pub async fn erase(
-        &self,
-        case: Option<CaseId>,
-        memory_subject: Option<&str>,
-        reason: &str,
-    ) -> Result<usize, EraseError> {
-        if let Some(case) = case {
-            let keyring = self.keyring.as_ref().ok_or(EraseError::NoKeyRing)?;
-            let scope = agentplane::keyring::scope(&self.tenant, &case.to_string());
-            keyring
-                .destroy(&scope, time::OffsetDateTime::now_utc(), reason)
-                .await
-                .map_err(|error| {
-                    EraseError::Store(anyhow::anyhow!("destroy case wrapping key: {error}"))
-                })?;
-        }
-        match memory_subject {
-            Some(subject) => self.memory.forget_subject(subject).await.map_err(|error| {
-                EraseError::Store(anyhow::anyhow!("forget memory subject: {error}"))
-            }),
-            None => Ok(0),
-        }
+    /// Record the erasure decision against the tenant's hold before destroying a key.
+    #[must_use = "a held or unfinished case cannot be erased"]
+    pub async fn erase_case(&self, case: CaseId, reason: &str) -> Result<(), EraseError> {
+        use agentplane::blob::EraseError as Failure;
+        let keyring = self.keyring.as_deref().ok_or(EraseError::NoKeyRing)?;
+        let cases = self
+            .runtime
+            .cases()
+            .ok_or_else(|| EraseError::Store(anyhow::anyhow!("case store unavailable")))?;
+        agentplane::blob::erase_case(
+            self.runtime.blobs().map(AsRef::as_ref),
+            cases.as_ref(),
+            Some(self.runtime.journal().as_ref()),
+            Some(keyring),
+            None,
+            &self.tenant,
+            case,
+            time::OffsetDateTime::now_utc(),
+            reason,
+        )
+        .await
+        .map(|_| ())
+        .map_err(|error| match error {
+            Failure::UnderLegalHold { .. } => EraseError::Held,
+            Failure::CaseStillOpen { .. } => EraseError::CaseOpen,
+            Failure::RunNotConcluded { .. } => EraseError::RunActive,
+            Failure::Store(agentplane::core::StoreError::NotFound(_)) => EraseError::CaseNotFound,
+            other => EraseError::Store(other.into()),
+        })
+    }
+
+    /// Forget one exact subject within the plane's tenant.
+    #[must_use = "a memory hold can block erasure"]
+    pub async fn forget_memory(&self, subject: &str) -> Result<usize, EraseError> {
+        self.memory
+            .forget_subject(subject)
+            .await
+            .map_err(|error| match error {
+                agentplane::core::StoreError::UnderLegalHold { .. } => EraseError::Held,
+                other => EraseError::Store(other.into()),
+            })
     }
 
     // Inbound-message delivery — waking a run suspended on `await_event` — is
@@ -2385,18 +2397,131 @@ mod tests {
         }
     }
 
-    /// umbrella-handoff/SR-217. Case and memory IDs can coincide across tenants.
+    fn erasure_plane(local: Stores, tenant: &TenantId, keyring: Arc<dyn KeyRing>) -> Plane {
+        let policy =
+            crate::plane::policy::engine(crate::plane::policy::DEFAULT_POLICY).expect("policy");
+        Plane::new(
+            local,
+            PlaneConfig {
+                owner: "erasure-test",
+                tenant,
+                activated: &Activation::named(vec![
+                    crate::skills::GabiAllocationTriage::NAME.to_owned(),
+                ]),
+                providers: Vec::new(),
+                tool_servers: Vec::new(),
+                policy,
+                keyring: Some(keyring),
+                outbox: None,
+                signer: None,
+                quota: agentplane::quota::TenantQuota::default(),
+            },
+        )
+        .expect("plane")
+    }
+
+    async fn open_matter(cases: &dyn CaseStore, name: &str) -> CaseId {
+        cases
+            .correlate_or_open(
+                "matter",
+                &[agentplane::core::CorrelationKey::new("doc", name)],
+                time::OffsetDateTime::now_utc(),
+            )
+            .await
+            .unwrap()
+            .case_id()
+    }
+
+    /// umbrella-handoff/SR-217. A case must belong to this tenant and be safe to erase.
     #[tokio::test]
     async fn erasing_a_case_destroys_its_wrapping_key() {
         let tenant = TenantId::new("9900357000004").expect("tenant");
-        let case = CaseId::generate();
+        let store = agentplane::store::RedbStore::open_in_memory().unwrap();
+        let other = TenantId::new("other-operator").unwrap();
+        let local = Stores::redb(store.clone(), &tenant);
+        let remote = Stores::redb(store, &other);
+        let cases = Arc::clone(&local.cases);
+        let case = open_matter(cases.as_ref(), "local").await;
+        let foreign = open_matter(remote.cases.as_ref(), "local").await;
+        remote.cases.close(foreign).await.unwrap();
         let keyring = Arc::new(agentplane::testkit::MemoryKeyRing::new());
         let scope = agentplane::keyring::scope(&tenant, &case.to_string());
-        let (_data_key, wrapped) = keyring.data_key(&scope).await.expect("data key");
-        let other = TenantId::new("other-operator").unwrap();
+        let (_, wrapped) = keyring.data_key(&scope).await.unwrap();
         let other_scope = agentplane::keyring::scope(&other, &case.to_string());
         let (_, other_wrapped) = keyring.data_key(&other_scope).await.unwrap();
+        let plane = erasure_plane(local, &tenant, keyring.clone());
+        assert!(matches!(
+            plane.erase_case(foreign, "wrong tenant").await,
+            Err(EraseError::CaseNotFound)
+        ));
+        assert!(matches!(
+            plane.erase_case(case, "open").await,
+            Err(EraseError::CaseOpen)
+        ));
+        let hold = agentplane::core::LegalHold {
+            placed_at: time::OffsetDateTime::now_utc(),
+            reason: "preservation order".into(),
+            by: agentplane::core::Operator::asserted("compliance").unwrap(),
+        };
+        assert!(cases.place_hold(case, &hold).await.unwrap());
+        cases.close(case).await.unwrap();
+        assert!(matches!(
+            plane.erase_case(case, "held").await,
+            Err(EraseError::Held)
+        ));
+        assert!(cases.erasure(case).await.unwrap().is_none());
+        keyring
+            .open(&wrapped)
+            .await
+            .expect("a refused key stays usable");
+        assert!(cases.release_hold(case).await.unwrap());
+        plane.erase_case(case, "approved").await.unwrap();
+        plane.erase_case(case, "retry").await.unwrap();
+        let decision = cases.erasure(case).await.unwrap().unwrap();
+        assert!(decision.complete);
+        assert_eq!(decision.reason, "approved");
+
+        keyring
+            .open(&other_wrapped)
+            .await
+            .expect("the other tenant keeps its case key");
+        assert!(
+            keyring.open(&wrapped).await.is_err(),
+            "the case key still opens after erasure"
+        );
+    }
+
+    #[tokio::test]
+    async fn erasure_requires_a_recorded_conclusion_for_every_run() {
+        let tenant = TenantId::new("local").unwrap();
+        let local = Stores::redb(
+            agentplane::store::RedbStore::open_in_memory().unwrap(),
+            &tenant,
+        );
+        let cases = Arc::clone(&local.cases);
+        let case = open_matter(cases.as_ref(), "unresolved").await;
+        cases
+            .attach_run(case, agentplane::core::RunId::generate())
+            .await
+            .unwrap();
+        cases.close(case).await.unwrap();
+        let keyring = Arc::new(agentplane::testkit::MemoryKeyRing::new());
+        let scope = agentplane::keyring::scope(&tenant, &case.to_string());
+        let (_, wrapped) = keyring.data_key(&scope).await.unwrap();
+        let plane = erasure_plane(local, &tenant, keyring.clone());
+        assert!(matches!(
+            plane.erase_case(case, "request").await,
+            Err(EraseError::RunActive)
+        ));
+        assert!(cases.erasure(case).await.unwrap().is_none());
+        keyring.open(&wrapped).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn erasure_honors_memory_holds_and_tenant_boundaries() {
+        let tenant = TenantId::new("9900357000004").expect("tenant");
         let store = agentplane::store::RedbStore::open_in_memory().unwrap();
+        let other = TenantId::new("other-operator").unwrap();
         let local = Stores::redb(store.clone(), &tenant);
         let remote = Stores::redb(store, &other);
         let item = agentplane::memory::MemoryItem {
@@ -2419,31 +2544,25 @@ mod tests {
             memory.remember(&item).await.unwrap();
         }
         let local_memory = Arc::clone(&local.memory);
-        let policy =
-            crate::plane::policy::engine(crate::plane::policy::DEFAULT_POLICY).expect("policy");
-        let plane = Plane::new(
+        let plane = erasure_plane(
             local,
-            PlaneConfig {
-                owner: "erasure-test",
-                tenant: &tenant,
-                activated: &Activation::named(vec![
-                    crate::skills::GabiAllocationTriage::NAME.to_owned(),
-                ]),
-                providers: Vec::new(),
-                tool_servers: Vec::new(),
-                policy,
-                keyring: Some(Arc::clone(&keyring) as Arc<dyn KeyRing>),
-                outbox: None,
-                signer: None,
-                quota: agentplane::quota::TenantQuota::default(),
-            },
-        )
-        .expect("plane");
-
-        let forgotten = plane
-            .erase(Some(case), Some(&item.subject), "subject request")
-            .await
-            .expect("erasure");
+            &tenant,
+            Arc::new(agentplane::testkit::MemoryKeyRing::new()),
+        );
+        local_memory.set_legal_hold(&item.id, true).await.unwrap();
+        assert!(matches!(
+            plane.forget_memory(&item.subject).await,
+            Err(EraseError::Held)
+        ));
+        assert!(
+            local_memory
+                .current(&item.id, None)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        local_memory.set_legal_hold(&item.id, false).await.unwrap();
+        let forgotten = plane.forget_memory(&item.subject).await.unwrap();
         assert_eq!(forgotten, 1);
         assert!(
             local_memory
@@ -2461,14 +2580,6 @@ mod tests {
                 .unwrap()
                 .content,
             item.content
-        );
-        keyring
-            .open(&other_wrapped)
-            .await
-            .expect("the other tenant keeps its case key");
-        assert!(
-            keyring.open(&wrapped).await.is_err(),
-            "the case key still opens after erasure"
         );
     }
 

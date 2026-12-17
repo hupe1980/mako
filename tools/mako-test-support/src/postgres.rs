@@ -87,3 +87,10 @@ pub async fn postgres(max_connections: u32) -> Database {
     }
     unreachable!("the second attempt either connects or reports the database error")
 }
+
+/// Reconnect to the same isolated database for code paths that require a URL.
+#[must_use]
+pub fn database_url(pool: &PgPool) -> String {
+    use sqlx::ConnectOptions as _;
+    pool.connect_options().to_url_lossy().into()
+}

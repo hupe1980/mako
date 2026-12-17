@@ -2068,6 +2068,7 @@ async fn issue_gas_master_data_inquiry(
     #[serde(deny_unknown_fields)]
     struct Request {
         message: String,
+        #[serde(default, deserialize_with = "super::present_selector")]
         upstream_process_id: Option<ProcessId>,
     }
     let body: Request = mako_service::json_from_value(payload.clone())
@@ -2244,17 +2245,18 @@ async fn issue_gas_master_data_inquiry(
 #[serde(deny_unknown_fields)]
 struct StammdatenAnfrageAntwortBody {
     /// Selects one received inquiry when several address the same location.
+    #[serde(default, deserialize_with = "super::present_selector")]
     process_id: Option<ProcessId>,
     /// The Marktlokation the Anfrage named as its Meldepunkt; the process is
     /// found by it. Exactly one of `malo_id` and `melo_id`.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::present_selector")]
     malo_id: Option<String>,
     /// The Messlokation the Anfrage named, where its column formats the
     /// Meldepunkt as a Zählpunktbezeichnung — the MSB's 44140 and the LF's
     /// 44162 (UTILMD AHB Gas 1.2 Kap. 5.12.1, S. 149; Kap. 5.12.7, `[951]`).
     /// The process is found by it, and the Marktlokation whose Stammdaten
     /// answer it is the one marktd assigns it to on the Änderungsdatum.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::present_selector")]
     melo_id: Option<String>,
     /// `SG4 STS+E01` DE 9013 — a code of the Antwort column's Codeliste
     /// (`mako_geli_gas::stammdatenaenderung::ANFRAGE_ANTWORTEN`): `ZG2`

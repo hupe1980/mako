@@ -26,14 +26,13 @@ impl Suite for Vertragd {
             .collect()
     }
 
-    /// makod's process events, relayed by marktd. A completion for a process
-    /// no contract waits on changes nothing.
+    /// An independent probe has no deployment tenant and names no waiting contract.
     fn inbound(&self) -> Vec<Inbound> {
         vec![Inbound {
             path: "/api/v1/events",
             event: json!(
                 mako_service::CloudEvent::new(
-                    mako_service::source("makod", "conformance"),
+                    "urn:mako-conformance:process",
                     mako_events::mako::PROCESS_COMPLETED,
                     "00000000-0000-4000-8000-00000000c0de",
                     json!({ "accepted": true, "malo_id": "51238696012" }),

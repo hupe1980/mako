@@ -1,6 +1,6 @@
 +++
-title = "makod Operator Guide"
-description = "Configure makod for AS4 and EDIFACT, run a three-participant supplier switch, and retrieve the original sent and received market messages."
+title = "makod operator guide for EDIFACT and AS4"
+description = "Configure BDEW AS4, run a supplier switch, match WiM replies to the original EDIFACT request and check signed receipts in makod."
 weight = 21
 +++
 `makod` runs the Mako process engine on a durable
@@ -309,6 +309,7 @@ environment and the container spec.
 | `webdienste.client_cert_pem` · `client_key_pem` · `signing_key_pem` · `signing_cert_pem` | the same key with `_file` |
 | `http.auth_keys` | `http.auth_keys_file` |
 | `erp.webhook_secret` | `erp.webhook_secret_file` |
+| `erp.previous_webhook_secret` | `erp.previous_webhook_secret_file` |
 | `marktd.api_key` | `marktd.api_key_file` |
 | `marktd.webhook_secret` | `marktd.webhook_secret_file` |
 
@@ -568,7 +569,7 @@ API keys and OIDC can be active at the same time.
 
 ### `[as4]` — AS4/ebMS3 inbound and outbound
 
-`asx` 0.21's `Profile::bdew()` fixes every security and wire setting of BDEW
+`asx` 0.24's `Profile::bdew()` fixes every security and wire setting of BDEW
 AS4-Profil 1.2: ECDSA on brainpoolP256r1 with an `X509PKIPathv1` token,
 ECDH-ES/ConcatKDF/AES-128-GCM with an `X509SKI` reference, sign then encrypt,
 gzip, the fixed Action, roles and `AgreementRef`, an empty `ConversationId`, CRL
@@ -703,7 +704,12 @@ DE 0007 follows the MP-ID (`500` BDEW, `502` DVGW, `14` GS1); the DE 0020
 Datenaustauschreferenz — also in UNZ and the Kap. 2.12 filename — derives from the
 outbox id, so retries reuse it.
 
-**Tracing.** An inbound `traceparent` is captured into every outbox message the
+**ERP signing.** Both ERP and EDIFACT webhook URLs require an outbound key.
+Use a different key for deliveries from marktd. For a rolling change, pair
+`previous_webhook_secret_file` with `previous_webhook_secret_until`.
+See [key rotation](@/docs/architecture/erp-integration.md#how-do-i-rotate-the-makod-webhook-key).
+
+**Tracing.** A valid version 00 `traceparent` is captured into every outbox message the
 request creates and re-injected on the ERP webhook and the CloudEvent. The AS4
 send runs in a span parented on it (`makod.as4.send`, with `asx.send` beneath);
 no `traceparent` header goes to the partner.
@@ -809,12 +815,32 @@ certificate's Marktpartner-ID and must strip any client-supplied copy:
 proxy_set_header X-Mako-Client-MP-ID $ssl_client_s_dn_cn;
 ```
 
-The header is read only with `trust_client_mp_id_header`. A request with no
-establishable caller is `400` — the §14a Endantwort and the WiM Bestätigung are
-addressed to the caller. The value must be a 13-digit MP-ID or a 16-character
-EIC; a repeated header is `400`. A WiM Order body whose `netzbetreiber_id`
-differs from the caller is `403`, checked before the `transactionId` idempotency
-guard.
+Enable `trust_client_mp_id_header` only behind that proxy. A missing or
+repeated caller header returns `400`. MaLo-ID callbacks use the authenticated
+13-digit MP-ID. A conflicting `marketPartnerId` header or WiM
+`netzbetreiberId` returns `403`.
+
+#### How do I retry a MaLo-ID request or WiM order?
+
+Send a fresh `transactionId` UUID and RFC 3339 `creationDateTime`. Set
+`initialTransactionId` to the original request UUID and keep the request
+content unchanged (API-Guideline 1.0b §3.4.1, pp. 11–12). A changed request returns `409`. A successful retry
+queues no second callback and opens no second WiM answer window. WiM REST
+orders are separate from EDIFACT business answers and APERAKs.
+
+#### How does makod identify a MaLo?
+
+Supply the MaLo-ID or a complete postal address with postal code, city,
+street and house number. Include the same country and house number suffix
+as the master record. Energy direction and additional supplied identifiers
+must match. The cache cannot verify a customer number. Ambiguous matches
+receive a negative response.
+
+The callback's `referenceId` is the original request UUID. A positive
+callback publishes `MaloIdentified` with its ERP continuation. For
+`maloid.lieferbeginn.fortsetzen`, replace `malo_id` in the Lieferbeginn
+payload with `tx_id`. The network operator at Berlin midnight on the
+Lieferbeginn date must match the identification result.
 
 ### §20b EnWG Netzzugangsplattform adapter {#netzzugangsplattform}
 
@@ -835,7 +861,7 @@ optional `details`. Each command records an `erfasst` entry in marktd's
 delivered:
 
 1. to the ERP webhook as `de.mako.engine.netzzugang.uebermittlungsbedarf`, for
-   submission via the NB's Webportal (signed when `--erp-webhook-secret` is set);
+   submission via the NB’s Webportal, signed with the ERP key;
 2. else, or on an undeserialisable payload, marked `fehlgeschlagen` and acked.
 
 No platform interface is published — § 20b Abs. 3 EnWG leaves it to a BNetzA
@@ -1086,6 +1112,12 @@ or `ORDRSP`, so the BDEW parser would accept them as the wrong type.
 | `process_not_found` | A NOMRES with no nomination to answer — only NOMINT initiates |
 
 makod addresses the DVGW CONTRL from the received UNB. A syntax error in one member holds the whole interchange and produces one rejection. A valid Gas APERAK also receives a CONTRL. See CONTRL AHB 1.0, chapters 1.2–1.3 and 2.3.1, and CONTRL MIG 2.0b, UCI, pp. 5–7.
+
+### Which process owns an APERAK or CONTRL notice?
+
+The ERP notice attaches to a process only when all matching references agree.
+If a lookup fails, no reference matches or several processes match, the ERP
+still receives the notice with `process_resolved: false`.
 
 ### Ingest durability
 
@@ -1479,9 +1511,25 @@ and UTILMD AHB Gas 1.2 (6 August 2026), chapter 5.8, p. 72.
 | `geli.kuendigung.bestaetigen` | `LFG` | GeLi Gas | 44017 | LFA confirms the Kündigung (`G_0006`) |
 | `geli.eog.bestaetigen` | `LFG` | GeLi Gas | 44014 | E/G confirms the EoG Zuordnung |
 
-If a request returns `409 reading_order_mismatch`, check the requester and
-document number. Select the intended PID from `orders_pids` and retry with
-that numeric `orders_pid`. The open deadlines stay in place.
+#### How do I answer a Datenabruf when two orders share a document number?
+
+On `409 reading_order_mismatch`, choose the intended entry in `open_orders`.
+Copy its four fields into the refusal or meter reading command. Supply the
+exact document number without leading or trailing spaces.
+
+```json
+{
+  "anfragender_mp_id": "9900357000004",
+  "msb_mp_id": "9900555000005",
+  "dokumentennummer": "DOK-42",
+  "orders_pid": 17004
+}
+```
+
+Only open orders addressed to the selected MSB appear. A supplied
+`msb_mp_id` must match that MSB. Omit optional selectors that do not apply.
+A null selector or a conflicting address leaves all deadlines unchanged.
+
 
 Inbound INVOIC requires a readable Fälligkeitsdatum in `SG8 DTM+265` (INVOIC AHB 1.0b, Kap. 3.1, pp. 16, 32, 39, 45, 53). For PID 31009, configure the payer’s MP-ID and role. The NB and ESA answer by the fourth Werktag before the Berlin date of the Zahlungsziel. The LF answers by the Zahlungsziel itself (WiM Strom Teil 1, Kap. 6.2 p. 88 and Kap. 3.6.3.8.2 p. 78; Teil 2, Kap. 4.5.2 p. 78).
 
@@ -1644,8 +1692,8 @@ Only fields the ERP owns; MP-IDs are resolved by the engine.
 | `gpke.datenabruf.anfordern` | `msb_mp_id`, `lokation_id`, `grund` (`Z46`/`Z47`/`Z49`), `wertzeitpunkt` (`YYYY-MM-DD`), `dokumentennummer` (optional, an..35) |
 | `wim.rechnungsabwicklung.beenden` | `malo_id`, `counterparty_mp_id`, `ausfuehrungsdatum` (`DTM+203`), `grund` (`Z61`/`Z62`/`Z63`, Muss from the MSB, none from the LF). The command envelope’s `marktrolle` selects the issuing party |
 | `wim.technik-aenderung.bestellen` | `besteller` (`NB`/`LF`), `msb_mp_id`, `melo_id`, `ausfuehrungsdatum` (`YYYY-MM-DD`), `produkte` (Codeliste der Konfigurationen Kap. 7, Ebene Messlokation; an LF only Einbau iMS / kME), `marktlokation` and `msb_marktlokation` (with „weitere Energieflussrichtung"), `dokumentennummer` (optional, an..35) |
-| `gpke.datenabruf.ablehnen` | `anfragender_mp_id`, `dokumentennummer`, `orders_pid` (number, required for ambiguous requests), `codeliste` (the tree), `antwortcode`, `ansprechpartner` (on a 19114) |
-| `gpke.datenabruf.werte-senden` | `anfragender_mp_id`, `dokumentennummer`, `orders_pid` (number, required for ambiguous requests), and either `werte` (each `quantity_kwh`, `dtm_from`, `dtm_to`, `obis_code`, optional `ersatzwert`) or `zaehlerstaende` (each `obis_code`, `quantity`, `gueltig`, optional `ablesedatum`; on an `ersatzwert` its `ersatzwert_verfahren` and `ersatzwert_grund`) with exactly one of `geraetenummer` (`RFF+MG`) or `konfigurations_id` (`RFF+AGK`, iMS) |
+| `gpke.datenabruf.ablehnen` | `anfragender_mp_id`, `dokumentennummer`, `orders_pid` (number, required for ambiguous requests), optional `msb_mp_id`, `codeliste` (the tree), `antwortcode`, `ansprechpartner` (on a 19114) |
+| `gpke.datenabruf.werte-senden` | `anfragender_mp_id`, `dokumentennummer`, `orders_pid` (number, required for ambiguous requests), optional `msb_mp_id`, and either `werte` (each `quantity_kwh`, `dtm_from`, `dtm_to`, `obis_code`, optional `ersatzwert`) or `zaehlerstaende` (each `obis_code`, `quantity`, `gueltig`, optional `ablesedatum`; on an `ersatzwert` its `ersatzwert_verfahren` and `ersatzwert_grund`) with exactly one of `geraetenummer` (`RFF+MG`) or `konfigurations_id` (`RFF+AGK`, iMS) |
 | `gpke.configuration.order` | `message` (one current ORDERS from UNH to UNT, with the configured issuing MP-ID in NAD+MS) |
 | `gpke.konfiguration.beantworten` | `absender_mp_id`, `dokumentennummer`, `codeliste` (a tree of the ORDRSP column), `antwortcode`, `freitext` (where the code names the problem), `planned_correction_at` (RFC 3339 with minute precision, required for 19130 A06) |
 | `gabi.allokationsliste.abonnieren` | `nb_mp_id`, `document` (unique order number), `month` (`YYYY-MM`) |
@@ -1676,7 +1724,7 @@ Only fields the ERP owns; MP-IDs are resolved by the engine.
 | `wim.ersteinbau.vorabinformation-senden` | `melo_id`, `wmsb_mp_id`, `umstellungszeitpunkt` (YYYY-MM-DD) |
 | `wim.ersteinbau.beantworten` | `melo_id`, optional `market_reference`, `antwortcode` (`E_0233`) |
 | `wim.ersteinbau.scheitern-melden` | `melo_id`, optional `market_reference`, `grund` (`Z74`/`Z75`), `reason` (optional, audit trail) |
-| `wim.technik-aenderung.beantworten` | `absender_mp_id`, `dokumentennummer` (the 17011's `BGM` DE 1004), `besteller` (`NB`/`LF`), `antwortcode`, `ansprechpartner` (`name`, `kommunikation`), `freitext` (with `A99`) — no other key; `A04`/`A05` on a `Z93` Bestellung are refused |
+| `wim.technik-aenderung.beantworten` | `absender_mp_id`, `dokumentennummer` (17011 BGM DE 1004), `besteller` (`NB`/`LF`), `antwortcode`, `ansprechpartner` (`name`, `kommunikation`), `freitext` (with `A99`). Only the addressed MSB can answer. A `Z93` Bestellung excludes `A04` and `A05`. |
 | `wim.technik-aenderung.ausfuehrung-melden` | `absender_mp_id`, `dokumentennummer`, `field_report`, `visit_on`, `outcome` (`ERFOLGREICH`, `KEIN_ZUGANG`, `KEINE_KOMMUNIKATIONSVERBINDUNG`, `MAPPING_NICHT_UMSETZBAR`, `SONSTIGES`), `detail` for `SONSTIGES`. The visit must fall within the accepted period. Record a failure immediately, including when its three-Werktag reporting window has lapsed. |
 | `wim.geraetewechselabsicht.anzeigen` | `msba_mp_id`, `melo_id`, `geraetewechseltermin`, `umfang` (`Z58`/`Z59`), `geraete` (`geraeteart`, `geraetenummern`), `sparte`, `dokumentennummer` (optional) |
 | `wim.geraeteuebernahme.bestellen` | `msba_mp_id`, `angebotsnummer` (the QUOTES' `BGM` DE 1004), `ausfuehrungsdatum`, `ansprechpartner`, `positionen` (the QUOTES' `LIN` numbers), `sparte`, `dokumentennummer` (optional) |
@@ -1696,6 +1744,17 @@ Strom 2.2 Kap. 5.3/5.4).
 the APERAK and the business decision. If several requests are open, select the
 matching BGM document, IDE transaction and parties from `open_references`.
 A supplied `process_id` must identify the same request.
+
+**How do I resolve an ambiguous answer?** `POST /api/v1/commands` returns
+`409 market_reference_ambiguous` for several matches or
+`404 market_reference_not_found` for no match. Neither consumes a deadline.
+Copy the intended entry from `open_references` into `market_reference` and retry.
+
+For business decisions, `POST /api/v1/probe/{command}` and `rehearse_command`
+return `selection.code` and `selection.open_references` on a mismatch.
+The Desk shows the references in the approval form and command palette.
+MCP `submit_command` sets `isError` and puts the code and candidates in
+`structuredContent`. A Datenabruf mismatch lists `open_orders` there.
 
 ³ The Anmeldung EoG takes only the command's facts; makod reads the
 Marktlokation's Stammdaten from marktd for the Zuordnungsbeginn
@@ -2253,7 +2312,7 @@ of its `[[subscriptions.endpoints]]` (see
 |---|---|
 | Endpoint | marktd's `makod` entry: `url` `http://makod:8080/webhooks/marktd`, `event_types` `de.mako.markt.malo.updated`, `secret` makod's `[marktd] webhook_secret`. The HTTP port must be open |
 | Backfill | makod reads marktd's whole MaLo list (`GET /api/v1/malos`, pages of 500) into the cache. `/health/ready` answers `503 not_ready:malo_backfill` until the backfill has succeeded; it retries with backoff up to 60 s |
-| Delivery | `POST /webhooks/marktd`, verified against `[marktd] webhook_secret` (Standard Webhooks; unsigned accepted only without a secret). makod reads the record back with `GET /api/v1/malos/{malo_id}` and upserts it; a `404` drops the entry |
+| Delivery | `POST /webhooks/marktd`, verified against `[marktd] webhook_secret` (Standard Webhooks). makod reads the record back with `GET /api/v1/malos/{malo_id}` and upserts it; a `404` drops the entry |
 | Failure | A read or cache write that fails answers `503`, so marktd redelivers with backoff and dead-letters after its budget — listed on marktd's `GET /api/v1/webhooks/endpoints/{id}/deliveries?status=failed` and replayable there |
 
 The cache record takes the NB and MSB from the Rollenzuordnungen valid today
@@ -2672,7 +2731,7 @@ boot consumes the same preflight output.
 | Config file | Schema parses; no unknown key; no secret both inline and by file |
 | `[[party]]` | MP-ID format, one code per Marktrolle, no mixed Strom+Gas entry (Kap. 2.13) |
 | `[deployment] rollen` | Declared; each role has exactly one `[[party]]` MP-ID and no MP-ID names an undeclared role |
-| `[marktd]` | With `url`, the HTTP port open for marktd's deliveries |
+| `[marktd]` | With `url`, open the HTTP port and set `api_key` and a dedicated `webhook_secret` |
 | Profiles | Every module has an active `edi-energy` profile for each of its message types |
 | Adapter coverage | Every adapter registry accepts every format version the profile registry declares |
 | Dispatch completeness | Every workflow the `PidRouter` reaches has an ingest dispatch arm |
@@ -2739,7 +2798,7 @@ durable for the next start.
 | **OutboxErpWorker** | continuous (with `--erp-webhook-url`) | POSTs CloudEvents to the ERP webhook — in a deployment, marktd's `[webhook] inbound_path`, which relays them to its webhook subscribers |
 | **DeadlineScheduler** | `--deadline-poll-interval-secs` (30 s) | Dispatches due deadlines |
 | **MabisZpRegister projection** | `--projection-checkpoint-interval` | Folds the MaBiS-ZP lifecycle into the set of activated Zählpunkte |
-| **retention-purge-worker** | daily | Evicts AS4 dedup entries after 8 days (`asx` 0.21 requires at least 7) and spent `Idempotency-Key` records |
+| **retention-purge-worker** | daily | Evicts AS4 dedup entries after 8 days (`asx` 0.24 requires at least 7) and spent `Idempotency-Key` records |
 | JWKS refresh | `oidc.jwks_refresh_secs` | With OIDC enabled |
 
 ### Deadline dispatch

@@ -9,39 +9,20 @@
 //!
 //! ```bash
 //! PostgreSQL is self-managed via testcontainers (only a Docker daemon is
-//! required); tests skip gracefully when Docker is unavailable:
+//! required):
 //!
 //! just test-marktd-db
 //! ```
-#![expect(
-    clippy::disallowed_methods,
-    reason = "a test connects straight to its throwaway container; pool sizing and lifetimes are a deployment concern"
-)]
 
 use mako_markt::repository::MabisZpRecord;
 use mako_service::cedar::{CedarEnforcer, CedarPrincipal};
 use marktd::pg::PgMabisZpRepository;
-use sqlx::PgPool;
 use time::OffsetDateTime;
 
-const SCHEMA: &str = include_str!("../../migrations/0001_initial.sql");
 const TENANT: &str = "9900357000004";
 const OTHER_TENANT: &str = "9900987654321";
 const EIC: &str = "11YAPG4CTRDNZ--P";
 const ZP: &str = "DE0004030099000000000000000012345";
-
-async fn test_pool() -> Option<(PgPool, PgContainer)> {
-    let (url, container) = pg_container().await?;
-    let pool = PgPool::connect(&url).await.ok()?;
-    sqlx::raw_sql(SCHEMA)
-        .execute(&pool)
-        .await
-        .expect("apply schema");
-    mako_service::outbox::ensure_schema(&pool)
-        .await
-        .expect("outbox schema");
-    Some((pool, container))
-}
 
 fn record(eic: &str, zp: &str, tenant: &str) -> MabisZpRecord {
     MabisZpRecord {
@@ -78,10 +59,7 @@ fn cedar_policy_registers_the_mabis_zp_scopes() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_unassigned_territory_returns_none_rather_than_a_fallback() {
-    let Some((pool, _c)) = test_pool().await else {
-        eprintln!("skipping: Docker unavailable");
-        return;
-    };
+    let (pool, _c) = crate::test_pool().await;
     let repo = PgMabisZpRepository::new(pool);
 
     // The whole point of the store: absence is a distinct, actionable answer.
@@ -96,10 +74,7 @@ async fn an_unassigned_territory_returns_none_rather_than_a_fallback() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn upsert_is_idempotent_and_replaces_the_assignment() {
-    let Some((pool, _c)) = test_pool().await else {
-        eprintln!("skipping: Docker unavailable");
-        return;
-    };
+    let (pool, _c) = crate::test_pool().await;
     let repo = PgMabisZpRepository::new(pool);
 
     repo.upsert(record(EIC, ZP, TENANT)).await.expect("insert");
@@ -123,10 +98,7 @@ async fn upsert_is_idempotent_and_replaces_the_assignment() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_meldepunkt_can_never_equal_the_bilanzierungsgebiet() {
-    let Some((pool, _c)) = test_pool().await else {
-        eprintln!("skipping: Docker unavailable");
-        return;
-    };
+    let (pool, _c) = crate::test_pool().await;
     let repo = PgMabisZpRepository::new(pool);
 
     // This substitution is the exact defect the table exists to prevent, and it
@@ -150,10 +122,7 @@ async fn the_meldepunkt_can_never_equal_the_bilanzierungsgebiet() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn another_territorys_eic_is_rejected_as_a_meldepunkt() {
-    let Some((pool, _c)) = test_pool().await else {
-        eprintln!("skipping: Docker unavailable");
-        return;
-    };
+    let (pool, _c) = crate::test_pool().await;
     let repo = PgMabisZpRepository::new(pool);
 
     // A different, well-formed 16-character EIC — passes `mabis_zp_not_the_gebiet`.
@@ -175,10 +144,7 @@ async fn another_territorys_eic_is_rejected_as_a_meldepunkt() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_empty_meldepunkt_is_rejected() {
-    let Some((pool, _c)) = test_pool().await else {
-        eprintln!("skipping: Docker unavailable");
-        return;
-    };
+    let (pool, _c) = crate::test_pool().await;
     let repo = PgMabisZpRepository::new(pool);
 
     // An empty LOC+172 would be filed as a blank Meldepunkt.
@@ -188,10 +154,7 @@ async fn an_empty_meldepunkt_is_rejected() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn assignments_are_tenant_scoped() {
-    let Some((pool, _c)) = test_pool().await else {
-        eprintln!("skipping: Docker unavailable");
-        return;
-    };
+    let (pool, _c) = crate::test_pool().await;
     let repo = PgMabisZpRepository::new(pool);
 
     repo.upsert(record(EIC, ZP, TENANT)).await.expect("insert");
@@ -223,10 +186,7 @@ async fn assignments_are_tenant_scoped() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn list_is_ordered_and_scoped() {
-    let Some((pool, _c)) = test_pool().await else {
-        eprintln!("skipping: Docker unavailable");
-        return;
-    };
+    let (pool, _c) = crate::test_pool().await;
     let repo = PgMabisZpRepository::new(pool);
 
     for (eic, zp) in [
@@ -244,24 +204,4 @@ async fn list_is_ordered_and_scoped() {
         vec!["11YAAAAAAAAAA--H", "11YMMMMMMMMMM--X", "11YZZZZZZZZZZ--1"],
         "list must be ascending by Bilanzierungsgebiet"
     );
-}
-
-/// The Postgres container guard a test holds until it ends — dropping it removes
-/// the container (testcontainers cleans up on `Drop`; no leak, no external reaper).
-type PgContainer = testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>;
-
-/// Start a fresh throwaway `postgres:17-alpine` and return its URL plus the
-/// container guard. `None` when Docker is unavailable (tests skip gracefully).
-async fn pg_container() -> Option<(String, PgContainer)> {
-    use testcontainers::ImageExt;
-    use testcontainers::runners::AsyncRunner;
-    use testcontainers_modules::postgres::Postgres;
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .ok()?;
-    let port = container.get_host_port_ipv4(5432).await.ok()?;
-    let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-    Some((url, container))
 }

@@ -1,6 +1,6 @@
 +++
 title = "edmd Operator Guide"
-description = "Operator guide for edmd, the energy-data daemon: MSCONS and iMSys readings, quality scoring, validation, virtual meters and § 60 MsbG Ersatzwerte."
+description = "Ingest MSCONS and iMSys readings in edmd, configure Kafka authentication, assess data quality and calculate Ersatzwerte."
 weight = 27
 +++
 `edmd` is the **Energy Data Management daemon**: it stores meter readings and
@@ -601,7 +601,9 @@ group_id          = "edmd-ingest"
 # message_hmac_secret = "env:EDMD_KAFKA_HMAC"
 ```
 
-One JSON document per record, the bulk-endpoint shape:
+Send one JSON document per record. Put readings in `intervals` and supply
+`value_kwh` with at most five decimal places. Omit `source` for `IOT_PUSH`
+and `quality` for `MEASURED`. Unknown fields and null labels are refused.
 
 ```json
 {
@@ -615,19 +617,20 @@ One JSON document per record, the bulk-endpoint shape:
 }
 ```
 
-- Same pipeline as every door: validation, quality grade, audited upsert.
-- An absent or unrecognised `sparte`, or an unrecognised `source`, is refused, and the record skipped and
-  logged like any poison pill.
-- With `message_hmac_secret`, every record must carry the Standard Webhooks
-  headers (`webhook-id`, `webhook-timestamp`, `webhook-signature`) over
-  the original UTF-8 JSON bytes. The signature covers the ID, timestamp and value.
-  edmd checks retained records at their signed timestamp and skips records that
-  fail verification. With signing disabled, access relies on the topic ACL.
-- At-least-once: offsets commit after the store; a storage failure redelivers
-  the batch. A new consumer group starts at the **earliest** offset.
-- The consumer leaves its group whenever it stops, so a reconnect or the next
-  instance is assigned the partitions at once. A commit refused during a
-  rebalance is retried after the next poll.
+Restrict topic writes to trusted producers. Without `message_hmac_secret`, the
+topic ACL is the only producer check. With signing enabled, send exactly one
+non-null value for each lowercase Standard Webhooks header (`webhook-id`,
+`webhook-timestamp`, `webhook-signature`). Sign the original JSON bytes with
+the ID and timestamp. Edmd verifies retained records at their signed timestamp.
+A blank, unresolved or malformed key blocks startup when ingest is enabled.
+
+Edmd uses KIP-848 when the coordinator offers `ConsumerGroupHeartbeat` v1 or
+later and the cluster has finalized `group.version` at 1 or higher. Otherwise
+it joins a classic group. New groups read from the earliest available offset. Edmd logs
+and skips records that fail authentication, decoding or validation. Accepted
+readings pass through quality checks and audited upsert before offset commit.
+Definite storage refusals are logged and skipped. Uncertain writes trigger redelivery. A rebalance can delay commit until the
+next poll.
 
 ### Zählerstandsgang
 

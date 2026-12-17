@@ -17,15 +17,12 @@ pub use verified::verified_router;
 use std::future::Future;
 use std::sync::Arc;
 
-use axum::extract::{FromRequestParts, Query, Request, State};
-use axum::http::request::Parts;
-use axum::http::{HeaderMap, StatusCode};
-use axum::middleware::{self, Next};
+use axum::extract::{Query, State};
+use axum::http::StatusCode;
+use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::{Router, routing};
 use serde::Deserialize;
-use time::{OffsetDateTime, format_description::well_known::Rfc3339};
-use uuid::Uuid;
 
 use crate::error::Error;
 use crate::models::electricity::{
@@ -183,7 +180,7 @@ pub fn router_behind_verifier<S>(state: Arc<S>) -> Router
 where
     S: ControlMeasuresHandler,
 {
-    routes(state).route_layer(middleware::from_fn(empty_body))
+    routes(state).route_layer(middleware::from_fn(super::empty_body))
 }
 
 fn routes<S: ControlMeasuresHandler>(state: Arc<S>) -> Router {
@@ -296,54 +293,6 @@ struct InformationQuery {
 // ── Handlers ──────────────────────────────────────────────────────────────────
 
 pub use crate::models::electricity::RequestMeta;
-
-fn one_header<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, StatusCode> {
-    let mut values = headers.get_all(name).iter();
-    let value = values
-        .next()
-        .map(|v| v.to_str())
-        .transpose()
-        .map_err(|_| StatusCode::BAD_REQUEST)?;
-    if values.next().is_some() {
-        return Err(StatusCode::BAD_REQUEST);
-    }
-    Ok(value)
-}
-
-impl<S: Send + Sync> FromRequestParts<S> for RequestMeta {
-    type Rejection = StatusCode;
-    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
-        let id = |name| {
-            one_header(&parts.headers, name)?
-                .map(Uuid::parse_str)
-                .transpose()
-                .map_err(|_| StatusCode::BAD_REQUEST)
-        };
-        Ok(Self {
-            transaction_id: id("transactionId")?.ok_or(StatusCode::BAD_REQUEST)?,
-            initial_transaction_id: id("initialTransactionId")?,
-            creation_date_time: OffsetDateTime::parse(
-                one_header(&parts.headers, "creationDateTime")?.ok_or(StatusCode::BAD_REQUEST)?,
-                &Rfc3339,
-            )
-            .map_err(|_| StatusCode::BAD_REQUEST)?,
-        })
-    }
-}
-
-async fn empty_body(request: Request, next: Next) -> Response {
-    let (parts, body) = request.into_parts();
-    if parts
-        .headers
-        .get(axum::http::header::CONTENT_LENGTH)
-        .is_some_and(|v| v.as_bytes() != b"0")
-        || axum::body::to_bytes(body, 0).await.is_err()
-    {
-        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
-    }
-    next.run(Request::from_parts(parts, axum::body::Body::empty()))
-        .await
-}
 
 /// Parse a path segment into a [`LocationId`].
 ///

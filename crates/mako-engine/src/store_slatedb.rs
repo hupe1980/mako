@@ -788,19 +788,36 @@ impl SlateDbStore {
         key: &str,
         notice: &OutboxMessage,
     ) -> Result<(), EngineError> {
+        self.enqueue_bound_once(namespace, key, b"published", notice)
+            .await
+            .map(|_| ())
+    }
+
+    /// Enqueue once and atomically remember the request binding. A different
+    /// binding under the same key returns `false` without enqueueing.
+    ///
+    /// # Errors
+    /// Retry a storage failure with the same key and binding.
+    #[must_use = "a mismatched binding must not acknowledge the request"]
+    pub async fn enqueue_bound_once(
+        &self,
+        namespace: KvNamespace,
+        key: &str,
+        binding: &[u8],
+        notice: &OutboxMessage,
+    ) -> Result<bool, EngineError> {
         let transaction = self
             .db
             .begin(IsolationLevel::SerializableSnapshot)
             .await
             .map_err(to_store_err)?;
         let key = namespace.key(key);
-        if transaction
+        if let Some(existing) = transaction
             .get(key.as_bytes())
             .await
             .map_err(to_store_err)?
-            .is_some()
         {
-            return Ok(());
+            return Ok(existing.as_ref() == binding);
         }
         let count = read_om_count_txn(&transaction).await?;
         transaction
@@ -808,10 +825,10 @@ impl SlateDbStore {
             .map_err(to_outbox_err)?;
         write_outbox_entries_txn(&transaction, std::slice::from_ref(notice))?;
         transaction
-            .put(key.as_bytes(), notice.message_id.to_string().as_bytes())
+            .put(key.as_bytes(), binding)
             .map_err(to_store_err)?;
         commit_durable(transaction).await.map_err(to_store_err)?;
-        Ok(())
+        Ok(true)
     }
 
     /// Return a [`SlateDbProcessRegistry`] that shares the underlying database.
@@ -980,6 +997,49 @@ impl SlateDbStore {
         ))
     }
 
+    /// Apply a batch only if all observed values still match. A missing
+    /// value in a precondition means absent, in a write it means delete.
+    ///
+    /// # Errors
+    /// Storage failures propagate. Rebuild the batch on `false`.
+    #[must_use = "retry a stale snapshot"]
+    pub async fn kv_compare_exchange(
+        &self,
+        expected: &[KvEntry<'_>],
+        writes: &[KvEntry<'_>],
+    ) -> Result<bool, EngineError> {
+        let txn = self
+            .db
+            .begin(IsolationLevel::SerializableSnapshot)
+            .await
+            .map_err(to_store_err)?;
+        for &(ns, suffix, value) in expected {
+            if txn
+                .get(ns.key(suffix).as_bytes())
+                .await
+                .map_err(to_store_err)?
+                .as_deref()
+                != value
+            {
+                txn.rollback();
+                return Ok(false);
+            }
+        }
+        for &(ns, suffix, value) in writes {
+            let key = ns.key(suffix);
+            match value {
+                Some(bytes) => txn.put(key.as_bytes(), bytes),
+                None => txn.delete(key.as_bytes()),
+            }
+            .map_err(to_store_err)?;
+        }
+        match commit_durable(txn).await {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == ErrorKind::Transaction => Ok(false),
+            Err(e) => Err(to_store_err(e)),
+        }
+    }
+
     /// Delete a raw byte blob. A no-op when the key is absent.
     ///
     /// The full storage key is `ns.as_str() + suffix`.
@@ -1043,6 +1103,9 @@ impl SlateDbStore {
 }
 
 // ── KvNamespace ───────────────────────────────────────────────────────────────
+
+/// Namespace, key suffix and optional value for a conditional KV batch.
+pub type KvEntry<'a> = (KvNamespace, &'a str, Option<&'a [u8]>);
 
 /// A type-safe namespace prefix for raw KV operations on [`SlateDbStore`].
 ///
@@ -2421,7 +2484,7 @@ impl SnapshotStore for SlateDbSnapshotStore {
 ///
 /// Call [`purge_expired`] periodically to reclaim storage; nothing else
 /// purges. The retention is the caller's: `makod` keeps keys for 8 days,
-/// above the 7 days asx 0.21 requires of an AS4 dedup store.
+/// above the 7 days asx 0.24 requires of an AS4 dedup store.
 ///
 /// Obtain via [`SlateDbStore::as_inbox_store`].
 ///

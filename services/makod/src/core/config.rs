@@ -28,6 +28,7 @@
 //! | `webdienste.signing_key_pem` | `webdienste.signing_key_pem_file` |
 //! | `http.auth_keys` | `http.auth_keys_file` |
 //! | `erp.webhook_secret` | `erp.webhook_secret_file` |
+//! | `erp.previous_webhook_secret` | `erp.previous_webhook_secret_file` |
 //! | `marktd.api_key` | `marktd.api_key_file` |
 //! | `marktd.webhook_secret` | `marktd.webhook_secret_file` |
 //!
@@ -768,6 +769,13 @@ pub struct ErpConfig {
     /// Path to a file holding the webhook signing secret. Preferred over
     /// `webhook_secret`.
     pub webhook_secret_file: Option<PathBuf>,
+
+    /// Optional second signing key during rotation.
+    pub previous_webhook_secret: Option<String>,
+    /// File alternative to the inline previous key.
+    pub previous_webhook_secret_file: Option<PathBuf>,
+    /// Exclusive RFC 3339 expiry for the previous key.
+    pub previous_webhook_secret_until: Option<String>,
 
     /// URL that receives rendered outbound EDIFACT as CloudEvents when no AS4
     /// signing material is configured (development / ERP-side transport).

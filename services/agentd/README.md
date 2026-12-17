@@ -15,11 +15,15 @@ assistant before the first question and marks generated answers.
 | **Database** | the journal — `redb` (single instance) or PostgreSQL (`[journal]`) |
 | **MCP** | client only: mako's MCP servers publish 54 step-by-step prompts across 11 servers |
 | **Specialists** | 30 manifests in [`agents/`](agents/) — 28 `tool-calling`, 2 model-free coded skills |
-| **Grants** | 161 grants across 30 manifests, all read-only. At startup each remote tool must appear once with `readOnlyHint: true` and `_meta.x-mcp.level = read`. A conflicting `reviewed_authority` blocks startup. |
+| **Grants** | 157 grants across 30 manifests, all read-only. At startup each remote tool must appear once with `readOnlyHint: true` and `_meta.x-mcp.level = read`. A conflicting `reviewed_authority` blocks startup. |
 | **Answers** | All 30 specialists declare a closed `output.schema` |
 | **Emits** | `de.mako.agent.decision.made` to `audit_webhook_url` |
 | **Consumes** | CloudEvents at `POST /webhook`, routed by each specialist's subscription |
 | **Depends on** | the MCP servers in `[mcp_servers]`; a model provider |
+
+For invoice review, use billingd’s deterministic findings. Request a German
+explanation from `billing-anomaly-agent` with `record_id` and an optional
+one-based `position_number`. It has no event subscription or approval authority.
 
 ## Run
 
@@ -38,8 +42,13 @@ AGENTD_CONFIG=deploy/demo/agentd.toml cargo run -p agentd -- --check-config
 | `POST /api/v1/runs/{run}/stopp` · `/bewertung` | stop a run; record a person's verdict |
 | `GET /api/v1/hinweise`, `/api/v1/vorschlaege` | the Desk's worklist rows and waiting proposals, each with its Prüfvermerk (processd `rehearse_decision`, makod `rehearse_command`) |
 | `GET /api/v1/agents`, `/api/v1/agents/catalog` | what runs here, for the Desk's Beipackzettel |
-| `POST /api/v1/erasure` | crypto-shred a case or forget a memory subject (GDPR Art. 17) |
+| `POST /api/v1/erasure` | erase a closed case or forget one memory subject |
 | `/api/v1/oversight/*` | agentplane's worklist, runs, cases and four-eyes decisions (with `[oidc]`) |
+
+For erasure, send a nonblank `reason` and one `target` containing either
+`case_id` or `memory_subject`. A hold blocks erasure. Finish all runs and
+close the case before requesting key destruction. Verify occupancy separately
+when a memory subject identifies a delivery point.
 
 `GET /api/v1/openapi.json` serves the OpenAPI 3.1 document of agentd's own
 `/api/v1` routes, committed as [`openapi.json`](openapi.json). The

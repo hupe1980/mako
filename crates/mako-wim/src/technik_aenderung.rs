@@ -164,13 +164,10 @@ pub fn beauftragungsart(bgm_1001: &str) -> Option<mako_pruefung::codes::TechnikB
     }
 }
 
-/// The key a received Auftrag runs under: the sender's MP-ID and the ORDERS'
-/// Dokumentennummer (`BGM` DE 1004).
-///
-/// Each sender assigns its own document numbers and can order several visits at the same Messlokation.
+/// The addressed 17011 order. A document number may recur at another MSB.
 #[must_use]
-pub fn auftrag_key(sender: &str, dokumentennummer: &str) -> String {
-    format!("technik-auftrag:{sender}:{dokumentennummer}")
+pub fn auftrag_key(sender: &str, receiver: &str, dokumentennummer: &str) -> String {
+    format!("technik-auftrag:{sender}:{receiver}:{dokumentennummer}")
 }
 
 /// When the MSB's answer to the received ORDERS `pid` is due, from its row in

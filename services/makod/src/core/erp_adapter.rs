@@ -2,7 +2,7 @@
 
 use mako_engine::erp::{ErpAdapter, ErpAdapterError, ErpEvent, ErpEventType};
 use mako_engine::metrics::{EngineMetrics, ProcessOutcome};
-use secrecy::{ExposeSecret as _, SecretString};
+use mako_service::webhook::SigningKeys;
 use serde::Serialize;
 use tracing::{info, warn};
 
@@ -51,7 +51,8 @@ fn cloud_event(event: ErpEvent) -> mako_service::CloudEvent {
             event.payload,
         )
         .with_id(event.idempotency_key)
-        .extension_opt("correlationid", process);
+        .extension_opt("correlationid", process)
+        .extension_opt("traceparent", event.trace_context.as_deref());
         envelope.time = event.occurred_at;
         envelope.dataschema = event.payload_schema;
         return envelope;
@@ -95,14 +96,11 @@ fn cloud_event(event: ErpEvent) -> mako_service::CloudEvent {
 pub struct WebhookErpAdapter {
     client: reqwest::Client,
     erp_url: String,
-    shared_secret: Option<SecretString>,
+    keys: SigningKeys,
 }
 
 impl WebhookErpAdapter {
     /// Create a new adapter that POSTs to `erp_url`.
-    ///
-    /// `shared_secret` — when `Some`, the body is signed with HMAC-SHA256 and
-    /// the signature is sent as `webhook-signature: v1,<base64>`.
     ///
     /// The default HTTP timeout is 30 seconds.  Use [`WebhookErpAdapter::with_timeout`]
     /// to override.
@@ -112,8 +110,8 @@ impl WebhookErpAdapter {
     /// Panics if the `reqwest::Client` cannot be built (e.g. TLS stack
     /// unavailable).
     #[must_use]
-    pub fn new(erp_url: impl Into<String>, shared_secret: Option<SecretString>) -> Self {
-        Self::with_timeout(erp_url, shared_secret, std::time::Duration::from_secs(30))
+    pub fn new(erp_url: impl Into<String>, keys: SigningKeys) -> Self {
+        Self::with_timeout(erp_url, keys, std::time::Duration::from_secs(30))
     }
 
     /// Create a new adapter with a custom per-request HTTP timeout.
@@ -127,7 +125,7 @@ impl WebhookErpAdapter {
     #[must_use]
     pub fn with_timeout(
         erp_url: impl Into<String>,
-        shared_secret: Option<SecretString>,
+        keys: SigningKeys,
         timeout: std::time::Duration,
     ) -> Self {
         let client = reqwest::Client::builder()
@@ -137,7 +135,7 @@ impl WebhookErpAdapter {
         Self {
             client,
             erp_url: erp_url.into(),
-            shared_secret,
+            keys,
         }
     }
 }
@@ -157,31 +155,20 @@ impl ErpAdapter for WebhookErpAdapter {
             .header("Content-Type", "application/cloudevents+json")
             .header("X-Idempotency-Key", &envelope.id);
 
-        // W3C trace-context propagation: the ERP continues the trace the
-        // inbound transport started.
-        if let Some(tp) = envelope
-            .extensions
-            .get("traceparent")
-            .and_then(serde_json::Value::as_str)
-        {
-            builder = builder.header("traceparent", tp);
-        }
-
-        if let Some(secret) = &self.shared_secret {
-            // The one canonical signer — Standard Webhooks. The ERP and marktd's
-            // ingest authenticate every mako CloudEvent the same way, regardless
-            // of emitter, and `webhook-id` is the idempotency key they were
-            // already deduplicating on.
-            for (name, value) in mako_service::webhook::configured_headers(
-                secret.expose_secret(),
+        builder = mako_service::webhook::with_traceparent(
+            builder,
+            envelope.extensions.get("traceparent"),
+        );
+        for (name, value) in self
+            .keys
+            .headers(
                 &envelope.id,
                 time::OffsetDateTime::now_utc().unix_timestamp(),
                 &body,
             )
             .map_err(ErpAdapterError::payload)?
-            {
-                builder = builder.header(name, value);
-            }
+        {
+            builder = builder.header(name, value);
         }
 
         let resp = builder
@@ -1019,6 +1006,21 @@ fn extract_pid(payload: &serde_json::Value) -> u32 {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn webhook_receivers_derive_the_engine_tenant_from_the_deployment_key() {
+        for tenant in [
+            "north",
+            "north:tenant:south",
+            "c4e90a84-c519-4b9c-9e73-8a5543043423",
+        ] {
+            let id = mako_engine::ids::TenantId::from_tenant(tenant);
+            assert_eq!(
+                mako_service::cloudevent::engine_source(tenant),
+                mako_service::source("makod", &id.to_string())
+            );
+        }
+    }
+
+    #[test]
     fn process_schemas_match_the_emitted_data() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("events");
         let schema = mako_service::cloudevent::event_schema::<super::ProcessAnsweredData>();
@@ -1275,6 +1277,22 @@ mod tests {
             .expect("an ERP event")
             .expect("valid occurrence");
         let mut event = event;
+        let trace = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+        event.trace_context = Some(trace.into());
+        for kind in [
+            super::ErpEventType::MessageSent,
+            super::ErpEventType::MessageReceived,
+        ] {
+            let mut message = event.clone();
+            message.event_type = kind;
+            message.payload = serde_json::json!({"reference":"doc","process":event.process_id});
+            let envelope = super::cloud_event(message);
+            assert_eq!(envelope.extensions["traceparent"], trace);
+            assert_eq!(
+                envelope.extensions["correlationid"],
+                event.process_id.to_string()
+            );
+        }
         event.workflow_name = "gpke-lf-anmeldung".into();
         event.payload_schema = Some("urn:example:process".into());
         let occurred = event.occurred_at;
@@ -1285,13 +1303,15 @@ mod tests {
         let secret = "whsec_bWFya3RkLWluYm91bmQtc2VjcmV0";
         super::WebhookErpAdapter::new(
             format!("http://{addr}/inbound"),
-            Some(secrecy::SecretString::from(secret.to_owned())),
+            super::SigningKeys::new(secret, Some(("old-key", i64::MAX))).unwrap(),
         )
         .notify(event)
         .await
         .expect("delivered");
 
         let (headers, body) = rx.recv().await.expect("one delivery");
+        assert_eq!(headers["traceparent"], trace);
+        mako_service::webhook::verify_request(Some(b"old-key"), &headers, &body).unwrap();
         let id =
             mako_service::webhook::verify_request(Some(b"marktd-inbound-secret"), &headers, &body)
                 .expect("marktd's verifier admits the signature");
@@ -1301,6 +1321,7 @@ mod tests {
         );
         let inbound: marktd::events::InboundMakoEvent =
             serde_json::from_slice(&body).expect("marktd's ingest reads the body");
+        assert_eq!(inbound.extensions.traceparent.as_deref(), Some(trace));
         assert_eq!(inbound.id, key);
         assert_eq!(
             inbound.extensions.correlationid.as_deref(),

@@ -145,7 +145,9 @@ pub async fn webdienste_signed(
             payload: &payload,
             creation_date_time: &created,
             transaction_id: &tx,
-            initial_transaction_id: None,
+            initial_transaction_id: headers
+                .get("initialTransactionId")
+                .map(|v| v.to_str().expect("UUID")),
         },
         &key,
     )

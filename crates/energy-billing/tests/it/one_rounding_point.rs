@@ -68,13 +68,13 @@ fn invoice_of(lines: &[(Decimal, Decimal)]) -> Invoice {
         .bill(&ctx, &Quantities::default(), &positions)
         .expect("tax pass");
     positions.extend(tax);
-    Invoice::from_positions(ctx, positions, vec![])
+    Invoice::from_positions(ctx, positions, vec![]).unwrap()
 }
 
 /// What the two projections state: `(BO4E gesamtnetto, gesamtsteuer,
 /// gesamtbrutto, EN line_total, EN vat_total, EN gross_total)`.
 fn totals(invoice: &Invoice) -> [Decimal; 6] {
-    let r = invoice.to_rechnung();
+    let r = invoice.to_rechnung().unwrap();
     let wert = |b: Option<rubo4e::current::Betrag>| b.and_then(|b| b.wert).expect("stated");
     let en = invoice
         .to_en16931(
@@ -107,7 +107,7 @@ fn an_eight_line_invoice_states_one_total_in_both_projections() {
 
 /// Every stated tax is its base times its rate, at the cent.
 fn assert_tax_matches_base(invoice: &Invoice) {
-    let r = invoice.to_rechnung();
+    let r = invoice.to_rechnung().unwrap();
     for s in r.steuerbetraege.unwrap_or_default() {
         let base = s.basiswert.expect("base");
         let rate = s.steuersatz.expect("rate") / dec!(100);

@@ -2,10 +2,6 @@
 //!
 //! Run with `just test-processd-db`, or:
 //! `cargo test -p processd --test it -- db_scenarios:: --include-ignored`
-#![expect(
-    clippy::disallowed_methods,
-    reason = "a test connects straight to its throwaway container; pool sizing and lifetimes are a deployment concern"
-)]
 
 use processd::sperr::model::{Arbeitszeit, OrderStatus, OrderType};
 use processd::sperr::pg::{self, CreateOrderRequest, Treffpunkt};
@@ -17,26 +13,15 @@ const TENANT: &str = "9900357000004";
 
 type PgContainer = testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>;
 
-/// Start a throwaway `postgres:17-alpine`. `None` when Docker is unavailable, so
-/// the tests skip rather than fail on a machine without it.
-async fn setup() -> Option<(PgPool, PgContainer)> {
-    use testcontainers::ImageExt;
-    use testcontainers::runners::AsyncRunner;
-    use testcontainers_modules::postgres::Postgres;
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .ok()?;
-    let port = container.get_host_port_ipv4(5432).await.ok()?;
-    let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-    let pool = PgPool::connect(&url).await.ok()?;
-    processd::pg::MIGRATOR.run(&pool).await.ok()?;
+async fn setup() -> (PgPool, PgContainer) {
+    let (pool, container) = crate::pg_pool(4).await;
     // `event_outbox` is created by mako-service at startup, not by a migration,
     // so the harness has to create it too — otherwise any path that announces a
     // CloudEvent fails here and works in production.
-    mako_service::outbox::ensure_schema(&pool).await.ok()?;
-    Some((pool, container))
+    mako_service::outbox::ensure_schema(&pool)
+        .await
+        .expect("outbox schema");
+    (pool, container)
 }
 
 async fn pending_iftsta_escalations(pool: &PgPool) -> anyhow::Result<Vec<pg::StuckIftsta>> {
@@ -76,9 +61,7 @@ fn order(process_id: Option<String>) -> CreateOrderRequest {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_order_round_trips_with_its_orders_fields() {
-    let Some((pool, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _pg) = setup().await;
     let req = order(Some(uniq("proc")));
     let id = pg::create_order_pg(&pool, TENANT, &req)
         .await
@@ -110,9 +93,7 @@ async fn an_order_round_trips_with_its_orders_fields() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_redelivered_orders_does_not_queue_a_second_disconnection() {
-    let Some((pool, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _pg) = setup().await;
     let process = uniq("proc");
     let first = pg::create_order_pg(&pool, TENANT, &order(Some(process.clone())))
         .await
@@ -147,9 +128,7 @@ async fn a_redelivered_orders_does_not_queue_a_second_disconnection() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_outcome_commits_with_its_iftsta_command() {
-    let Some((pool, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _pg) = setup().await;
     let id = pg::create_order_pg(&pool, TENANT, &order(Some(uniq("proc"))))
         .await
         .unwrap()
@@ -197,9 +176,7 @@ async fn an_outcome_commits_with_its_iftsta_command() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_order_reaches_exactly_one_terminal_outcome() {
-    let Some((pool, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _pg) = setup().await;
     let id = pg::create_order_pg(&pool, TENANT, &order(Some(uniq("proc"))))
         .await
         .unwrap()
@@ -249,9 +226,7 @@ async fn an_order_reaches_exactly_one_terminal_outcome() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn cancelling_is_pending_only_and_announced() {
-    let Some((pool, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _pg) = setup().await;
     let id = pg::create_order_pg(&pool, TENANT, &order(Some(uniq("proc"))))
         .await
         .unwrap()
@@ -303,9 +278,7 @@ async fn cancelling_is_pending_only_and_announced() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_cancel_after_the_act_answers_with_the_instant_of_the_act() {
-    let Some((pool, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _pg) = setup().await;
     let id = pg::create_order_pg(&pool, TENANT, &order(Some(uniq("proc"))))
         .await
         .unwrap()
@@ -333,9 +306,7 @@ async fn a_cancel_after_the_act_answers_with_the_instant_of_the_act() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_execution_reported_after_the_withdrawal_is_kept_as_a_conflict() {
-    let Some((pool, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _pg) = setup().await;
     let mut req = order(Some(uniq("proc")));
     req.external_ref = Some("JOB-4711".to_owned());
     let id = pg::create_order_pg(&pool, TENANT, &req)
@@ -421,9 +392,7 @@ async fn an_execution_reported_after_the_withdrawal_is_kept_as_a_conflict() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_external_ref_names_one_order_and_is_echoed() {
-    let Some((pool, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _pg) = setup().await;
     let id = pg::create_order_pg(&pool, TENANT, &order(Some(uniq("proc"))))
         .await
         .unwrap()
@@ -512,9 +481,7 @@ async fn an_external_ref_names_one_order_and_is_echoed() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_order_becoming_due_is_announced_once_with_where_to_go() {
-    let Some((pool, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _pg) = setup().await;
     let mut past = order(Some(uniq("proc")));
     past.ausfuehrung_am = Some(date!(2020 - 01 - 01));
     past.external_ref = Some("JOB-DUE".to_owned());
@@ -595,9 +562,7 @@ async fn an_order_becoming_due_is_announced_once_with_where_to_go() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_dead_lettered_iftsta_is_escalated_once() {
-    let Some((pool, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _pg) = setup().await;
     let id = pg::create_order_pg(&pool, TENANT, &order(Some(uniq("proc"))))
         .await
         .unwrap()
@@ -652,9 +617,7 @@ async fn ausstehend(pool: &PgPool) -> i64 {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_queue_is_tenant_isolated() {
-    let Some((pool, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _pg) = setup().await;
     let mine = pg::create_order_pg(&pool, TENANT, &order(Some(uniq("proc"))))
         .await
         .unwrap()
@@ -692,9 +655,7 @@ async fn the_queue_is_tenant_isolated() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_two_orders_dates_are_mutually_exclusive_in_the_schema() {
-    let Some((pool, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _pg) = setup().await;
     let err = sqlx::query(
         "INSERT INTO sperr_orders (tenant, malo_id, lf_mp_id, order_type, \
          ausfuehrung_am, fruehestens_am) VALUES ($1, '51238696012', 'LF', 'sperrung', \
@@ -710,9 +671,7 @@ async fn the_two_orders_dates_are_mutually_exclusive_in_the_schema() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_due_list_is_the_field_dispatch_list() {
-    let Some((pool, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _pg) = setup().await;
     let mut past = order(Some(uniq("proc")));
     past.ausfuehrung_am = Some(date!(2020 - 01 - 01));
     let due_id = pg::create_order_pg(&pool, TENANT, &past)
@@ -754,9 +713,7 @@ async fn the_due_list_is_the_field_dispatch_list() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_entsperrauftrag_keeps_its_arbeitszeit() {
-    let Some((pool, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _pg) = setup().await;
     let mut req = order(Some(uniq("proc")));
     req.order_type = OrderType::Entsperrung;
     req.ausfuehrung_am = None;
@@ -788,9 +745,7 @@ async fn an_entsperrauftrag_keeps_its_arbeitszeit() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_first_sperrversuch_does_not_close_the_order() {
-    let Some((pool, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _pg) = setup().await;
     let id = pg::create_order_pg(&pool, TENANT, &order(Some(uniq("zwei-versuche"))))
         .await
         .unwrap()
@@ -848,9 +803,7 @@ async fn the_first_sperrversuch_does_not_close_the_order() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn restoration_retries_until_reconnected_or_a_final_obstacle_is_reported() {
-    let (pool, _pg) = setup()
-        .await
-        .expect("PostgreSQL for restoration work orders");
+    let (pool, _pg) = setup().await;
     let mut req = order(Some(uniq("restore")));
     req.order_type = OrderType::Entsperrung;
     req.ausfuehrung_am = None;
@@ -911,9 +864,7 @@ async fn restoration_retries_until_reconnected_or_a_final_obstacle_is_reported()
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_endgueltige_verhinderung_closes_the_order_at_once() {
-    let Some((pool, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _pg) = setup().await;
     let id = pg::create_order_pg(&pool, TENANT, &order(Some(uniq("verfuegung"))))
         .await
         .unwrap()
@@ -950,9 +901,7 @@ async fn an_endgueltige_verhinderung_closes_the_order_at_once() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_execution_window_is_stored_and_swept() {
-    let Some((pool, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _pg) = setup().await;
     let mut req = order(Some(uniq("frist")));
     req.fruehestens_am = Some(mako_fristen::heute() - time::Duration::days(30));
     req.ausfuehrung_am = None;
@@ -1030,9 +979,7 @@ async fn the_execution_window_is_stored_and_swept() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_overdue_iftsta_is_escalated_while_still_retrying() {
-    let Some((pool, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _pg) = setup().await;
     let id = pg::create_order_pg(&pool, TENANT, &order(Some(uniq("proc"))))
         .await
         .unwrap()
@@ -1060,9 +1007,7 @@ async fn an_overdue_iftsta_is_escalated_while_still_retrying() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_operator_order_is_closed_without_an_iftsta() {
-    let Some((pool, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _pg) = setup().await;
     let id = pg::create_order_pg(&pool, TENANT, &order(None))
         .await
         .unwrap()
@@ -1098,9 +1043,7 @@ async fn an_operator_order_is_closed_without_an_iftsta() {
 async fn the_order_view_states_the_msb_window_under_the_reading() {
     use mako_service::policy::Policy;
     use processd::config::{MsbVorlaufLesart, ProcessdPolicy};
-    let Some((pool, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _pg) = setup().await;
     let heute = mako_fristen::heute();
     let fuenf_wt = mako_fristen::add_werktage(heute, 5, mako_fristen::HolidayCalendar::BdewMaKo);
     let mut req = order(Some(uniq("proc")));
@@ -1179,9 +1122,7 @@ async fn fake_makod(
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_iftsta_reaches_makod_once_after_an_outage_or_escalates() {
-    let Some((pool, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _pg) = setup().await;
     let fast = mako_service::outbox::OutboxConfig {
         backoff: vec![std::time::Duration::ZERO],
         lease: std::time::Duration::ZERO,
@@ -1260,9 +1201,7 @@ async fn the_iftsta_reaches_makod_once_after_an_outage_or_escalates() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn every_state_change_commits_with_its_announcement() {
-    let Some((pool, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, _pg) = setup().await;
     let announced = |ce_type: &'static str, id: Uuid| {
         let pool = pool.clone();
         async move {

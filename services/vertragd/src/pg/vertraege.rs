@@ -360,6 +360,17 @@ pub struct InsertedKomponente {
     pub lieferbeginn: Date,
 }
 
+#[derive(Debug)]
+pub struct ContractOwnerConflict;
+
+impl std::fmt::Display for ContractOwnerConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ERP contract reference conflicts with the supplied ownership")
+    }
+}
+
+impl std::error::Error for ContractOwnerConflict {}
+
 /// Result of [`insert_versorgungsvertrag`].
 #[derive(Debug, Clone)]
 pub struct InsertedVertrag {
@@ -374,8 +385,7 @@ pub struct InsertedVertrag {
 
 // ── Rahmenvertrag ─────────────────────────────────────────────────────────────
 
-/// Create a framework contract, or return the one already carrying
-/// `erp_rahmenvertrag_id`.
+/// Reuse an ERP framework reference only for the same customer.
 ///
 /// # Errors
 ///
@@ -396,6 +406,7 @@ pub async fn insert_rahmenvertrag(
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
          ON CONFLICT (tenant,erp_rahmenvertrag_id) WHERE erp_rahmenvertrag_id IS NOT NULL
            DO UPDATE SET updated_at=now()
+           WHERE rahmenvertraege.customer_id = EXCLUDED.customer_id
          RETURNING id",
     )
     .bind(id)
@@ -413,8 +424,9 @@ pub async fn insert_rahmenvertrag(
     .bind(&input.erp_rahmenvertrag_id)
     .bind(input.angebot_id)
     .bind(&input.notizen)
-    .fetch_one(pool)
-    .await?;
+    .fetch_optional(pool)
+    .await?
+    .ok_or(ContractOwnerConflict)?;
     Ok(row.try_get("id")?)
 }
 
@@ -556,7 +568,7 @@ pub async fn list_versorgungsvertraege_by_rahmenvertrag(
 /// left contracts with half their commodities on any failure, and dispatching
 /// from a detached task lost the registration on any restart.
 ///
-/// Idempotent on `erp_contract_id`: a replay returns the existing contract with
+/// For the same owner, framework and proof, replay returns the existing contract with
 /// `is_new = false`, no components and nothing enqueued.
 ///
 /// # Errors
@@ -608,6 +620,9 @@ pub async fn insert_versorgungsvertrag_tx(
                  $21,$22,$23)
          ON CONFLICT (tenant,erp_contract_id) WHERE erp_contract_id IS NOT NULL
            DO UPDATE SET updated_at=now()
+           WHERE versorgungsvertraege.customer_id = EXCLUDED.customer_id
+             AND versorgungsvertraege.rahmenvertrag_id IS NOT DISTINCT FROM EXCLUDED.rahmenvertrag_id
+             AND versorgungsvertraege.bestellnachweis_id IS NOT DISTINCT FROM EXCLUDED.bestellnachweis_id
          RETURNING id, vertrags_nr, created_at, id = $1 AS is_new_insert",
     )
     .bind(id)
@@ -643,8 +658,9 @@ pub async fn insert_versorgungsvertrag_tx(
     })
     .bind(online.map(super::bestellungen::OnlineVertragsschluss::nachweis_id))
     .bind(online.map(super::bestellungen::OnlineVertragsschluss::am))
-    .fetch_one(&mut *tx)
-    .await?;
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(ContractOwnerConflict)?;
 
     let actual_id: Uuid = row.try_get("id")?;
     let vertrags_nr: String = row.try_get("vertrags_nr")?;

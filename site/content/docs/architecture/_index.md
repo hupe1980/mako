@@ -531,8 +531,8 @@ message to `EdifactIngestDispatcher::dispatch`. See
 ### ERP CloudEvents delivery
 
 `OutboxErpWorker` polls the same store every 5 seconds, builds a
-[CloudEvents 1.0](https://cloudevents.io) envelope, signs it when
-`--erp-webhook-secret` is set, and posts it to `--erp-webhook-url`. `2xx`
+[CloudEvents 1.0](https://cloudevents.io) envelope and signs every delivery to
+`--erp-webhook-url` with the configured ERP key. `2xx`
 acknowledges; `429`/`5xx` back off; any other `4xx` dead-letters. See
 [ERP Integration](@/docs/architecture/erp-integration.md).
 

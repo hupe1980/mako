@@ -9,6 +9,7 @@ import { createDeskRouter } from "../app/router";
 import type { Probe } from "../data/probe";
 import { vergessen, verweigern } from "../data/verweigert";
 import { ladeSprache, setSprache } from "../i18n";
+import { ambiguousSelection } from "../test-support/entscheidung";
 
 // A Freigabe shows what approving would send: processd's rehearsal of the
 // decision, rendered by makod's door with the AHB names; the approval names
@@ -103,6 +104,7 @@ function stub(
   opts: {
     probeAbgelehnt?: boolean;
     marketRefusal?: boolean;
+    selection?: Probe["selection"];
     entscheidung?: Response;
     grund?: string;
     trancheReview?: unknown;
@@ -127,28 +129,36 @@ function stub(
               { status: 422 },
             )
           : Response.json(
-              opts.marketRefusal
-                ? PROBE
-                : ({
+              opts.selection
+                ? {
                     ...PROBE,
-                    urteil: "besteht",
-                    stufe: null,
+                    urteil: "abgelehnt",
                     grund: null,
-                    nachrichten: PROBE.nachrichten.map((n) => ({
-                      ...n,
-                      wire: n.wire.replace("STS+7++E03'", "STS+7++E01'"),
-                      segmente: n.segmente.map((s) =>
-                        s.tag !== "STS"
-                          ? s
-                          : {
-                              ...s,
-                              text: "STS+7++E01'",
-                              elemente: ["7", "", "E01"],
-                              befunde: [],
-                            },
-                      ),
-                    })),
-                  } satisfies Probe),
+                    nachrichten: [],
+                    selection: opts.selection,
+                  }
+                : opts.marketRefusal
+                  ? PROBE
+                  : ({
+                      ...PROBE,
+                      urteil: "besteht",
+                      stufe: null,
+                      grund: null,
+                      nachrichten: PROBE.nachrichten.map((n) => ({
+                        ...n,
+                        wire: n.wire.replace("STS+7++E03'", "STS+7++E01'"),
+                        segmente: n.segmente.map((s) =>
+                          s.tag !== "STS"
+                            ? s
+                            : {
+                                ...s,
+                                text: "STS+7++E01'",
+                                elemente: ["7", "", "E01"],
+                                befunde: [],
+                              },
+                        ),
+                      })),
+                    } satisfies Probe),
             );
       if (url.startsWith("/svc/agentd/api/v1/vorschlaege"))
         return Response.json({ freigabe: wartend ? { "q-1": wartend } : {} });
@@ -342,6 +352,21 @@ describe("a Freigabe's rendering", () => {
     await waitFor(() => expect(radio.checked).toBe(true));
   });
 
+  it("shows both original requests and blocks a location-only approval", async () => {
+    stub([], null, {
+      selection: ambiguousSelection,
+    });
+    await open("/freigaben");
+    fireEvent.click(await screen.findByRole("radio", { name: "Freigeben" }));
+    const list = await screen.findByRole("list", { name: "Offene Marktreferenzen" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(2);
+    for (const id of ["INQUIRY-1", "INQUIRY-2"]) expect(within(list).getByText(id)).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Freigeben" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    expect(screen.queryByText("market_reference_ambiguous")).toBeNull();
+  });
+
   it("keeps a proposal under review when the market profile rejects its message", async () => {
     stub([], proposal("bestanden"), { marketRefusal: true });
     await open("/freigaben");
@@ -376,7 +401,9 @@ describe("a Freigabe's rendering", () => {
     await open("/freigaben");
     fireEvent.click(await screen.findByRole("radio", { name: "Freigeben" }));
     await screen.findByRole("region", { name: "Was gesendet wird" });
-    fireEvent.click(screen.getByRole("button", { name: "Freigeben" }));
+    const submit = screen.getByRole("button", { name: "Freigeben" }) as HTMLButtonElement;
+    await waitFor(() => expect(submit.disabled).toBe(false));
+    fireEvent.click(submit);
     act(() => {
       window.dispatchEvent(new Event("pagehide"));
     });

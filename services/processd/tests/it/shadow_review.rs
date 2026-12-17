@@ -9,8 +9,6 @@ mod db_scenarios {
     use mako_service::oidc::demo::{self, Persona};
     use serde_json::{Value, json};
     use sha2::{Digest, Sha256};
-    use testcontainers::{ImageExt, runners::AsyncRunner};
-    use testcontainers_modules::postgres::Postgres;
     use tower::ServiceExt;
 
     const FIXTURE: &str =
@@ -45,18 +43,8 @@ mod db_scenarios {
     #[tokio::test]
     #[ignore = "requires Docker (testcontainers PostgreSQL)"]
     async fn private_cohort_requires_a_named_nb_and_reopens_on_new_evidence() {
-        let db = Postgres::default()
-            .with_tag("17-alpine")
-            .start()
-            .await
-            .unwrap();
-        let port = db.get_host_port_ipv4(5432).await.unwrap();
-        let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-        let pool = serde_json::from_value::<mako_service::DatabaseConfig>(json!({"url":url}))
-            .unwrap()
-            .connect(&url, "processd-shadow-test")
-            .await
-            .unwrap();
+        let (pool, _db) = mako_test_support::postgres::postgres(4).await;
+        let url = mako_test_support::postgres::database_url(&pool);
         let reader = demo::persona("nb").unwrap();
         let resolver = Persona {
             id: "reviewer",

@@ -12,22 +12,7 @@
 //!
 //! Run with Docker via `just test-marktd-db`.
 
-use mako_test_support::postgres::{Database, postgres};
 use sqlx::PgPool;
-
-const SCHEMA: &str = include_str!("../../migrations/0001_initial.sql");
-
-async fn test_pool() -> Database {
-    let (pool, container) = postgres(4).await;
-    sqlx::raw_sql(SCHEMA)
-        .execute(&pool)
-        .await
-        .expect("apply schema");
-    mako_service::outbox::ensure_schema(&pool)
-        .await
-        .expect("outbox schema");
-    (pool, container)
-}
 
 /// Seed a MaLo so the `rollenzuordnungen` foreign key is satisfiable.
 async fn seed_malo(pool: &PgPool, malo_id: &str) {
@@ -41,7 +26,7 @@ async fn seed_malo(pool: &PgPool, malo_id: &str) {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_malo_cannot_have_two_netzbetreiber_on_the_same_day() {
-    let (pool, _pg) = test_pool().await;
+    let (pool, _pg) = crate::test_pool().await;
     let malo = "51238696012";
     seed_malo(&pool, malo).await;
 
@@ -98,7 +83,7 @@ async fn a_malo_cannot_have_two_netzbetreiber_on_the_same_day() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_melo_cannot_have_two_messstellenbetreiber_on_the_same_day() {
-    let (pool, _pg) = test_pool().await;
+    let (pool, _pg) = crate::test_pool().await;
     let melo = "DE0001112223334445556667778889990";
     sqlx::query("INSERT INTO melo (melo_id, data) VALUES ($1, '{}'::jsonb)")
         .bind(melo)
@@ -135,7 +120,7 @@ async fn a_melo_cannot_have_two_messstellenbetreiber_on_the_same_day() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_netzbetreiber_cannot_publish_two_price_sheets_valid_on_one_day() {
-    let (pool, _pg) = test_pool().await;
+    let (pool, _pg) = crate::test_pool().await;
 
     sqlx::query(
         "INSERT INTO preisblaetter (nb_mp_id, valid_from, valid_to, data)
@@ -170,7 +155,7 @@ async fn a_netzbetreiber_cannot_publish_two_price_sheets_valid_on_one_day() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_open_started_price_sheet_exists_at_most_once_per_party() {
-    let (pool, _pg) = test_pool().await;
+    let (pool, _pg) = crate::test_pool().await;
 
     sqlx::query(
         "INSERT INTO preisblaetter (nb_mp_id, valid_from, data)
@@ -201,7 +186,7 @@ async fn an_open_started_price_sheet_exists_at_most_once_per_party() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_tariff_window_must_be_a_real_interval() {
-    let (pool, _pg) = test_pool().await;
+    let (pool, _pg) = crate::test_pool().await;
     sqlx::query(
         "INSERT INTO zaehler_register
              (id, zaehler_id, tenant, bezeichnung, zaehlerauspraegung, einheit, valid_from)
@@ -284,7 +269,7 @@ async fn a_tariff_window_must_be_a_real_interval() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_strom_mehr_mindermengenpreise_are_keyed_by_month_alone() {
-    let (pool, _pg) = test_pool().await;
+    let (pool, _pg) = crate::test_pool().await;
     sqlx::query(
         "INSERT INTO mmm_preise_strom (price_month, mehr_ct_kwh, minder_ct_kwh, source)
          VALUES ('2026-07-01', 7.1234, 6.9876, 'bdew-csv')",
@@ -314,7 +299,7 @@ async fn the_strom_mehr_mindermengenpreise_are_keyed_by_month_alone() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_gas_mabis_zaehlpunkt_cannot_be_recorded() {
-    let (pool, _pg) = test_pool().await;
+    let (pool, _pg) = crate::test_pool().await;
     // MaBiS is the Marktregeln für die Bilanzkreisabrechnung *Strom*; Gas runs
     // under GaBi Gas and has no MaBiS-Zählpunkt. The CHECK admits 'STROM' only,
     // so the attempt fails at the schema rather than storing an assignment that
@@ -339,7 +324,7 @@ async fn the_tariff_zone_resolves_from_typed_weekday_and_wall_clock_columns() {
     use marktd::pg::PgZaehlzeitRepository;
     use time::macros::datetime;
 
-    let (pool, _pg) = test_pool().await;
+    let (pool, _pg) = crate::test_pool().await;
     let tenant = "9900357000004";
 
     // HT Mon–Fri 06:00–22:00, NT Mon–Fri 22:00–06:00 — one row that wraps.
@@ -517,7 +502,7 @@ async fn overlapping_season_windows_resolve_to_the_instants_season() {
     use marktd::pg::PgZaehlzeitRepository;
     use time::macros::datetime;
 
-    let (pool, _pg) = test_pool().await;
+    let (pool, _pg) = crate::test_pool().await;
     let tenant = "9900357000004";
     let (apr, okt) = (Some("04-01"), Some("10-01"));
     seed_register_with_windows(
@@ -593,7 +578,7 @@ async fn a_replaced_register_answers_for_the_time_before_its_replacement() {
     use marktd::pg::PgZaehlzeitRepository;
     use time::macros::datetime;
 
-    let (pool, _pg) = test_pool().await;
+    let (pool, _pg) = crate::test_pool().await;
     let tenant = "9900357000004";
     let old = Some("2026-10-01");
     seed_register_with_windows(
@@ -670,7 +655,7 @@ async fn a_replaced_register_answers_for_the_time_before_its_replacement() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn contradictory_sharing_master_data_is_refused_with_the_problem_body() {
     use axum::response::IntoResponse as _;
-    let (pool, _pg) = test_pool().await;
+    let (pool, _pg) = crate::test_pool().await;
     let tenant = "9900357000004";
     let malo = "51238696012";
     let melo = "DE0001112223334445556667778889990";
@@ -744,7 +729,7 @@ async fn contradictory_sharing_master_data_is_refused_with_the_problem_body() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_netznutzungsvertrag_records_who_the_netznutzer_is() {
-    let (pool, _pg) = test_pool().await;
+    let (pool, _pg) = crate::test_pool().await;
     let malo = "51238696012";
     seed_malo(&pool, malo).await;
 
@@ -803,7 +788,7 @@ async fn formula_revisions_and_assignments_freeze_the_dated_bundle() {
     };
     use marktd::pg::PgMeloMsbRepository;
     use time::macros::date;
-    let (pool, _database) = test_pool().await;
+    let (pool, _database) = crate::test_pool().await;
     let tenant = "formula-grid";
     let malo = "51238696012";
     let other = "51238696781";
@@ -837,7 +822,11 @@ async fn formula_revisions_and_assignments_freeze_the_dated_bundle() {
             serde_json::json!({"virtual_malo_id":location,"gueltig_ab":"2020-01-01","gueltig_bis":null,"status":"Z40","ergebnis_schritt":1,"bestandteile":[]}),
         )
     };
-    async fn publish(tenant: &str, pool: &PgPool, ce: &mako_service::CloudEvent) {
+    async fn publish(
+        tenant: &str,
+        pool: &PgPool,
+        ce: &mako_service::CloudEvent,
+    ) -> mako_service::ApiResult<axum::http::StatusCode> {
         let wire = serde_json::to_vec(ce).unwrap();
         let signed = mako_service::webhook::headers(
             b"signing-key",
@@ -858,7 +847,6 @@ async fn formula_revisions_and_assignments_freeze_the_dated_bundle() {
             Bytes::from(wire),
         )
         .await
-        .expect("signed immutable revision");
     }
     let first = formula(malo);
     let second = formula(other);
@@ -874,16 +862,23 @@ async fn formula_revisions_and_assignments_freeze_the_dated_bundle() {
         .expect_err("a formula revision requires a configured signer and its signature");
         assert_eq!(refusal.status(), axum::http::StatusCode::UNAUTHORIZED);
     }
+    let mut unclassified = first.clone();
+    unclassified.dataclassification = None;
+    let refusal = publish(tenant, &pool, &unclassified).await.unwrap_err();
+    assert_eq!(refusal.code(), Some("event_handling_invalid"));
+    let foreign = first.clone().extension("tenantid", "other");
+    let refusal = publish(tenant, &pool, &foreign).await.unwrap_err();
+    assert_eq!(refusal.code(), Some("event_tenant_mismatch"));
     let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM formula_revisions WHERE tenant=$1")
         .bind(tenant)
         .fetch_one(&pool)
         .await
         .unwrap();
     assert_eq!(rows, 0);
-    publish(tenant, &pool, &second).await;
-    publish(tenant, &pool, &first).await;
-    publish(tenant, &pool, &second).await;
-    publish(tenant, &pool, &second).await;
+    publish(tenant, &pool, &second).await.unwrap();
+    publish(tenant, &pool, &first).await.unwrap();
+    publish(tenant, &pool, &second).await.unwrap();
+    publish(tenant, &pool, &second).await.unwrap();
     let pairs: Vec<(String, String)> = sqlx::query_as("SELECT r.location_id,d.msb_mp_id FROM formula_obligations d
         JOIN formula_revisions r USING(tenant,revision_id) WHERE d.tenant=$1 AND d.origin_id=$2 ORDER BY 1,2")
         .bind(tenant).bind(uuid::Uuid::parse_str(&second.id).unwrap()).fetch_all(&pool).await.unwrap();

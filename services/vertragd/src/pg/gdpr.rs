@@ -15,6 +15,8 @@ pub(crate) struct PartyErased {
     #[schemars(extend("const" = "erasure@1"))]
     profile: &'static str,
     subject: PartyReference,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    also_known_as: Vec<ContractAlias>,
     #[schemars(extend("const" = "request"))]
     basis: &'static str,
     #[serde(with = "time::serde::rfc3339")]
@@ -31,6 +33,16 @@ struct PartyReference {
     scheme: &'static str,
     #[schemars(with = "String", extend("format" = "uuid"))]
     id: Uuid,
+}
+
+#[derive(Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
+struct ContractAlias {
+    #[schemars(extend("const" = "contract"))]
+    kind: &'static str,
+    #[schemars(extend("const" = "mako"))]
+    scheme: &'static str,
+    id: crate::events::ContractReference,
 }
 
 impl mako_service::EventPayload for PartyErased {
@@ -112,6 +124,15 @@ const ANONYMIZED_FIELDS: &[&str] = &[
     "kunden_identitaeten.email",
     "kunden_identitaeten.display_name",
     "kunden_identitaeten.standort_filter",
+    "kunden.zustimmung_sonstige_erechnung",
+    "kunden.edi_zustimmung",
+    "kunden.edi_extrahierbar",
+    "kunden.sepa_erlaubt",
+    "kunden_identitaeten.eingeladen_am",
+    "kunden_identitaeten.letzter_login",
+    "kunden_identitaeten.aktiv",
+    "rahmenvertraege.notizen",
+    "versorgungsvertraege.standort_bezeichnung",
     "versorgungsvertraege.standort_adresse",
     "versorgungsvertraege.notizen",
 ];
@@ -159,23 +180,29 @@ pub async fn anonymize_kunde(
         return Ok(ErasureOutcome::NotFound);
     }
 
-    let laufend: Vec<(String,)> = sqlx::query_as(
-        "SELECT vertrags_nr FROM versorgungsvertraege
+    // The refusal and the outbox must describe the same locked set of contracts.
+    let owned: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT vertrags_nr, status IN ('ANGELEGT','IN_BEARBEITUNG','TEILERFUELLUNG','AKTIV','GEKÜNDIGT')
+           FROM versorgungsvertraege
           WHERE customer_id = $1 AND tenant = $2
-            AND status IN ('ANGELEGT','IN_BEARBEITUNG','TEILERFUELLUNG','AKTIV','GEKÜNDIGT')
-          ORDER BY vertrags_nr",
+          ORDER BY vertrags_nr FOR UPDATE",
     )
     .bind(customer_id)
     .bind(tenant)
     .fetch_all(&mut *tx)
     .await?;
+    let laufend: Vec<_> = owned
+        .iter()
+        .filter(|(_, active)| *active)
+        .map(|(nr, _)| nr.clone())
+        .collect();
     if !laufend.is_empty() && !force {
         return Ok(ErasureOutcome::Refused {
             grund: "Die Daten sind zur Erfüllung laufender Lieferverträge erforderlich \
                     (Art. 6 Abs. 1 lit. b DSGVO); Art. 17 Abs. 1 lit. a DSGVO greift \
                     daher nicht. Nach Vertragsende ist die Löschung möglich."
                 .to_owned(),
-            laufende_vertraege: laufend.into_iter().map(|(nr,)| nr).collect(),
+            laufende_vertraege: laufend,
         });
     }
 
@@ -193,7 +220,12 @@ pub async fn anonymize_kunde(
     let anon_token = format!("anon:{}", first.unwrap_or(audit_id).simple());
     let customer = sqlx::query(
         r"UPDATE kunden
-          SET geschaeftspartner  = jsonb_build_object(
+          SET erased_at = COALESCE(erased_at, clock_timestamp()),
+              zustimmung_sonstige_erechnung = NULL,
+              edi_zustimmung = NULL,
+              edi_extrahierbar = NULL,
+              sepa_erlaubt = false,
+              geschaeftspartner  = jsonb_build_object(
                   '_typ', 'GESCHAEFTSPARTNER',
                   'name1', $3::TEXT
               ),
@@ -208,7 +240,9 @@ pub async fn anonymize_kunde(
               notizen            = NULL,
               updated_at         = now()
           WHERE id = $1 AND tenant = $2 AND (
-            geschaeftspartner IS DISTINCT FROM jsonb_build_object('_typ', 'GESCHAEFTSPARTNER', 'name1', $3::TEXT)
+            erased_at IS NULL OR sepa_erlaubt
+            OR num_nonnulls(zustimmung_sonstige_erechnung, edi_zustimmung, edi_extrahierbar) > 0
+            OR geschaeftspartner IS DISTINCT FROM jsonb_build_object('_typ', 'GESCHAEFTSPARTNER', 'name1', $3::TEXT)
             OR num_nonnulls(person, zahlungsinformation, umsatzsteuer_id, organisations_id,
                             kunden_nr, erp_customer_id, notizen) > 0
             OR stromwiederverkaeufer OR electricity_reseller_evidence <> '[]'::jsonb)",
@@ -226,11 +260,13 @@ pub async fn anonymize_kunde(
               email        = NULL,
               display_name = NULL,
               standort_filter = NULL,
+              eingeladen_am = NULL,
+              letzter_login = NULL,
               aktiv        = FALSE,
               updated_at   = now()
           WHERE customer_id = $1 AND tenant = $2
             AND (aktiv OR oidc_sub !~ '^anon:[0-9a-f]{32}$'
-                 OR num_nonnulls(email, display_name, standort_filter) > 0)",
+                 OR num_nonnulls(email, display_name, standort_filter, eingeladen_am, letzter_login) > 0)",
     )
     .bind(customer_id)
     .bind(tenant)
@@ -239,11 +275,21 @@ pub async fn anonymize_kunde(
 
     let contracts = sqlx::query(
         r"UPDATE versorgungsvertraege
-          SET standort_adresse = NULL,
+          SET standort_bezeichnung = NULL,
+              standort_adresse = NULL,
               notizen          = NULL,
               updated_at       = now()
           WHERE customer_id = $1 AND tenant = $2
-            AND (standort_adresse IS NOT NULL OR notizen IS NOT NULL)",
+            AND num_nonnulls(standort_bezeichnung, standort_adresse, notizen) > 0",
+    )
+    .bind(customer_id)
+    .bind(tenant)
+    .execute(&mut *tx)
+    .await?;
+
+    let frameworks = sqlx::query(
+        "UPDATE rahmenvertraege SET notizen = NULL, updated_at = now()
+          WHERE customer_id = $1 AND tenant = $2 AND notizen IS NOT NULL",
     )
     .bind(customer_id)
     .bind(tenant)
@@ -251,7 +297,7 @@ pub async fn anonymize_kunde(
     .await?;
 
     if first.is_some()
-        && [customer, identities, contracts]
+        && [customer, identities, contracts, frameworks]
             .iter()
             .all(|row| row.rows_affected() == 0)
     {
@@ -286,6 +332,14 @@ pub async fn anonymize_kunde(
                 scheme: "mako",
                 id: customer_id,
             },
+            also_known_as: owned
+                .into_iter()
+                .map(|(number, _)| ContractAlias {
+                    kind: "contract",
+                    scheme: "mako",
+                    id: crate::events::ContractReference::from_number(&number),
+                })
+                .collect(),
             basis: "request",
             erased_at,
         },

@@ -228,13 +228,13 @@ pub async fn post_sammelrechnung(
     let assessment = assess_risk(
         &pool,
         &cfg,
-        &rahmenvertrag_id,
+        (&rahmenvertrag_id, &req.lf_mp_id),
         &sammel_invoice,
         &doc_rates,
         period_from,
         period_to,
     )
-    .await;
+    .await?;
     let held = assessment
         .as_ref()
         .is_some_and(|a| cfg.risk.hold_dispatch && a.band == crate::risk::RiskBand::Held);
@@ -255,7 +255,7 @@ pub async fn post_sammelrechnung(
                 rechnungsnummer: &site.rechnungsnummer,
                 period_from,
                 period_to,
-                rechnung_json: &site.invoice.to_rechnung_json(),
+                rechnung_json: &site.invoice.to_rechnung_json()?,
                 total_netto_eur: site.invoice.netto_eur,
                 total_brutto_eur: site.invoice.brutto_eur,
                 steuerzeilen: &crate::steuerzeilen::aus_rechnung(&site.invoice),

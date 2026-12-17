@@ -82,6 +82,10 @@ async fn receiver() -> (Arc<Receiver>, String) {
                             .unwrap_or_default()
                             .to_owned()
                     };
+                    let event: Value = serde_json::from_slice(&body).unwrap();
+                    if let Some(trace) = event.get("traceparent") {
+                        assert_eq!(h("traceparent"), trace.as_str().unwrap());
+                    }
                     let id = h("webhook-id");
                     rx.got.lock().unwrap().push((
                         id.clone(),
@@ -234,6 +238,37 @@ async fn the_secret_is_shown_once() {
     let created = create(&app, "erp", "https://erp.example.com/hook", None).await;
     let secret = created["secret"].as_str().unwrap();
     assert!(secret.starts_with("whsec_"), "{created}");
+    let config = toml::from_str(
+        r#"
+        [[endpoints]]
+        name = "other"
+        url = "https://other.example"
+        secret = "other"
+        [[endpoints]]
+        name = "erp"
+        url = "https://different.example"
+        secret = "different"
+    "#,
+    )
+    .unwrap();
+    let conflict = Subscriptions::new(pool.clone(), "testd", TENANT, config)
+        .sync_config()
+        .await
+        .unwrap_err();
+    assert!(conflict.to_string().contains("owned by the API"));
+    let preserved: bool = sqlx::query_scalar(
+        "SELECT count(*) = 1 AND bool_and(owner = 'api' AND secret = $2)
+           FROM webhook_endpoints WHERE tenant = $1",
+    )
+    .bind(TENANT)
+    .bind(secret)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        preserved,
+        "a collision must roll back the entire config sync"
+    );
     let id = created["endpoint"]["id"].as_str().unwrap();
     let (status, headers, one) = call(
         &app,
@@ -315,17 +350,20 @@ async fn a_config_endpoint_receives_its_filter_and_leaves_with_the_config() {
         name = "makod"
         url = "{url}"
         secret = "in-cluster-secret"
+        previous_secret = "previous-cluster-secret"
+        previous_secret_until = "2099-01-01T00:00:00Z"
         event_types = ["de.mako.markt.malo.*"]
         extensions = {{ marktsparte = "strom" }}
         "#
     ))
     .expect("the section parses");
     assert!(cfg.befunde().is_empty());
-    let subs = Subscriptions::new(pool.clone(), "testd", TENANT, cfg).with_policy(OutboxConfig {
-        backoff: vec![Duration::ZERO],
-        lease: Duration::ZERO,
-        ..OutboxConfig::default()
-    });
+    let subs =
+        Subscriptions::new(pool.clone(), "testd", TENANT, cfg.clone()).with_policy(OutboxConfig {
+            backoff: vec![Duration::ZERO],
+            lease: Duration::ZERO,
+            ..OutboxConfig::default()
+        });
     subs.sync_config().await.unwrap();
 
     let mut conn = pool.acquire().await.unwrap();
@@ -333,7 +371,10 @@ async fn a_config_endpoint_receives_its_filter_and_leaves_with_the_config() {
     let ce = |ty: &str, sparte: &str| {
         CloudEvent::new(src.clone(), ty, "51238696012", json!({})).extension("marktsparte", sparte)
     };
-    let strom = ce("de.mako.markt.malo.updated", "strom");
+    let strom = ce("de.mako.markt.malo.updated", "strom").extension(
+        "traceparent",
+        "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+    );
     let gas = ce("de.mako.markt.malo.updated", "gas");
     let other = ce("de.mako.markt.partner.updated", "strom");
     for ev in [&strom, &gas, &other] {
@@ -351,6 +392,9 @@ async fn a_config_endpoint_receives_its_filter_and_leaves_with_the_config() {
     mako_service::webhook::verify_request(Some(b"in-cluster-secret"), &headers, &got.3)
         .expect("signed with the configured secret");
 
+    mako_service::webhook::verify_request(Some(b"previous-cluster-secret"), &headers, &got.3)
+        .expect("the previous receiver can verify the same delivery");
+
     let (app, _) = app(&subs, POLICY);
     let (_, _, list) = call(&app, "GET", "/api/v1/webhooks/endpoints", &[], None).await;
     assert_eq!(list["items"][0]["name"], "makod");
@@ -362,6 +406,36 @@ async fn a_config_endpoint_receives_its_filter_and_leaves_with_the_config() {
     let (status, _, del) = call(&app, "DELETE", &uri, &[("if-match", "\"1\"")], None).await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(del["code"], "endpoint_config_owned");
+
+    let mut updated = cfg;
+    updated.endpoints[0].previous_secret = None;
+    updated.endpoints[0].previous_secret_until = None;
+    let mut invalid = updated.clone();
+    invalid.endpoints[0].secret = Some("env:MAKO_TEST_ABSENT_WEBHOOK_KEY_10982".into());
+    assert!(
+        Subscriptions::new(pool.clone(), "testd", TENANT, invalid)
+            .sync_config()
+            .await
+            .is_err()
+    );
+    let state = || {
+        sqlx::query_as::<_, (i64, bool)>("SELECT version::bigint, previous_secret IS NULL AND previous_secret_expires_at IS NULL FROM webhook_endpoints WHERE tenant = $1 AND name = 'makod'").bind(TENANT).fetch_one(&pool)
+    };
+    assert_eq!(state().await.unwrap(), (1, false));
+    for invalid in [
+        "UPDATE webhook_endpoints SET secret = NULL WHERE name = 'makod'",
+        "UPDATE webhook_endpoints SET previous_secret_expires_at = NULL WHERE name = 'makod'",
+    ] {
+        let err = sqlx::query(invalid).execute(&pool).await.unwrap_err();
+        assert_eq!(
+            err.as_database_error().unwrap().code().as_deref(),
+            Some("23514")
+        );
+    }
+    let rotated = Subscriptions::new(pool.clone(), "testd", TENANT, updated);
+    rotated.sync_config().await.unwrap();
+    rotated.sync_config().await.unwrap();
+    assert_eq!(state().await.unwrap(), (2, true));
 
     let gone = Subscriptions::new(
         pool.clone(),

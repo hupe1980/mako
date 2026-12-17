@@ -53,7 +53,6 @@ use mako_engine::{
         SlateDbStore,
     },
 };
-use secrecy::SecretString;
 use tokio_util::sync::CancellationToken;
 use tracing::info;
 
@@ -80,10 +79,12 @@ pub(crate) async fn trace_ctx_middleware(
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
-    let tp = req
-        .headers()
-        .get("traceparent")
+    let mut values = req.headers().get_all("traceparent").iter();
+    let tp = values
+        .next()
+        .filter(|_| values.next().is_none())
         .and_then(|v| v.to_str().ok())
+        .filter(|s| mako_service::webhook::valid_traceparent(s))
         .map(str::to_owned);
     mako_engine::trace_ctx::TRACEPARENT
         .scope(tp, next.run(req))
@@ -635,9 +636,7 @@ pub(crate) struct WorkersConfig {
     ///
     /// Built from `[[party]]` entries in `makod.toml`.
     pub mp_id_registry: Arc<MpIdRegistry>,
-    /// `[deployment] tenant` — the CloudEvent source's tenant.
-    pub tenant: Arc<str>,
-    /// Derived from `tenant`: the storage partition key.
+    /// Engine storage partition and outbound source identity.
     pub tenant_id: mako_engine::ids::TenantId,
     /// Configuration validated by `core::preflight` — the AS4 clients,
     /// MaLo-ID callback endpoints, and the Verzeichnisdienst URL are already
@@ -645,7 +644,6 @@ pub(crate) struct WorkersConfig {
     pub checked: crate::preflight::Preflight,
     // ── ERP webhook config ───────────────────────────────────────────────
     pub erp_webhook_url: Option<String>,
-    pub erp_webhook_secret: Option<SecretString>,
     // ── EDIFACT outbox webhook (dev/no-AS4 mode) ─────────────────────────
     pub edifact_outbox_webhook_url: Option<String>,
     /// marktd client for the `netzzugang_antraege` projection.
@@ -730,6 +728,7 @@ pub(crate) async fn spawn_workers(cfg: WorkersConfig) -> anyhow::Result<WorkerHa
     use crate::malo_ident_sender::MaloIdentSender;
     use crate::verzeichnisdienst_worker;
     use crate::worker_health::new_heartbeat;
+    use anyhow::Context as _;
     let mut handles: Vec<tokio::task::JoinHandle<()>> = Vec::new();
 
     // ── MaLo-ID partner directory (parsed by the preflight) ──────────────
@@ -786,10 +785,19 @@ pub(crate) async fn spawn_workers(cfg: WorkersConfig) -> anyhow::Result<WorkerHa
     }
 
     // ── §20b Netzzugangsplattform sender (shared by both outbox senders) ──
+    let signing_keys = || {
+        cfg.checked
+            .erp_keys
+            .clone()
+            .context("missing validated ERP signing keys")
+    };
+    let erp_webhook = cfg
+        .erp_webhook_url
+        .map(|url| signing_keys().map(|keys| (url, keys)))
+        .transpose()?;
     let netzzugang_sender = Arc::new(crate::netzzugang::NetzzugangSender::new(
         cfg.http_client.clone(),
-        cfg.erp_webhook_url.clone(),
-        cfg.erp_webhook_secret.clone(),
+        erp_webhook.clone(),
         cfg.marktd_client.clone(),
     ));
 
@@ -851,10 +859,9 @@ pub(crate) async fn spawn_workers(cfg: WorkersConfig) -> anyhow::Result<WorkerHa
         let sender = WebhookEdifactSender::new(
             edifact_webhook_url.as_str(),
             Arc::clone(&cfg.mp_id_registry),
-            Arc::clone(&cfg.tenant),
             cfg.http_client.clone(),
             malo_sender,
-            cfg.erp_webhook_secret.clone(),
+            signing_keys()?,
             crate::as4_evidence::As4Evidence::new(cfg.store.clone(), cfg.tenant_id),
         )
         .with_netzzugang(Arc::clone(&netzzugang_sender));
@@ -911,8 +918,8 @@ pub(crate) async fn spawn_workers(cfg: WorkersConfig) -> anyhow::Result<WorkerHa
     // that exhausted its retries must stay queryable, not vanish into a log.
     let erp_dl_sink: std::sync::Arc<dyn mako_engine::dead_letter::DeadLetterSink> =
         std::sync::Arc::new(cfg.dead_letter_sink.clone());
-    if let Some(erp_url) = cfg.erp_webhook_url.clone() {
-        let adapter = erp_adapter::WebhookErpAdapter::new(erp_url.clone(), cfg.erp_webhook_secret);
+    if let Some((erp_url, keys)) = erp_webhook {
+        let adapter = erp_adapter::WebhookErpAdapter::new(erp_url.clone(), keys);
         let (erp_hb, erp_watch) = new_heartbeat("erp-webhook-worker", 120);
         let worker = erp_adapter::OutboxErpWorker::new(
             cfg.store.clone(),
@@ -1022,7 +1029,7 @@ pub(crate) async fn spawn_workers(cfg: WorkersConfig) -> anyhow::Result<WorkerHa
     // `Idempotency-Key` records behind `POST /api/v1/commands`.
     //
     // An accepted AS4 key is remembered for `as4_ingest::DEDUP_RETENTION`
-    // (8 days): asx 0.21 accepts an `eb:Timestamp` up to 7 days old and
+    // (8 days): asx 0.24 accepts an `eb:Timestamp` up to 7 days old and
     // requires the dedup store to remember accepted keys at least that long.
     // The API-Webdienste request keys share the store and the retention.
     const INBOX_DEDUP_RETENTION: time::Duration = crate::as4_ingest::DEDUP_RETENTION;

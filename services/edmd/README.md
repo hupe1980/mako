@@ -8,6 +8,8 @@ serves register-projected series to billing, balancing and the API-Webdienste.
 Readings live in [`meterstore`](https://github.com/hupe1980/meterstore): a
 recent window in PostgreSQL, settled history in Apache Iceberg V2.
 
+For [Kafka ingest](https://hupe1980.github.io/mako/docs/services/edmd/#kafka-batch-ingest-head-end-systems), restrict topic writes to the head-end system. Set `message_hmac_secret` to verify each retained record before storage.
+
 Use RFC 3339 instants with offsets for interval boundaries. Submit quantities with up to five decimal places. For a batch crossing the storage watermark, split at the instant in the 422 response. [Ingest and retry rules](https://hupe1980.github.io/mako/docs/services/edmd/#push-session-idempotency)
 
 | | |

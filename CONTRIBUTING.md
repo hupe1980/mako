@@ -38,7 +38,9 @@ Select each database suite by package and suite name in a `test-*-db` recipe wit
 
 Use `mako-test-support` as a dev-dependency for disposable PostgreSQL tests.
 Keep the container returned by `mako_test_support::postgres::postgres` alive
-while using its pool.
+while using its pool. For a second client, use
+`mako_test_support::postgres::database_url(&pool)` so it connects to the
+same isolated database. Fail the test if setup fails.
 
 ## Run the estate
 

@@ -151,6 +151,9 @@ pub struct AccountingdConfig {
     /// `de.mako.accounting.sperrauftrag`, `de.mako.accounting.bankruecklast`.
     pub erp_webhook_url: Option<String>,
 
+    /// Verification key for incoming ledger events.
+    pub inbound_webhook_secret: Option<SecretString>,
+
     /// HMAC-SHA256 signing secret for outbound webhooks (never logged).
     pub erp_hmac_secret: Option<SecretString>,
 
@@ -485,49 +488,66 @@ impl AccountingdConfig {
         ]
     }
 
-    /// Refuse to start in a posture that leaves the book and its personal data
-    /// open.
-    ///
-    /// The two mechanisms are checked together because each guards a different
-    /// door into the same daemon: OIDC guards the REST API, and the inbound
-    /// HMAC guards `POST /webhook`, the one route no bearer token ever reaches.
+    /// Report each missing or invalid credential at its own configuration key.
+    pub(crate) fn auth_findings(&self) -> Vec<mako_service::Befund> {
+        use mako_service::findings::{Befund, Bereich};
+        use secrecy::ExposeSecret as _;
+        let mut findings = Vec::new();
+        let mut block = |path: &str, message: &str| {
+            findings.push(Befund::blockiert(path, message).bereich(Bereich::Zugriff));
+        };
+        if !self.allow_insecure_no_auth && self.oidc.is_none() {
+            block(
+                "oidc",
+                "Configure [oidc] to protect SEPA mandates, IBANs, Kontokorrent history, pain.001 payouts and Art. 17 DSGVO erasure.",
+            );
+        }
+        let inbound = self
+            .inbound_webhook_secret
+            .as_ref()
+            .map(|s| s.expose_secret());
+        match inbound {
+            None if !self.allow_insecure_no_auth => block(
+                "inbound_webhook_secret",
+                "Set inbound_webhook_secret to authenticate each ledger entry on POST /webhook.",
+            ),
+            Some(key)
+                if key.trim().is_empty() || mako_service::webhook::signing_key(key).is_err() =>
+            {
+                block(
+                    "inbound_webhook_secret",
+                    "Invalid webhook verification key.",
+                );
+            }
+            _ => {}
+        }
+        if let Some(secret) = &self.erp_hmac_secret {
+            match mako_service::webhook::SigningKeys::new(secret.expose_secret(), None) {
+                Err(_) => block("erp_hmac_secret", "Invalid ERP signing key."),
+                Ok(keys) if inbound.is_some_and(|key| matches!(keys.contains(key), Ok(true))) => {
+                    block(
+                        "erp_hmac_secret",
+                        "Use a different signing key from inbound_webhook_secret.",
+                    );
+                }
+                Ok(_) => {}
+            }
+        } else if self.erp_webhook_url.is_some() {
+            block(
+                "erp_hmac_secret",
+                "Set erp_hmac_secret to sign deliveries to erp_webhook_url.",
+            );
+        }
+        findings
+    }
+
+    /// Check the credentials used by the REST and webhook endpoints.
     ///
     /// # Errors
-    ///
-    /// When either is unconfigured and `allow_insecure_no_auth` is not set.
+    /// Reports all blocking authentication findings.
+    #[must_use = "authentication failures must stop startup"]
     pub fn check_auth_posture(&self) -> anyhow::Result<()> {
-        if self.allow_insecure_no_auth {
-            tracing::warn!(
-                "accountingd: allow_insecure_no_auth is set — SEPA mandates with their IBANs, \
-                 customer balances, the Kontokorrent history, pain.001 payout XML and the \
-                 GDPR erasure route are served to any caller, and POST /webhook books \
-                 ledger entries from unsigned bodies"
-            );
-            return Ok(());
-        }
-        let mut fehlt = Vec::new();
-        if self.oidc.is_none() {
-            fehlt.push(
-                "[oidc] — without it every REST route is admitted with dev claims: the SEPA \
-                 mandate register and its IBANs, customer balances and the full Kontokorrent \
-                 history, the aging list for the whole book, generated pain.001 payout XML, \
-                 and the Art. 17 DSGVO erasure route"
-                    .to_owned(),
-            );
-        }
-        if self.erp_hmac_secret.is_none() {
-            fehlt.push(
-                "erp_hmac_secret — without it POST /webhook accepts any unsigned body, and a \
-                 forged CloudEvent books a ledger entry against a customer's account"
-                    .to_owned(),
-            );
-        }
-        anyhow::ensure!(
-            fehlt.is_empty(),
-            "accountingd refuses to start: {}. Configure them, or set \
-             allow_insecure_no_auth = true to accept an unauthenticated deployment.",
-            fehlt.join("; ")
-        );
+        mako_service::findings::als_ergebnis(self.auth_findings())?;
         Ok(())
     }
 }

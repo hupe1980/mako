@@ -157,12 +157,12 @@ pub struct SupplyEnded {
 
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
 #[schemars(inline)]
-struct ContractReference(
+pub(crate) struct ContractReference(
     #[schemars(extend("pattern" = r"^mako:vertrag/\S+$", "maxLength" = 160))] String,
 );
 
 impl ContractReference {
-    fn from_number(number: &str) -> Self {
+    pub(crate) fn from_number(number: &str) -> Self {
         Self(format!("mako:vertrag/{number}"))
     }
 }

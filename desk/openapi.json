@@ -4758,7 +4758,7 @@
         "tags": [
           "erasure"
         ],
-        "summary": "Destroy a case wrapping key and/or forget a memory subject.",
+        "summary": "Erase a closed case or forget one exact memory subject.",
         "operationId": "agentd.erase",
         "requestBody": {
           "content": {
@@ -4789,8 +4789,18 @@
               }
             }
           },
+          "404": {
+            "description": "Case not found in this tenant",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/agentd.ApiError"
+                }
+              }
+            }
+          },
           "409": {
-            "description": "This deployment holds no key ring",
+            "description": "Hold, unfinished work or missing key ring",
             "content": {
               "application/json": {
                 "schema": {
@@ -4800,7 +4810,7 @@
             }
           },
           "422": {
-            "description": "No reason, or neither `case_id` nor `memory_subject`",
+            "description": "Invalid target or missing reason",
             "content": {
               "application/json": {
                 "schema": {
@@ -38549,6 +38559,16 @@
               }
             }
           },
+          "409": {
+            "description": "ERP reference belongs to a different customer or framework",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/vertragd.ApiError"
+                }
+              }
+            }
+          },
           "422": {
             "description": "A refusal naming the rule that decided",
             "content": {
@@ -38627,7 +38647,7 @@
           "vertraege"
         ],
         "summary": "`POST /api/v1/kunden/{id}/vertraege` — create a supply contract.",
-        "description": "The contract, its components and the intent to register each commodity at\nthe NB commit together; the registrations are then performed by the outbound\nworker, so neither a crash nor a `processd` outage loses one.\n\nIdempotent on `erp_contract_id`: a replay returns `200` and dispatches\nnothing.\n\n## What is refused\n\n- a term § 309 Nr. 9 BGB does not permit for a consumer, or an\n  Ersatzversorgung running past the § 38 Abs. 4 EnWG three months;\n- a gas component registered at the NB whose Anmeldung NN 44001 lacks a\n  contract fact the column makes Muss — the Anlass, the Netznutzungsvertrag\n  and its Zahler, the Gemeinderabatt, an Abrechnungsintervall, or the\n  Kunde's name and address (UTILMD AHB Gas 1.2 Kap. 5.6). Each is named.",
+        "description": "The contract, its components and the intent to register each commodity at\nthe NB commit together; the registrations are then performed by the outbound\nworker, so neither a crash nor a `processd` outage loses one.\n\nReplaying `erp_contract_id` for the same customer and framework returns `200` without dispatch.\n\n## What is refused\n\n- a term § 309 Nr. 9 BGB does not permit for a consumer, or an\n  Ersatzversorgung running past the § 38 Abs. 4 EnWG three months;\n- a gas component registered at the NB whose Anmeldung NN 44001 lacks a\n  contract fact the column makes Muss — the Anlass, the Netznutzungsvertrag\n  and its Zahler, the Gemeinderabatt, an Abrechnungsintervall, or the\n  Kunde's name and address (UTILMD AHB Gas 1.2 Kap. 5.6). Each is named.",
         "operationId": "vertragd.create_vertrag",
         "parameters": [
           {
@@ -38689,6 +38709,16 @@
           },
           "404": {
             "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/vertragd.ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ERP reference belongs to a different customer or framework",
             "content": {
               "application/json": {
                 "schema": {
@@ -43637,28 +43667,47 @@
       },
       "agentd.ErasureRequest": {
         "type": "object",
-        "description": "Destroy a case's wrapping key, forget a memory subject, or both.",
+        "description": "One independently authorized erasure target per request.",
         "required": [
+          "target",
           "reason"
         ],
         "properties": {
-          "case_id": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "memory_subject": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
           "reason": {
             "type": "string"
+          },
+          "target": {
+            "$ref": "#/components/schemas/agentd.ErasureTarget"
           }
         },
         "additionalProperties": false
+      },
+      "agentd.ErasureTarget": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "case_id"
+            ],
+            "properties": {
+              "case_id": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "memory_subject"
+            ],
+            "properties": {
+              "memory_subject": {
+                "type": "string"
+              }
+            }
+          }
+        ],
+        "description": "A case key and a memory subject have separate ownership and holds."
       },
       "agentd.RunRequest": {
         "type": "object",
@@ -48815,6 +48864,14 @@
           }
         }
       },
+      "makod.Direction": {
+        "type": "string",
+        "description": "Direction from the perspective of the local party.",
+        "enum": [
+          "inbound",
+          "outbound"
+        ]
+      },
       "makod.ErpCommand": {
         "type": "object",
         "description": "Inbound ERP command envelope.\n\nThe ERP explicitly names the MaKo process command it wants to trigger and\nits own Marktrolle.  The BO4E object(s) carrying domain data are placed in\n`payload` — they are never used for routing.",
@@ -49165,6 +49222,87 @@
           }
         }
       },
+      "makod.MarketParty": {
+        "type": "object",
+        "description": "A participant addressed in one market role.",
+        "required": [
+          "id",
+          "role"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "MP-ID on the original message."
+          },
+          "role": {
+            "type": "string",
+            "description": "Market role on the original message."
+          }
+        },
+        "additionalProperties": false
+      },
+      "makod.MarketReference": {
+        "type": "object",
+        "description": "The document, transaction and addressed parties of the original message.",
+        "required": [
+          "document",
+          "sender",
+          "receiver",
+          "direction"
+        ],
+        "properties": {
+          "direction": {
+            "$ref": "#/components/schemas/makod.Direction",
+            "description": "Direction of the original from this deployment."
+          },
+          "document": {
+            "type": "string",
+            "description": "BGM document number."
+          },
+          "pruefidentifikator": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Prüfidentifikator when the message carries one."
+          },
+          "receiver": {
+            "$ref": "#/components/schemas/makod.MarketParty",
+            "description": "Party the original addresses."
+          },
+          "sender": {
+            "$ref": "#/components/schemas/makod.MarketParty",
+            "description": "Party sending the original."
+          },
+          "transaction": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Original CNI or IDE, omitted for REQOTE, QUOTES, ORDERS and ORDRSP."
+          }
+        },
+        "additionalProperties": false
+      },
+      "makod.MarketSelection": {
+        "type": "object",
+        "description": "Eligible answers for the authenticated role, in stable market address order.",
+        "required": [
+          "code",
+          "open_references"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "open_references": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/makod.MarketReference"
+            }
+          }
+        }
+      },
       "makod.MessageResult": {
         "type": "object",
         "required": [
@@ -49322,6 +49460,17 @@
               "$ref": "#/components/schemas/makod.ProbeNachricht"
             },
             "description": "The messages the door built; empty when it refused before building one."
+          },
+          "selection": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/makod.MarketSelection",
+                "description": "Eligible market transactions when the supplied selectors do not identify one."
+              }
+            ]
           },
           "stufe": {
             "oneOf": [

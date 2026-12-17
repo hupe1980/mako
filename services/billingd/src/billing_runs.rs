@@ -587,7 +587,7 @@ async fn bill_one(
     // A public-law Gebühr is issued as a Bescheid beside the supply invoice, in
     // the same run.
     let (fee_charges, rated_charges) = crate::rating::split_public_fees(billed.rated_charges);
-    let mut belege = crate::gebuehrenbescheid::trennen(billed.invoice);
+    let mut belege = crate::gebuehrenbescheid::trennen(billed.invoice)?;
     crate::gebuehrenbescheid::eine_lauf_id(&mut belege);
     let bescheid = match belege.gebuehr.take() {
         Some(mut g) => {
@@ -638,8 +638,16 @@ async fn bill_one(
             None,
         )
         .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let assessment =
-        handlers::assess_risk(pool, cfg, &cand.malo_id, &invoice, &rates, from, to).await;
+    let assessment = handlers::assess_risk(
+        pool,
+        cfg,
+        (&cand.malo_id, &cand.lf_mp_id),
+        &invoice,
+        &rates,
+        from,
+        to,
+    )
+    .await?;
     let held = assessment
         .as_ref()
         .is_some_and(|a| cfg.risk.hold_dispatch && a.band == crate::risk::RiskBand::Held);
@@ -660,7 +668,7 @@ async fn bill_one(
             rechnungsnummer: &rechnungsnummer,
             period_from: from,
             period_to: to,
-            rechnung_json: &invoice.to_rechnung_json(),
+            rechnung_json: &invoice.to_rechnung_json()?,
             total_netto_eur: invoice.netto_eur,
             total_brutto_eur: invoice.brutto_eur,
             steuerzeilen: &crate::steuerzeilen::aus_rechnung(&invoice),
@@ -680,7 +688,7 @@ async fn bill_one(
             record_id,
             &cand.malo_id,
             &cand.lf_mp_id,
-            &invoice.to_rechnung_json(),
+            &invoice.to_rechnung_json()?,
             false,
         )?;
         handlers::issue_record(&mut tx, cfg, record_id, &ce)

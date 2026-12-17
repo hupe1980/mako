@@ -3,6 +3,7 @@ import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { vergessen, verweigern } from "../data/verweigert";
+import { ambiguousSelection, entscheide } from "../test-support/entscheidung";
 import { RolleProvider } from "./rollen";
 import { createDeskRouter } from "./router";
 
@@ -168,6 +169,7 @@ function deskFetch(
     /** makod refuses to render the proposed decision's message. */
     unrenderbar?: boolean;
     wireRefusal?: string;
+    ambiguous?: boolean;
   } = {},
 ) {
   return vi.fn(async (url: string, init?: RequestInit) => {
@@ -183,6 +185,8 @@ function deskFetch(
       posts.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null });
       return new Response(null, { status: url.endsWith("/bewertung") ? 204 : 200 });
     }
+    if (url.startsWith("/svc/makod/api/v1/probe/") && opts.ambiguous)
+      return Response.json({ nachrichten: [], urteil: "abgelehnt", selection: ambiguousSelection });
     if (url.startsWith("/svc/makod/api/v1/probe/") && opts.wireRefusal)
       return Response.json({ nachrichten: [], urteil: "abgelehnt", grund: opts.wireRefusal });
     if (url.startsWith("/svc/makod/api/v1/probe/"))
@@ -246,6 +250,12 @@ function aktion(verb: string) {
   fireEvent.click(screen.getByRole("option", { name: new RegExp(`^${verb}`) }));
 }
 
+async function readyToReject() {
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: /^Ablehnen/ }).hasAttribute("disabled")).toBe(false),
+  );
+}
+
 /** Enter in the action's form: held, then sent at once by pagehide. */
 function sendenUndAbgeben() {
   fireEvent.keyDown(screen.getByRole("group", { name: /Parameter/ }), { key: "Enter" });
@@ -267,7 +277,7 @@ describe("the action registry", () => {
     fireEvent.change(screen.getByRole("textbox", { name: /Bemerkung/ }), {
       target: { value: "Nicht im Netz" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Ablehnen" }));
+    await entscheide("Ablehnen");
     flush();
     await waitFor(() => expect(view).toHaveLength(1));
     cleanup();
@@ -281,14 +291,34 @@ describe("the action registry", () => {
     fireEvent.change(screen.getByRole("textbox", { name: /Bemerkung/ }), {
       target: { value: "Nicht im Netz" },
     });
+    await readyToReject();
     sendenUndAbgeben();
     await waitFor(() => expect(palette).toHaveLength(1));
     expect(palette).toEqual(view);
     expect(palette[0]).toEqual({
       url: "/svc/processd/api/v1/queue/q-1/reject",
-      body: { antwort_code: "A02", antwort_tree: "E_0622", bemerkung: "Nicht im Netz" },
+      body: {
+        antwort_code: "A02",
+        antwort_tree: "E_0622",
+        bemerkung: "Nicht im Netz",
+        body_sha256: "h",
+      },
     });
   }, 10_000);
+
+  it("keeps the palette open on Enter when the original request is ambiguous", async () => {
+    const posts: Post[] = [];
+    vi.stubGlobal("fetch", deskFetch(posts, { ambiguous: true }));
+    await open("/heute");
+    await findenUndWaehlen("q-1", /Freigabe/);
+    aktion("Ablehnen");
+    fireEvent.click(screen.getByRole("radio", { name: /A02/ }));
+    const list = await screen.findByRole("list", { name: "Offene Marktreferenzen" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(2);
+    sendenUndAbgeben();
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(posts).toEqual([]);
+  });
 
   it("previews and dispatches the same commercial offer for the selected request", async () => {
     const posts: Post[] = [];
@@ -467,6 +497,7 @@ describe("the action registry", () => {
       body: {
         antwort_code: "E15",
         antwort_tree: "E_3008",
+        body_sha256: "h",
         bilanzkreis: "BKGAS0001",
         abrechnungsintervall_monate: 12,
       },
@@ -485,7 +516,7 @@ describe("the action registry", () => {
     });
     expect(senden.hasAttribute("disabled")).toBe(true);
     fireEvent.click(screen.getByRole("radio", { name: /12 Monate/ }));
-    expect(senden.hasAttribute("disabled")).toBe(false);
+    await waitFor(() => expect(senden.hasAttribute("disabled")).toBe(false));
     fireEvent.click(senden);
     flush();
     await waitFor(() => expect(view).toHaveLength(1));
@@ -504,6 +535,11 @@ describe("the action registry", () => {
     sendenUndAbgeben();
     expect(palette).toHaveLength(0);
     fireEvent.click(screen.getByRole("radio", { name: /12 Monate/ }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Freigeben/ }).hasAttribute("disabled")).toBe(
+        false,
+      ),
+    );
     sendenUndAbgeben();
     await waitFor(() => expect(palette).toHaveLength(1));
     expect(palette).toEqual(view);
@@ -736,12 +772,13 @@ describe("the prefill", () => {
     expect(
       screen.getByRole("radiogroup", { name: /Antwortcode/ }).getAttribute("data-vorschlag"),
     ).toBe("true");
+    await readyToReject();
     sendenUndAbgeben();
     await waitFor(() =>
       expect(posts).toEqual([
         {
           url: "/svc/processd/api/v1/queue/q-1/reject",
-          body: { antwort_code: "A02", antwort_tree: "E_0622" },
+          body: { antwort_code: "A02", antwort_tree: "E_0622", body_sha256: "h" },
         },
         { url: "/svc/agentd/api/v1/runs/r-7/bewertung", body: { vorschlag: "sent" } },
       ]),
@@ -761,12 +798,13 @@ describe("the prefill", () => {
     expect(
       screen.getByRole("radiogroup", { name: /Antwortcode/ }).getAttribute("data-vorschlag"),
     ).toBe("false");
+    await readyToReject();
     sendenUndAbgeben();
     await waitFor(() =>
       expect(posts).toEqual([
         {
           url: "/svc/processd/api/v1/queue/q-1/reject",
-          body: { antwort_code: "A01", antwort_tree: "E_0622" },
+          body: { antwort_code: "A01", antwort_tree: "E_0622", body_sha256: "h" },
         },
         { url: "/svc/agentd/api/v1/runs/r-7/bewertung", body: { vorschlag: "edited" } },
       ]),
@@ -783,6 +821,7 @@ describe("the prefill", () => {
     await waitFor(() =>
       expect((screen.getByRole("radio", { name: /A02/ }) as HTMLInputElement).checked).toBe(true),
     );
+    await readyToReject();
     // ↵ where the focus is — on the chosen code, whose radio group must not swallow it.
     const code = screen.getByRole("radio", { name: /A02/ });
     expect(document.activeElement).toBe(code);

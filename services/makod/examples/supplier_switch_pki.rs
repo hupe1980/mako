@@ -134,7 +134,8 @@ webhook_secret = "whsec_{signing_key}""#
                 cfg,
                 r#"[marktd]
 url = "http://marktd:8180"
-api_key = "dev-nb-master-data""#
+api_key = "dev-nb-master-data"
+webhook_secret = "dev-nb-cache-updates""#
             )?;
         }
         fs::write(local.join("makod.toml"), cfg)?;

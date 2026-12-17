@@ -10,11 +10,7 @@
 //! it is about to overwrite has nothing to do with.
 //!
 //! PostgreSQL is self-managed via testcontainers (only a Docker daemon is
-//! required); tests skip gracefully when Docker is unavailable.
-#![expect(
-    clippy::disallowed_methods,
-    reason = "a test connects straight to its throwaway container; pool sizing and lifetimes are a deployment concern"
-)]
+//! required).
 
 use mako_markt::error::MdmError;
 use mako_markt::repository::{
@@ -26,42 +22,9 @@ use marktd::pg::{PgNbContractRepository, PgNetzzugangRepository, PgZaehlzeitRepo
 use sqlx::PgPool;
 use uuid::Uuid;
 
-const SCHEMA: &str = include_str!("../../migrations/0001_initial.sql");
-
 const TENANT_A: &str = "9900357000004";
 const TENANT_B: &str = "9900111000002";
 const MALO: &str = "51238696012";
-
-/// The Postgres container guard a test holds until it ends — dropping it removes
-/// the container (testcontainers cleans up on `Drop`; no leak, no external reaper).
-type PgContainer = testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>;
-
-async fn pg_container() -> Option<(String, PgContainer)> {
-    use testcontainers::ImageExt;
-    use testcontainers::runners::AsyncRunner;
-    use testcontainers_modules::postgres::Postgres;
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .ok()?;
-    let port = container.get_host_port_ipv4(5432).await.ok()?;
-    let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-    Some((url, container))
-}
-
-async fn test_pool() -> Option<(PgPool, PgContainer)> {
-    let (url, container) = pg_container().await?;
-    let pool = PgPool::connect(&url).await.ok()?;
-    sqlx::raw_sql(SCHEMA)
-        .execute(&pool)
-        .await
-        .expect("apply schema");
-    mako_service::outbox::ensure_schema(&pool)
-        .await
-        .expect("outbox schema");
-    Some((pool, container))
-}
 
 async fn seed_malo(pool: &PgPool) {
     sqlx::query("INSERT INTO malo (malo_id, sparte, data) VALUES ($1, 'STROM', '{}'::jsonb)")
@@ -98,9 +61,7 @@ fn contract(contract_id: &str, tenant: &str, netzebene: &str) -> NbContractRecor
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_network_contract_of_another_tenant_is_never_overwritten() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     seed_malo(&pool).await;
     let repo = PgNbContractRepository::new(pool.clone());
 
@@ -160,9 +121,7 @@ fn antrag(id: Uuid, tenant: &str, netzanschluss_id: &str) -> NetzzugangAntrag {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_netzzugang_request_of_another_tenant_is_never_overwritten() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     let repo = PgNetzzugangRepository::new(pool.clone());
     let id = Uuid::new_v4();
 
@@ -224,9 +183,7 @@ fn saison(von: time::Time, bis: time::Time) -> ZaehlzeitSaisonUpsert {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_season_window_is_scoped_through_its_register() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = crate::test_pool().await;
     let repo = PgZaehlzeitRepository::new(pool.clone());
     let register_a = seed_register(&pool, TENANT_A, "Z-A").await;
     seed_register(&pool, TENANT_B, "Z-B").await;

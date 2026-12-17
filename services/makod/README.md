@@ -9,13 +9,21 @@ Eight modules register **84 workflows** over 494 Prüfidentifikatoren; which
 ones run is decided by `[deployment] rollen`.
 
 Use the original `market_reference` to disambiguate open transactions at one
-location. Omit the field for a unique match. An explicit `null` is invalid.
+location. Omit the field only for a unique match. A 409 lists the candidates
+in `open_references`. Rehearsals return them in `selection.open_references`
+and MCP `submit_command` errors in `structuredContent.open_references`.
+
 REQOTE, QUOTES, ORDERS and ORDRSP use the document number without a
 separate `transaction`. For a WiM offer or refusal, copy the intended REQOTE
-from `open_references` into `market_reference`. For a Datenabruf, set `orders_pid`
-when the sender and document number match multiple open requests at your MSB.
+from `open_references` into `market_reference`. For a Datenabruf, copy one entry from
+`open_orders` into the answer. It identifies the requester, answering MSB,
+document and PID. Omit unused selectors. An explicit `null` invalidates the command.
 
-For WiM Gerätewechsel, send the same `market_reference` with the APERAK and the business answer. Each has its own set of open requests.
+For API-Webdienste, configure the proxy to forward the authenticated
+Marktpartner-ID. MaLo-ID callbacks go to that participant. Retrying with a new
+transaction ID requires the original UUID in `initialTransactionId`.
+
+For EDIFACT WiM Gerätewechsel, send the same `market_reference` with the APERAK and the business answer. Each has its own set of open requests.
 
 Rehearse `wim.wertebestellung.anbieten` with `bindungsfrist_tage` in whole days (default 14). For an ESA Bestellung, the MSB checks consent at the location of the addressed offer. A missing or ambiguous offer stops the order.
 
@@ -43,6 +51,8 @@ equipment commissioning, billing offers and formula dispatch. [Operator guide](.
 | **Consumes** | EDIFACT and Redispatch XML over AS4; `de.mako.markt.malo.updated` at `POST /webhooks/marktd` |
 | **Depends on** | marktd for MaLo lookup, active consent at ESA request and order, iMS recipients and Modell-2 network-use evidence |
 
+Webhook sources use `urn:mako:makod:tenant:<engine UUID>` for process events, AS4 forwarding and Netzzugang. Derive the source from `[deployment] tenant` with `mako_service::cloudevent::engine_source`.
+
 Inbound AHB checks use the roles and sectors of the NAD parties from `[[party]]` and the tenant’s partner directory. Unknown facts appear in the validation report.
 
 The MSB answers a Steuerungsauftrag through `makod` using the original `tx_id` and, for confirmation, the execution record’s `reference_id`.
@@ -66,6 +76,8 @@ member. The sender records transmission time. The receiver uses its signed
 receipt time. Use `data.from`, `data.to` and the UNH `data.reference` to
 identify the member. Each instance supplies its own process UUID in
 `correlationid` when it can identify the process.
+
+For APERAK and CONTRL notices, check `process_resolved` before assigning the notice to a process. Conflicting references leave the notice unassigned.
 
 Use the local `data.archive_id` at `GET /api/v1/market-messages/{archive_id}`
 to retrieve the full EDIFACT interchange. The default conservative policy
@@ -115,6 +127,26 @@ NB's complete 55607 and dated Tranche assignments in marktd. An accepted
 55608 or receipt for the subsequent BGM+Z89 releases the 55037 notices.
 A confirmed supplier switch freezes the affected future assignments from marktd.
 Use the original Anmeldung ID to retry their Aufhebungen.
+
+## Sign outbound webhooks
+
+Set `[erp] webhook_secret_file` for ERP or EDIFACT webhook delivery. With
+`[marktd] url`, set a separate `[marktd] webhook_secret` for incoming deliveries. For [key rotation](../../site/content/docs/architecture/erp-integration.md#how-do-i-rotate-the-makod-webhook-key),
+set `previous_webhook_secret_file` and `previous_webhook_secret_until` together.
+
+## Verify an ESS Fahrplan
+
+Makod checks the exact message ID and every signed reference before a stored
+AS4 receipt can establish market delivery. Extra or duplicate references fail.
+[Fahrplan connectivity tests](../../site/content/docs/reference/as4-bdew.md#how-do-i-test-fahrplan-connectivity)
+receive a signed AS4 receipt and never advance a market workflow.
+
+`makod fahrplan nomination.json --replay replay.json --pool nord --revision "$APPROVED_REVISION" --message-id DailyTrade --created-at 2026-10-24T10:00:00Z`
+checks a Flexpool nomination against its release replay and prints a first ESS document without sending it.
+
+Run `cargo test -p makod --test it -- ess_fahrplan::` for sale and purchase
+XML, quarter-hour balances and a signed AS4 retry. See the
+[schedule guide](../../site/content/docs/reference/schedules.md) for party roles.
 
 ## Test a workflow on both stores
 

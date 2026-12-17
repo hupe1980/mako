@@ -414,7 +414,34 @@ mod gas_enrichment_tests {
                 .bill(&ctx, &Quantities::default(), &base)
                 .unwrap(),
         );
-        (malo.to_owned(), Invoice::from_positions(ctx, all, vec![]))
+        (
+            malo.to_owned(),
+            Invoice::from_positions(ctx, all, vec![]).unwrap(),
+        )
+    }
+
+    #[test]
+    fn aggregate_preserves_the_tax_refusal_code() {
+        let mut part = sub_invoice("51238696012", rust_decimal::Decimal::ONE);
+        part.1.positions[0].applicable_tax_rate = Some(rust_decimal::Decimal::MAX);
+        let result = build_aggregate_invoice(
+            "RV-1",
+            "9900000000001",
+            "SAMMEL-RV-1".to_owned(),
+            time::macros::date!(2026 - 01 - 01),
+            time::macros::date!(2026 - 01 - 31),
+            RegulatoryRates::default(),
+            vec![part],
+            vec![],
+            None,
+        );
+        assert!(matches!(
+            result,
+            Err(crate::error::BillingError::Unprocessable {
+                code: "RATED_PRODUCT_UNREPRESENTABLE",
+                ..
+            })
+        ));
     }
 
     /// The consolidated document strips the sub-invoices' tax positions and

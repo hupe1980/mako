@@ -209,7 +209,7 @@ fn golden_strom_slp_eintarif_jan_2026() {
     invoice.assert_valid();
 
     // Arbeitspreis: 320 × 0.2850 = 91.20
-    let arbeit = invoice.total_by_tag("arbeitspreis");
+    let arbeit = invoice.total_by_tag("arbeitspreis").unwrap();
     assert_eq!(
         HalfAwayFromZero.round(arbeit, 2),
         dec!(91.20),
@@ -217,7 +217,7 @@ fn golden_strom_slp_eintarif_jan_2026() {
     );
 
     // Grundpreis: 31 × 0.08 = 2.48
-    let grund = invoice.total_by_tag("grundpreis");
+    let grund = invoice.total_by_tag("grundpreis").unwrap();
     assert_eq!(
         HalfAwayFromZero.round(grund, 2),
         dec!(2.48),
@@ -225,7 +225,7 @@ fn golden_strom_slp_eintarif_jan_2026() {
     );
 
     // Stromsteuer: 320 × 0.0205 = 6.56
-    let stromst = invoice.total_by_tag("stromsteuer");
+    let stromst = invoice.total_by_tag("stromsteuer").unwrap();
     assert_eq!(
         HalfAwayFromZero.round(stromst, 2),
         dec!(6.56),
@@ -415,20 +415,20 @@ fn golden_gas_with_levies_jan_2026() {
 
     // Grundpreis gas: 31 × 0.05 = 1.55
     assert_eq!(
-        HalfAwayFromZero.round(invoice.total_by_tag("grundpreis"), 2),
+        HalfAwayFromZero.round(invoice.total_by_tag("grundpreis").unwrap(), 2),
         dec!(1.55),
         "Gas Grundpreis golden"
     );
 
     // Energiesteuer: 500 × 0.0055 = 2.75
     assert_eq!(
-        HalfAwayFromZero.round(invoice.total_by_tag("energiesteuer_gas"), 2),
+        HalfAwayFromZero.round(invoice.total_by_tag("energiesteuer_gas").unwrap(), 2),
         dec!(2.75),
         "Energiesteuer golden"
     );
 
     // BEHG: 500 × 0.0117906516 = 5.8953258
-    let behg = invoice.total_by_tag("behg");
+    let behg = invoice.total_by_tag("behg").unwrap();
     assert!(
         (behg - dec!(5.8953258)).abs() < dec!(0.01),
         "BEHG golden: expected ~5.8953, got {}",
@@ -515,7 +515,7 @@ fn golden_eeg_gutschrift_kleinunternehmer_jan_2026() {
     invoice.assert_valid();
 
     // Vergütung: 280 × 0.0820 = 22.96 EUR
-    let verguetung = invoice.total_by_tag("eeg_verguetung");
+    let verguetung = invoice.total_by_tag("eeg_verguetung").unwrap();
     assert_eq!(
         HalfAwayFromZero.round(verguetung, 2),
         dec!(22.96),
@@ -535,7 +535,7 @@ fn golden_eeg_gutschrift_kleinunternehmer_jan_2026() {
     // Verify JSON includes the correct process label. BO4E Rechnungstyp has no
     // Gutschrift value, so the typed field stays absent and the label rides as
     // the "rechnungsart" ZusatzAttribut.
-    let json = invoice.to_rechnung_json();
+    let json = invoice.to_rechnung_json().unwrap();
     assert!(
         json["rechnungstyp"].is_null(),
         "GUTSCHRIFT has no Rechnungstyp"
@@ -728,7 +728,7 @@ fn golden_gas_kwk_is_billed_the_full_energiesteuer_with_a_53a_note() {
         .unwrap();
 
     // The levy is billed in full: 50 000 × 0.55 ct = 275.00 EUR
-    let energiesteuer = invoice.total_by_tag("energiesteuer_gas");
+    let energiesteuer = invoice.total_by_tag("energiesteuer_gas").unwrap();
     assert_eq!(
         HalfAwayFromZero.round(energiesteuer, 2),
         dec!(275.00),
@@ -938,7 +938,7 @@ fn sect41_rechnung_json_contains_mandatory_fields() {
         .bill(ctx, &quantities)
         .unwrap();
 
-    let json = invoice.to_rechnung_json();
+    let json = invoice.to_rechnung_json().unwrap();
 
     // §41 Abs. 1 Nr. 1 — Rechnungsnummer
     assert_eq!(
@@ -1155,7 +1155,7 @@ fn an_industrial_customer_is_billed_the_full_stromsteuer_and_told_about_9b() {
 
     // 50 000 kWh × 2,05 ct = 1 025,00 EUR, invoiced.
     assert_eq!(
-        HalfAwayFromZero.round(invoice.total_by_tag("stromsteuer"), 2),
+        HalfAwayFromZero.round(invoice.total_by_tag("stromsteuer").unwrap(), 2),
         dec!(1025.00)
     );
     assert!(
@@ -1205,12 +1205,12 @@ fn every_emitted_rechnung_is_valid_bo4e() {
         // net plus tax is gross, the Steuerbetrag breakdown sums to the tax
         // total, the positions sum to the net. mako refuses a received document
         // that breaks these, so it must not emit one either.
-        let rechnung = invoice.to_rechnung();
+        let rechnung = invoice.to_rechnung().unwrap();
         mako_markt::bo4e::ensure_conformant(&rechnung)
             .unwrap_or_else(|e| panic!("{label}: emitted a Rechnung mako would refuse: {e}"));
 
         // …and the JSON a caller stores is the same document, not a null.
-        let json = invoice.to_rechnung_json();
+        let json = invoice.to_rechnung_json().unwrap();
         assert!(
             json.is_object(),
             "{label}: to_rechnung_json must yield the document, not {json}"
@@ -1230,7 +1230,7 @@ fn every_emitted_rechnung_is_valid_bo4e() {
 fn every_emitted_rechnung_recomputes_to_the_cent() {
     for (label, invoice) in emitted_invoices() {
         let stored: rubo4e::current::Rechnung =
-            serde_json::from_value(invoice.to_rechnung_json()).expect("a Rechnung");
+            serde_json::from_value(invoice.to_rechnung_json().unwrap()).expect("a Rechnung");
         let r = energy_billing::recompute::recompute(&stored);
         assert!(
             r.matches,
@@ -1285,7 +1285,7 @@ fn a_schlussrechnung_with_abschlaege_recomputes() {
         .bill(ctx, &q)
         .expect("bills");
     let stored: rubo4e::current::Rechnung =
-        serde_json::from_value(invoice.to_rechnung_json()).expect("a Rechnung");
+        serde_json::from_value(invoice.to_rechnung_json().unwrap()).expect("a Rechnung");
     let r = energy_billing::recompute::recompute(&stored);
     assert!(r.matches, "{r:#?}");
     assert_eq!(r.vorauszahlungen_eur, dec!(1164.00));
@@ -1303,7 +1303,7 @@ fn a_schlussrechnung_with_abschlaege_recomputes() {
 #[test]
 fn a_line_off_by_one_cent_is_named() {
     let (_, invoice) = emitted_invoices().into_iter().next().expect("a scenario");
-    let mut json = invoice.to_rechnung_json();
+    let mut json = invoice.to_rechnung_json().unwrap();
     let line = &mut json["rechnungspositionen"][0]["gesamtpreis"]["wert"];
     let altered = line
         .as_str()
@@ -1342,7 +1342,7 @@ fn the_recipient_reaches_both_document_maps() {
         unternehmer: None,
     }));
 
-    let rechnung = invoice.to_rechnung();
+    let rechnung = invoice.to_rechnung().unwrap();
     let empfaenger = rechnung
         .rechnungsempfaenger
         .as_ref()
@@ -1381,7 +1381,7 @@ fn an_unresolved_recipient_degrades_the_same_way_on_both_sides() {
         .into_iter()
         .next()
         .expect("at least one emitted shape");
-    let rechnung = invoice.to_rechnung();
+    let rechnung = invoice.to_rechnung().unwrap();
     let empfaenger = rechnung
         .rechnungsempfaenger
         .as_ref()
@@ -1411,7 +1411,7 @@ fn a_partial_address_is_reported_rather_than_half_written() {
         city: Some("Berlin".to_owned()),
         ..Default::default()
     }));
-    let rechnung = invoice.to_rechnung();
+    let rechnung = invoice.to_rechnung().unwrap();
     let empfaenger = rechnung.rechnungsempfaenger.as_ref().expect("recipient");
     assert_eq!(
         empfaenger.organisationsname.as_deref(),
@@ -1605,12 +1605,18 @@ fn golden_sect41a_dynamic_day_reconciles_to_the_cent() {
 
     // The energy leg — 0,605 EUR, stated as the rounded line the invoice
     // prints (`Invoice::from_positions` rounds each position once).
-    assert_eq!(invoice.total_by_tag("§41a"), dec!(0.61));
+    assert_eq!(invoice.total_by_tag("§41a").unwrap(), dec!(0.61));
     // …and each pass-through on the same 2,5 kWh: 0,1875 / 0,033 / 0,05125.
-    assert_eq!(invoice.total_by_tag("nne_arbeitspreis"), dec!(0.19));
-    assert_eq!(invoice.total_by_tag("konzessionsabgabe"), dec!(0.03));
-    assert_eq!(invoice.total_by_tag("stromsteuer"), dec!(0.05));
-    assert_eq!(invoice.total_by_tag("grundpreis"), dec!(9.30));
+    assert_eq!(
+        invoice.total_by_tag("nne_arbeitspreis").unwrap(),
+        dec!(0.19)
+    );
+    assert_eq!(
+        invoice.total_by_tag("konzessionsabgabe").unwrap(),
+        dec!(0.03)
+    );
+    assert_eq!(invoice.total_by_tag("stromsteuer").unwrap(), dec!(0.05));
+    assert_eq!(invoice.total_by_tag("grundpreis").unwrap(), dec!(9.30));
 
     // 0,61 + 0,19 + 0,03 + 0,05 + 9,30 — the sum of the printed lines.
     assert_eq!(invoice.netto_eur, dec!(10.18));
@@ -1759,7 +1765,7 @@ fn golden_sect41a_prices_every_mtu_of_a_dst_day() {
         // Every quarter-hour reached the bill: mtus kWh × 10 ct.
         let expected = rust_decimal::Decimal::from(mtus) / dec!(10);
         assert_eq!(
-            HalfAwayFromZero.round(invoice.total_by_tag("§41a"), 5),
+            HalfAwayFromZero.round(invoice.total_by_tag("§41a").unwrap(), 5),
             expected,
             "{label}"
         );
@@ -1817,7 +1823,7 @@ fn golden_sect41a_only_an_unpriced_kwh_blocks_the_run() {
     // Nothing consumed in the unpriced quarter-hour: bill the rest.
     let ok = run(dec!(0)).expect("an unpriced empty interval is harmless");
     assert_eq!(
-        HalfAwayFromZero.round(ok.total_by_tag("§41a"), 5),
+        HalfAwayFromZero.round(ok.total_by_tag("§41a").unwrap(), 5),
         dec!(0.50000)
     );
 
@@ -1886,7 +1892,7 @@ fn golden_mieterstrom_invoice_reconciles_and_states_its_ceiling() {
     invoice.assert_valid();
 
     assert_eq!(
-        HalfAwayFromZero.round(invoice.total_by_tag("arbeitspreis"), 2),
+        HalfAwayFromZero.round(invoice.total_by_tag("arbeitspreis").unwrap(), 2),
         dec!(60.00)
     );
     assert_eq!(HalfAwayFromZero.round(invoice.netto_eur, 2), dec!(60.00));
@@ -1894,7 +1900,7 @@ fn golden_mieterstrom_invoice_reconciles_and_states_its_ceiling() {
     assert_eq!(HalfAwayFromZero.round(invoice.brutto_eur, 2), dec!(71.40));
 
     // No Stromsteuer — and the ground is on the page, not merely absent.
-    assert_eq!(invoice.total_by_tag("stromsteuer"), dec!(0));
+    assert_eq!(invoice.total_by_tag("stromsteuer").unwrap(), dec!(0));
     let exemption = invoice
         .positions
         .iter()
@@ -1973,7 +1979,7 @@ fn residential_mieterstrom_reduces_the_gross_supply_price() {
     let capped = bill("10", "1", Some(dec!(1)), end).unwrap();
     capped.assert_valid();
     assert_eq!(capped.brutto_eur, dec!(1.62));
-    assert!(capped.total_by_tag("mieterstrom_reduction") < Decimal::ZERO);
+    assert!(capped.total_by_tag("mieterstrom_reduction").unwrap() < Decimal::ZERO);
     let fractional = bill("10", "1.05", Some(dec!(1)), end).unwrap();
     assert_eq!(fractional.brutto_eur, dec!(1.65));
     assert!(
@@ -1983,7 +1989,10 @@ fn residential_mieterstrom_reduces_the_gross_supply_price() {
             .any(|line| line.description.contains("1.66 EUR brutto (GV-1)"))
     );
     let below = bill("0", "10", Some(dec!(1)), end).unwrap();
-    assert_eq!(below.total_by_tag("mieterstrom_reduction"), Decimal::ZERO);
+    assert_eq!(
+        below.total_by_tag("mieterstrom_reduction").unwrap(),
+        Decimal::ZERO
+    );
     assert_eq!(below.brutto_eur, dec!(1.00));
     assert!(bill("1", "1", None, end).is_err());
     assert!(bill("1", "1", Some(Decimal::ZERO), "2025-12-31").is_err());
@@ -2059,7 +2068,7 @@ fn golden_mieterstrom_outside_the_exemption_is_taxed() {
         .unwrap();
     // 250 kWh × 2,05 ct = 5,125 EUR of Stromsteuer, stated as the 5,13 line,
     // on top of the 60,00 supply.
-    assert_eq!(invoice.total_by_tag("stromsteuer"), dec!(5.13));
+    assert_eq!(invoice.total_by_tag("stromsteuer").unwrap(), dec!(5.13));
     assert_eq!(invoice.netto_eur, dec!(65.13));
     assert_eq!(invoice.positions_by_tag("stromsteuer_befreiung").count(), 0);
 }
@@ -2113,18 +2122,18 @@ fn golden_ggv_splits_pv_and_grid_and_taxes_only_the_grid() {
     invoice.assert_valid();
 
     assert_eq!(
-        HalfAwayFromZero.round(invoice.total_by_tag("ggv_pv"), 2),
+        HalfAwayFromZero.round(invoice.total_by_tag("ggv_pv").unwrap(), 2),
         dec!(63.00)
     );
     assert_eq!(
-        HalfAwayFromZero.round(invoice.total_by_tag("ggv_grid"), 2),
+        HalfAwayFromZero.round(invoice.total_by_tag("ggv_grid").unwrap(), 2),
         dec!(34.05)
     );
     assert_eq!(HalfAwayFromZero.round(invoice.netto_eur, 2), dec!(97.05));
 
     // The PV portion is exempt and says so; the grid portion is taxed.
     assert_eq!(
-        HalfAwayFromZero.round(invoice.total_by_tag("stromsteuer"), 5),
+        HalfAwayFromZero.round(invoice.total_by_tag("stromsteuer").unwrap(), 5),
         dec!(2.05000)
     );
     assert_eq!(invoice.positions_by_tag("stromsteuer_befreiung").count(), 1);
@@ -2209,7 +2218,7 @@ fn golden_sect41a_a_year_of_intervals_does_not_drift() {
 
     // The energy line, against the exact sum. Two cents of tolerance covers the
     // single documented rounding to the cent, and nothing else.
-    let billed = invoice.total_by_tag("§41a");
+    let billed = invoice.total_by_tag("§41a").unwrap();
     let drift = (billed - expected_net).abs();
     assert!(
         drift < dec!(0.02),

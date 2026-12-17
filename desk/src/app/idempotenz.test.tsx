@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { vergessen } from "../data/verweigert";
 import { katalog, ladeSprache, setSprache } from "../i18n";
+import { entscheide } from "../test-support/entscheidung";
 import { RolleProvider } from "./rollen";
 import { createDeskRouter } from "./router";
 
@@ -143,7 +144,7 @@ describe("a held decision's delivery", () => {
     stub({ posts });
     await open("/freigaben");
     fireEvent.click(await screen.findByRole("radio", { name: "Freigeben" }));
-    fireEvent.click(screen.getByRole("button", { name: "Freigeben" }));
+    await entscheide("Freigeben");
     // The tab closes inside the hold: the decision leaves with keepalive.
     act(() => {
       window.dispatchEvent(new Event("pagehide"));
