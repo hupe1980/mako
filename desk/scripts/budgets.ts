@@ -234,7 +234,13 @@ const probeUrteil: Budget = {
   grenzeMs: 3000,
   async messen(page, base) {
     await page.goto(`${base}einrichtung`);
+    // Both panels above the form expand asynchronously and can move a pointer target.
+    await page.getByRole("list", { name: "Punkte" }).waitFor();
+    await page.locator('[aria-label="Zeilen von makod.toml"] li').first().waitFor();
     await selectGasRehearsal(page);
+    await page
+      .getByRole("radio", { name: /Abmeldung Gas/, checked: true })
+      .waitFor({ state: "attached" });
     const start = page.getByRole("button", { name: /Probelauf starten/ });
     await start.waitFor();
     await markieren(page, "pointerdown", "[data-urteil]");

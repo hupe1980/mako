@@ -33,7 +33,7 @@ Versioned changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 ### Added
 
 - `makod fahrplan` verifies a Flexpool nomination against its approved revision, replayed orders and frozen routes and renders an offline ESS 2.3 schedule with `entsoe` 0.2.
-- The Desk approval form and command palette show candidate references and wait for rehearsal before submission. Keyboard performance checks wait for the same signal.
+- The Desk approval form and command palette show candidate references and wait for rehearsal before submission. Browser benchmarks wait for setup panels and decision controls to be ready.
 - ERP, EDIFACT and Netzzugang deliveries support timed key rotation and forward trace context. Vertragd includes tenant-scoped contract references in `erasure@1`.
 
 ### Fixed
