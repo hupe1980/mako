@@ -298,7 +298,7 @@ describe("the Klärfall view", () => {
       fireEvent.click(screen.getByRole("button", { name: t.klaerfall.korrigieren }));
       flush();
       const fallback = await screen.findByText(t.refusal.unknown);
-      const refusal = fallback.closest('[role="status"]') as HTMLElement;
+      const refusal = fallback.closest('[role="alert"]') as HTMLElement;
       expect(within(refusal).getByText(t.refusal.details)).toBe(document.activeElement);
       expect(
         within(refusal).getByText("future_refusal: raw diagnostic").closest("details")?.open,

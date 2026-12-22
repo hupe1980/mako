@@ -10,8 +10,7 @@ import type { Fakt } from "../data/gen/processd";
 import { readMasterData } from "../format/fakt";
 import { useT } from "../i18n";
 
-const FELD =
-  "focus-ring h-9 rounded-control border border-separator bg-surface px-3 text-body text-text outline-none";
+const FELD = "h-9 rounded-control border border-separator bg-surface px-3 text-body text-text";
 
 function MasterDataFile({
   disabled,
@@ -44,7 +43,7 @@ function MasterDataFile({
         type="file"
         accept=".json,application/json"
         disabled={disabled}
-        className="focus-ring text-body text-text"
+        className="text-body text-text"
         aria-invalid={invalid}
         aria-describedby={invalid ? `${id}-error` : undefined}
         onChange={(e) => void select(e.currentTarget.files?.[0])}
@@ -92,7 +91,7 @@ export function FaktFelder({
         <TextArea
           rows={5}
           spellCheck={false}
-          className="focus-ring rounded-control border border-separator bg-surface p-2 font-mono text-body text-text"
+          className="rounded-control border border-separator bg-surface p-2 font-mono text-body text-text"
         />
       </TextField>
     ) : f.werte.length ? (
@@ -111,7 +110,7 @@ export function FaktFelder({
             <Radio
               key={w.wert}
               value={w.wert}
-              className="focus-ring flex h-9 cursor-default items-center gap-2 rounded-control border border-separator bg-surface px-3 text-body text-text-2 data-[hovered]:bg-fill data-[selected]:border-accent data-[selected]:text-accent"
+              className="flex h-9 cursor-default items-center gap-2 rounded-control border border-separator bg-surface px-3 text-body text-text-2 data-[hovered]:bg-fill data-[selected]:border-accent data-[selected]:text-accent"
             >
               <span className="font-mono font-semibold">{w.wert}</span>
               <span>{w.bedeutung}</span>

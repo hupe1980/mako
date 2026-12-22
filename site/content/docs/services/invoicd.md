@@ -46,6 +46,8 @@ marktd delivers to it through the endpoint its own configuration names for
 invoicd, so invoicd registers nothing at startup. Configure the signing secret
 on that endpoint and the matching `webhook.inbound_secret` on invoicd. Invoice
 events require a signature even when development API authentication is disabled.
+Use `urn:mako:marktd:tenant:{tenant}` as the source. If both `makopid` and
+`data.pid` are present, they must agree.
 
 The CloudEvent’s RFC 3339 `time` records the original transport receipt.
 invoicd uses its Berlin calendar date and keeps the instant when a held invoice

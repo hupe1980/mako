@@ -375,3 +375,23 @@ async fn wind_bin_checks_every_mean_before_selecting_a_factor() {
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(body.get("bin").is_none());
 }
+
+/// `P_VZ,ist × P_theo,i ÷ P_VZ,theo` is exact for 1 × 3 ÷ 3. Dividing first
+/// leaves 0,999… and settles short of (1 − P_lim) × ¼ h.
+#[test]
+fn the_comparison_ratio_multiplies_before_it_divides() {
+    use bilarem::wind::{Correction, ExactInputs, exact};
+    let quarter = exact(&ExactInputs {
+        theoretical_kw: dec!(3),
+        correction: Correction::Ratio {
+            actual_kw: dec!(1),
+            theoretical_kw: dec!(3),
+        },
+        market_kw: None,
+        available_kw: None,
+        limit_kw: dec!(0.2),
+        rated_kw: dec!(10),
+    })
+    .unwrap();
+    assert_eq!(quarter.kwh(), dec!(0.2));
+}

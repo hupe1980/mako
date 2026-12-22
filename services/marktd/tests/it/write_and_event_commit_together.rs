@@ -414,7 +414,7 @@ async fn a_package_clearing_reply_cannot_write_master_data() {
     h.sql("INSERT INTO malo (malo_id, sparte, data, netzebene) VALUES ('51238696012', 'STROM', '{}', 'NSP')").await;
     let mut event = serde_json::json!({
         "dataclassification":"confidential", "datacategory":"standard", "dataregulation":"GDPR",
-        "specversion": "1.0", "id": "package-reply", "source": "/makod/test",
+        "specversion": "1.0", "id": "package-reply", "source": mako_service::cloudevent::engine_source(TENANT),
         "time": "2026-12-12T08:00:00Z", "type": mako_events::mako::PROCESS_COMPLETED,
         "subject": "6f1c1e8e-0000-4000-8000-000000000001", "makopid": 55692,
         "data": {"pid": 55692, "malo_id": "51238696012", "objekt": "PAKET_ID",
@@ -455,7 +455,7 @@ async fn a_failed_stammdaten_apply_leaves_the_event_redeliverable() {
         "dataclassification":"confidential", "datacategory":"standard", "dataregulation":"GDPR",
         "specversion": "1.0",
         "id": "evt-stammdaten-1",
-        "source": "/makod/test",
+        "source": mako_service::cloudevent::engine_source(TENANT),
         "time": "2026-11-10T08:00:00Z",
         "type": mako_events::mako::PROCESS_COMPLETED,
         "subject": "6f1c1e8e-0000-4000-8000-000000000001",
@@ -504,7 +504,7 @@ async fn an_anmeldung_uses_the_process_subject_across_signed_deliveries() {
     let origin = uuid::Uuid::new_v4();
     let mut event = serde_json::json!({
         "dataclassification":"confidential", "datacategory":"standard", "dataregulation":"GDPR",
-        "specversion": "1.0", "id": "application-1", "source": "/makod/test",
+        "specversion": "1.0", "id": "application-1", "source": mako_service::cloudevent::engine_source(TENANT),
         "time": "2026-11-10T08:00:00Z", "type": mako_events::mako::PROCESS_INITIATED,
         "makopid": 55_001, "data": {"malo_id": "51238696012", "new_supplier": "9911111111111",
         "grid_operator": NB, "process_date": "20261201", "fixed_term": {"end": "20270101", "reason": "E03"}}
@@ -541,6 +541,13 @@ async fn an_anmeldung_uses_the_process_subject_across_signed_deliveries() {
     );
     event["type"] = serde_json::json!(mako_events::mako::PROCESS_COMPLETED);
     event["makopid"] = serde_json::json!(55_002);
+    event["data"]["pid"] = serde_json::json!(55_002);
+    event["data"]["accepted"] = serde_json::json!(true);
+    event["data"]["outcome"] = serde_json::json!("accepted");
+    let mut conflicting = event.clone();
+    conflicting["id"] = serde_json::json!("confirmation-2");
+    conflicting["data"]["outcome"] = serde_json::json!("rejected");
+    assert_eq!(h.ingest(&conflicting).await.status(), 422);
     event["id"] = serde_json::json!("confirmation-1");
     event["subject"] = serde_json::json!(uuid::Uuid::new_v4());
     assert_eq!(h.ingest(&event).await.status(), 202);
@@ -575,7 +582,7 @@ async fn an_anmeldung_uses_the_process_subject_across_signed_deliveries() {
     let unmeasured = uuid::Uuid::new_v4();
     let mut application = serde_json::json!({
         "dataclassification":"confidential", "datacategory":"standard", "dataregulation":"GDPR",
-        "specversion":"1.0", "id":"unmeasured-1", "source":"/makod/test", "subject":unmeasured,
+        "specversion":"1.0", "id":"unmeasured-1", "source":mako_service::cloudevent::engine_source(TENANT), "subject":unmeasured,
         "time":"2026-11-11T08:00:00Z", "type":mako_events::mako::PROCESS_INITIATED, "makopid":55_077,
         "data":{"malo_id":"51238696012","new_supplier":"9911111111111","grid_operator":NB,
                 "process_date":"20261205","transaktionsgrund_ergaenzung":"ZW2"}
@@ -594,6 +601,9 @@ async fn an_anmeldung_uses_the_process_subject_across_signed_deliveries() {
     application["type"] = serde_json::json!(mako_events::mako::PROCESS_COMPLETED);
     application["id"] = serde_json::json!("unmeasured-declined");
     application["makopid"] = serde_json::json!(55_080);
+    application["data"]["pid"] = serde_json::json!(55_080);
+    application["data"]["accepted"] = serde_json::json!(false);
+    application["data"]["outcome"] = serde_json::json!("rejected");
     assert_eq!(h.ingest(&application).await.status(), 202);
     assert!(
         supply
@@ -625,7 +635,7 @@ async fn the_signed_existing_tranche_switch_projects_only_its_dated_parent() {
     assert_eq!(dated("2026-09-30").send().await.unwrap().status(), 404);
     let mut event = serde_json::json!({
         "dataclassification":"confidential", "datacategory":"standard", "dataregulation":"GDPR",
-        "specversion":"1.0", "id":"existing-tranche", "source":"/makod/test", "subject":origin,
+        "specversion":"1.0", "id":"existing-tranche", "source":mako_service::cloudevent::engine_source(TENANT), "subject":origin,
         "time":"2026-11-10T08:00:00Z", "type":mako_events::mako::PROCESS_INITIATED, "makopid":55_077,
         "data":{"malo_id":tranche, "transaktionsgrund_ergaenzung":"ZW1", "new_supplier":"9900000000003","grid_operator":NB,"process_date":"20261201"}
     });
@@ -658,6 +668,9 @@ async fn the_signed_existing_tranche_switch_projects_only_its_dated_parent() {
     assert!(pending["received_at"].is_string());
     event["type"] = serde_json::json!(mako_events::mako::PROCESS_COMPLETED);
     event["makopid"] = serde_json::json!(55_078);
+    event["data"]["pid"] = serde_json::json!(55_078);
+    event["data"]["accepted"] = serde_json::json!(true);
+    event["data"]["outcome"] = serde_json::json!("accepted");
     event["id"] = serde_json::json!("tranche-confirmation");
     event["data"]["confirmed_tranche"] =
         serde_json::json!({"parent":malo,"id":tranche,"basis":"ZD1","percentage":"38.5"});
@@ -706,7 +719,7 @@ async fn a_bounded_anmeldung_cancels_only_its_confirmed_future_assignments() {
                ($1,'51238696012','9911111111111',100,'Angekuendigt','2026-12-15',NULL)").await;
     let origin = uuid::Uuid::new_v4();
     let mut event = serde_json::json!({"dataclassification":"confidential", "datacategory":"standard", "dataregulation":"GDPR",
-        "specversion":"1.0", "id":"bounded-in","source":"/makod/test","subject":origin,
+        "specversion":"1.0", "id":"bounded-in","source":mako_service::cloudevent::engine_source(TENANT),"subject":origin,
         "type":mako_events::mako::PROCESS_INITIATED, "time":"2026-11-10T08:00:00Z","makopid":55_001,
         "data":{"malo_id":"51238696012","new_supplier":"9900357000004","grid_operator":NB,"process_date":"20261201","fixed_term":{"end":"20270101","reason":"E03"}}});
     assert_eq!(h.ingest(&event).await.status(), 202);
@@ -723,6 +736,9 @@ async fn a_bounded_anmeldung_cancels_only_its_confirmed_future_assignments() {
     event["type"] = serde_json::json!(mako_events::mako::PROCESS_COMPLETED);
     event["id"] = serde_json::json!("bounded-confirmed");
     event["makopid"] = serde_json::json!(55_002);
+    event["data"]["pid"] = serde_json::json!(55_002);
+    event["data"]["accepted"] = serde_json::json!(true);
+    event["data"]["outcome"] = serde_json::json!("accepted");
     event["data"]["displaced_assignments"] = serde_json::json!([{"supplier":"9900000000003","location":"51238696012","tranche":false,"start":"2027-01-01"}]);
     assert_eq!(h.ingest(&event).await.status(), 500);
     event["data"]["displaced_assignments"] = serde_json::json!([{"supplier":"9900000000001","location":"51238696012","tranche":false,"start":"2026-12-10"}]);
@@ -780,5 +796,22 @@ async fn each_source_can_publish_its_own_event_id_once() {
         let response = h.ingest(&event).await;
         assert_eq!(response.status(), 202, "{}", response.text().await.unwrap());
     }
+    let mut changed = event.clone();
+    changed["data"]["x"] = serde_json::json!("changed");
+    let conflict = h.ingest(&changed).await;
+    assert_eq!(conflict.status(), 409);
+    assert_eq!(
+        conflict.json::<serde_json::Value>().await.unwrap()["code"],
+        "event_delivery_conflict"
+    );
+    assert_eq!(h.ingest(&event).await.status(), 202);
     assert_eq!(h.events(mako_events::mako::MESSAGE_SENT).await, 2);
+
+    event["id"] = serde_json::json!("concurrent");
+    changed["id"] = event["id"].clone();
+    let (a, b) = tokio::join!(h.ingest(&event), h.ingest(&changed));
+    let mut statuses = [a.status().as_u16(), b.status().as_u16()];
+    statuses.sort();
+    assert_eq!(statuses, [202, 409]);
+    assert_eq!(h.events(mako_events::mako::MESSAGE_SENT).await, 3);
 }

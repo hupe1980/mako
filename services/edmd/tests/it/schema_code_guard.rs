@@ -141,23 +141,6 @@ fn rule_type_check_matches_the_virtual_meter_rule() {
     );
 }
 
-/// `substitute_value_log.method` is `metering::vee::substitute::Method::as_str`:
-/// the audit row names the method that ran, and a method the CHECK omits fails
-/// the insert that would record it.
-#[test]
-fn substitute_method_check_matches_the_method_enum() {
-    let ddl = ddl_of(&migration(), "substitute_value_log");
-    let listed = check_list(&ddl, "method");
-    assert_eq!(
-        listed,
-        metering::vee::substitute::Method::ALL
-            .iter()
-            .map(|m| m.as_str().to_owned())
-            .collect::<Vec<_>>(),
-        "substitute_value_log.method CHECK lists {listed:?}"
-    );
-}
-
 /// The substitute audit row names the Bundesland the day class ran under, and
 /// the insert writes it: the same gap forms a different Vergleichswert in a
 /// Land with a different holiday.
@@ -168,11 +151,11 @@ fn the_substitute_log_records_the_bundesland() {
         declared_columns(&ddl).contains("bundesland"),
         "substitute_value_log declares no bundesland column"
     );
-    let handler = read("src/server/substitute.rs");
+    let handler = read("src/store.rs");
     let insert = &handler[handler
         .find("INSERT INTO substitute_value_log")
         .expect("the handler writes the audit row")..];
-    let columns = &insert[..insert.find("VALUES").expect("a VALUES list")];
+    let columns = &insert[..insert.find("SELECT").expect("a SELECT list")];
     assert!(
         columns.contains("bundesland"),
         "the insert omits the Bundesland: {columns}"

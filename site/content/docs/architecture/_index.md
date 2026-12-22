@@ -270,7 +270,7 @@ All **14** daemons share one operational model:
 
 Ports, market roles and per-daemon design live in the
 [Services section](@/docs/services/_index.md). `makod` is the protocol gateway
-the rest sits behind: EDIFACT ↔ BO4E, 84 workflows over 494 Prüfidentifikatoren,
+the rest sits behind: EDIFACT ↔ BO4E, 85 workflows over 494 Prüfidentifikatoren,
 AS4 ingest and the deadline scheduler.
 
 | Daemon | Port | Role in the mesh |

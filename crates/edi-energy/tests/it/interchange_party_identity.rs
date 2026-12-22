@@ -243,3 +243,48 @@ fn an_unflagged_envelope_reads_as_production() {
         .expect("a well-formed interchange has a readable header");
     assert!(!header.test_indicator);
 }
+
+#[test]
+fn syntax_versions_preserve_the_wire_code_and_year() {
+    use edi_energy::SyntaxVersion;
+    let platform = edi_energy::Platform::with_all_profiles();
+    for (code, date, expected) in [
+        ("3", "260101", SyntaxVersion::V3),
+        ("4", "20260101", SyntaxVersion::V4),
+        ("X", "20260101", SyntaxVersion::X),
+    ] {
+        let wire = format!("UNB+UNOC:{code}+{SENDER}:500+{RECEIVER}:500+{date}:0900+REF1'");
+        let header = platform.parse_interchange_header(wire.as_bytes()).unwrap();
+        assert_eq!(header.syntax_version, expected);
+        assert_eq!(header.transmission_date().unwrap().year(), 2026);
+        #[cfg(feature = "serde")]
+        assert_eq!(serde_json::to_value(header).unwrap()["syntaxVersion"], code);
+    }
+}
+
+#[test]
+fn invalid_trailers_fail_before_any_member_is_available() {
+    let wire = String::from_utf8(interchange(SENDER, SENDER)).unwrap();
+    let parser = edi_energy::Parser::new();
+    for (from, to) in [
+        ("UNZ+1+REF1'", ""),
+        ("UNZ+1", "UNZ+0"),
+        ("UNZ+1", "UNZ+X"),
+        ("UNZ+1+REF1", "UNZ+1+OTHER"),
+        ("UNZ+1+REF1", "UNZ+1"),
+        ("UNT+7", "UNT+6"),
+        ("UNT+7+MSG1", "UNT+7+OTHER"),
+    ] {
+        let broken = wire.replace(from, to);
+        assert!(
+            parser.parse_interchange_full(broken.as_bytes()).is_err(),
+            "{broken}"
+        );
+        assert!(
+            parser
+                .parse_interchange_buffered(broken.as_bytes())
+                .is_err(),
+            "{broken}"
+        );
+    }
+}

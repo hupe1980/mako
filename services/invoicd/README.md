@@ -12,7 +12,7 @@ through `makod`. It handles PIDs 31001–31009 and 31011; 31010
 | **Database** | PostgreSQL — `invoic_receipts`, `leistungsnachweise`, `invoic_dlq` |
 | **MCP** | 11 tools, 4 prompts at `/mcp` |
 | **Emits** | `de.mako.invoic.receipt.settled`, `de.mako.invoic.receipt.disputed`, `de.mako.invoic.payment.overdue` to the ERP (the webhook endpoint `default`) and every registered endpoint |
-| **Consumes** | `de.mako.engine.process.initiated` from `marktd` at `POST /webhook` (HMAC) |
+| **Consumes** | `de.mako.engine.process.initiated` at `POST /webhook` with the tenant’s `marktd` source, HMAC and consistent PID |
 | **Depends on** | `makod` (answer commands, the Rechnung), `marktd` (Preisblätter, MMM prices, ESA-Angebote) |
 
 Set `webhook.inbound_secret` to the sending endpoint’s signing secret,

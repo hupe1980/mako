@@ -1,0 +1,15 @@
+- main:
+  - 'button "Rolle: Lieferant. Rolle wechseln"': Lieferant
+  - button "Suchen oder Befehl ⌘K"
+  - heading "Zahlungen" [level=1]
+  - paragraph: Was die Kundenkonten nicht zuordnen konnten, und welche Guthaben auszuzahlen sind.
+  - region "Zahlungen ohne Zuordnung":
+    - heading "Zahlungen ohne Zuordnung" [level=2]
+    - list "Zahlungen ohne Zuordnung":
+      - listitem:
+        - text: "42,10 € Kd 10042 Abschlag 03.11.2026 · DE89 •••• 3000 Vorschlag: Konto der MaLo 51238696012 (hoch)"
+        - button "Zuordnen"
+  - region "Guthaben fällig":
+    - heading "Guthaben fällig" [level=2]
+    - paragraph: Kein Guthaben ist überfällig.
+    - list "Guthaben fällig"

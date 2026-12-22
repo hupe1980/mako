@@ -18,6 +18,7 @@ units with **CIM/IEC 62325 XML** documents, and a handful of EDIFACT messages
 | BK6-20-060 | Netzbetreiberkoordinierung (Stammdaten forwarding, Activation response) | 2021-10-01 — **repealed** by BK6-23-241 TZ 4 |
 | BK6-20-061 | Informationsbereitstellung (`Kostenblatt`) | 2021-10-01 — **repealed** by BK6-23-241 TZ 3 |
 | **BK6-23-241** | **BilAReM** — Bilanzieller Ausgleich von Redispatch-Maßnahmen | 2026-07-01 (ÜNB); formats follow the EDI@Energy expert group on relative deadlines |
+| **BK8-26-001-A** | What a VNB pays where it does not balance the measure, and how much of it the Erlösobergrenze recognises | 2027-01-01 to 2031-12-31 |
 
 BilAReM is the regime the other three decisions were folded into. It puts two
 Bilanzierungsmodelle side by side:
@@ -438,7 +439,7 @@ Both transport legs are wired end-to-end:
 ## The Einsatzverantwortliche
 
 `EivModule` is the other side of the same documents: it lets a deployment
-*be* the EIV. `makod` registers it for `eiv-strom` alone, and its five
+*be* the EIV. `makod` registers it for `eiv-strom` alone, and its six
 workflows are disjoint from `RedispatchModule`'s:
 
 | Workflow | Document the EIV sends | Ends in |
@@ -447,7 +448,8 @@ workflows are disjoint from `RedispatchModule`'s:
 | `redispatch-eiv-nichtbeanspruchbarkeit` | `Unavailability_MarketDocument` `A76` / `A80` → DP | `Bestaetigt` or `Klaerfall` |
 | `redispatch-eiv-stammdaten` | `Stammdaten` `Z02` → DP | `Bestaetigt` or `Klaerfall` |
 | `redispatch-eiv-kostenblatt` | `Kostenblatt` `Z05` → DP | `Bestaetigt` or `Klaerfall` |
-| `redispatch-eiv-abruf` | receives `ActivationDocument` `A96`; sends the Rückmeldung zur Umsetzbarkeit `A41` → DP after a person's release | `Bestaetigt` or `Klaerfall` |
+| `redispatch-eiv-abruf` | receives `ActivationDocument` `A96`; in the Aufforderungsfall sends the Rückmeldung zur Umsetzbarkeit `A41` → DP after a person's release | `Bestaetigt`, `Klaerfall` or `AnBtrWeiterzuleiten` |
+| `redispatch-eiv-eingang` | receives the Ergebnisse der Prognosegüteprüfung (`PlannedResourceScheduleDocument` `Z12`) and the DP's StatusRequests (`A60`, `Z15`) | `Empfangen` |
 
 The Anwendungstabellen fix the direction of each: the EIV sends with
 `SenderRole` `A27` to the Data Provider `A39` (PlannedResourceScheduleDocument
@@ -462,6 +464,19 @@ missing acknowledgement and a negative one (`A02`) both end in a sourced
 Klärfall, announced with the document and the reason, rather than in
 `FristAbgelaufen`. A late positive one still closes the sending (S. 14).
 
+**The SR's Stammdaten decide the case.** The `ActivationDocument` header is the
+same in the Aufforderungsfall and the Duldungsfall (AWT 1.1f S. 3 and S. 7);
+the SR's `Status_Duldungsfall` (`A01` yes, `A02` no) in the EIV's own Stammdaten
+is what tells them apart (Stammdaten AWT 1.4b S. 3). `eiv::abruf_fall` reads
+the Stammdaten in force at the activation's start that the DP acknowledged. In
+the Duldungsfall the activation goes on to the Betreiber der technischen
+Ressource of each TR (S. 7, Prozessschritt 4) and owes no Rückmeldung — the
+`A41` is defined for the Aufforderungsfall only (S. 35) — so the process waits
+in `AnBtrWeiterzuleiten` with no answer window and refuses a release.
+Stammdaten that are missing, unacknowledged, silent on `Status_Duldungsfall`
+or that differ between the activation's SRs leave the case open, and the
+activation is held for a person like an Aufforderungsfall.
+
 **An activation is a person's decision.** In the Aufforderungsfall the anweisende
 Netzbetreiber asks the EIV to change and steer the SR (BilAReM Kap. 1). That
 changes how a plant runs, so `redispatch-eiv-abruf` holds the activation until a
@@ -472,13 +487,20 @@ published — and an `eiv-strom` deployment without it does not start.
 
 **The `ReceiverRole` decides the side.** `eiv::an_eiv_adressiert` is the one
 test: a document addressed to `A27` reaches the EIV workflows and never a
-Netzbetreiber workflow; a deployment that is no EIV skips it.
+Netzbetreiber workflow; a deployment that is no EIV skips it. A document
+addressed to the BTR (`A21`, `eiv::an_btr_adressiert`) reaches neither side:
+no workflow serves the BTR.
 
-Two documents the AWTs address to the EIV take no workflow: in the
-Duldungsfall the activation is not forwarded to the BTR (ActivationDocument AWT
-1.1f S. 7, Prozessschritt 4), and the Ergebnisse der Prognosegüteprüfung the
-ANB sends back (`Z12`, PlannedResourceScheduleDocument AWT 1.0f S. 3,
-Prozessschritt 3) are skipped.
+**What informs the EIV is recorded.** `redispatch-eiv-eingang` keeps the
+Ergebnisse der Prognosegüteprüfung the ANB sends back (`Z12` from `A18`,
+PlannedResourceScheduleDocument AWT 1.0f S. 3, Prozessschritt 3), the DP's
+Kommunikationstest (`A60`) and its Erreichbarkeitsinformation (`Z15`, both
+from `A39`, StatusRequest AWT 1.1 S. 3). The same `type` from a role no column
+names is skipped. The EIV owes none of them more than its
+`AcknowledgementDocument`, which makod does not generate.
+
+makod does not forward the Duldungsfall activation to the BTR: the forwarded
+`A96` is a Redispatch XML transmission, and makod has no channel for one.
 
 ---
 

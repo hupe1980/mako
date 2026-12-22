@@ -1,186 +1,52 @@
 @import "tailwindcss";
+@import "./stack.css";
 
 /*
- * mako Desk design tokens — the only place a colour, size, radius or duration
- * is written. Every colour is one `light-dark()` pair, so `color-scheme` on any
- * element switches its whole subtree; text colours meet WCAG 2.2 AA on their
- * surfaces in both appearances.
+ * What the Desk adds to the stack's design (`stack.css`, copied whole from the
+ * umbrella). A stack token is never redefined here (`stack.test.ts`); a raw
+ * colour, size or duration is written here or nowhere (`lint/gestaltung.grit`).
  */
 
 :root {
-  color-scheme: light dark;
+  /* The accent as a tint: the selected row, the Rolle badge, a monogram. */
+  --accent-fill: color-mix(in srgb, var(--accent) 12%, transparent);
+  /* The two filled buttons under the pointer and under the press. */
+  --accent-hover: color-mix(in srgb, var(--accent) 88%, var(--text));
+  --accent-pressed: color-mix(in srgb, var(--accent) 80%, var(--text));
+  --critical-hover: color-mix(in srgb, var(--critical) 88%, var(--text));
+  --critical-pressed: color-mix(in srgb, var(--critical) 80%, var(--text));
+  /* Over the view while a sheet or a palette is open. */
+  --scrim: light-dark(rgb(0 0 0 / 0.2), rgb(0 0 0 / 0.5));
 
-  /* Surfaces */
-  --bg: light-dark(#f5f5f7, #0b0b0d);
-  --surface: light-dark(#ffffff, #1c1c1e);
-  --surface-raised: light-dark(#ffffff, #2c2c2e);
-  --sidebar: light-dark(#f0f0f3, #111113);
-  --fill: light-dark(rgb(0 0 0 / 0.045), rgb(255 255 255 / 0.07));
-  --fill-strong: light-dark(rgb(0 0 0 / 0.08), rgb(255 255 255 / 0.12));
-  --separator: light-dark(rgb(0 0 0 / 0.09), rgb(255 255 255 / 0.1));
-
-  /* Text */
-  --text: light-dark(#1d1d1f, #f5f5f7);
-  --text-2: light-dark(#5e5e63, #a1a1a6);
-  /* Text on an accent or status fill: white on the deep light-mode fills, near
-     black on the bright dark-mode ones — white on #34d1bf is about 2:1. */
-  --text-on-accent: light-dark(#ffffff, #07120f);
-
-  /* The one accent: the primary button, the selection, a link, the row in
-     hand. Every Rolle wears it — the badge names the Rolle in words — and no
-     second hue joins it; the AI colour below is agent content's alone
-     (tokens.test.ts holds both). */
-  --accent: light-dark(#0b6e66, #34d1bf);
-
-  /* Status — tinted text on its own faint fill, always with an icon and a
-     word, never colour alone. A solid fill belongs to the one primary Button.
-     Each text meets 4.5:1 on its fill over --surface, --bg and --sidebar, in
-     both appearances, on a selected row too. --soon means one thing: a Frist is near; a state still
-     in progress is --info. */
-  --critical: light-dark(#a50016, #ff8a82);
-  --critical-fill: light-dark(rgb(165 0 22 / 0.1), rgb(255 138 130 / 0.16));
-  --soon: light-dark(#853d00, #ffb340);
-  --soon-fill: light-dark(rgb(133 61 0 / 0.1), rgb(255 179 64 / 0.16));
-  --done: light-dark(#135d26, #4cd964);
-  --done-fill: light-dark(rgb(19 93 38 / 0.1), rgb(76 217 100 / 0.16));
-  --info: light-dark(#08519a, #7cc0ff);
-  --info-fill: light-dark(rgb(8 81 154 / 0.1), rgb(124 192 255 / 0.16));
-
-  /* What a model wrote: a 2px leading rule and the sparkle in this colour,
-     the text itself upright and in --text, under its disclosure sentence. */
-  --ai: light-dark(#6a2fd0, #c9b3ff);
-  --ai-fill: light-dark(rgb(106 47 208 / 0.06), rgb(201 179 255 / 0.09));
-  --ai-border: light-dark(rgb(106 47 208 / 0.22), rgb(201 179 255 / 0.25));
-
-  /* Material — chrome only, never under running text. */
-  --material: light-dark(rgb(250 250 252 / 0.72), rgb(28 28 30 / 0.7));
-  --material-blur: saturate(180%) blur(20px);
-
-  /* Elevation */
-  --shadow-popover:
+  --elevation-popover:
     0 12px 40px light-dark(rgb(0 0 0 / 0.14), rgb(0 0 0 / 0.5)), 0 0 0 1px var(--separator);
-
-  /* The top bar's height, border included. The view scrolling under it keeps
-     this much clear at its top, so nothing scrolled into view lands beneath
-     the translucent bar. */
-  --topbar: 52px;
-
-  /* The docked sidebar; below the `md` width it is a sheet over the view. */
-  --pane-sidebar: 232px;
-
-  /* The page container's two widths (design/Page.tsx): reading for a
-     document-like view, work for a list or a grid that wants the window. The
-     gutter is the same in both, so a title's leading edge never moves. */
-  --page-reading: 720px;
-  --page-gutter: 24px;
-  --page-gutter-wide: 32px;
-  /* A paragraph's measure inside any page. */
-  --measure: 68ch;
-
-  /* The list–detail–inspector layout's fixed panes; the detail takes the rest. */
-  --pane-list: 340px;
-  --pane-inspector: 288px;
-
-  /* Motion */
-  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
-  --dur-move: 240ms;
-  --dur-fade: 160ms;
-}
-
-[data-theme="light"] {
-  color-scheme: light;
-}
-[data-theme="dark"] {
-  color-scheme: dark;
-}
-
-@media (prefers-contrast: more) {
-  :root {
-    --text-2: var(--text);
-    --separator: light-dark(rgb(0 0 0 / 0.4), rgb(255 255 255 / 0.45));
-    /* Status text on its tint goes one step deeper, the tints one step stronger. */
-    --critical: light-dark(#8f0013, #ffb0aa);
-    --soon: light-dark(#753500, #ffcc80);
-    --done: light-dark(#0f4f20, #8ff0a0);
-    --info: light-dark(#06457f, #b0d9ff);
-    --ai: light-dark(#4f1fa3, #e0d4ff);
-    --material: var(--surface);
-  }
-}
-
-@media (prefers-reduced-transparency: reduce) {
-  :root {
-    --material: var(--surface);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  :root {
-    --dur-move: 0ms;
-    --default-transition-duration: 0s;
-  }
-}
-
-/* A hover or selection fades its background in 120 ms, as esales' console
-   does; nothing else on a control moves. Not inlined, so reduced motion can
-   set it to zero below for every transition at once. */
-@theme {
-  --default-transition-duration: 120ms;
-  --default-transition-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --elevation-panel: 0 1px 2px rgb(0 0 0 / 0.04);
+  --elevation-key: 0 1px 0 var(--separator);
 }
 
 @theme inline {
-  --color-bg: var(--bg);
-  --color-surface: var(--surface);
-  --color-surface-raised: var(--surface-raised);
-  --color-sidebar: var(--sidebar);
-  --color-fill: var(--fill);
-  --color-fill-strong: var(--fill-strong);
-  --color-separator: var(--separator);
-  --color-text: var(--text);
-  --color-text-2: var(--text-2);
-  --color-on-accent: var(--text-on-accent);
-  --color-accent: var(--accent);
-  --color-critical: var(--critical);
-  --color-critical-fill: var(--critical-fill);
-  --color-soon: var(--soon);
-  --color-soon-fill: var(--soon-fill);
-  --color-done: var(--done);
-  --color-done-fill: var(--done-fill);
-  --color-info: var(--info);
-  --color-info-fill: var(--info-fill);
-  --color-ai: var(--ai);
-  --color-ai-fill: var(--ai-fill);
-  --color-ai-border: var(--ai-border);
+  --color-accent-fill: var(--accent-fill);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-pressed: var(--accent-pressed);
+  --color-critical-hover: var(--critical-hover);
+  --color-critical-pressed: var(--critical-pressed);
+  --color-scrim: var(--scrim);
 
-  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
-  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --shadow-popover: var(--elevation-popover);
+  --shadow-panel: var(--elevation-panel);
+  --shadow-key: var(--elevation-key);
 
-  /* The macOS type ramp — Regular and Semibold only (check-desk refuses any
-     other weight, an arbitrary size, all-caps and tracking). */
-  --text-large-title: 26px;
-  --text-large-title--line-height: 32px;
-  --text-title1: 22px;
-  --text-title1--line-height: 26px;
-  --text-title2: 17px;
-  --text-title2--line-height: 22px;
-  --text-title3: 15px;
-  --text-title3--line-height: 20px;
-  --text-headline: 13px;
-  --text-headline--line-height: 16px;
-  --text-headline--font-weight: 600;
-  --text-body: 13px;
-  --text-body--line-height: 18px;
-  --text-callout: 12px;
-  --text-callout--line-height: 15px;
-  --text-caption: 11px;
-  --text-caption--line-height: 14px;
+  /* Inside a control or a panel: a row that lights up, then a chip or a bar. */
+  --radius-item: 8px;
+  --radius-mark: 4px;
+}
 
-  --radius-control: 10px;
-  --radius-panel: 14px;
-
-  --shadow-popover: var(--shadow-popover);
-  --ease-out: var(--ease-out);
+/* A hover or a selection fades its background and nothing else on a control
+   moves. Not inlined: reduced motion sets --dur-fade, and with it every
+   transition, to zero. */
+@theme {
+  --default-transition-duration: var(--dur-fade);
+  --default-transition-timing-function: var(--ease-out);
 }
 
 @layer base {
@@ -189,46 +55,34 @@
   #root {
     height: 100%;
   }
+  /* `:root`, because the stack's own rule is a `:root` one and wins over `html`.
+     Tailwind's spacing counts in rem, so the text size sits on `body`: at 13px
+     on the root every gap and pointer target shrinks by a fifth. The window
+     never scrolls, `main` does: the gutter belongs there. */
+  :root {
+    font-size: 100%;
+    scrollbar-gutter: auto;
+  }
   body {
     margin: 0;
-    background: var(--bg);
-    color: var(--text);
-    font-family: var(--font-sans);
-    font-size: 13px;
-    line-height: 18px;
-    -webkit-font-smoothing: antialiased;
-    font-variant-numeric: tabular-nums;
+    font-size: var(--text-body);
   }
-  ::selection {
-    background: color-mix(in srgb, var(--accent) 28%, transparent);
+  main {
+    scrollbar-gutter: stable;
   }
 }
 
 @layer components {
-  /* The focus ring every control shares. */
-  .focus-ring {
-    outline: none;
-  }
-  .focus-ring[data-focus-visible],
-  .focus-ring:focus-visible {
-    outline: 3px solid color-mix(in srgb, var(--accent) 45%, transparent);
-    outline-offset: 1px;
-  }
-
-  /* A paragraph's line length, inside any page width. */
-  .measure {
-    max-width: var(--measure);
-  }
-
-  /* Chrome material, with the solid fallbacks declared on :root above. */
-  .material {
-    background: var(--material);
-    -webkit-backdrop-filter: var(--material-blur);
-    backdrop-filter: var(--material-blur);
-  }
+  /* Solid where the browser cannot blur, and where more contrast is wanted. */
   @supports not (backdrop-filter: blur(1px)) {
     .material {
       background: var(--surface);
+    }
+  }
+  @media (prefers-contrast: more) {
+    .material {
+      background: var(--surface);
+      backdrop-filter: none;
     }
   }
 
@@ -239,16 +93,15 @@
     }
   }
 
+  /* A read that answers within 300 ms shows no skeleton at all; a slower one
+     fades it in, in the content's shape. */
   .skeleton {
+    border-radius: var(--radius-mark);
     background: linear-gradient(90deg, var(--fill) 0%, var(--fill-strong) 50%, var(--fill) 100%);
     background-size: 200% 100%;
-    animation: shimmer 1.4s linear infinite;
-    border-radius: 6px;
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .skeleton {
-      animation: none;
-    }
+    animation:
+      shimmer 1.4s linear infinite,
+      erscheinen var(--dur-fade) var(--ease-out) 300ms both;
   }
 
   /* A held decision's toast: the bar drains over what is left of the hold. */
@@ -256,28 +109,21 @@
     transform-origin: left;
     animation: drain linear forwards;
   }
-  /* A held decision's ring on its entry empties the same way (`HaltRing`);
-     under reduced motion it stands full and the label says what it counts. */
+  /* A held decision's ring on its entry empties the same way (`HaltRing`). */
   .ring-drain {
     stroke-dashoffset: 0;
     animation: ring-drain linear forwards;
   }
-  @media (prefers-reduced-motion: reduce) {
-    .drain,
-    .ring-drain {
-      animation: none;
-    }
-  }
 
   /* The assistant at work: a step arriving, the hairline under a live
-     question, Send turning into Stop, a pill joining the top bar. Every one
-     runs on --dur-move, which reduced motion sets to 0 — and the endless
-     hairline is stilled outright. */
+     question, Send turning into Stop, a pill joining the top bar. */
   .einblenden {
     animation: einblenden var(--dur-move) var(--ease-out) both;
   }
-  /* The sidebar as a sheet slides in from the leading edge; reduced motion
-     sets --dur-move to 0, so it simply appears. */
+  /* What dims the view behind a sheet or the palette. */
+  .schleier[data-entering] {
+    animation: erscheinen var(--dur-fade) var(--ease-out);
+  }
   .schublade[data-entering] {
     animation: schublade var(--dur-move) var(--ease-out);
   }
@@ -303,7 +149,12 @@
     background: var(--ai);
     animation: haarlinie calc(var(--dur-move) * 6) var(--ease-out) infinite;
   }
+
+  /* Reduced motion: what loops or counts down stands still, and the words
+     beside it say the same. The rest follows --dur-fade and --dur-move to 0. */
   @media (prefers-reduced-motion: reduce) {
+    .drain,
+    .ring-drain,
     .einblenden,
     .haarlinie::after {
       animation: none;
@@ -311,16 +162,15 @@
     .haarlinie::after {
       width: 100%;
     }
+    .skeleton {
+      animation: erscheinen 0s 300ms both;
+    }
   }
+}
 
-  /* A row a focused or hovered citation points at, wherever it is on screen. */
-  [data-beleg] {
-    outline: 2px solid transparent;
-    outline-offset: 2px;
-    transition: outline-color var(--dur-move) var(--ease-out);
-  }
-  [data-beleg][data-markiert] {
-    outline-color: var(--ai);
+@keyframes erscheinen {
+  from {
+    opacity: 0;
   }
 }
 
@@ -328,10 +178,6 @@
   from {
     opacity: 0;
     transform: translateY(2px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
   }
 }
 
@@ -345,9 +191,6 @@
 }
 
 @keyframes drain {
-  from {
-    transform: scaleX(1);
-  }
   to {
     transform: scaleX(0);
   }
@@ -372,10 +215,4 @@
   to {
     background-position: -200% 0;
   }
-}
-
-/* Switching Rolle cross-fades the whole window (View Transitions, where supported). */
-::view-transition-old(root),
-::view-transition-new(root) {
-  animation-duration: var(--dur-move);
 }

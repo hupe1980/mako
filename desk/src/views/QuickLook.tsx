@@ -160,7 +160,7 @@ function Inhalt({ segment, quelle }: { segment: ProbeSegment; quelle: string | n
           <span key={i}>
             <span className="text-text-2">+</span>
             {markiert.has(i) ? (
-              <mark className="rounded-[3px] bg-critical-fill px-0.5 text-critical underline decoration-critical decoration-2 underline-offset-2">
+              <mark className="rounded-mark bg-critical-fill px-0.5 text-critical underline decoration-critical decoration-2 underline-offset-2">
                 <span className="sr-only">
                   {`${t.quickLook.fehlerhaft} ${t.quickLook.element(formatCount(i + 1))}: `}
                 </span>
@@ -202,7 +202,7 @@ function Wire({ text }: { text: string }) {
   const zeilen = text.replaceAll("'", "'\n").trimEnd();
   return (
     <details className="group">
-      <summary className="focus-ring cursor-default rounded-control text-body text-text-2 marker:text-text-2">
+      <summary className="cursor-default rounded-control text-body text-text-2 marker:text-text-2">
         {t.quickLook.wire}
       </summary>
       <div className="mt-2 flex flex-col gap-2">

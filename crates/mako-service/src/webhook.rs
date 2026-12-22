@@ -34,6 +34,14 @@ pub fn valid_traceparent(value: &str) -> bool {
         && parts.next().is_none()
 }
 
+/// A repeated field is ambiguous even when each value is well formed.
+#[must_use]
+pub fn request_traceparent(headers: &HeaderMap) -> Option<&str> {
+    let mut values = headers.get_all("traceparent").iter();
+    let value = values.next()?.to_str().ok()?;
+    (values.next().is_none() && valid_traceparent(value)).then_some(value)
+}
+
 /// Copy only a valid trace context from the signed envelope into the HTTP request.
 pub fn with_traceparent(
     request: reqwest::RequestBuilder,
@@ -50,7 +58,7 @@ pub fn with_traceparent(
 
 /// A verified message ID for the receiver to deduplicate on.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct WebhookId(pub String);
+pub struct WebhookId(String);
 
 impl WebhookId {
     /// The `webhook-id` header value.
@@ -61,8 +69,8 @@ impl WebhookId {
 }
 
 /// Bind a verified delivery to the CloudEvent before claiming its source and ID.
-pub fn require_event_id(signed: Option<&WebhookId>, event_id: &str) -> crate::ApiResult<()> {
-    if signed.is_some_and(|id| id.as_str() != event_id) {
+pub fn require_event_id(signed: &WebhookId, event_id: &str) -> crate::ApiResult<()> {
+    if signed.as_str() != event_id {
         return Err(
             crate::ApiError::bad_request("webhook-id must match the CloudEvent id")
                 .with_code("webhook_id_mismatch"),
@@ -117,6 +125,7 @@ pub fn signing_key(secret: &str) -> Result<Vec<u8>, WebhookError> {
         Some(encoded) => base64::engine::general_purpose::STANDARD
             .decode(encoded)
             .map_err(SdkError::InvalidSecret)?,
+        None if secret.trim().is_empty() => return Err(SdkError::EmptySecret.into()),
         None => secret.as_bytes().to_vec(),
     };
     if key.is_empty() {
@@ -290,12 +299,52 @@ pub fn verify_configured_request(
     secret: Option<&str>,
     headers: &HeaderMap,
     body: &[u8],
-) -> Result<Option<WebhookId>, WebhookError> {
+) -> Result<WebhookId, WebhookError> {
     verify_request(
         secret.map(signing_key).transpose()?.as_deref(),
         headers,
         body,
     )
+}
+
+/// Bind a verified delivery to the configured publisher before applying it.
+///
+/// # Errors
+/// Returns 401 for a different source, including another service in the same tenant.
+#[must_use = "only dispatch events from the expected publisher"]
+pub fn require_event_source(event: &serde_json::Value, expected: &str) -> crate::ApiResult<()> {
+    if event["source"] != expected {
+        return Err(crate::ApiError::unauthorized("unexpected event producer")
+            .with_code("event_source_invalid"));
+    }
+    Ok(())
+}
+
+/// Read a forwarded PID without truncation or contradictory routing claims.
+///
+/// # Errors
+/// Refuses malformed or disagreeing PIDs.
+#[must_use = "route only on a checked PID"]
+pub fn event_pid(event: &serde_json::Value) -> crate::ApiResult<Option<u32>> {
+    let invalid = || {
+        crate::ApiError::unprocessable("invalid or conflicting event PID")
+            .with_code("event_pid_invalid")
+    };
+    let mut pid = None;
+    for value in [event.get("makopid"), event["data"].get("pid")]
+        .into_iter()
+        .flatten()
+    {
+        let n = value
+            .as_u64()
+            .and_then(|v| u32::try_from(v).ok())
+            .ok_or_else(invalid)?;
+        if pid.is_some_and(|p| p != n) {
+            return Err(invalid());
+        }
+        pid = Some(n);
+    }
+    Ok(pid)
 }
 
 /// Verify the delivery before parsing JSON, then bind its ID before dispatch.
@@ -311,7 +360,7 @@ pub fn verify_cloud_event(
 ) -> crate::ApiResult<serde_json::Value> {
     let signed = verify_configured_request(secret, headers, body)?;
     let event = decode_event(tenant, body)?;
-    require_event_id(signed.as_ref(), event["id"].as_str().unwrap_or_default())?;
+    require_event_id(&signed, event["id"].as_str().unwrap_or_default())?;
     if event["specversion"] != "1.0" {
         return Err(
             crate::ApiError::bad_request("expected CloudEvents specversion 1.0")
@@ -345,7 +394,7 @@ pub fn verify_cloud_event(
 /// Decode an authenticated envelope before dispatch or claiming the delivery ID.
 ///
 /// # Errors
-/// Rejects duplicate envelope attributes and contradictory tenant claims.
+/// Rejects ambiguous JSON and contradictory tenant claims.
 #[must_use = "dispatch only the checked envelope"]
 pub fn decode_event(tenant: &str, body: &[u8]) -> crate::ApiResult<serde_json::Value> {
     let event = parse_envelope(body)?;
@@ -356,39 +405,89 @@ pub fn decode_event(tenant: &str, body: &[u8]) -> crate::ApiResult<serde_json::V
 /// Read a single CloudEvent object for inspection without attaching a deployment.
 ///
 /// # Errors
-/// Rejects invalid JSON and repeated envelope attributes.
+/// Requires a JSON event with unique member names at every depth (RFC 7493 §2.3).
 #[must_use = "inspect only unambiguous envelopes"]
 pub fn parse_envelope(body: &[u8]) -> crate::ApiResult<serde_json::Value> {
-    use serde::de::{Deserializer, MapAccess, Visitor};
+    use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
     use serde_json::{Map, Value};
 
-    struct Envelope;
-    impl<'de> Visitor<'de> for Envelope {
+    // A signature authenticates the bytes. A repeated name can still give two
+    // consumers different owners or amounts for the same signed item.
+    struct Unique;
+    impl<'de> DeserializeSeed<'de> for Unique {
+        type Value = Value;
+
+        fn deserialize<D: Deserializer<'de>>(self, de: D) -> Result<Value, D::Error> {
+            de.deserialize_any(self)
+        }
+    }
+
+    impl<'de> Visitor<'de> for Unique {
         type Value = Value;
 
         fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("a CloudEvent object")
+            f.write_str("JSON with unique object keys")
         }
 
         fn visit_map<A: MapAccess<'de>>(self, mut input: A) -> Result<Value, A::Error> {
             let mut fields = Map::new();
             while let Some(key) = input.next_key::<String>()? {
                 if fields.contains_key(&key) {
-                    return Err(serde::de::Error::custom("repeated CloudEvent attribute"));
+                    return Err(serde::de::Error::custom("repeated JSON key"));
                 }
-                fields.insert(key, input.next_value()?);
+                fields.insert(key, input.next_value_seed(Unique)?);
             }
             Ok(Value::Object(fields))
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut input: A) -> Result<Value, A::Error> {
+            let mut items = Vec::new();
+            while let Some(value) = input.next_element_seed(Unique)? {
+                items.push(value);
+            }
+            Ok(Value::Array(items))
+        }
+
+        fn visit_bool<E>(self, value: bool) -> Result<Value, E> {
+            Ok(value.into())
+        }
+
+        fn visit_str<E>(self, value: &str) -> Result<Value, E> {
+            Ok(value.into())
+        }
+
+        fn visit_i64<E>(self, value: i64) -> Result<Value, E> {
+            Ok(value.into())
+        }
+
+        fn visit_u64<E>(self, value: u64) -> Result<Value, E> {
+            Ok(value.into())
+        }
+
+        fn visit_f64<E>(self, value: f64) -> Result<Value, E> {
+            Ok(value.into())
+        }
+
+        fn visit_unit<E>(self) -> Result<Value, E> {
+            Ok(Value::Null)
         }
     }
 
     let mut json = serde_json::Deserializer::from_slice(body);
-    json.deserialize_map(Envelope)
+    let event = json
+        .deserialize_map(Unique)
         .and_then(|event| json.end().map(|()| event))
         .map_err(|_| {
-            crate::ApiError::bad_request("expected one CloudEvent with unique attributes")
+            crate::ApiError::bad_request("expected one CloudEvent with unique JSON keys")
                 .with_code("event_envelope_invalid")
-        })
+        })?;
+    if event.get("data_base64").is_some() {
+        return Err(
+            crate::ApiError::bad_request("expected JSON CloudEvent data")
+                .with_code("event_envelope_invalid"),
+        );
+    }
+    Ok(event)
 }
 
 /// Match the complete tenant suffix, including any colons in the isolation key.
@@ -430,9 +529,6 @@ pub fn require_event_tenant(tenant: &str, event: &serde_json::Value) -> crate::A
 
 /// Verify an inbound webhook using raw key bytes and return the id to deduplicate on.
 ///
-/// `secret = None` disables verification (dev mode) and yields whatever
-/// `webhook-id` the request carried, or `None` when it carried none.
-///
 /// # Errors
 ///
 /// Refuses malformed headers, stale timestamps, empty keys, invalid UTF-8 and mismatched signatures.
@@ -441,7 +537,7 @@ pub fn verify_request(
     secret: Option<&[u8]>,
     headers: &HeaderMap,
     body: &[u8],
-) -> Result<Option<WebhookId>, WebhookError> {
+) -> Result<WebhookId, WebhookError> {
     verify_request_at(
         secret,
         headers,
@@ -456,14 +552,18 @@ fn verify_request_at(
     headers: &HeaderMap,
     body: &[u8],
     now: i64,
-) -> Result<Option<WebhookId>, WebhookError> {
-    if let Some(key) = secret {
-        verify_at(key, headers, body, Some(now))?;
-    }
-    Ok(headers
+) -> Result<WebhookId, WebhookError> {
+    verify_at(
+        secret.ok_or(SdkError::EmptySecret)?,
+        headers,
+        body,
+        Some(now),
+    )?;
+    headers
         .get(ID_HEADER)
         .and_then(|id| id.to_str().ok())
-        .map(|id| WebhookId(id.to_owned())))
+        .map(|id| WebhookId(id.to_owned()))
+        .ok_or_else(|| SdkError::InvalidHeader("id").into())
 }
 
 #[must_use = "a failed verification must refuse the delivery"]
@@ -517,7 +617,7 @@ mod tests {
         let key = b"whsec_AQID";
         let body = b"one event";
         let headers = signed(key, id, ts, body);
-        let expected = Ok(Some(WebhookId(id.into())));
+        let expected = Ok(WebhookId(id.into()));
         assert_eq!(
             verify_configured_request(Some("whsec_d2hzZWNfQVFJRA=="), &headers, body),
             expected
@@ -539,7 +639,7 @@ mod tests {
             verify_configured_request(Some("whsec_%%"), &h, b"{}"),
             Err(WebhookError(SdkError::InvalidSecret(_)))
         ));
-        for secret in ["", "whsec_"] {
+        for secret in ["", "  ", "whsec_"] {
             assert_eq!(signing_key(secret), Err(SdkError::EmptySecret.into()));
         }
     }
@@ -628,7 +728,7 @@ mod tests {
     }
 
     #[test]
-    fn dispatch_requires_the_same_identity_with_or_without_a_signing_key() {
+    fn dispatch_requires_a_key_and_a_complete_identity() {
         let valid = serde_json::json!({"specversion":"1.0","id":"one","type":"test.event","source":"urn:test"});
         let receive = |event: &serde_json::Value, sign: bool| {
             let body = serde_json::to_vec(event).unwrap();
@@ -644,24 +744,23 @@ mod tests {
             };
             verify_cloud_event("north", sign.then_some("test"), &headers, &body)
         };
-        for sign in [false, true] {
-            assert_eq!(receive(&valid, sign).unwrap(), valid);
-            for field in ["specversion", "id", "source", "type"] {
-                let mut event = valid.clone();
-                event.as_object_mut().unwrap().remove(field);
-                assert!(receive(&event, sign).is_err());
-                for invalid in [serde_json::Value::Null, "  ".into(), 1.into()] {
-                    event[field] = invalid;
-                    assert!(receive(&event, sign).is_err());
-                }
+        assert!(receive(&valid, false).is_err());
+        assert_eq!(receive(&valid, true).unwrap(), valid);
+        for field in ["specversion", "id", "source", "type"] {
+            let mut event = valid.clone();
+            event.as_object_mut().unwrap().remove(field);
+            assert!(receive(&event, true).is_err());
+            for invalid in [serde_json::Value::Null, "  ".into(), 1.into()] {
+                event[field] = invalid;
+                assert!(receive(&event, true).is_err());
             }
-            let mut future = valid.clone();
-            future["specversion"] = "2.0".into();
-            assert_eq!(
-                receive(&future, sign).unwrap_err().code(),
-                Some("event_version_invalid")
-            );
         }
+        let mut future = valid.clone();
+        future["specversion"] = "2.0".into();
+        assert_eq!(
+            receive(&future, true).unwrap_err().code(),
+            Some("event_version_invalid")
+        );
     }
 
     #[test]
@@ -764,12 +863,26 @@ mod tests {
     }
 
     #[test]
+    fn sibling_items_have_independent_names_and_keep_json_types() {
+        let body = br#"{"data":[{"id":18446744073709551615,"v":true},{"id":-1,"v":null},{"id":"a","v":1.25}]}"#;
+        assert_eq!(
+            parse_envelope(body).unwrap(),
+            serde_json::from_slice::<serde_json::Value>(body).unwrap()
+        );
+    }
+
+    #[test]
     fn signed_envelope_has_one_interpretation() {
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
         for fields in [
             r#""source":"urn:mako:billingd:tenant:other","sourc\u0065":"urn:test""#,
             r#""source":"urn:test","tenantid":"other","tenantid":"north""#,
             r#""source":"urn:test","id":"one""#,
+            r#""source":"urn:test","data":{"id":"a","\u0069d":"b"}"#,
+            r#""source":"urn:test","data":[{"aliases":[{"id":"a","id":"b"}]}]"#,
+            r#""source":"urn:test","data":{"items":[{"amount":1,"amount":2}]}"#,
+            r#""source":"urn:test","data":{},"data_base64":"e30=""#,
+            r#""source":"urn:test","data_base64":"e30=""#,
             r#""source":"urn:test","data":{},"data":null"#,
             r#""source":"urn:test"} {}"#,
         ] {
@@ -878,9 +991,7 @@ mod tests {
         let h = signed(secret, "de.mako.engine.process.initiated/42", now(), body);
         assert_eq!(
             verify_request(Some(secret), &h, body),
-            Ok(Some(WebhookId(
-                "de.mako.engine.process.initiated/42".to_owned()
-            )))
+            Ok(WebhookId("de.mako.engine.process.initiated/42".to_owned()))
         );
     }
 
@@ -968,14 +1079,19 @@ mod tests {
     /// Dev mode verifies nothing and still surfaces the id, so a handler's
     /// deduplication runs in the environment nobody tests too.
     #[test]
-    fn dev_mode_still_surfaces_the_id() {
-        let mut h = HeaderMap::new();
-        h.insert(HeaderName::from_static(ID_HEADER), "m".parse().unwrap());
-        assert_eq!(
-            verify_request(None, &h, b"{}"),
-            Ok(Some(WebhookId("m".to_owned())))
-        );
-        assert_eq!(verify_request(None, &HeaderMap::new(), b"{}"), Ok(None));
+    fn missing_key_never_authenticates_an_attacker_supplied_id() {
+        for h in [HeaderMap::new(), signed(b"arbitrary", "m", now(), b"{}")] {
+            assert_eq!(
+                verify_request(None, &h, b"{}"),
+                Err(SdkError::EmptySecret.into())
+            );
+            for key in [None, Some("  ")] {
+                assert_eq!(
+                    verify_configured_request(key, &h, b"{}"),
+                    Err(SdkError::EmptySecret.into())
+                );
+            }
+        }
     }
 
     #[test]

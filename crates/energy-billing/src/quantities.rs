@@ -306,7 +306,7 @@ pub struct WasserMeterInput {
     /// Niederschlagswasser base of the gesplittete Abwassergebühr.
     #[serde(default)]
     pub versiegelte_flaeche_m2: Option<Decimal>,
-    /// Pro-rata months (defaults to 1 = one full billing month).
+    /// Billed months; `None` takes them from the billing period.
     #[serde(default)]
     pub months: Option<Decimal>,
 }
@@ -329,7 +329,7 @@ pub struct WaermeMeterInput {
     /// Peak demand in kW (for Leistungspreis billing).
     #[serde(default)]
     pub spitzenleistung_kw: Option<Decimal>,
-    /// Pro-rata months (defaults to 1 = one full billing month).
+    /// Billed months; `None` takes them from the billing period.
     #[serde(default)]
     pub months: Option<Decimal>,
 }

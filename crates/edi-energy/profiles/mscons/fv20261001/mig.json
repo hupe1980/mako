@@ -241,7 +241,7 @@
   "schema_version": 2,
   "source": {
     "file": "MSCONS_MIG_2.5.pdf",
-    "pdftotext": "26.10.0",
+    "pdftotext": "26.12.0",
     "sha256": "1be2e52bf8c0de13a3fb4f2b35a9dd4aeb3ec658d63bfc8cb47c15b5f98bde25",
     "title": "MSCONS MIG 2.5"
   },

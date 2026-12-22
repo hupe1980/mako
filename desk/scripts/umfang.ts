@@ -18,7 +18,9 @@ const dist = resolve(import.meta.dirname, "../dist");
  * `lazy()` costs nothing here until it is opened.
  */
 const BUDGET: Record<"js" | "css", number> = {
-  js: 250 * 1024,
+  // 251: the German catalogue ships in the entry chunk (German is the first
+  // paint) and gains a sentence for every refusal code a service returns.
+  js: 251 * 1024,
   css: 12 * 1024,
 };
 

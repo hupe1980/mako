@@ -30,22 +30,22 @@
     },
     "events": [
       {
-        "event_id": "69265f9c-87b3-4400-b104-94d83a1fec99",
-        "stream_id": "process/7885ae60-036d-5632-82ec-8a6aec810656/945e5517-1c22-48b8-8970-d60bbc0816d8",
+        "event_id": "8020f568-3489-47d9-b220-b6b0e6bdcddb",
+        "stream_id": "process/7885ae60-036d-5632-82ec-8a6aec810656/b4a9d06a-7568-4337-b81b-85e03a5ed6f1",
         "sequence_number": 1,
-        "timestamp": "2026-12-13T20:25:48.759271Z",
+        "timestamp": "2026-12-22T07:42:37.439956Z",
         "deadlines": [
           {
-            "id": "5fca93d4-9797-4c08-a71e-db23dda048cb",
+            "id": "f06186ad-079a-4afa-9afe-264ccaf0610a",
             "label": "wim-geraeteubernahme-ordrsp-deadline",
             "due_at": "2026-04-17T23:59:59.999999999+02:00",
             "fired": false
           }
         ],
-        "correlation_id": "525ac4a4-2b92-461e-80e1-3c1fd527874e",
+        "correlation_id": "21493615-3fea-4d8c-9883-ac37b7f4cfef",
         "causation_id": null,
-        "conversation_id": "a0b9a2bc-cb2b-467f-bed7-f52a541e5bcc",
-        "process_id": "945e5517-1c22-48b8-8970-d60bbc0816d8",
+        "conversation_id": "8d121558-f0d3-449c-8eaa-158965b2b91c",
+        "process_id": "b4a9d06a-7568-4337-b81b-85e03a5ed6f1",
         "tenant_id": "7885ae60-036d-5632-82ec-8a6aec810656",
         "workflow_id": {
           "name": "wim-geraeteubernahme",
@@ -84,14 +84,14 @@
         }
       },
       {
-        "event_id": "84941c9b-adbb-4f9c-bcc4-8ba0f4390889",
-        "stream_id": "process/7885ae60-036d-5632-82ec-8a6aec810656/945e5517-1c22-48b8-8970-d60bbc0816d8",
+        "event_id": "3c058d11-d3c9-4303-b3f0-1abd53387eb4",
+        "stream_id": "process/7885ae60-036d-5632-82ec-8a6aec810656/b4a9d06a-7568-4337-b81b-85e03a5ed6f1",
         "sequence_number": 2,
-        "timestamp": "2026-12-13T20:25:48.759271Z",
-        "correlation_id": "525ac4a4-2b92-461e-80e1-3c1fd527874e",
+        "timestamp": "2026-12-22T07:42:37.439956Z",
+        "correlation_id": "21493615-3fea-4d8c-9883-ac37b7f4cfef",
         "causation_id": null,
-        "conversation_id": "a0b9a2bc-cb2b-467f-bed7-f52a541e5bcc",
-        "process_id": "945e5517-1c22-48b8-8970-d60bbc0816d8",
+        "conversation_id": "8d121558-f0d3-449c-8eaa-158965b2b91c",
+        "process_id": "b4a9d06a-7568-4337-b81b-85e03a5ed6f1",
         "tenant_id": "7885ae60-036d-5632-82ec-8a6aec810656",
         "workflow_id": {
           "name": "wim-geraeteubernahme",
@@ -153,7 +153,8 @@
         "message_ref": "MSG-001",
         "orders_nummer": "00017001",
         "content_digest": "082f232c9565fdc411ccbdbab57a7a6a8abbf9687a343afb159826f76704645a",
-        "sparte": "strom"
+        "sparte": "strom",
+        "nachlauf": {}
       }
     }
   },
@@ -184,14 +185,14 @@
     },
     "events": [
       {
-        "event_id": "0721fe59-fd4b-43b0-8e68-4ad4689f8ba0",
-        "stream_id": "process/7885ae60-036d-5632-82ec-8a6aec810656/945e5517-1c22-48b8-8970-d60bbc0816d8",
+        "event_id": "aaf9f203-9c85-43dc-a1c4-941dbce31b99",
+        "stream_id": "process/7885ae60-036d-5632-82ec-8a6aec810656/b4a9d06a-7568-4337-b81b-85e03a5ed6f1",
         "sequence_number": 3,
-        "timestamp": "2026-12-13T20:25:48.760085Z",
-        "correlation_id": "4dacc53a-d611-414f-b5af-427943c8c75f",
+        "timestamp": "2026-12-22T07:42:37.448944Z",
+        "correlation_id": "6e76780f-aa6b-4572-952b-f996fb4646c8",
         "causation_id": null,
-        "conversation_id": "79b8c6dc-3e0c-4ecd-9cef-e1e5083573a4",
-        "process_id": "945e5517-1c22-48b8-8970-d60bbc0816d8",
+        "conversation_id": "26c6271e-0d29-4ce5-8943-04fd2b0e8cf4",
+        "process_id": "b4a9d06a-7568-4337-b81b-85e03a5ed6f1",
         "tenant_id": "7885ae60-036d-5632-82ec-8a6aec810656",
         "workflow_id": {
           "name": "wim-geraeteubernahme",
@@ -274,7 +275,8 @@
         "message_ref": "MSG-001",
         "orders_nummer": "00017001",
         "content_digest": "082f232c9565fdc411ccbdbab57a7a6a8abbf9687a343afb159826f76704645a",
-        "sparte": "strom"
+        "sparte": "strom",
+        "nachlauf": {}
       }
     }
   }

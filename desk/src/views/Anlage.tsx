@@ -10,6 +10,7 @@ import { ServiceUnavailable } from "../data/mcp";
 import { Angabe, AngabenListe } from "../design/ListDetail";
 import { Page } from "../design/Page";
 import { Notice, Panel } from "../design/Panel";
+import { Skeleton } from "../design/Skeleton";
 import { SourceChip } from "../design/SourceChip";
 import type { Decimal } from "../format/brands";
 import { formatBusinessDate } from "../format/date";
@@ -22,9 +23,8 @@ function Fehler({ error, dienst }: { error: unknown; dienst: "einsd" | "accounti
     <Notice
       tone={error instanceof RestAbgelehnt ? "refusal" : "failure"}
       title={error instanceof ServiceUnavailable ? nichtErreichbar(dienst) : t.lokation.abgelehnt}
-    >
-      {error instanceof Error ? error.message : String(error)}
-    </Notice>
+      raw={error instanceof Error ? error.message : String(error)}
+    />
   );
 }
 
@@ -42,7 +42,7 @@ function Erklaerung({ trId, s }: { trId: string; s: EinsdSettlementReceipt }) {
       }),
   });
   if (q.isError) return <Fehler error={q.error} dienst="einsd" />;
-  if (!q.data) return <div className="skeleton h-24" />;
+  if (!q.data) return <Skeleton className="h-24" />;
   return (
     <div className="flex flex-col gap-2">
       <p className="m-0 text-body text-text-2">{q.data.interpretation}</p>
@@ -115,7 +115,7 @@ export function AnlageView() {
     <Page width="work">
       <Panel className="px-6 pt-5 pb-5">
         {anlage.isError && <Fehler error={anlage.error} dienst="einsd" />}
-        {anlage.isPending && <div className="skeleton h-16" />}
+        {anlage.isPending && <Skeleton className="h-16" />}
         {a && (
           <div className="flex flex-wrap items-start gap-6">
             <div className="min-w-0 flex-1">
@@ -175,7 +175,7 @@ export function AnlageView() {
                   <AriaButton
                     onPress={() => setMonat(monat === s.id ? null : s.id)}
                     aria-expanded={monat === s.id}
-                    className={`focus-ring flex h-16 w-full flex-col items-start justify-between rounded-[10px] border px-2 py-1.5 text-left ${
+                    className={`flex h-16 w-full flex-col items-start justify-between rounded-control border px-2 py-1.5 text-left ${
                       monat === s.id ? "border-accent" : "border-separator"
                     } ${s.payout_hold_reason || s.status === "error" ? "bg-critical-fill" : paid ? "bg-done-fill" : "bg-fill"}`}
                   >

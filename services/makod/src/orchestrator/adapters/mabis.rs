@@ -1153,14 +1153,14 @@ pub fn mabis_profil_registry() -> AdapterRegistry<MabisProfilWorkflow> {
 
 // ── MaBiS-ZP series resolution ───────────────────────────────────────────────
 
-/// Whether a lifecycle Anfrage PID activates or deactivates.
+/// Whether a lifecycle Anfrage or Weiterleitung PID activates or deactivates.
 ///
-/// Unlike the series, this **is** derivable from the PID: every Anfrage code in
-/// [`ZP_FAMILIEN`] belongs to exactly one direction.
+/// Unlike the series, this **is** derivable from the PID: every Anfrage and
+/// Weiterleitung code in [`ZP_FAMILIEN`] belongs to exactly one direction.
 fn zp_vorgang_for_pid(pid: u32) -> Option<ZpVorgang> {
     ZP_FAMILIEN
         .iter()
-        .find(|f| f.anfrage == pid)
+        .find(|f| f.anfrage == pid || f.weiterleitung == Some(pid))
         .map(|f| f.vorgang)
 }
 
@@ -1178,11 +1178,14 @@ fn zp_serie_from_utilmd(
     aktiviert: Option<ZpSerie>,
 ) -> Result<ZpSerie, EngineError> {
     // A PID used by exactly one series needs no lookup.
-    let kandidaten: Vec<ZpSerie> = ZP_FAMILIEN
+    // A pure Prozessschritt-4 code (55205/55208/55211/55214) names its
+    // series as plainly as an Anfrage code does.
+    let mut kandidaten: Vec<ZpSerie> = ZP_FAMILIEN
         .iter()
-        .filter(|f| f.anfrage == pid)
+        .filter(|f| f.anfrage == pid || f.weiterleitung == Some(pid))
         .map(|f| f.serie)
         .collect();
+    kandidaten.dedup();
     if let [einzige] = kandidaten[..] {
         return Ok(einzige);
     }

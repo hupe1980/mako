@@ -5754,7 +5754,7 @@
   "schema_version": 2,
   "source": {
     "file": "QUOTES_AHB_1.1.pdf",
-    "pdftotext": "26.10.0",
+    "pdftotext": "26.12.0",
     "sha256": "f3a666b6308a42ad62b29f2f17829401b205350cb82ea99ac95892ecda790e58",
     "title": "QUOTES AHB 1.1"
   }

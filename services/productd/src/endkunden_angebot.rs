@@ -28,7 +28,7 @@
 //! | Messstellenbetrieb | `marktd` `GET /api/v1/preisblaetter-messung/{gmsb}?date=` — the gMSB's sheet, position `MESSSTELLENBETRIEB` |
 //! | Konzessionsabgabe | `marktd` `GET /api/v1/preisblaetter-ka/{nb}?date=&sparte=&kundengruppe=` — position `KONZESSIONS_ABGABE` |
 //! | Strom: § 19 StromNEV-, Offshore-Netz-, KWKG-Umlage | `abgaben`, Letztverbrauchergruppe A′ |
-//! | Strom: Stromsteuer | `grid_billing::stromsteuer_for_year` (§ 3 StromStG) |
+//! | Strom: Stromsteuer | `grid_billing::stromsteuer_for_year` (§§ 3, 16 StromStG) |
 //! | Gas: Energiesteuer, BEHG | `energy_billing::energiesteuer_gas_for_year`, the nEHS series |
 //!
 //! Every sheet is the one valid on the **gewünschte Lieferbeginn**, and every
@@ -920,7 +920,10 @@ pub fn bepreise(e: &Eingaben<'_>) -> Result<Angebot, Ablehnung> {
                         "STROMSTEUER",
                         "Stromsteuer",
                         s,
-                        format!("§ 3 StromStG, Satz für {jahr}"),
+                        format!(
+                            "{}, Satz für {jahr}",
+                            grid_billing::stromsteuer_rechtsgrundlage(jahr)
+                        ),
                     ));
                 }
                 None => fehlend.push(format!("Stromsteuer {jahr} (kein Satz in der Reihe)")),

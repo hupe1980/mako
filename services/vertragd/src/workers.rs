@@ -44,7 +44,7 @@ use crate::{
 
 /// 23 hours rather than 24: the loop then drifts earlier instead of skipping a
 /// calendar day whenever a run is delayed, and it is DST-safe either way.
-const DAILY: std::time::Duration = std::time::Duration::from_secs(23 * 3600);
+pub(crate) const DAILY: std::time::Duration = std::time::Duration::from_secs(23 * 3600);
 
 /// Spawn the lifecycle workers. Each stops when `shutdown` fires.
 pub fn spawn_all(pool: PgPool, cfg: Arc<VertragdConfig>, shutdown: CancellationToken) {

@@ -778,9 +778,10 @@ async fn render_bescheid(
 /// `GET /{id}/pdf` renders on demand, which answers neither question a supplier
 /// is actually asked:
 ///
-/// * **reproduce what was issued** — § 14 Abs. 1 Satz 2 UStG and
-///   § 147 Abs. 1 Nr. 2–3 AO keep the Rechnungsdoppel for eight years in the
-///   form in which it was issued, and a re-render follows today's template;
+/// * **reproduce what was issued** — § 14b Abs. 1 Satz 1 UStG and
+///   § 147 Abs. 1 Nr. 4, Abs. 3 Satz 1 AO keep the Rechnungsdoppel for eight
+///   years in the form in which it was issued, and a re-render follows today's
+///   template;
 /// * **did the customer receive it** — § 40c Abs. 2 EnWG puts the invoice in
 ///   the customer's hands within three or six weeks of the period end.
 ///

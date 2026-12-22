@@ -172,10 +172,7 @@ impl MsbWechselPayload {
     /// MSB-Wechsel PID this deployment could be asked to answer.
     pub fn parse(event: &serde_json::Value) -> Option<Self> {
         let data = &event["data"];
-        let pid = event
-            .get("makopid")
-            .and_then(|v| v.as_u64())
-            .or_else(|| data.get("pid")?.as_u64())? as u32;
+        let pid = mako_service::webhook::event_pid(event).ok()??;
         if !NB_ANSWERED_PIDS.contains(&pid) && !MSB_ANSWERED_PIDS.contains(&pid) {
             return None;
         }

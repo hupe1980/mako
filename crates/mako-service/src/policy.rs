@@ -84,10 +84,10 @@ impl ReviewBy {
 /// bound: [`Policy<T>`] reads the option by [`PolicyChoice::name`], so the name
 /// in the config, in the report and in a result trace is one string.
 pub trait PolicyChoice: Copy + Eq + Send + Sync + fmt::Debug + 'static {
-    /// The key under `[policy]`, e.g. `beihilfe_politik`.
+    /// The key under `[policy]`, e.g. `sect52_aufrechnung`.
     const KEY: &'static str;
     /// The docs anchor that documents the setting,
-    /// e.g. `@/docs/services/einsd.md#policy-beihilfe-politik`.
+    /// e.g. `@/docs/services/einsd.md#policy-sect52-aufrechnung`.
     const DOC: &'static str;
     /// The default, or `Required`.
     const DEFAULT: PolicyDefault<Self>;
@@ -351,7 +351,7 @@ impl PolicyClass {
 /// One line of a [`PolicyReport`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct PolicyEntry {
-    /// The key, e.g. `beihilfe_politik` or `allow_insecure_no_auth`.
+    /// The key, e.g. `sect52_aufrechnung` or `allow_insecure_no_auth`.
     pub key: String,
     /// The value as written in the config (`present`/`absent` for a secret).
     pub value: String,
@@ -409,6 +409,30 @@ impl PolicyReport {
             quelle: None,
             doc: None,
             insecure: value,
+            review_by: None,
+            review_grund: None,
+        });
+        self
+    }
+
+    /// Add a whole-number policy setting that only lengthens a statutory
+    /// period — the extra years over a retention floor. Unsigned, so a value
+    /// that would shorten the period cannot be written; `explicit` says
+    /// whether the operator set it (unset is `0`).
+    #[must_use]
+    pub fn zahl(mut self, key: &str, value: u32, explicit: bool, quelle: &str, doc: &str) -> Self {
+        self.entries.push(PolicyEntry {
+            key: key.to_owned(),
+            value: value.to_string(),
+            origin: if explicit {
+                Origin::Explicit
+            } else {
+                Origin::Default
+            },
+            class: PolicyClass::Policy,
+            quelle: Some(quelle.to_owned()),
+            doc: Some(doc.to_owned()),
+            insecure: false,
             review_by: None,
             review_grund: None,
         });
@@ -634,6 +658,40 @@ pub async fn record(
     Ok(changes)
 }
 
+// ── Retention: extra years over the statutory floor ─────────────────────────
+
+/// `[policy] aufbewahrung_zusatz_jahre` — the years a service keeps a swept
+/// table's rows beyond the floor its § 147 Abs. 3 AO class fixes, by table
+/// name. Unsigned, so a shorter period does not deserialize; a table left out
+/// takes `0`.
+pub type ZusatzJahre = std::collections::BTreeMap<String, u16>;
+
+/// The config key of the extra years for `tabelle`.
+#[must_use]
+pub fn zusatz_jahre_key(tabelle: &str) -> String {
+    format!("aufbewahrung_zusatz_jahre.{tabelle}")
+}
+
+/// A blocking finding for each key of `zusatz` that names no table the
+/// service sweeps — a typo would otherwise be a setting that lengthens
+/// nothing.
+#[must_use]
+pub fn zusatz_jahre_befunde(zusatz: &ZusatzJahre, tabellen: &[&str]) -> Vec<crate::Befund> {
+    zusatz
+        .keys()
+        .filter(|k| !tabellen.contains(&k.as_str()))
+        .map(|k| {
+            crate::Befund::blockiert(
+                format!("policy.{}", zusatz_jahre_key(k)),
+                format!(
+                    "`{k}` is no table this service sweeps; the tables are: {}",
+                    tabellen.join(", ")
+                ),
+            )
+        })
+        .collect()
+}
+
 /// Log what [`record`] found: a changed value at `warn`, a first recording at
 /// `info`.
 pub fn log_changes(service: &str, changes: &[PolicyChange]) {
@@ -834,6 +892,25 @@ macro_rules! policy_choice {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Extra retention years only lengthen: a negative value does not load,
+    /// and a key naming no swept table is a blocking finding.
+    #[test]
+    fn a_negative_extra_is_unrepresentable_and_an_unknown_table_refused() {
+        #[derive(Deserialize)]
+        struct P {
+            aufbewahrung_zusatz_jahre: ZusatzJahre,
+        }
+        let negative = toml::from_str::<P>("[aufbewahrung_zusatz_jahre]\nwiderrufe = -1\n");
+        assert!(negative.is_err());
+        let p: P =
+            toml::from_str("[aufbewahrung_zusatz_jahre]\nwiderrufe = 2\nwiderruf = 1\n").unwrap();
+        assert_eq!(p.aufbewahrung_zusatz_jahre["widerrufe"], 2);
+        let befunde = zusatz_jahre_befunde(&p.aufbewahrung_zusatz_jahre, &["widerrufe"]);
+        assert_eq!(befunde.len(), 1);
+        assert_eq!(befunde[0].schwere, crate::Schwere::Blockiert);
+        assert_eq!(befunde[0].pfad, "policy.aufbewahrung_zusatz_jahre.widerruf");
+    }
 
     crate::policy_choice! {
         /// A fixture with a default.

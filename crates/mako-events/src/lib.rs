@@ -892,7 +892,6 @@ mod matcher_tests {
 
     #[test]
     fn trailing_star_is_prefix_match() {
-        // The historical marktd subscription semantics.
         assert!(matches(
             "de.mako.engine.*",
             "de.mako.engine.process.initiated"

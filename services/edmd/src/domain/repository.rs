@@ -138,13 +138,9 @@ pub trait TimeSeriesRepository: Send + Sync + 'static {
     ///
     /// ## Atomicity
     ///
-    /// The audit rows, the confirmation updates and the cache invalidation all
-    /// commit in one transaction. The interval appends go to meterstore, which
-    /// owns its own tiers, so they are not enrolled in it: a crash between the
-    /// append and the commit loses audit rows for values that did change, which
-    /// is recoverable — both versions are still in `meter_reads_versions`.
-    ///
-    /// Returns the UUIDs of the newly created `meter_read_corrections` rows.
+    /// Hot values and SQL effects commit together. Meterstore records a durable
+    /// intent for archived corrections. An identical retry with a caller ID
+    /// returns its receipt even when a later correction supersedes the value.
     async fn store_corrections(
         &self,
         tenant: &str,

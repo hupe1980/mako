@@ -160,6 +160,21 @@ const RULES: &[Rule] = &[
         sites: &[],
     },
     Rule {
+        pattern: "147 Abs. 1 Nr. 2–3",
+        reason: "§ 147 Abs. 1 Nr. 2 and 3 AO are the received and sent Handels- oder \
+                 Geschäftsbriefe, kept six years (Abs. 3 Satz 1). An issued invoice's copy \
+                 is a Buchungsbeleg: § 147 Abs. 1 Nr. 4, Abs. 3 AO and § 14b Abs. 1 UStG, \
+                 eight years",
+        sites: &[],
+    },
+    Rule {
+        pattern: "147 Abs. 1 Nr. 2-3",
+        reason: "§ 147 Abs. 1 Nr. 2 and 3 AO are Handels- oder Geschäftsbriefe, six years; \
+                 an issued invoice's copy is a Buchungsbeleg (Nr. 4, § 14b Abs. 1 UStG), \
+                 eight years",
+        sites: &[],
+    },
+    Rule {
         pattern: "MessZV",
         reason: "the MessZV was repealed by Art. 12 G. v. 29.08.2016 and folded into the \
                  MsbG, so a „§ … MessZV\" cites a provision that no longer exists. The \
@@ -426,6 +441,21 @@ mod tests {
             1
         );
         assert_eq!(offending_lines("// see MessZV § 19").len(), 1);
+    }
+
+    /// The Rechnungsdoppel's eight years are Buchungsbeleg years (§ 147 Abs. 1
+    /// Nr. 4, Abs. 3 Satz 1 AO; § 14b Abs. 1 UStG); Nr. 2–3 are the business
+    /// letters, six years, so pairing them with the invoice states a wrong period.
+    #[test]
+    fn business_letters_are_not_the_invoice_copy() {
+        assert_eq!(
+            offending_lines("/// § 147 Abs. 1 Nr. 2–3 AO keep the Rechnungsdoppel eight years")
+                .len(),
+            1
+        );
+        assert_eq!(offending_lines("(§ 147 Abs. 1 Nr. 2-3 AO)").len(), 1);
+        assert!(offending_lines("§ 147 Abs. 1 Nr. 4, Abs. 3 AO and § 14b Abs. 1 UStG").is_empty());
+        assert!(offending_lines("AO § 147 Abs. 1 Nr. 2, Abs. 3 und 4").is_empty());
     }
 
     /// The paragraph recording the repeal may name it; nothing else may.

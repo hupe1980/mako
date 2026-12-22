@@ -30,7 +30,7 @@ for withdrawal and reconciliation.
 
 The customer record holds verified electricity reseller documents under `electricity_reseller_evidence`. Billing receives them with the invoice recipient for the supply period.
 
-An accepted CPQ quotation creates the framework and every site contract in one transaction. Both inbound webhooks require CloudEvents 1.0, match the signed `webhook-id` to `id` and deduplicate by source and ID.
+An accepted CPQ quotation creates the framework and every site contract in one transaction. Both inbound webhooks require CloudEvents 1.0, match the signed `webhook-id` to `id` and deduplicate by source and ID. Retry with the original body. An Anmeldung or Kündigung completion must name its process and give an explicit result. Ersatzversorgung requires the household classification.
 
 ## Run
 
@@ -43,8 +43,8 @@ just test-vertragd-db
 ## API
 
 Reuse an ERP contract ID only with the same customer and framework. A conflict
-returns `409 contract_owner_conflict` without dispatch. Portal identities cannot
-be added to an erased customer ID.
+returns `409 contract_owner_conflict` without dispatch. Erased IDs refuse new contracts,
+portal logins, customer updates and payment details.
 
 Set `komponenten[].bilanzkreis` to the Strom balance group’s X- or Y-EIC or the Gas operator’s code. If omitted, processd requires a single default for that Sparte.
 
@@ -84,11 +84,18 @@ Mixed or unmapped supply sectors use `other`. Product events use the contract ID
 
 Each portal login belongs to one customer per tenant. Use the identity endpoint to change its site scope. The same scope applies to portal checks, REST and MCP lookups by subject.
 
+## Customer ownership
+
+Use one customer per Messstellenvertrag or Aggregatorvertrag term. A change of
+owner starts a new term. Export includes both contract types and GGV membership
+as operator. Resolve open orders before erasure. Check `retained_correspondence`
+for the ordinary retention date of order and withdrawal evidence. A later withdrawal can extend that date. Each extension adds an audit entry.
+
 ## Configuration
 
 `tenant`, `lf_mp_id`, `processd_url`, `accountingd_url`, `edmd_url` (each with
-an `_api_key`), `inbound_secret` (the only authentication on the two webhook
-routes), `erp_webhook_url` / `erp_hmac_secret` (the webhook endpoint `default`),
+an `_api_key`), `inbound_secret` for marktd, an independent `angebot_secret`
+for productd (omit to disable quotation intake), `erp_webhook_url` / `erp_hmac_secret` (the webhook endpoint `default`),
 `[subscriptions] retention_days`, `outputd_url`, `[absender]
 name` (the § 126b BGB declarant), `[database]`, `[oidc]`. `productd_url`,
 `outputd_url` and `[absender] name` are required once `[policy]
@@ -101,7 +108,10 @@ accepted on a 55013; without it none is opened.
 /api/v1/bestellungen` refuses `409 policy_nicht_gesetzt`),
 `lieferbeginn_in_widerrufsfrist`, `bestellbutton_beschriftungen` and
 `nach_kuendigungsablehnung` beside it,
-and [`dsr`](https://hupe1980.github.io/mako/docs/services/vertragd/#policy-dsr).
+[`dsr`](https://hupe1980.github.io/mako/docs/services/vertragd/#policy-dsr),
+and [`aufbewahrung_zusatz_jahre`](https://hupe1980.github.io/mako/docs/services/vertragd/#policy-aufbewahrung)
+— years kept beyond the six-year § 147 AO floor before the daily sweep deletes
+the correspondence of an order that never became a contract.
 All are listed in the
 [operator policy reference](https://hupe1980.github.io/mako/docs/reference/operator-policy/).
 

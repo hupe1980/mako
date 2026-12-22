@@ -98,11 +98,11 @@ function HoldToasts({ queue }: { queue: HoldQueue }) {
 function HoldToast({ hold, newest, queue }: { hold: Hold; newest: boolean; queue: HoldQueue }) {
   const t = useT();
   return (
-    <li className="material squircle pointer-events-auto relative flex h-10 min-w-72 items-center gap-3 overflow-hidden rounded-panel border border-separator pr-2 pl-4 shadow-[var(--shadow-popover)]">
+    <li className="material squircle pointer-events-auto relative flex h-10 min-w-72 items-center gap-3 overflow-hidden rounded-panel border border-separator pr-2 pl-4 shadow-popover">
       <span className="flex-1 text-body text-text">{hold.label}</span>
       <Button
         onPress={() => queue.undo(hold.id)}
-        className="focus-ring flex h-7 items-center gap-1.5 rounded-full px-3 text-body font-semibold text-accent data-[hovered]:bg-fill"
+        className="flex h-7 items-center gap-1.5 rounded-full px-3 text-body font-semibold text-accent data-[hovered]:bg-fill"
       >
         {t.halten.rueckgaengig}
         {newest && <Kbd>{UNDO.keys}</Kbd>}

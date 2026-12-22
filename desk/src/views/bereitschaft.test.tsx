@@ -152,7 +152,7 @@ describe("the readiness checklist", () => {
     makod(liste);
     show();
     const link = await screen.findByRole("link", {
-      name: "Handbuch: policy.as4.unbekannte_absender",
+      name: "Einstellung im Handbuch: policy.as4.unbekannte_absender",
     });
     expect(link.getAttribute("href")).toBe(
       "https://hupe1980.github.io/mako/docs/services/makod/#policy-as4-unbekannte-absender",
@@ -189,7 +189,7 @@ describe("the readiness checklist", () => {
     show();
     await waitFor(async () => {
       const link = await screen.findByRole("link", {
-        name: "Handbuch: policy.as4.unbekannte_absender",
+        name: "Einstellung im Handbuch: policy.as4.unbekannte_absender",
       });
       expect(link.getAttribute("href")).toBe(
         "https://handbuch.example.org/mako/docs/services/makod/#policy-as4-unbekannte-absender",

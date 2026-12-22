@@ -28,7 +28,8 @@
 //   "record-payment"       — PUT  /api/v1/billing/drafts/{id}/mark-paid,
 //                            /mark-disputed — closes or contests a receivable
 //   "read-kostenblatt"     — GET  /api/v1/redispatch/kostenblatt[/{activation_id}],
-//                            /kostenblatt/gaps/{year}/{month}
+//                            /kostenblatt/gaps/{year}/{month},
+//                            /vorab-information[/{year}/{quarter}]
 //   "compute-kostenblatt"  — PUT  /api/v1/redispatch/kostenblatt/{activation_id},
 //                            POST /kostenblatt/{activation_id}/compute — writes
 //                            the priced Redispatch cost row
@@ -37,7 +38,12 @@
 //                            EnWG claim is what the month says
 //   "compute-verguetung"   — POST /api/v1/redispatch/verguetung/{activation_id}/compute
 //                            — the § 13a Abs. 2 EnWG compensation owed to a
-//                            curtailed Anlagenbetreiber
+//                            curtailed Anlagenbetreiber — and POST
+//                            /redispatch/aufwendungsersatz/compute,
+//                            /kostenanerkennung/{year}/compute (BK8-26-001-A)
+//   "record-vorab-information"
+//                          — PUT  /api/v1/redispatch/vorab-information/{year}/{quarter}
+//                            — the quarter's figures the VNB publishes
 //   "compute-ausfallarbeit"— POST /api/v1/redispatch/ausfallarbeit/* — the
 //                            stateless BilAReM Kap.-3 calculators
 //   "read-mabis-run"       — GET  /api/v1/mabis/runs[/{id}], /korrekturbedarf
@@ -126,6 +132,17 @@ permit(
     context.principal_tenant == context.resource_tenant &&
     (context.principal_roles.contains("NB") ||
      context.principal_roles.contains("UENB"))
+};
+
+// The Vorab-Information figures are the distribution grid operator's own
+// publication (BK8-26-001-A Tz. 4), so a ÜNB does not record them.
+permit(
+    principal,
+    action == Action::"record-vorab-information",
+    resource
+) when {
+    context.principal_tenant == context.resource_tenant &&
+    context.principal_roles.contains("NB")
 };
 
 // ── MaBiS ─────────────────────────────────────────────────────────────────────

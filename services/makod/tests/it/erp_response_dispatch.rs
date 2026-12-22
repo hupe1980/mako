@@ -170,6 +170,7 @@ pub(super) async fn initiate_lf_anmeldung(
             enfg_grund: None,
             stammdaten: mako_engine::payload::Stammdaten::default(),
         })),
+        produktpaket: None,
     };
     process
         .run(cmd, RunOptions::system())
@@ -268,6 +269,7 @@ async fn handle_antwort_accepted_transitions_to_active() {
                     enfg_grund: None,
                     stammdaten: mako_engine::payload::Stammdaten::default(),
                 })),
+                produktpaket: None,
             },
             RunOptions::system(),
         )
@@ -334,6 +336,7 @@ async fn handle_antwort_rejected_transitions_to_rejected() {
                     enfg_grund: None,
                     stammdaten: mako_engine::payload::Stammdaten::default(),
                 })),
+                produktpaket: None,
             },
             RunOptions::system(),
         )

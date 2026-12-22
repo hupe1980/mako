@@ -256,24 +256,48 @@ impl VertragskomponenteRow {
 
 // ── Shared idempotency helper ────────────────────────────────────────────────
 
-/// Claim one source-scoped event in the transaction that applies its effects.
+/// The event identity commits with its effects. A re-signed delivery must keep the original body.
 #[must_use = "a replay must skip the business write"]
 pub async fn idempotent_event(
     conn: &mut sqlx::PgConnection,
     tenant: &str,
     source: &str,
     event_id: &str,
-) -> anyhow::Result<bool> {
+    body: &[u8],
+) -> mako_service::ApiResult<bool> {
+    use mako_service::ApiError;
+    use sha2::{Digest as _, Sha256};
+
+    let digest = Sha256::digest(body);
     let result = sqlx::query(
-        "INSERT INTO received_events (tenant, source, event_id) VALUES ($1, $2, $3)
+        "INSERT INTO received_events (tenant, source, event_id, body_digest) VALUES ($1, $2, $3, $4)
          ON CONFLICT (tenant, source, event_id) DO NOTHING",
     )
     .bind(tenant)
     .bind(source)
     .bind(event_id)
-    .execute(conn)
-    .await?;
-    Ok(result.rows_affected() == 1)
+    .bind(digest.as_slice())
+    .execute(&mut *conn)
+    .await.map_err(ApiError::internal)?;
+    if result.rows_affected() == 1 {
+        return Ok(true);
+    }
+    // A concurrent winner is visible in the next READ COMMITTED statement.
+    let same: bool = sqlx::query_scalar(
+        "SELECT body_digest=$4 FROM received_events WHERE tenant=$1 AND source=$2 AND event_id=$3",
+    )
+    .bind(tenant)
+    .bind(source)
+    .bind(event_id)
+    .bind(digest.as_slice())
+    .fetch_one(conn)
+    .await
+    .map_err(ApiError::internal)?;
+    if !same {
+        return Err(ApiError::conflict("event identity has different bytes")
+            .with_code("event_delivery_conflict"));
+    }
+    Ok(false)
 }
 
 /// A `Deserialize` helper for the many optional date fields on request bodies.

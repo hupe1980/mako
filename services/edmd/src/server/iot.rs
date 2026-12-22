@@ -136,6 +136,7 @@ pub(crate) struct IotPushRequest {
         (status = 403, description = "Cedar refused the action", body = mako_service::ApiError),
         (status = 409, description = "Session ID already bound to another request", body = mako_service::ApiError),
         (status = 422, description = "Refused on its content", body = mako_service::ApiError),
+        (status = 503, description = "Storage busy; send the same delivery again", body = mako_service::ApiError),
     )
 )]
 pub(crate) async fn post_iot_reads(

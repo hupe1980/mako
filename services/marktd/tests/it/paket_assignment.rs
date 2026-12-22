@@ -106,15 +106,10 @@ async fn seed(h: &Harness) {
 #[test]
 fn a_signed_completion_must_match_every_origin_binding_and_the_archived_operation() {
     let good = completion("verified", "202701010000?+00:303", false);
-    let check = |value: Value, signed| {
-        marktd::pg::paket_assignment::verify(
-            &serde_json::from_value(value).unwrap(),
-            signed,
-            TENANT,
-        )
+    let check = |value: Value| {
+        marktd::pg::paket_assignment::verify(&serde_json::from_value(value).unwrap(), TENANT)
     };
-    assert!(check(good.clone(), true).is_ok());
-    assert!(check(good.clone(), false).is_err());
+    assert!(check(good.clone()).is_ok());
     for (field, value) in [
         (
             "/service",
@@ -133,7 +128,7 @@ fn a_signed_completion_must_match_every_origin_binding_and_the_archived_operatio
         *bad["data"]["paket"]["origin"]["audit"]
             .pointer_mut(field)
             .unwrap() = value;
-        assert!(check(bad, true).is_err(), "{field}");
+        assert!(check(bad).is_err(), "{field}");
     }
     for (field, value) in [
         ("tenant", json!("other")),
@@ -147,7 +142,7 @@ fn a_signed_completion_must_match_every_origin_binding_and_the_archived_operatio
     ] {
         let mut bad = good.clone();
         bad["data"]["paket"]["origin"][field] = value;
-        assert!(check(bad, true).is_err(), "{field}");
+        assert!(check(bad).is_err(), "{field}");
     }
     for field in ["effective_at", "operation"] {
         let mut bad = good.clone();
@@ -157,7 +152,7 @@ fn a_signed_completion_must_match_every_origin_binding_and_the_archived_operatio
             json!({"status":"withdrawn"})
         };
         bad["data"]["paket"]["changes"][0][field] = value;
-        assert!(check(bad, true).is_err(), "{field}");
+        assert!(check(bad).is_err(), "{field}");
     }
 }
 

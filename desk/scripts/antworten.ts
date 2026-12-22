@@ -136,8 +136,16 @@ const PROZESS = {
 };
 // The Lokation page's REST reads and the MCP answers of the Nachrechnen and
 // Gegenpartei views, recorded in the shapes the services declare.
-const REST = fixture("lokation.json") as Record<string, unknown>;
-const ANSICHTEN = fixture("ansichten.json") as Record<string, unknown>;
+const WEITERE = fixture("routen.json") as Record<"rest" | "werkzeuge", Record<string, unknown>>;
+const REST: Record<string, unknown> = {
+  ...(fixture("lokation.json") as Record<string, unknown>),
+  ...WEITERE.rest,
+  "/svc/makod/api/v1/format-candidates/fv20270401/impact": fixture("format-impact.json"),
+};
+const ANSICHTEN: Record<string, unknown> = {
+  ...(fixture("ansichten.json") as Record<string, unknown>),
+  ...WEITERE.werkzeuge,
+};
 
 const VERLAUF = {
   process_id: "p-1",

@@ -45,7 +45,7 @@ pub trait Suite: Sync {
     fn emits(&self) -> Vec<&'static str>;
 
     /// Where it receives signed events.
-    fn inbound(&self) -> Vec<Inbound>;
+    fn inbound(&self, tenant: &str) -> Vec<Inbound>;
 
     /// The refusal pair.
     fn refusal(&self) -> Refusal;
@@ -64,6 +64,8 @@ pub struct Target {
     pub token: String,
     /// A token of a principal the service refuses on the refusal pair.
     pub refused_token: Option<String>,
+    /// Tenant of the isolated deployment for inbound probes.
+    pub tenant: String,
     /// The secret the service verifies inbound events with.
     pub inbound_secret: Option<String>,
     /// Where the kit listens for deliveries.

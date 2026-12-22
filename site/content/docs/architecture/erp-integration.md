@@ -101,8 +101,10 @@ Use `mako_service::cloudevent::engine_source(tenant)` to derive it from
 the deployment key. The optional `tenantid` always carries the deployment key.
 
 For `403 event_tenant_mismatch`, check both the source and `tenantid`.
-For `400 event_envelope_invalid`, send one JSON object with each envelope
-attribute exactly once. Correct and re-sign the delivery with its original ID.
+For `400 event_envelope_invalid`, use unique keys in every JSON object,
+including objects inside arrays. Send JSON in `data` and omit `data_base64`.
+Correct and re-sign a refused delivery with its original ID. For an accepted
+delivery, retry the same body bytes with a fresh signature.
 
 **Step 4 — Verify the signature**
 
@@ -366,7 +368,7 @@ Deduplicate on the exact pair of source and ID.
 
 | Extension | Type | Description |
 |---|---|---|
-| `traceparent` | string | Valid W3C version 00 context also travels in the HTTP header. |
+| `traceparent` | string | The outbox stores a single valid W3C version 00 request header unless the producer supplies event context. Retries reuse the stored value. Queued commands carry it as an HTTP header only. |
 | `partitionkey` | string | Business aggregate used by the outbox for ordered delivery. Party erasure omits it. |
 | `dataclassification` | string | Minimum handling level from the event catalogue. Personal data also carries `dataregulation` and `datacategory`. |
 | `correlationid`, `causationid` | string | Conversation and direct cause on engine and derived market events. |
@@ -571,11 +573,11 @@ payload is `422 idempotency_key_reuse`.
 
 A storage failure on the lookup is `503 idempotency_unavailable` — retry.
 
-Beneath the key sits the business-level guard: a second `anmelden` while a
-process is active for the same business key is `409 duplicate_process` even
-under a fresh key, carrying the existing `process_id`. **Treat it as success**
-and adopt the `process_id`. The other 409, `invalid_state`, is a real error and
-carries none. Branch on `code`: `error` is the HTTP reason phrase.
+For a second Anmeldung, branch on the response `code` even with a fresh key.
+
+- `duplicate_process` identifies one live process. Adopt its `process_id` after checking the request matches.
+- `ambiguous_process` gives the match count. Check the original transaction before proceeding.
+- `invalid_state` means the process cannot take this command.
 
 ```json
 // 409 — your retry already succeeded. Adopt the process_id.

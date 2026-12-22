@@ -20594,7 +20594,7 @@
   "schema_version": 2,
   "source": {
     "file": "IFTSTA_AHB_2.0h_-_konsolidierte_Lesefassung_Stand_23.06.2025.pdf",
-    "pdftotext": "26.10.0",
+    "pdftotext": "26.12.0",
     "sha256": "9dc57008ff5b6a1b0d2d7c729fa1d51c173e80bac84ecfd9a038389c66606189",
     "title": "IFTSTA AHB 2.0h - konsolidierte Lesefassung mit Fehlerkorrekturen Stand: 23.06.2025"
   }

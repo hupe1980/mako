@@ -8,8 +8,7 @@
 //! Erläuterung, `Z14` „Ablehnung (Doppelmeldung)", `ZE1` „zu stornierender
 //! Vorgang wurde schon beantwortet".
 //!
-//! The process is found by the key the ingest spawned it under: the 55022 /
-//! 44022 carries no `SG5 LOC`, so that is its `SG4 IDE+24` Vorgangsnummer.
+//! Both parties scope the IDE transaction. Strom also requires the BGM document.
 
 use super::*;
 
@@ -123,6 +122,15 @@ pub(super) fn cmd_geli_stornierung_ablehnen<'a>(
     Box::pin(dispatch_geli_stornierung_antwort(s, p, true))
 }
 
+fn requester(payload: &mut serde_json::Value) -> Result<String, DispatchError> {
+    payload
+        .as_object_mut()
+        .and_then(|b| b.remove("requester_mp_id"))
+        .and_then(|id| id.as_str().map(str::to_owned))
+        .filter(|id| edi_energy::AgencyCode::for_mp_id(id).is_some())
+        .ok_or_else(|| DispatchError::InvalidPayload("requester_mp_id must name the sender".into()))
+}
+
 /// Answer an inbound 55022 with UTILMD 55023 (Bestätigung) or 55024
 /// (Ablehnung, Codeliste `S_0087`).
 async fn dispatch_gpke_stornierung_antwort(
@@ -131,7 +139,19 @@ async fn dispatch_gpke_stornierung_antwort(
     ablehnen: bool,
 ) -> Result<DispatchOutcome, DispatchError> {
     use mako_gpke::{GpkeStornierungCommand, GpkeStornierungWorkflow, StornoAblehnung};
-    let (key, ablehnung) = if ablehnen {
+    let mut payload = payload.clone();
+    let sender = requester(&mut payload)?;
+    let document = payload
+        .as_object_mut()
+        .and_then(|b| b.remove("document"))
+        .and_then(|d| d.as_str().map(str::to_owned))
+        .filter(|d| !d.is_empty() && d.trim() == d)
+        .ok_or_else(|| {
+            DispatchError::InvalidPayload("document must name the 55022 BGM number".into())
+        })?;
+    let receiver = state.own_mp_id(&["NB"], "marktrolle")?;
+    let payload = &payload;
+    let (transaction, ablehnung) = if ablehnen {
         let body: AblehnungBody = parse_body(payload)?;
         let ablehnung = match grund(&body, mako_gpke::stornierung::ABLEHNUNG_CODELISTE)? {
             Grund::Sonstiges(bemerkung) => StornoAblehnung::Sonstiges { bemerkung },
@@ -143,6 +163,13 @@ async fn dispatch_gpke_stornierung_antwort(
         let body: BestaetigungBody = parse_body(payload)?;
         (vorgang_id(&body.vorgang_id)?.to_owned(), None)
     };
+    let key = crate::orchestrator::market_reference::strom_withdrawal_key(
+        55022,
+        &sender,
+        &receiver,
+        &document,
+        &transaction,
+    );
     dispatch_to_process::<GpkeStornierungWorkflow, _>(
         state,
         &key,
@@ -161,14 +188,7 @@ async fn dispatch_geli_stornierung_antwort(
 ) -> Result<DispatchOutcome, DispatchError> {
     use mako_geli_gas::{GeliGasStornierungCommand, GeliGasStornierungWorkflow, StornoAblehnung};
     let mut payload = payload.clone();
-    let requester = payload
-        .as_object_mut()
-        .and_then(|b| b.remove("requester_mp_id"))
-        .and_then(|id| id.as_str().map(str::to_owned))
-        .filter(|id| edi_energy::AgencyCode::for_mp_id(id).is_some())
-        .ok_or_else(|| {
-            DispatchError::InvalidPayload("requester_mp_id must name the 44022 sender".into())
-        })?;
+    let requester = requester(&mut payload)?;
     let own = super::ROLLE
         .try_with(|role| {
             state

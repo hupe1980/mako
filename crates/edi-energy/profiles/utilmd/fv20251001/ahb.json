@@ -204408,7 +204408,7 @@
   "schema_version": 2,
   "source": {
     "file": "UTILMD_AHB_Strom_2.1_-_konsolidierte_Lesefassung_mit_Fehlerkorrekturen_Stand_29.06.2026.pdf",
-    "pdftotext": "26.10.0",
+    "pdftotext": "26.12.0",
     "sha256": "13676ed8d255a8bb3d078ce546bfcc425621e01b7f23d86f1ddc6ad1d6a4e5c3",
     "title": "UTILMD AHB Strom 2.1 - konsolidierte Lesefassung mit Fehlerkorrekturen Stand: 29.06.2026"
   }

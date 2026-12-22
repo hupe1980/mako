@@ -20,14 +20,14 @@
     },
     "events": [
       {
-        "event_id": "3270ce79-79b4-4575-905c-8bcca5cb5bab",
-        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/ee446a6a-49d2-48ac-8a7f-7c66fcf5ef55",
+        "event_id": "2d04a762-f97b-4657-9e5a-b42571ff46e4",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/72cf70d5-5661-4df2-b4c4-3fdc9e9bed75",
         "sequence_number": 1,
-        "timestamp": "2026-12-13T20:45:35.146916Z",
-        "correlation_id": "c243a8be-de61-4880-a0a8-fee1e692137c",
+        "timestamp": "2026-12-22T07:42:35.998563Z",
+        "correlation_id": "000fe559-45ee-4835-aa46-e4f653d177e6",
         "causation_id": null,
-        "conversation_id": "a6827336-1f30-433a-a0d0-8d33cedc4369",
-        "process_id": "ee446a6a-49d2-48ac-8a7f-7c66fcf5ef55",
+        "conversation_id": "83aa9289-3a1a-46c2-a0d1-5ca7fb022fe8",
+        "process_id": "72cf70d5-5661-4df2-b4c4-3fdc9e9bed75",
         "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
         "workflow_id": {
           "name": "wim-geraeteubernahme-msbn",
@@ -43,7 +43,8 @@
               "msbn": "9900357000004",
               "msba": "9900555000005",
               "dokumentennummer": "GWA-1"
-            }
+            },
+            "wechsel": null
           }
         },
         "verlauf": {
@@ -77,10 +78,13 @@
     "state": {
       "status": "Gesendet",
       "data": {
-        "pid": 17001,
-        "msbn": "9900357000004",
-        "msba": "9900555000005",
-        "dokumentennummer": "GWA-1"
+        "auftrag": {
+          "pid": 17001,
+          "msbn": "9900357000004",
+          "msba": "9900555000005",
+          "dokumentennummer": "GWA-1"
+        },
+        "wechsel": null
       }
     }
   },
@@ -110,14 +114,14 @@
     },
     "events": [
       {
-        "event_id": "173d3336-217a-4035-aac0-470735bb9870",
-        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/ee446a6a-49d2-48ac-8a7f-7c66fcf5ef55",
+        "event_id": "e3eeebd0-c0c0-4201-903a-5d3dbf596156",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/72cf70d5-5661-4df2-b4c4-3fdc9e9bed75",
         "sequence_number": 2,
-        "timestamp": "2026-12-13T20:45:35.147526Z",
-        "correlation_id": "345acc76-8e5b-436c-918c-5f63d482b4ab",
+        "timestamp": "2026-12-22T07:42:36.00585Z",
+        "correlation_id": "ee138df3-ce89-4f4c-8e68-0650b49de0a3",
         "causation_id": null,
-        "conversation_id": "a2044fe4-27bb-4f7d-85e8-5b3730303ea7",
-        "process_id": "ee446a6a-49d2-48ac-8a7f-7c66fcf5ef55",
+        "conversation_id": "0a43f1ad-9f2b-4e82-b1fe-d3a7fe6647c5",
+        "process_id": "72cf70d5-5661-4df2-b4c4-3fdc9e9bed75",
         "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
         "workflow_id": {
           "name": "wim-geraeteubernahme-msbn",
@@ -182,7 +186,9 @@
           "eigentuemer": null,
           "document_number": "ANSWER-1",
           "content_digest": "answer-content"
-        }
+        },
+        "wechsel": null,
+        "ausbau": null
       }
     }
   }

@@ -304,12 +304,6 @@ fn a_percentage_in_the_rate_field_is_refused() {
 #[test]
 fn a_tax_rate_comes_from_the_stichtag_year_or_refuses() {
     let data = produkt(serde_json::json!([flat("ARBEITSPREIS_EINTARIF", "20")]));
-    let jahr = |j| PricingContext {
-        steuerjahr: Some(j),
-        behg_gas_ct_per_kwh: Ok(dec!(1)),
-        co2kostaufg_preis: Ok((dec!(60), "test")),
-        ..PLAIN.clone()
-    };
     for sparte in ["STROM", "GAS"] {
         let mut pos = position(sparte, dec!(1000));
         pos.stromsteuer_ct_per_kwh = None;
@@ -331,7 +325,16 @@ fn a_tax_rate_comes_from_the_stichtag_year_or_refuses() {
     }
 }
 
-/// § 3 StromStG: 20,50 EUR/MWh.
+fn jahr(j: i32) -> PricingContext {
+    PricingContext {
+        steuerjahr: Some(j),
+        behg_gas_ct_per_kwh: Ok(dec!(1)),
+        co2kostaufg_preis: Ok((dec!(60), "test")),
+        ..PLAIN.clone()
+    }
+}
+
+/// § 3 StromStG: 20,50 EUR/MWh; § 16 Abs. 2 StromStG: 1 EUR/MWh for 2027.
 #[test]
 fn the_stromsteuer_default_is_the_statutory_rate() {
     let data = produkt(serde_json::json!([flat("ARBEITSPREIS_EINTARIF", "20")]));
@@ -339,6 +342,8 @@ fn the_stromsteuer_default_is_the_statutory_rate() {
     pos.stromsteuer_ct_per_kwh = None;
     let bd = compute_cost_breakdown(&data, &pos, None, &PLAIN).expect("priced");
     assert_eq!(bd.levies_eur, dec!(20.50), "2,05 ct/kWh × 1 000 kWh");
+    let bd = compute_cost_breakdown(&data, &pos, None, &jahr(2027)).expect("priced");
+    assert_eq!(bd.levies_eur, dec!(1.00), "0,1 ct/kWh × 1 000 kWh in 2027");
 }
 
 /// A Gas quotation is priced with the CO₂ certificate price of its Stichtag.
@@ -455,30 +460,28 @@ fn a_2026_gas_quotation_discloses_60_eur_per_t_after_a_63_auction_point() {
 }
 
 /// § 4 Abs. 1 Nr. 3 CO2KostAufG: from 2027 the disclosed price is the UBA's
-/// published auction average (§ 4 Abs. 2). No figure is recorded for 2027, so
-/// a 2027 Gas quotation discloses none and says why — it is still quoted,
-/// because the figure changes no amount, and never at a substituted price.
+/// published auction average (§ 4 Abs. 2) — 65 EUR/t for 2027. A 2028 quotation
+/// discloses none and says why; it is still quoted, because the figure changes
+/// no amount.
 #[test]
-fn a_2027_gas_quotation_states_that_no_uba_figure_is_published() {
-    let ctx = pricing_context_fuer(
-        time::macros::date!(2027 - 03 - 01),
-        Some((time::macros::date!(2027 - 02 - 10), dec!(60))),
-        false,
-    );
-    assert!(ctx.behg_gas_ct_per_kwh.is_ok(), "the own cost is priced");
+fn a_gas_quotation_discloses_the_published_price_or_says_why_not() {
     let data = produkt(serde_json::json!([flat("ARBEITSPREIS_EINTARIF", "5")]));
     let mut pos = position("GAS", dec!(1000));
     pos.energiesteuer_gas_ct_per_kwh = Some(dec!(0.55));
-    let bd = compute_cost_breakdown(&data, &pos, None, &ctx)
-        .expect("a missing disclosure figure changes no amount");
+    pos.behg_gas_ct_per_kwh = Some(dec!(1.1));
+    let preis = |stichtag| {
+        let ctx = pricing_context_fuer(stichtag, None, false);
+        compute_cost_breakdown(&data, &pos, None, &ctx)
+            .expect("a missing disclosure figure changes no amount")
+    };
+    let bd = preis(time::macros::date!(2027 - 03 - 01));
+    assert_eq!(bd.co2kostaufg_preis_eur_per_t, Some(dec!(65)));
+    assert_eq!(bd.co2kostaufg_hinweis, None);
+    let bd = preis(time::macros::date!(2028 - 03 - 01));
     assert_eq!(bd.co2kostaufg_preis_eur_per_t, None);
     assert_eq!(bd.co2kostaufg_rechtsgrundlage, None);
     let hinweis = bd.co2kostaufg_hinweis.expect("the position says why");
-    assert!(
-        hinweis.contains("Vorläufiger Auktionsdurchschnitt für 2027: 65 EUR/t")
-            && hinweis.contains("§ 4 Abs. 2"),
-        "{hinweis}"
-    );
+    assert!(hinweis.contains("§ 4 Abs. 2"), "{hinweis}");
 }
 
 /// Fernwärme bears neither Strom- nor Energiesteuer on the delivery itself, so

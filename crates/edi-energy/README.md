@@ -5,7 +5,7 @@
 BDEW EDI@Energy EDIFACT for the German energy market: parse, validate and build
 the 17 MaKo message types against profiles generated from the BDEW MIG and AHB
 documents and embedded at build time. Stateless — no async, no I/O — on
-[`edifact`](https://crates.io/crates/edifact) 0.22. It is the format layer under
+[`edifact`](https://crates.io/crates/edifact) 0.24. It is the format layer under
 [`makod`](https://hupe1980.github.io/mako/docs/services/makod/) and works
 standalone for gateways, converters and test harnesses; transport (AS4) and
 process state are not here.
@@ -85,6 +85,7 @@ For a Modell 2 registration reply (55239), SG8 is required when the decision is 
   `MIG-00050-LOC-3225-FORMAT`.
 - **Envelope identity** — `parse` refuses a message whose `NAD+MS`/`NAD+MR`
   disagree with the `UNB` sender/receiver (Allgemeine Festlegungen V6.1d Kap. 2.13).
+- **Interchanges** — Use `parse_interchange_full` or `parse_interchange_buffered` to check UNT and UNZ before processing messages. The streaming `parse_interchange` reads individual messages only. `InterchangeHeader::syntax_version` exposes the typed version and JSON `syntaxVersion` its wire code, such as `"3"` or `"X"`.
 - **Acknowledgements** — `parse_interchange_header` reads through UNB even if the body cannot be parsed. `ContrlBuilder::for_interchange` copies the control reference, original parties and qualifiers into UCI.
 - **Wire decimals** use the interchange’s `UNA` mark (default `.`), digits on both sides of a decimal mark, and a leading minus for negative values.
 - **Limits** — `ParseConfig` bounds input, segment and message size

@@ -4,9 +4,9 @@ version = 4
 
 [[package]]
 name = "abgaben"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7dbaf08348e6ca5138a588bfc9116df8bd88b8d1c47e6c22f5f8664f993699fc"
+checksum = "bc478853d36fc12a9fc850c20122aa39119bf0d44421034a37cd909840a27ecc"
 dependencies = [
  "rust_decimal",
 ]
@@ -191,12 +191,13 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
 name = "bilarem"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "77350cab3fd27120b285557ddfb4efc0adc30969cc2ad14bec9f285bd3efd048"
+checksum = "05ff21a589af881440221699e2f5022b2e52722f2eeea38042dd5523e200a41b"
 dependencies = [
  "jiff",
  "rust_decimal",
+ "serde",
 ]
 
 [[package]]
@@ -226,9 +227,9 @@ dependencies = [
 
 [[package]]
 name = "bnum"
-version = "0.12.1"
+version = "0.14.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f781dba93de3a5ef6dc5b17c9958b208f6f3f021623b360fb605ea51ce443f10"
+checksum = "b1b08cb4ecbb540b940016b0a0f35b7e48ab0cc372ab88150c351de4cc469959"
 
 [[package]]
 name = "borsh"
@@ -551,7 +552,7 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "edi-energy"
-version = "0.58.0"
+version = "0.59.0"
 dependencies = [
  "edifact",
  "rubo4e",
@@ -583,9 +584,9 @@ dependencies = [
 
 [[package]]
 name = "edifact"
-version = "0.22.0"
+version = "0.24.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "df4d8a3716886d11bb5b0a55556f434a1db8633df75aec9b2665d7099df01ee6"
+checksum = "c16d9459b6bd8ee675ca2087d412a8b33d119dd60c9b17495b275a3ce9faa290"
 dependencies = [
  "edifact-derive",
  "memchr",
@@ -596,9 +597,9 @@ dependencies = [
 
 [[package]]
 name = "edifact-derive"
-version = "0.22.0"
+version = "0.24.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f641601e02d698cff1f08565cf04e861cc4f2568f87fd60326d41273d789ca0f"
+checksum = "35de2247779fffda19322629956ef2df9504439b75d85f2b8a036b7a0317f3ac"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -621,7 +622,7 @@ dependencies = [
 
 [[package]]
 name = "energy-billing"
-version = "0.58.0"
+version = "0.59.0"
 dependencies = [
  "abgaben",
  "billing",
@@ -817,11 +818,12 @@ dependencies = [
 
 [[package]]
 name = "grid-billing"
-version = "0.58.0"
+version = "0.59.0"
 dependencies = [
  "abgaben",
  "bilarem",
  "billing",
+ "jiff",
  "rust_decimal",
  "serde",
  "thiserror 2.0.21",
@@ -997,9 +999,9 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "jiff"
-version = "1.1.0"
+version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "379ed44bd4e16d3926160e2b3a78b79ca0952ef5c037f124f554842ba272ef92"
+checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
 dependencies = [
  "jiff-core",
  "jiff-static",
@@ -1011,18 +1013,18 @@ dependencies = [
 
 [[package]]
 name = "jiff-core"
-version = "1.1.0"
+version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0df46fc314b4f458aee614afcd8676ed6cb3637413aa359d47d2646cbc038b79"
+checksum = "b1f918f02a7e79250969f68b51dd20caaf737427f9d48d66067690338cbce62c"
 dependencies = [
  "log",
 ]
 
 [[package]]
 name = "jiff-static"
-version = "1.1.0"
+version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "27b729c549d3efb5855b3c80b0ee8ee1850d56330a127382fe2760965741c1f3"
+checksum = "b59343d353d716f83000dd6cb7aad197cdb44001e4ada78d71f93d4e57bb851b"
 dependencies = [
  "jiff-core",
  "jiff-tzdb",
@@ -1108,7 +1110,7 @@ dependencies = [
 
 [[package]]
 name = "mako-engine"
-version = "0.58.0"
+version = "0.59.0"
 dependencies = [
  "hex",
  "mako-fristen",
@@ -1127,7 +1129,7 @@ dependencies = [
 
 [[package]]
 name = "mako-fristen"
-version = "0.58.0"
+version = "0.59.0"
 dependencies = [
  "time",
  "time-tz",
@@ -1151,9 +1153,9 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "metering"
-version = "0.36.0"
+version = "0.40.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a1d78c275ffb5740c4bd2b8af1b0cc907e2b595cf525c24fa45e7bbe858e4674"
+checksum = "efb2e953b7bcd8f68802b6efd3fded8d973130501d49ed5d9a9e558ee7060c82"
 dependencies = [
  "bnum",
  "jiff",

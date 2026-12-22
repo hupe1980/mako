@@ -32,6 +32,7 @@ use super::*;
 /// | `antwort_codeliste` | no   | `STS+E01` DE 1131, the **Codeliste** the code comes from (`E_0622`, `S_0090`, `G_0051`, …) |
 /// | `bemerkung`     | no       | `FTX+ACB` free text (mandatory alongside a catch-all Ablehnungscode) |
 /// | `bilanzkreis`   | on 55001/55014/55608, 44001 | Strom: `SG8 SEQ+Z79` Produktpaket · Gas: `SG10 CCI+Z19` — its own slot, never `bemerkung` |
+/// | `produktpaket` | on the LF's Anmeldung | `{umsetzung: vollumfaenglich\|in_teilen, eigenschaften, prognose_max_kwh, prognose_min_kwh, prognose_kwh}` — `CCI+Z65` and the optional products of Codeliste der Konfigurationen 1.4 Kap. 6.1.2–6.1.4 beside the Bilanzkreis |
 /// | `tranchengroesse` | **on `ZW2`** | `SG8 SEQ+Z79` Produkt `9991000002090`. A bare string is a percentage. A named property carries its applicable value (Codeliste der Konfigurationen 1.4, ch. 6.1.1, pp. 45–46). |
 /// | `document_code` | no       | `BGM` DE 1001, when the Anwendungsfall fixes one other than `E01` |
 /// | `lokationstyp`  | no       | `SG5 LOC` DE 3227 — `Z21` Tranche, Gas `172` Meldepunkt; defaults to the PID's own object |
@@ -566,7 +567,7 @@ pub(super) fn render_utilmd(
                             field: format!("invalid bilanzkreis: {e}").into(),
                         }
                     })?;
-                let paket = if is_tranchenbildung(&u) {
+                let mut paket = if is_tranchenbildung(&u) {
                     edi_energy::utilmd_codes::Produktpaket::tranchenbildung(
                         &bk,
                         &tranchengroesse(&u, &release, pid)?,
@@ -576,6 +577,16 @@ pub(super) fn render_utilmd(
                     paket.umsetzung = column_umsetzungsgrad(&release, pid);
                     paket
                 };
+                // The LF's own choice on its Anmeldung; an answer carries
+                // none and keeps its column's code.
+                if let Some(vorgabe) = &u.produktpaket {
+                    vorgabe_anwenden(&mut paket, vorgabe).map_err(|e| {
+                        RenderError::MissingField {
+                            message_type: mt.into(),
+                            field: format!("produktpaket: {e}").into(),
+                        }
+                    })?;
+                }
                 tx.produktpaket(paket)
             }
         };
@@ -1201,6 +1212,39 @@ fn column_fixed_code(
         [one] => Some(one.clone()),
         _ => None,
     }
+}
+
+/// Apply the LF's Produktpaket choice: its `CCI+Z65` and the optional
+/// products beside the Bilanzkreis. The builder holds each to the Codeliste
+/// der Konfigurationen 1.4 Kap. 6.1 (Bestellbarkeit, Wiederholbarkeit).
+fn vorgabe_anwenden(
+    paket: &mut edi_energy::utilmd_codes::Produktpaket,
+    vorgabe: &mako_engine::payload::ProduktpaketVorgabe,
+) -> Result<(), String> {
+    use edi_energy::utilmd_codes::{Produkt, Prognosewert, Umsetzungsgrad};
+    use mako_engine::payload::Umsetzungsvorgabe;
+
+    paket.umsetzung = match vorgabe.umsetzung {
+        Umsetzungsvorgabe::Vollumfaenglich => Umsetzungsgrad::Vollumfaenglich,
+        Umsetzungsvorgabe::InTeilen => Umsetzungsgrad::InTeilen,
+    };
+    for eigenschaft in &vorgabe.eigenschaften {
+        paket
+            .produkte
+            .push(Produkt::mit_eigenschaft(eigenschaft).map_err(|e| e.to_string())?);
+    }
+    for (art, kwh) in [
+        (Prognosewert::Maximal, vorgabe.prognose_max_kwh),
+        (Prognosewert::Minimal, vorgabe.prognose_min_kwh),
+        (Prognosewert::Erwartet, vorgabe.prognose_kwh),
+    ] {
+        if let Some(kwh) = kwh {
+            paket
+                .produkte
+                .push(Produkt::jahresverbrauchsprognose(art, kwh));
+        }
+    }
+    Ok(())
 }
 
 /// The `SG10 CCI+Z65` Umsetzungsgradvorgabe a one-package answer states.

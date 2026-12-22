@@ -32,9 +32,8 @@ function Fehler({ error }: { error: unknown }) {
           ? nichtErreichbar("accountingd")
           : (satz ?? t.zahlungen.abgelehnt)
       }
-    >
-      {error instanceof Error ? error.message : String(error)}
-    </Notice>
+      raw={error instanceof Error ? error.message : String(error)}
+    />
   );
 }
 

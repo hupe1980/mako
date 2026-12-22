@@ -1,5 +1,6 @@
 //! Creditor-scoped intake of konto suspension orders.
 
+pub mod holder;
 pub mod reconciliation;
 
 use std::{collections::BTreeSet, time::Duration};
@@ -92,6 +93,14 @@ pub(crate) fn spawn(
                 () = shutdown.cancelled() => return,
                 result = pull(&pool, &tenant, &up, &billing) => if let Err(error) = result {
                     tracing::warn!(%error, "konto order pull awaits retry");
+                },
+            }
+            tokio::select! {
+                () = shutdown.cancelled() => return,
+                result = holder::reconcile(&pool, &tenant, &up) => match result {
+                    Ok(0) => {}
+                    Ok(sent) => tracing::info!(sent, "account holder statements sent to konto"),
+                    Err(error) => tracing::warn!(%error, "account holder statements await retry"),
                 },
             }
             tokio::select! {

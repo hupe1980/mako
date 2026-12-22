@@ -8,7 +8,7 @@
   "schema_version": 2,
   "source": {
     "file": "IFTSTA_MIG_2.0g.pdf",
-    "pdftotext": "26.10.0",
+    "pdftotext": "26.12.0",
     "sha256": "9149ff89b523f531f3999f8fe5266ae04b43540eabed59318cb84435a9638214",
     "title": "IFTSTA MIG 2.0g"
   },

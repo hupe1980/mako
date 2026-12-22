@@ -24,6 +24,7 @@ class Finding:
     segment_name: str | None
     segment_group: str | None
     segment_position: int | None
+    segment_text: str | None
     parent_repetition: int | None
     condition_causes: dict[str, list[str]]
     element: int | None
@@ -394,6 +395,23 @@ def build_remadv(
     document_date: str | None = None,
 ) -> bytes:
     """The answer to an invoice: a Zahlungsavis or a Rückmeldung with its AJT."""
+
+def build_skeleton(
+    message_type: str,
+    sender: str,
+    receiver: str,
+    *,
+    on: str | None = None,
+    release: str | None = None,
+    pruefidentifikator: int | None = None,
+    sparte: str | None = None,
+    message_ref: str = "1",
+) -> bytes:
+    """The smallest message an AHB column admits, filled with synthetic values.
+
+    Covers every message type the build carries. Without a `pruefidentifikator`
+    the first column is taken, which is how APERAK and CONTRL are addressed.
+    """
 
 def build_interchange(
     sender: str,

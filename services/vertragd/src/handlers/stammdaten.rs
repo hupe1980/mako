@@ -125,7 +125,11 @@ pub async fn put_aggregatorvertrag(
 ) -> ApiResult<Json<serde_json::Value>> {
     authorize(&enforcer, &claims, "write-stammdaten", ctx.tenant())?;
     match pg::upsert_aggregatorvertrag(&ctx.pool, ctx.tenant(), &sr_id, &input).await {
-        Ok(id) => ok(serde_json::json!({ "id": id })),
+        Ok(Some(id)) => ok(serde_json::json!({ "id": id })),
+        Ok(None) => Err(
+            ApiError::conflict("Customer unavailable or contract owner differs")
+                .with_code("term_owner_conflict"),
+        ),
         Err(e) if is_exclusion_violation(&e) => Err(ApiError::conflict(format!(
             "überlappender Aggregatorvertrag für SR {sr_id}"
         ))),
@@ -208,7 +212,11 @@ pub async fn put_messstellenvertrag(
     authorize(&enforcer, &claims, "write-stammdaten", ctx.tenant())?;
     match pg::upsert_messstellenvertrag(&ctx.pool, ctx.tenant(), &melo_id, &msb_mp_id, &input).await
     {
-        Ok(id) => ok(serde_json::json!({ "id": id })),
+        Ok(Some(id)) => ok(serde_json::json!({ "id": id })),
+        Ok(None) => Err(
+            ApiError::conflict("Customer unavailable or contract owner differs")
+                .with_code("term_owner_conflict"),
+        ),
         Err(e) if is_exclusion_violation(&e) => Err(ApiError::conflict(format!(
             "überlappender Messstellenvertrag für MeLo {melo_id}"
         ))),

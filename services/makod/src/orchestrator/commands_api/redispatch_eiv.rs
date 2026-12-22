@@ -80,11 +80,46 @@ fn eiv_dokument(
         gesendet_at: time::OffsetDateTime::now_utc()
             .format(&time::format_description::well_known::Rfc3339)
             .unwrap_or_default(),
+        ressourcen: sr_stammdaten(&doc),
     };
     let ack_key = crate::redispatch_xml_ingest::eiv_sending_key(&doc).ok_or_else(|| {
         DispatchError::InvalidPayload("document has no EIV acknowledgement address".to_owned())
     })?;
     Ok((doc, EivDokument { sendung, ack_key }))
+}
+
+/// What a Stammdaten document says about each SR that decides how an
+/// activation of it is handled ([`eiv::abruf_fall`]); empty for any other
+/// document.
+fn sr_stammdaten(doc: &redispatch_xml::Document) -> Vec<eiv::SrStammdatum> {
+    use redispatch_xml::documents::stammdaten::StatusDuldungsfall;
+    let redispatch_xml::Document::Stammdaten(d) = doc else {
+        return Vec::new();
+    };
+    let gueltig_ab = d
+        .gueltig_ab
+        .inner()
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap_or_default();
+    d.sr_objekte
+        .iter()
+        .map(|sr| {
+            let mut btr: Vec<String> = sr
+                .enthaltene_tr
+                .iter()
+                .filter_map(|tr| tr.betreiber_tr.as_ref())
+                .map(|b| b.code.as_str().to_owned())
+                .collect();
+            btr.sort();
+            btr.dedup();
+            eiv::SrStammdatum {
+                sr_id: sr.code.clone(),
+                duldungsfall: sr.status_duldungsfall.map(|s| s == StatusDuldungsfall::Yes),
+                btr,
+                gueltig_ab: gueltig_ab.clone(),
+            }
+        })
+        .collect()
 }
 
 /// Record one sending under its own mRID, with the DP's acknowledgement window.
@@ -125,6 +160,16 @@ where
         Err(error) => return Err(error),
     }
     let mrid = dok.sendung.mrid.clone();
+    // A Stammdaten sending is found again by each SR it describes, when an
+    // activation of that SR arrives.
+    let sr_keys: Vec<String> = dok
+        .sendung
+        .ressourcen
+        .iter()
+        .map(|r| eiv::sr_stammdaten_key(&r.sr_id))
+        .collect();
+    let mut keys = vec![mrid.as_str(), dok.ack_key.as_str()];
+    keys.extend(sr_keys.iter().map(String::as_str));
     let process_id = spawn_process::<W>(
         &state.store,
         state.tenant_id,
@@ -134,7 +179,7 @@ where
             ack_label,
             time::OffsetDateTime::now_utc() + mako_redispatch::fristen::ACK_FRIST,
         )],
-        &[mrid.as_str(), &dok.ack_key],
+        &keys,
     )
     .await?;
     Ok(DispatchOutcome::Spawned { process_id })

@@ -36,7 +36,7 @@ const POLICY: &str = include_str!("../../policies/vertragd.cedar");
 const TENANT: &str = "9900357000004";
 
 /// The handler modules the router mounts REST routes from. `inbound` is
-/// excluded: its two routes are authenticated by the `inbound_secret` HMAC and
+/// excluded: its two routes authenticate the publishers with independent keys and
 /// carry no token at all.
 const HANDLER_MODULES: [&str; 6] = [
     "kunden",

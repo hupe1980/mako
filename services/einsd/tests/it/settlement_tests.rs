@@ -369,32 +369,6 @@ fn ausschreibung_large_solar_park() {
     assert!(out.positions[0].legal_basis.contains("22a"));
 }
 
-// ── Post-EEG Spot ─────────────────────────────────────────────────────────────
-
-#[test]
-fn post_eeg_spot_positive_epex() {
-    let out = calculate_settlement(&SettleInput {
-        scheme: SettlementScheme::PostEeg { price_floor: None },
-        einspeisemenge_kwh: Some(dec!(1000)),
-        marktwert_ct_kwh: Some(dec!(8.5)),
-        ..SettleInput::default()
-    });
-    assert_eq!(out.status, SettlementStatus::Calculated);
-    assert_eq!(out.settlement_eur, Some(dec!(85.00)));
-}
-
-#[test]
-fn post_eeg_spot_negative_epex_no_floor() {
-    let out = calculate_settlement(&SettleInput {
-        scheme: SettlementScheme::PostEeg { price_floor: None },
-        einspeisemenge_kwh: Some(dec!(1000)),
-        marktwert_ct_kwh: Some(dec!(-0.5)),
-        ..SettleInput::default()
-    });
-    assert_eq!(out.status, SettlementStatus::Calculated);
-    assert_eq!(out.settlement_eur, Some(dec!(-5.00)));
-}
-
 // ── Eigenverbrauch ─────────────────────────────────────────────────────────────────
 
 #[test]
@@ -815,49 +789,6 @@ fn flexibilitaet_zuschlag_ohne_leistung_verweigert() {
     });
     assert_eq!(out.status, SettlementStatus::NoData);
     assert_eq!(out.settlement_eur, None);
-}
-
-// ── §23b EEG 2023 — PostEegSpot Jahresmarktwert-Deckel (10 ct cap) ─────────
-
-#[test]
-fn post_eeg_spot_capped_at_10ct() {
-    // §23b: When EPEX > 10 ct/kWh, the payment is capped at 10 ct/kWh
-    let out = calculate_settlement(&SettleInput {
-        scheme: SettlementScheme::PostEeg { price_floor: None },
-        einspeisemenge_kwh: Some(dec!(1000)),
-        marktwert_ct_kwh: Some(dec!(25.0)), // EPEX = 25 ct → cap to 10 ct
-        ..SettleInput::default()
-    });
-    assert_eq!(out.status, SettlementStatus::Calculated);
-    // 1000 × 10 ct / 100 = 100 EUR (not 250 EUR)
-    assert_eq!(out.settlement_eur, Some(dec!(100.00)));
-    assert!(
-        out.positions[0].description.contains("23b"),
-        "description should mention §23b cap"
-    );
-}
-
-#[test]
-fn post_eeg_spot_below_10ct_not_capped() {
-    let out = calculate_settlement(&SettleInput {
-        scheme: SettlementScheme::PostEeg { price_floor: None },
-        einspeisemenge_kwh: Some(dec!(1000)),
-        marktwert_ct_kwh: Some(dec!(8.5)), // below 10 ct → no cap
-        ..SettleInput::default()
-    });
-    assert_eq!(out.settlement_eur, Some(dec!(85.00)));
-}
-
-#[test]
-fn post_eeg_spot_negative_epex_not_capped() {
-    // §23b cap does NOT apply to negative prices — plant owes NB
-    let out = calculate_settlement(&SettleInput {
-        scheme: SettlementScheme::PostEeg { price_floor: None },
-        einspeisemenge_kwh: Some(dec!(1000)),
-        marktwert_ct_kwh: Some(dec!(-0.5)),
-        ..SettleInput::default()
-    });
-    assert_eq!(out.settlement_eur, Some(dec!(-5.00)));
 }
 
 // ── §51 EEG 2023 — Negativpreisregel ────────
@@ -1329,8 +1260,17 @@ fn regel(ibn: time::Date, art: Option<ErzeugungsArt>) -> (Option<usize>, Option<
     (
         r.minimum_run_quarters(date!(2025 - 01 - 01).try_into().unwrap())
             .unwrap(),
-        r.kw_grenze(art),
+        grenze(r, art),
     )
+}
+
+/// The capacity from which § 51 reaches the plant.
+fn grenze(r: Regime, art: Option<ErzeugungsArt>) -> Option<Decimal> {
+    let befreit = |kw| r.ist_befreit(Some(kw), art, false, None);
+    [100, 400, 500, 3000]
+        .map(Decimal::from)
+        .into_iter()
+        .find(|&kw| befreit(kw - dec!(0.1)) && !befreit(kw))
 }
 
 #[test]
@@ -1377,7 +1317,7 @@ fn negativpreis_solarspitzen_is_the_first_quarter_hour() {
             .unwrap(),
         Some(1)
     );
-    assert_eq!(r.kw_grenze(None), Some(Decimal::from(100)));
+    assert_eq!(grenze(r, None), Some(Decimal::from(100)));
     assert!(r.ist_befreit(Some(Decimal::from(50)), None, false, None));
     assert!(!r.ist_befreit(Some(Decimal::from(50)), None, true, None));
     assert!(

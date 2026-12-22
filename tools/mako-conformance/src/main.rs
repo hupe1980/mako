@@ -16,6 +16,7 @@ mako-conformance <service> <test-url> --token <bearer> [options]
   --acceptance --target-build <label> --report <file>
                                assess the full contract and write JSON evidence
   --refused-token <bearer>     principal refused on the REST and MCP refusal probes
+  --tenant <tenant>            deployment tenant for signed inbound probes
   --inbound-secret <secret>    secret for the inbound event receiver
   --listen <addr>              local delivery listener (default 127.0.0.1:9198)
   --callback <url>             URL the test target uses to reach the listener
@@ -49,6 +50,7 @@ fn parse(args: &[String]) -> anyhow::Result<Options> {
         base: String::new(),
         token: String::new(),
         refused_token: None,
+        tenant: String::new(),
         inbound_secret: None,
         listen: "127.0.0.1:9198".to_owned(),
         callback: None,
@@ -72,6 +74,7 @@ fn parse(args: &[String]) -> anyhow::Result<Options> {
             "--report" => path = Some(PathBuf::from(value()?)),
             "--token" => target.token = value()?,
             "--refused-token" => target.refused_token = Some(value()?),
+            "--tenant" => target.tenant = value()?,
             "--inbound-secret" => target.inbound_secret = Some(value()?),
             "--listen" => target.listen = value()?,
             "--callback" => target.callback = Some(value()?),
@@ -94,6 +97,10 @@ fn parse(args: &[String]) -> anyhow::Result<Options> {
         anyhow::bail!("expected <service> <test-url>");
     };
     ensure!(!target.token.is_empty(), "--token is required");
+    ensure!(
+        target.inbound_secret.is_none() || !target.tenant.trim().is_empty(),
+        "--inbound-secret requires --tenant"
+    );
     target.base = base.trim_end_matches('/').to_owned();
     let acceptance = if acceptance {
         let label = label.context("--acceptance needs --target-build")?;

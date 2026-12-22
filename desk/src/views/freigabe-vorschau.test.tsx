@@ -352,6 +352,31 @@ describe("a Freigabe's rendering", () => {
     await waitFor(() => expect(radio.checked).toBe(true));
   });
 
+  it("shows the two addressed orders without approving either", async () => {
+    stub([], null, {
+      selection: {
+        code: "order_reference_mismatch",
+        open_references: [],
+        open_orders: [17121, 17130].map((orders_pid) => ({
+          orders_pid,
+          document: "0004711",
+          sender_mp_id: "9900357000004",
+          receiver_mp_id: "9900555000005",
+        })),
+      },
+    });
+    await open("/freigaben");
+    fireEvent.click(await screen.findByRole("radio", { name: "Freigeben" }));
+    const list = await screen.findByRole("list", { name: "Offene Marktreferenzen" });
+    for (const pid of ["17121", "17130"]) expect(within(list).getByText(pid)).toBeTruthy();
+    for (const value of ["0004711", "9900357000004", "9900555000005"])
+      expect(within(list).getAllByText(value)).toHaveLength(2);
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Freigeben" }).disabled).toBe(
+      true,
+    );
+    expect(screen.queryByText("order_reference_mismatch")).toBeNull();
+  });
+
   it("shows both original requests and blocks a location-only approval", async () => {
     stub([], null, {
       selection: ambiguousSelection,

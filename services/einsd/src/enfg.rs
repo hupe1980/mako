@@ -760,9 +760,9 @@ pub fn veraeusserungsform(model: SettlementModel) -> Result<Option<&'static str>
         M::Direktvermarktung | M::Ausschreibung => Ok(Some(
             "§ 21b Abs. 1 Satz 1 Nr. 1 EEG 2023 — Marktprämie nach § 20",
         )),
-        M::Verguetung | M::Ausfallverguetung | M::UnentgeltlicheAbnahme => Ok(Some(
-            "§ 21b Abs. 1 Satz 1 Nr. 2 EEG 2023 — Einspeisevergütung nach § 21 Abs. 1 Satz 1",
-        )),
+        M::Verguetung | M::Ausfallverguetung | M::UnentgeltlicheAbnahme | M::PostEegSpot => Ok(
+            Some("§ 21b Abs. 1 Satz 1 Nr. 2 EEG 2023 — Einspeisevergütung nach § 21 Abs. 1 Satz 1"),
+        ),
         M::Mieterstrom => Ok(Some(
             "§ 21b Abs. 1 Satz 1 Nr. 3 EEG 2023 — Mieterstromzuschlag nach § 21 Abs. 3",
         )),
@@ -783,8 +783,6 @@ pub fn veraeusserungsform(model: SettlementModel) -> Result<Option<&'static str>
             "the gemeinschaftliche Gebäudeversorgung (§ 42b EnWG) is no § 21b Abs. 1 \
                        Veräußerungsform",
         ),
-        M::PostEegSpot => Err("the model is not shown to be the § 21 Abs. 1 Satz 1 Nr. 4 \
-                               Einspeisevergütung (see eeg_billing::enfg)"),
         M::Eigenverbrauch => Err("a plant with no feed-in is assigned no Veräußerungsform"),
     }
 }
@@ -1273,13 +1271,9 @@ mod tests {
 
     /// A paid plant whose model has no cited head refuses rather than defaulting.
     #[test]
-    fn a_paid_post_eeg_plant_refuses() {
-        let anlagen: BTreeMap<_, _> = [anlage(
-            "TR-P",
-            Some(ZONE),
-            vec![beleg("POST_EEG_SPOT", dec!(1))],
-        )]
-        .into();
+    fn a_paid_ggv_plant_refuses() {
+        let anlagen: BTreeMap<_, _> =
+            [anlage("TR-P", Some(ZONE), vec![beleg("GGV", dec!(1))])].into();
         assert!(matches!(
             monatsposten(&[auszahlung("TR-P", 100)], &anlagen),
             Err(EnfgFehler::KeinPosten { .. })

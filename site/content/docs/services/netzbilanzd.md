@@ -790,6 +790,68 @@ Repeated elections of the same effective method are accepted. Conflicting method
 
 For fluctuating TRs using an exact, simplified or Wind-Bin method, supply one weather record per Berlin month of the measure, including ramps. Use the first day of the month, for example `{"month":"2026-07-01","evidence":{"origin":"operator","delivered_on":"2026-08-03"}}`. Grid-operator substitute values use `{"origin":"substitute"}` after the delivery deadline. A 422 response explains a method or evidence refusal. Row errors list the affected quarter hours under `issues`. On `location` and location-based `compare`, a member-specific refusal names the affected `tr_id`. A shared feed-in error applies to the whole location. [Settlement rules](@/docs/reference/redispatch.md)
 
+### Redispatch without bilanzieller Ausgleich
+
+From 01.01.2027 to 31.12.2031 a VNB pays the Anlagenbetreiber an **Aufwendungsersatz** for a measure it does not balance itself, that is for a plant in the Prognosemodell. This claim is separate from the §13a compensation above. [BNetzA BK8-26-001-A, Tenor 1–6, pp. 2–5](https://www.bundesnetzagentur.de/DE/Beschlusskammern/1_GZ/BK8-GZ/2026/2026_3-Steller/BK8-26-001/BK8-26-0001-A_Festlegung_DL_BA.pdf)
+
+| Method | Path | Result |
+|---|---|---|
+| `POST` | `/api/v1/redispatch/aufwendungsersatz/compute` | The payment for one plant, per quarter hour and in total. Stores nothing |
+| `PUT` | `/api/v1/redispatch/vorab-information/{year}/{quarter}` | Forms and records the quarter's Ausfallarbeit and its share with a timely Vorab-Information |
+| `GET` | `/api/v1/redispatch/vorab-information` | Every recorded version, with its date and publication deadline |
+| `GET` | `/api/v1/redispatch/vorab-information/{year}/{quarter}` | The quarter's versions with the adjustments that prove them |
+| `POST` | `/api/v1/redispatch/kostenanerkennung/{year}/compute` | The Selbstbehalt and the cost the Erlösobergrenze recognises |
+
+#### How do I calculate the Aufwendungsersatz?
+
+`Ausfallarbeit × (72.5 % ID-AEP + 27.5 % reBAP + 1.35 EUR/MWh)`, summed over the quarter hours and rounded once to the cent. A positive `betrag_eur` goes to the Anlagenbetreiber. A negative one goes to the VNB.
+
+```json
+{
+  "anwendungsbereich": {
+    "am_verteilernetz": true, "bilanzieller_ausgleich_durch_vnb": false,
+    "vermarktung_durch_uenb": false, "nur_bahnstromnetz": false
+  },
+  "viertelstunden": [
+    {"beginn": "2027-07-14T10:00+02:00", "ausfallarbeit_kwh": "200",
+     "intraday": {"index": "ID_AEP", "eur_mwh": "80"}, "rebap_eur_mwh": "100"},
+    {"beginn": "2027-07-14T10:15+02:00", "ausfallarbeit_kwh": "200",
+     "intraday": {"index": "ID1_WEIL_ID_AEP_NICHT_BESTIMMBAR", "eur_mwh": "100"}, "rebap_eur_mwh": "-20"}
+  ]
+}
+```
+
+This pays 17.37 + 13.67 = 31.04 EUR.
+
+- Use the ID1 only when too little was traded to form an ID-AEP. If the ID-AEP is merely not published yet, wait for it.
+- A missing price is refused with HTTP 422, code `bilanzausgleich_refused`, and the quarter hours are named. So is a plant outside the ruling's scope.
+- `ausfallarbeit_kwh` is net of every Nichtbeanspruchbarkeit, and of a marktbedingte Abregelung that was reported before that quarter hour began. `ausfallarbeit/compute` ignores both when the report came after the start of the measure, and lists them under `ignored`. Correct those quarter hours before you send them here.
+- A positive measure has negative Ausfallarbeit and is refused, because the ruling does not state how the 1.35 EUR/MWh apply to it.
+
+#### How do I record a quarter?
+
+Send one entry per adjustment of a TR, after the quarter has ended:
+
+```json
+{
+  "anpassungen": [{
+    "tr_id": "D0000000010", "von": "2027-02-01T10:00+01:00", "bis": "2027-02-01T12:00+01:00",
+    "ausfallarbeit_kwh": "5000", "vom_vorgelagerten_nb_angefordert": false,
+    "vorab_informationen": ["2027-02-01T08:15:00Z"]
+  }]
+}
+```
+
+- `vorab_informationen` holds when each notice **reached** the operator, not when it was created. The last one before the start decides, and it must be at least 30 minutes ahead.
+- Adjustments of a TR that follow each other without a gap are one measure, judged at its first quarter hour. Also send the adjustment from the previous quarter if a measure runs over the boundary. It is read for the start only.
+- Set `vom_vorgelagerten_nb_angefordert` when an upstream Netzbetreiber requested the measure. Its energy counts in neither figure.
+- `veroeffentlichungspflichtig` is true from 10 GWh. Publish by `veroeffentlichung_bis` and keep the figures on your website for at least three years. mako does not publish them for you.
+- To correct a quarter, send all its adjustments again. The correction becomes a new version and the first values stay. Publish both with their dates.
+
+#### What does a late notice cost?
+
+Up to 20 % of the year's own Ausfallarbeit may be announced late at no cost. Above that, 3.90 EUR/MWh of the excess are not recognised, for the first time for 2028. `kostenanerkennung` reads the latest version of all four quarters and refuses the year while one is missing, so record a quarter below 10 GWh too. Send the year's paid `aufwendungsersatz_eur`, including payments for measures an upstream Netzbetreiber requested: they are recognised in full.
+
 ## MaBiS Summenzeitreihen
 
 **MaBiS** settles electricity Bilanzkreise after the fact. A **Summenzeitreihe**
@@ -1235,17 +1297,19 @@ Seven prompts walk the common workflows: `nb-invoic-overview`, `run-nne-billing`
 | MCP | `[oidc]` or `[mcp] api_key` | the tenant's whole invoice register and its Redispatch cost sheets |
 | `POST /api/v1/webhooks/remadv` | `inbound_secret` HMAC over the raw body | a forged REMADV marking an invoice paid, or disputing one that was not |
 
-`services/netzbilanzd/policies/netzbilanzd.cedar` states 18 actions in eight grants:
+`services/netzbilanzd/policies/netzbilanzd.cedar` states these actions:
 
 | Grant | Actions | Requires |
 |---|---|---|
 | Reads and the stateless calculators | `read-settlement`, `export-audit`, `read-kostenblatt`, `compute-ausfallarbeit` | a matching tenant only — so an auditor's role-less token reads the export and can change nothing |
 | Invoicing | `run-settlement`, `amend-settlement`, `dispatch-settlement`, `correct-settlement`, `record-payment` | `NB` or `MSB` — the NB bills Netznutzung, the MMM-Saldo and the GeLi-Gas Handlungen; the MSB bills the Messstellenbetrieb (PID 31009) |
 | Redispatch 2.0 | `compute-kostenblatt`, `submit-kostenblatt`, `compute-verguetung` | `NB` or `UENB` — the money moves between the NB that steered the resource and the ÜNB that asked for it |
+| Vorab-Information figures | `record-vorab-information` | `NB` — the VNB's own publication |
 | MaBiS — reading run state | `read-mabis-run` | a matching tenant — run history discloses which Bilanzierungsgebiete a tenant settles |
 | MaBiS — recording what the BIKO said | `record-biko-response` | a matching tenant — it states what arrived and files nothing, so the relaying ingest identity holds no filing power |
 | MaBiS — filing a Summenzeitreihe | `trigger-mabis-run` | `NB` or `UENB` — the roles that aggregate a Bilanzierungsgebiet; an acked filing cannot be withdrawn |
 | Webhook subscriptions | `manage-subscription`, `read-events` | `ADMIN` — an endpoint exports every matching invoice event, and its test delivery probes the target |
+| Hydrogen balances | `review-hydrogen-balance` | `BKV` |
 | MCP | `use-mcp` | a matching tenant; the tools are read-only by construction |
 | Operator policy and configuration findings — `GET /api/v1/policy`, `GET /admin/einrichtung` | `read-policy`, `read-config` | a matching tenant; both read-only and free of secrets |
 
@@ -1364,6 +1428,7 @@ PostgreSQL.
 | GeLi Gas 3.0 (BK7-24-01-009) Kap. 5.4 | AWH Sperrprozesse, billed per action |
 | §42b EnWG | GGV: each tenant Marktlokation billed for its own metered Netzentgelt |
 | §§13, 13a EnWG · BK6-20-061 §4.2 · BK6-23-241 | Redispatch Kostenblatt, angemessene Vergütung, BilAReM Ausfallarbeit |
+| §14 Abs. 1b EnWG · BK8-26-001-A | Aufwendungsersatz without bilanzieller Ausgleich, Vorab-Information figures, cost recognition |
 | BK6-24-174 Anlage 3 (MaBiS) Kap. 3.8.2, 3.8.3, 3.10, 9.8.1 | Summenzeitreihe versioning, BIKO-assigned Datenstatus, the Tabelle 2 windows, the correction after a negative Prüfmitteilung |
 | MSCONS AHB 3.2 Kap. 8.3.1 · IFTSTA AHB 2.1 | PID 13003 Summenzeitreihe; 21000/21001 Prüfmitteilung, 21003/21004 Datenstatus |
 | §14 Abs. 4 Nr. 4 UStG | consecutive, single-use invoice numbering |

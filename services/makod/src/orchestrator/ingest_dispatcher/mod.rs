@@ -259,7 +259,7 @@ impl IngestOutcome {
 /// key — the ingest-side equivalent of
 /// [`mako_engine::workflow::OccupiesBusinessKey::occupies_business_key`].
 ///
-/// 20 dispatch arms consult workflow state — 18 through that trait, 2 through an inherent state predicate.
+/// 18 dispatch arms consult workflow state — 16 through that trait, 2 through an inherent state predicate.
 /// A document keyed by its own reference stays occupied after settlement, so a replay
 /// cannot start a second process. These arms use [`occupied_by_own_reference`].
 type Occupancy<W> = fn(&<W as Workflow>::State) -> bool;
@@ -1340,7 +1340,13 @@ impl EdifactIngestDispatcher {
                 rolle: self.rolle_des_empfaengers(msg),
                 intern: self.zwischen_eigenen_rollen(msg),
             };
-            self.dispatch_inner(msg, effective_name, pid, inbound).await
+            match self
+                .zaehlerstand_an_geraetewechsel(msg, pid, received_at)
+                .await
+            {
+                Ok(()) => self.dispatch_inner(msg, effective_name, pid, inbound).await,
+                Err(e) => Err(e),
+            }
         };
         let outcome = match outcome {
             Ok(
@@ -1676,6 +1682,34 @@ impl EdifactIngestDispatcher {
             .as_process_registry()
             .lookup_correlated(self.tenant_id, key)
             .await
+    }
+
+    /// The EIV's acknowledged Stammdaten sendings that describe `sr_id` — the
+    /// record [`mako_redispatch::eiv::abruf_fall`] decides an activation from.
+    /// A sending still awaiting its acknowledgement, or refused, is not one.
+    pub(crate) async fn eiv_bestaetigte_stammdaten(
+        &self,
+        sr_id: &str,
+    ) -> Result<Vec<mako_redispatch::eiv::Sendung>, EngineError> {
+        use mako_redispatch::eiv;
+        let mut bestaetigt = Vec::new();
+        for identity in self
+            .redispatch_ack_owners(&eiv::sr_stammdaten_key(sr_id))
+            .await?
+        {
+            if identity.workflow_id.name.as_ref() != eiv::stammdaten::WORKFLOW_NAME {
+                continue;
+            }
+            let process =
+                Process::<eiv::StammdatenSendungWorkflow, Arc<SlateDbStore>>::from_identity(
+                    Arc::clone(&self.store),
+                    identity,
+                );
+            if let eiv::SendungState::Bestaetigt { sendung, .. } = process.state().await? {
+                bestaetigt.push(sendung);
+            }
+        }
+        Ok(bestaetigt)
     }
 
     // ── Internal helpers ──────────────────────────────────────────────────────

@@ -622,6 +622,41 @@ impl Produkt {
         }
     }
 
+    /// An optional product of Kap. 6.1.2–6.1.4 named by its Code der
+    /// Produkteigenschaft — every Eigenschaft belongs to exactly one product.
+    ///
+    /// # Errors
+    ///
+    /// [`crate::Error::Produktpaket`] for a code that is no optional product's
+    /// Eigenschaft.
+    pub fn mit_eigenschaft(eigenschaft: &str) -> Result<Self, crate::Error> {
+        let def = OPTIONALE_PRODUKTE
+            .iter()
+            .find(|d| d.eigenschaften.contains(&eigenschaft))
+            .ok_or_else(|| crate::Error::Produktpaket {
+                reason: format!(
+                    "{eigenschaft:?} is no Code der Produkteigenschaft of Codeliste der \
+                     Konfigurationen 1.4 Kap. 6.1.2-6.1.4"
+                ),
+            })?;
+        Ok(Self {
+            produkt_code: def.produkt_code.to_owned(),
+            eigenschaft: Some(eigenschaft.to_owned()),
+            wert: None,
+        })
+    }
+
+    /// A Jahresverbrauchsprognose product, in kWh: Bedingungen `[909]` ∧
+    /// `[937]` admit 0 to n without decimals, which an integer cannot violate.
+    #[must_use]
+    pub fn jahresverbrauchsprognose(art: Prognosewert, kwh: u64) -> Self {
+        Self {
+            produkt_code: art.produkt_code().to_owned(),
+            eigenschaft: None,
+            wert: Some(kwh.to_string()),
+        }
+    }
+
     /// The **Tranchengröße** product (`9991000002090`).
     ///
     /// Codeliste der Konfigurationen 1.4 Kap. 6.1.1: „Im Geschäftsvorfall 3 der
@@ -638,6 +673,152 @@ impl Produkt {
             produkt_code: produkt::TRANCHENGROESSE.to_owned(),
             eigenschaft: groesse.eigenschaft.clone(),
             wert: groesse.wert.clone(),
+        }
+    }
+}
+
+/// What an optional product asks of the NB — the three tables of Codeliste
+/// der Konfigurationen 1.4 Kap. 6.1.2–6.1.4.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Produktart {
+    /// Kap. 6.1.2 — a situation at the Marktlokation the LF requires. Under
+    /// `Z02` it need not hold for the Anmeldung to be confirmed.
+    Voraussetzung,
+    /// Kap. 6.1.3 — a situation that excludes the Zuordnung where it holds,
+    /// „unabhängig von der Umsetzungsvorgabe des Produktpakets".
+    Ausschluss,
+    /// Kap. 6.1.4 — an Erwartung / Änderungswunsch, applied only where the
+    /// existing Technik allows; not an order to change it.
+    Erwartung,
+}
+
+/// One optional product of Codeliste der Konfigurationen 1.4 Kap. 6.1.2–6.1.4.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProduktDefinition {
+    /// `PIA+5` DE 7140 — the Produkt-Code.
+    pub produkt_code: &'static str,
+    /// The Codeliste's Bezeichnung.
+    pub bezeichnung: &'static str,
+    /// Which table the product comes from.
+    pub art: Produktart,
+    /// The `CAV+ZH9` codes the product admits; empty for a product whose
+    /// Wertedetails (`CAV+ZV4`) carry a Jahresverbrauchsprognose instead.
+    pub eigenschaften: &'static [&'static str],
+    /// „Bestellbar über Anwendungsfälle (Prüfidentifikator)".
+    pub bestellbar_ueber: &'static [u32],
+    /// „Maximale Wiederholbarkeit des Produkt-Code je Produktpaket-ID".
+    pub max_je_paket: usize,
+}
+
+const ALLE_ANMELDUNGEN: &[u32] = &[55001, 55077, 55600, 55601];
+const VERBRAUCHENDE_ANMELDUNGEN: &[u32] = &[55001, 55600];
+
+const fn def(
+    produkt_code: &'static str,
+    bezeichnung: &'static str,
+    art: Produktart,
+    eigenschaften: &'static [&'static str],
+    bestellbar_ueber: &'static [u32],
+    max_je_paket: usize,
+) -> ProduktDefinition {
+    ProduktDefinition {
+        produkt_code,
+        bezeichnung,
+        art,
+        eigenschaften,
+        bestellbar_ueber,
+        max_je_paket,
+    }
+}
+
+/// The optional products of an Anmeldung einer Zuordnung des LFN, verbatim
+/// from Codeliste der Konfigurationen 1.4 (Fehlerkorrekturen 19.11.2026)
+/// Kap. 6.1.2 (S. 48), 6.1.3 (S. 51) and 6.1.4 (S. 53).
+#[rustfmt::skip]
+pub const OPTIONALE_PRODUKTE: &[ProduktDefinition] = {
+    use Produktart::{Ausschluss, Erwartung, Voraussetzung};
+    &[
+        def("9991000002008", "Messtechnische Einordnung der Marktlokation", Voraussetzung,
+            &["9991000002107", "9991000002115", "9991000002123"], ALLE_ANMELDUNGEN, 1),
+        def("9991000002727", "Verbrauchsart", Voraussetzung,
+            &["9991000002785", "9991000002793", "9991000002800", "9991000002818"],
+            VERBRAUCHENDE_ANMELDUNGEN, 5),
+        def("9991000002735", "Wärmenutzung", Voraussetzung,
+            &["9991000002834", "9991000002842", "9991000002850", "9991000002868",
+              "9991000002876", "9991000002884"], VERBRAUCHENDE_ANMELDUNGEN, 5),
+        def("9991000002743", "Art der E-Mobilität", Voraussetzung,
+            &["9991000002892", "9991000002909", "9991000002917"], VERBRAUCHENDE_ANMELDUNGEN, 1),
+        def("9991000002751", "Steuerbare Ressource", Voraussetzung,
+            &["9991000002925"], VERBRAUCHENDE_ANMELDUNGEN, 1),
+        def("9991000002777", "Eigenschaft der Marktlokation", Voraussetzung,
+            &["9991000002941", "9991000003020"], VERBRAUCHENDE_ANMELDUNGEN, 1),
+        def("9991000003254", "Jahresverbrauchsprognose maximaler Wert (MAX)", Voraussetzung,
+            &[], ALLE_ANMELDUNGEN, 1),
+        def("9991000003262", "Jahresverbrauchsprognose minimaler Wert (MIN)", Voraussetzung,
+            &[], ALLE_ANMELDUNGEN, 1),
+        def("9991000003270", "Ausschluss Messtechnische Einordnung der Marktlokation", Ausschluss,
+            &["9991000003288", "9991000003296", "9991000003303"], ALLE_ANMELDUNGEN, 1),
+        def("9991000003311", "Ausschluss Verbrauchsart", Ausschluss,
+            &["9991000003329", "9991000003337", "9991000003345", "9991000003353"],
+            VERBRAUCHENDE_ANMELDUNGEN, 5),
+        def("9991000003361", "Ausschluss Wärmenutzung", Ausschluss,
+            &["9991000003379", "9991000003387", "9991000003395", "9991000003402",
+              "9991000003410", "9991000003428"], VERBRAUCHENDE_ANMELDUNGEN, 5),
+        def("9991000003436", "Ausschluss Art der E-Mobilität", Ausschluss,
+            &["9991000003444", "9991000003452", "9991000003460"], VERBRAUCHENDE_ANMELDUNGEN, 1),
+        def("9991000003478", "Ausschluss Steuerbare Ressource", Ausschluss,
+            &["9991000003486"], VERBRAUCHENDE_ANMELDUNGEN, 1),
+        def("9991000003494", "Ausschluss Eigenschaft der Marktlokation", Ausschluss,
+            &["9991000003501", "9991000003519"], VERBRAUCHENDE_ANMELDUNGEN, 1),
+        def("9991000002016", "Netzentgelte aufgrund netzorientierter Steuerung", Erwartung,
+            &["9991000002131", "9991000002149", "9991000002157"], VERBRAUCHENDE_ANMELDUNGEN, 1),
+        def("9991000002024", "Netzentgelte Preissystem", Erwartung,
+            &["9991000002165", "9991000002173", "9991000002181", "9991000002199"],
+            VERBRAUCHENDE_ANMELDUNGEN, 1),
+        def("9991000002032", "Konzessionsabgabe", Erwartung,
+            &["9991000002959", "9991000002967", "9991000002206", "9991000002975"],
+            VERBRAUCHENDE_ANMELDUNGEN, 1),
+        def("9991000002040", "Netznutzung / Netznutzungsvertrag", Erwartung,
+            &["9991000002222", "9991000002230"], VERBRAUCHENDE_ANMELDUNGEN, 1),
+        def("9991000002058", "Netznutzung / Zahler der Netznutzung", Erwartung,
+            &["9991000002248", "9991000002256"], VERBRAUCHENDE_ANMELDUNGEN, 1),
+        def("9991000002066", "Empfänger der Vergütung zur Einspeisung", Erwartung,
+            &["9991000002264", "9991000002272"], &[55077, 55601], 1),
+        def("9991000002074", "Prognosegrundlage", Erwartung,
+            &["9991000002280", "9991000002298"], ALLE_ANMELDUNGEN, 1),
+        def("9991000002397", "Jahresverbrauchsprognose", Erwartung, &[], ALLE_ANMELDUNGEN, 1),
+        def("9991000002769", "Ruhende Marktlokation", Erwartung,
+            &["9991000002933", "9991000003212", "9991000003204"], &[55001], 1),
+    ]
+};
+
+/// The definition of an optional product, by its Produkt-Code.
+#[must_use]
+pub fn optionales_produkt(produkt_code: &str) -> Option<&'static ProduktDefinition> {
+    OPTIONALE_PRODUKTE
+        .iter()
+        .find(|d| d.produkt_code == produkt_code)
+}
+
+/// Which of the three Jahresverbrauchsprognose products a value is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Prognosewert {
+    /// `9991000003254` — Voraussetzung: the Prognose is at most this.
+    Maximal,
+    /// `9991000003262` — Voraussetzung: the Prognose is at least this.
+    Minimal,
+    /// `9991000002397` — Erwartung: the Prognose the LF expects.
+    Erwartet,
+}
+
+impl Prognosewert {
+    /// The Produkt-Code.
+    #[must_use]
+    pub const fn produkt_code(self) -> &'static str {
+        match self {
+            Self::Maximal => "9991000003254",
+            Self::Minimal => "9991000003262",
+            Self::Erwartet => "9991000002397",
         }
     }
 }
@@ -735,6 +916,17 @@ impl Umsetzungsgrad {
             Self::InTeilen => produkt::UMSETZUNG_IN_TEILEN,
         }
     }
+
+    /// The Umsetzungsgrad a `CCI+Z65` DE 4051 code names; `None` for any
+    /// other code.
+    #[must_use]
+    pub fn from_code(code: &str) -> Option<Self> {
+        match code {
+            produkt::UMSETZUNG_VOLLUMFAENGLICH => Some(Self::Vollumfaenglich),
+            produkt::UMSETZUNG_IN_TEILEN => Some(Self::InTeilen),
+            _ => None,
+        }
+    }
 }
 
 /// A `SG8 SEQ+Z79` Produktpaket — a Produktpaket-ID, its products, and the
@@ -785,6 +977,93 @@ impl Produktpaket {
             produkte: vec![Produkt::bilanzkreis(bk), Produkt::tranchengroesse(groesse)],
             umsetzung: Umsetzungsgrad::Vollumfaenglich,
         }
+    }
+}
+
+impl Produktpaket {
+    /// Produktpaket `paket_id` with the Bilanzkreis — „immer erfüllt sein
+    /// muss" (UTILMD AHB Strom 2.2 Kap. 5.3) — the LF's optional products and
+    /// its Umsetzungsgradvorgabe. `Z02` only differs from `Z01` once a product
+    /// beside the Bilanzkreis is in the package.
+    #[must_use]
+    pub fn mit_umsetzung(
+        paket_id: u32,
+        bk: &BilanzkreisId,
+        umsetzung: Umsetzungsgrad,
+        optionale: impl IntoIterator<Item = Produkt>,
+    ) -> Self {
+        let mut produkte = vec![Produkt::bilanzkreis(bk)];
+        produkte.extend(optionale);
+        Self {
+            paket_id,
+            produkte,
+            umsetzung,
+        }
+    }
+
+    /// Refuse what the Codeliste der Konfigurationen 1.4 Kap. 6.1 forbids on
+    /// an Anmeldung `pid`: an optional product it is not „bestellbar über",
+    /// an Eigenschaft or Wert the product does not admit, and a Produkt-Code
+    /// beyond its „Maximale Wiederholbarkeit … je Produktpaket-ID".
+    ///
+    /// The Bestellbarkeit is the Anmeldung's rule; on any other PID only the
+    /// repetition and shape are checked, and the AHB column decides the rest.
+    ///
+    /// # Errors
+    ///
+    /// [`crate::Error::Produktpaket`] naming the first violation.
+    pub fn pruefe_fuer(&self, pid: u32) -> Result<(), crate::Error> {
+        let refuse = |reason: String| {
+            Err(crate::Error::Produktpaket {
+                reason: format!("Produktpaket {}: {reason}", self.paket_id),
+            })
+        };
+        let anmeldung = ALLE_ANMELDUNGEN.contains(&pid);
+        for p in &self.produkte {
+            let (max, def) = match p.produkt_code.as_str() {
+                produkt::BILANZKREIS | produkt::TRANCHENGROESSE => (1, None),
+                code => match optionales_produkt(code) {
+                    Some(d) => (d.max_je_paket, Some(d)),
+                    None => return refuse(format!("{code} is no Produkt-Code of Kap. 6.1")),
+                },
+            };
+            let count = self
+                .produkte
+                .iter()
+                .filter(|q| q.produkt_code == p.produkt_code)
+                .count();
+            if count > max {
+                return refuse(format!(
+                    "{} appears {count} times, the Codeliste admits {max}",
+                    p.produkt_code
+                ));
+            }
+            let Some(def) = def else { continue };
+            if anmeldung && !def.bestellbar_ueber.contains(&pid) {
+                return refuse(format!(
+                    "{} ({}) is not bestellbar über {pid}",
+                    def.produkt_code, def.bezeichnung
+                ));
+            }
+            let shape_ok = if def.eigenschaften.is_empty() {
+                p.eigenschaft.is_none()
+                    && p.wert
+                        .as_deref()
+                        .is_some_and(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_digit()))
+            } else {
+                p.wert.is_none()
+                    && p.eigenschaft
+                        .as_deref()
+                        .is_some_and(|e| def.eigenschaften.contains(&e))
+            };
+            if !shape_ok {
+                return refuse(format!(
+                    "{} ({}) carries an Eigenschaft or Wert it does not admit",
+                    def.produkt_code, def.bezeichnung
+                ));
+            }
+        }
+        Ok(())
     }
 }
 

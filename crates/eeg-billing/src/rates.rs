@@ -16,12 +16,15 @@
 //! | Wasserkraft, Biomasse, Geothermie, Deponie-/Klär-/Grubengas | **−0.2 ct/kWh** | AW − 0.2 |
 //!
 //! §53 applies to all EEG versions (2017, 2021, 2023) for **Einspeisevergütung** models.
-//! It does NOT apply to Direktvermarktung/Marktprämie, PostEegSpot, or KWKG.
+//! It does NOT apply to Direktvermarktung/Marktprämie, ausgeförderte Anlagen, or KWKG.
 //!
 //! ## §53 Abs. 2 EEG 2023 — Exception
 //!
-//! No §53 deduction for plants using **unentgeltliche Abnahme** (ausgeförderte Anlagen,
-//! i.e., after 20-year Förderdauer: `PostEegSpot` model).
+//! No §53 deduction for plants using **unentgeltliche Abnahme**.
+//!
+//! ## §53 Abs. 4 EEG 2023 — ausgeförderte Anlagen
+//!
+//! Their deduction is the published value of the year: [`crate::ausgefoerdert`].
 //!
 //! ## §53 Abs. 3 EEG 2023 — Ausfallvergütung
 //!
@@ -807,7 +810,8 @@ pub fn aw_ct_bei_inbetriebnahme(
 /// ## Does NOT apply to
 ///
 /// - `Direktvermarktung`/`Ausschreibung` (Marktprämie, not Einspeisevergütung)
-/// - `PostEegSpot` (ausgeförderte Anlagen using unentgeltliche Abnahme — §53 Abs. 2 EEG 2023)
+/// - `PostEegSpot` (§ 53 Abs. 4 EEG 2023, see [`crate::ausgefoerdert`])
+/// - `UnentgeltlicheAbnahme` (§ 53 Abs. 2 EEG 2023)
 /// - `KwkgZuschlag` (KWKG, separate law)
 /// - Plants with `SanktionAlt::VerguetungReduziert20Prozent` (§53 Abs. 3: 20% reduction instead)
 ///

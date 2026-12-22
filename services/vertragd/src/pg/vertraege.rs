@@ -365,7 +365,7 @@ pub struct ContractOwnerConflict;
 
 impl std::fmt::Display for ContractOwnerConflict {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("ERP contract reference conflicts with the supplied ownership")
+        f.write_str("the supplied customer cannot own this contract reference")
     }
 }
 
@@ -397,13 +397,15 @@ pub async fn insert_rahmenvertrag(
     input: &CreateRahmenvertragInput,
 ) -> Result<Uuid> {
     let id = Uuid::new_v4();
+    // Lock against erasure. The tenant FK rejects a missing owner.
     let row = sqlx::query(
         "INSERT INTO rahmenvertraege
          (id,customer_id,tenant,gueltig_von,gueltig_bis,
           kuendigungsfrist_monate,auto_renewal,renewal_monate,
           preisanpassungsformel,portfolio_rabatt_prozent,
           rechnungsstellung,sammelrechnung_intervall,erp_rahmenvertrag_id,angebot_id,notizen)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+         SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15
+          WHERE (SELECT erased_at FROM kunden WHERE id=$2 AND tenant=$3 FOR UPDATE) IS NULL
          ON CONFLICT (tenant,erp_rahmenvertrag_id) WHERE erp_rahmenvertrag_id IS NOT NULL
            DO UPDATE SET updated_at=now()
            WHERE rahmenvertraege.customer_id = EXCLUDED.customer_id
@@ -609,6 +611,7 @@ pub async fn insert_versorgungsvertrag_tx(
     online: Option<&super::bestellungen::OnlineVertragsschluss>,
 ) -> Result<InsertedVertrag> {
     let id = Uuid::new_v4();
+    // Lock against erasure. The tenant FK rejects a missing owner.
     let row = sqlx::query(
         "INSERT INTO versorgungsvertraege
          (id,customer_id,rahmenvertrag_id,tenant,kundentyp,vertragsart,bundle_code,
@@ -616,8 +619,9 @@ pub async fn insert_versorgungsvertrag_tx(
           preisgarantie_bis,abrechnungszyklus,auto_renewal,renewal_monate,
           standort_bezeichnung,standort_adresse,zahlungsziel_tage,erp_contract_id,notizen,
           verbraucher,abschlussweg,bestellnachweis_id,vertragsschluss_am)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,
-                 $21,$22,$23)
+         SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,
+                 $21,$22,$23
+          WHERE (SELECT erased_at FROM kunden WHERE id=$2 AND tenant=$4 FOR UPDATE) IS NULL
          ON CONFLICT (tenant,erp_contract_id) WHERE erp_contract_id IS NOT NULL
            DO UPDATE SET updated_at=now()
            WHERE versorgungsvertraege.customer_id = EXCLUDED.customer_id

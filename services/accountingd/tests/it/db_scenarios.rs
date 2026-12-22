@@ -993,6 +993,35 @@ pub(crate) fn contains(cands: &[(Uuid, String, String, i64)], case: Uuid) -> boo
     cands.iter().any(|(id, ..)| *id == case)
 }
 
+/// § 41g Abs. 1 S. 2 EnWG: the offer goes out „spätestens mit der Ankündigung".
+/// Announcing records it, and the register holds no announcement without one,
+/// so no Sperrauftrag can follow a missing offer.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn no_disconnection_is_announced_without_the_abwendungsangebot() {
+    let (pool, ledger, _pg) = setup().await;
+    let malo = uniq("MALO");
+    let case = seed_stufe3(&pool, &ledger, &malo, 15_000).await;
+    pg::mark_sperrandrohung(&pool, case, TENANT).await.unwrap();
+    let ohne = sqlx::query("UPDATE dunning_cases SET sperrankuendigung_at = now() WHERE id = $1")
+        .bind(case)
+        .execute(&pool)
+        .await;
+    assert!(ohne.is_err(), "an announcement without the offer");
+    pg::mark_sperrankuendigung(&pool, case, TENANT, date!(2026 - 12 - 31))
+        .await
+        .unwrap()
+        .expect("announced");
+    let angeboten: bool = sqlx::query_scalar(
+        "SELECT abwendung_angeboten_at IS NOT NULL FROM dunning_cases WHERE id = $1",
+    )
+    .bind(case)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(angeboten);
+}
+
 /// The full sequence steps forward one phase at a time, each phase query excludes
 /// the case once it has advanced (idempotent), and the Fristen gate correctly.
 #[tokio::test]

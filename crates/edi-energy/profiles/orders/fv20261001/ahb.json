@@ -24581,7 +24581,7 @@
   "schema_version": 2,
   "source": {
     "file": "ORDERS_AHB_1.1b_-_konsolidierte_Lesefassung_mit_Fehlerkorrekturen_Stand_29.06.2026.pdf",
-    "pdftotext": "26.10.0",
+    "pdftotext": "26.12.0",
     "sha256": "6b8826a89fcb89cd867c702f810e62294ac320bccaa19a3e2360aab3dbd42ac1",
     "title": "ORDERS AHB 1.1b - konsolidierte Lesefassung mit Fehlerkorrekturen Stand: 29.06.2026"
   }

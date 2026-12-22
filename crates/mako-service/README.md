@@ -15,10 +15,14 @@ Its `post_ce_with_retry` method selects the active keys at each attempt.
 Named `[[subscriptions.endpoints]]` require `secret`. Set `previous_secret` and
 `previous_secret_until` together for a timed overlap (RFC 3339, whole seconds).
 
-Use `webhook::verify_cloud_event` before dispatch. It requires CloudEvents 1.0
+Use `webhook::verify_cloud_event` before dispatch. A missing or blank key refuses
+delivery even in development. Check the expected publisher with
+`require_event_source` and use a separate key per publisher.
+
+The verifier requires CloudEvents 1.0
 with nonblank `source`, `id` and `type`, binds the signed ID and
 tenant claim to the delivery and checks `de.mako.*` handling labels against the
-catalogue. Validate external profiles against the receiver’s own schema.
+catalogue. Use `data` for JSON payloads. The decoder rejects `data_base64` and repeated keys in any object. Validate external profiles against the receiver’s own schema.
 
 ## What it covers
 
@@ -32,9 +36,9 @@ catalogue. Validate external profiles against the receiver’s own schema.
 | `json` | `Json`, `Lenient`, `nur_json` | request bodies; an undeclared key is a 422 naming its JSON path; a state-changing route without a body still requires `application/json` (`415 json_required`) |
 | `headers`, `dates` | `single_str`, `parse_iso_date` | a repeated header and a malformed date are refused by name |
 | `config` | `load_config`, `DatabaseConfig`, `HttpConfig` | layered TOML and environment config |
-| `webhook` | `SigningKeys`, `sign`, `sign_all`, `signing_key`, `configured_headers`, `verify_cloud_event`, `verify_configured_request`, `verify_retained_record` | Use `verify_cloud_event` for HTTP CloudEvents. It checks the signature, unique envelope attributes, delivery ID and tenant claims before routing. For typed handlers, call `decode_event` after verification and bind the delivery ID with `require_event_id`. Retained Kafka records use detached verification. |
+| `webhook` | `SigningKeys`, `sign`, `sign_all`, `signing_key`, `configured_headers`, `verify_cloud_event`, `verify_configured_request`, `verify_retained_record` | Use `verify_cloud_event` for HTTP CloudEvents. It checks the signature, unique JSON keys at every depth, delivery ID and tenant claims before routing. For typed handlers, call `decode_event` after verification and bind the delivery ID with `require_event_id`. Retained Kafka records use detached verification. |
 | `cloudevent` | `CloudEvent`, `CloudEvent::typed`, `EventPayload`, `source`, `post_ce_with_retry` | CloudEvents 1.0 with the catalogue’s handling classification and the business aggregate as `partitionkey`. `CloudEvent<E>` decodes envelope extensions into `E`. Use `source(service, tenant)` or `cloudevent::engine_source(tenant)` for makod. Events deduplicate on `(source, id)`. Use `has_valid_handling()` to check a received catalogue event before processing. Typed producers publish closed payload records and can point `DATASCHEMA` at a shared profile. |
-| `outbox` | `enqueue`, `OutboxWorker`, `ensure_schema` | transactional outbox in commit order (`txid`, `seq`) with an ordering key, drained by a worker |
+| `outbox` | `enqueue`, `OutboxWorker`, `ensure_schema` | events and commands preserve request traces through retries. Workers deliver in commit order (`txid`, `seq`) per ordering key |
 | `subscriptions` | `Subscriptions`, `SubscriptionsConfig`, `Partner` | webhook endpoints, signed fan-out ordered per key, rotation, replay and `GET /api/v1/events` on the outbox (features `cedar` + `oidc`) |
 | `openapi` | `serve`, `assert_committed`, `ApiError` as a schema | `GET /api/v1/openapi.json`, the committed copy held to it |
 | `page` | `PageQuery`, `Page`, `capped_count` | keyset pagination: `limit` ≤ 200, a cursor bound to its filter |

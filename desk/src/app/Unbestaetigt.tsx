@@ -37,7 +37,7 @@ function FallZeile({ id }: { id: string }) {
   return (
     <li className="text-body text-text">
       {fall ? (
-        <Link to="/klaerfall/$id" params={{ id }} className="focus-ring text-accent underline">
+        <Link to="/klaerfall/$id" params={{ id }} className="text-accent underline">
           {k.fall} · {fall.message_ref}
         </Link>
       ) : (
@@ -103,7 +103,7 @@ export function Unbestaetigt() {
       aria-label={k.titel}
       className="flex items-start gap-3 border-b border-separator bg-info-fill px-(--page-gutter) py-2 lg:px-(--page-gutter-wide)"
     >
-      <Icon name="clock" size={14} className="mt-0.5 shrink-0 text-info" />
+      <Icon name="info" size={14} className="mt-0.5 shrink-0 text-info" />
       <div className="min-w-0 flex-1">
         <p className="m-0 text-body font-semibold text-text">{k.titel}</p>
         <ul className="m-0 mt-0.5 list-none p-0">

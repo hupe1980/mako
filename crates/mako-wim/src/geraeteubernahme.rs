@@ -258,6 +258,127 @@ pub enum Bestellbezug {
     },
 }
 
+/// Correlation key of a confirmed Gerätewechsel at the MSBA: the MSBA's MP-ID
+/// and the Messlokation of the 17009. The Nachlauf messages name no ORDERS —
+/// a 21010, 21036 or Zählerstand MSCONS finds its chain by these two alone.
+#[must_use]
+pub fn wechsel_key(msba: &str, melo: &str) -> String {
+    format!("wim-geraetewechsel:{msba}:{melo}")
+}
+
+/// What the MSBN reports to the MSBA after a confirmed Gerätewechsel (WiM
+/// Strom Teil 1 Kap. 3.1.2 Nr. 3, 5 and 6, S. 46–48; AWH WiM Gas 2.0 Kap.
+/// 4.1.2, S. 49–50).
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct Nachlauf {
+    /// Nr. 3 — `BGM` DE 1004 of the IFTSTA 21010 „Zeitpunkt Übernahme des
+    /// Messstellenbetriebs", due „Unverzüglich nach Übernahme".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uebernahme: Option<String>,
+    /// Nr. 6 — the IFTSTA 21036 and its verdict against the 3. WT.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ausbau: Option<GemeldeterAusbau>,
+    /// Nr. 5 — the Zählerstand MSCONS (13017 Strom, 13002 Gas).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zaehlerstand: Option<Zaehlerstand>,
+}
+
+/// A received IFTSTA 21036 and its deadline verdict.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct GemeldeterAusbau {
+    /// `BGM` DE 1004 of the 21036.
+    pub dokument: String,
+    /// The removal, its receipt and both cutoffs it anchors.
+    pub notice: crate::geraetewechsel::RemovalNotice,
+}
+
+/// A received Zählerstand MSCONS and its verdict.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct Zaehlerstand {
+    /// 13017 (Strom) or 13002 (Gas).
+    pub pid: u32,
+    /// `BGM` DE 1004 of the MSCONS.
+    pub dokument: String,
+    /// Original interchange receipt — lateness is measured on it.
+    #[serde(with = "time::serde::rfc3339")]
+    pub received_at: OffsetDateTime,
+    /// Measured against the Ausbau, once one is recorded.
+    pub befund: ZaehlerstandBefund,
+}
+
+/// The Zählerstand against its Sparte's window after the Ausbau.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "art", rename_all = "snake_case")]
+pub enum ZaehlerstandBefund {
+    /// Received by the last permissible Berlin day.
+    Fristgerecht {
+        /// Last permissible receipt day.
+        faellig_am: time::Date,
+    },
+    /// Received after it — a Frist breach by the MSBN.
+    Verspaetet {
+        /// Last permissible receipt day.
+        faellig_am: time::Date,
+    },
+    /// No 21036 recorded yet: the window has no anchor, so nothing is
+    /// measured. A later 21036 measures it.
+    Unverankert,
+}
+
+/// The message a [`GeraeteubernahmeCommand::ReceiveNachlauf`] carries.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "art", rename_all = "snake_case")]
+pub enum Nachlaufmeldung {
+    /// IFTSTA 21010 „Zeitpunkt Übernahme des Messstellenbetriebs" (Nr. 3).
+    Uebernahme,
+    /// IFTSTA 21036 „Zeitpunkt des Geräteausbaus" (Nr. 6), `SG15 DTM+293`.
+    Ausbau {
+        /// The removal instant.
+        #[serde(with = "time::serde::rfc3339")]
+        removed_at: OffsetDateTime,
+    },
+    /// Zählerstand MSCONS (Nr. 5): 13017 Strom, 13002 Gas.
+    Zaehlerstand {
+        /// The MSCONS PID.
+        pid: u32,
+    },
+}
+
+/// The Zählerstand PID of `sparte` (WiM Teil 1 Kap. 3.1.2 Nr. 5; AWH WiM Gas
+/// 2.0 Kap. 4.1.2 Nr. 5).
+#[must_use]
+pub const fn zaehlerstand_pid(sparte: Sparte) -> u32 {
+    match sparte {
+        Sparte::Strom => 13_017,
+        Sparte::Gas => 13_002,
+    }
+}
+
+fn zaehlerstand_befund(
+    nachlauf: &Nachlauf,
+    received_at: OffsetDateTime,
+) -> Result<ZaehlerstandBefund, WorkflowError> {
+    let Some(reading) = nachlauf
+        .ausbau
+        .as_ref()
+        .and_then(|a| a.notice.reading.as_ref())
+    else {
+        return Ok(ZaehlerstandBefund::Unverankert);
+    };
+    let eingang = mako_fristen::checked_in_berlin(received_at)
+        .ok_or_else(|| WorkflowError::rejected("receipt outside the Berlin calendar"))?
+        .date();
+    Ok(if eingang > reading.due_on {
+        ZaehlerstandBefund::Verspaetet {
+            faellig_am: reading.due_on,
+        }
+    } else {
+        ZaehlerstandBefund::Fristgerecht {
+            faellig_am: reading.due_on,
+        }
+    })
+}
+
 /// Events emitted by the WiM Geräteübernahme workflow.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type", content = "data")]
@@ -330,6 +451,26 @@ pub enum GeraeteubernahmeEvent {
         /// Label identifying the deadline type.
         label: Box<str>,
     },
+    /// The MSBN's IFTSTA 21010 reached its Gerätewechsel (Kap. 3.1.2 Nr. 3).
+    UebernahmeGemeldet {
+        /// `BGM` DE 1004 of the 21010.
+        dokument: String,
+    },
+    /// The MSBN's IFTSTA 21036 reached its Gerätewechsel (Kap. 3.1.2 Nr. 6).
+    AusbauGemeldet {
+        /// The 21036 and its verdict.
+        ausbau: GemeldeterAusbau,
+    },
+    /// The Zählerstand MSCONS reached its Gerätewechsel (Kap. 3.1.2 Nr. 5).
+    ZaehlerstandEmpfangen {
+        /// The reading and its verdict.
+        zaehlerstand: Zaehlerstand,
+    },
+    /// A Zählerstand received before the 21036 is measured once it arrives.
+    ZaehlerstandBewertet {
+        /// The verdict.
+        befund: ZaehlerstandBefund,
+    },
 }
 
 impl EventPayload for GeraeteubernahmeEvent {
@@ -342,6 +483,10 @@ impl EventPayload for GeraeteubernahmeEvent {
             Self::Abgeschlossen { .. } => "WimGeraeteubernahmeAbgeschlossen",
             Self::Abgelehnt { .. } => "WimGeraeteubernahmeAbgelehnt",
             Self::DeadlineExpired { .. } => "WimGeraeteubernahmeDeadlineExpired",
+            Self::UebernahmeGemeldet { .. } => "WimGeraeteubernahmeUebernahmeGemeldet",
+            Self::AusbauGemeldet { .. } => "WimGeraeteubernahmeAusbauGemeldet",
+            Self::ZaehlerstandEmpfangen { .. } => "WimGeraeteubernahmeZaehlerstandEmpfangen",
+            Self::ZaehlerstandBewertet { .. } => "WimGeraeteubernahmeZaehlerstandBewertet",
         }
     }
 
@@ -361,11 +506,27 @@ impl EventPayload for GeraeteubernahmeEvent {
                 pid: Some(pruefidentifikator.as_u32()),
                 message_ref: None,
             }),
+            Self::UebernahmeGemeldet { dokument } => Some(Verlauf {
+                richtung: Richtung::Eingang,
+                pid: Some(21_010),
+                message_ref: Some(dokument.clone()),
+            }),
+            Self::AusbauGemeldet { ausbau } => Some(Verlauf {
+                richtung: Richtung::Eingang,
+                pid: Some(21_036),
+                message_ref: Some(ausbau.dokument.clone()),
+            }),
+            Self::ZaehlerstandEmpfangen { zaehlerstand } => Some(Verlauf {
+                richtung: Richtung::Eingang,
+                pid: Some(zaehlerstand.pid),
+                message_ref: Some(zaehlerstand.dokument.clone()),
+            }),
             Self::OrderRedelivered { .. }
             | Self::ValidationPassed { .. }
             | Self::Abgeschlossen { .. }
             | Self::Abgelehnt { .. }
-            | Self::DeadlineExpired { .. } => None,
+            | Self::DeadlineExpired { .. }
+            | Self::ZaehlerstandBewertet { .. } => None,
         }
     }
 
@@ -413,6 +574,9 @@ pub struct GeraeteubernahmeData {
     pub content_digest: String,
     /// Sparte of the interchange.
     pub sparte: Sparte,
+    /// What the MSBN reported after a confirmed 17009.
+    #[serde(default)]
+    pub nachlauf: Nachlauf,
 }
 
 /// State of a single WiM Geräteübernahme / Gerätewechsel process stream.
@@ -490,6 +654,84 @@ impl GeraeteubernahmeState {
             Self::FristAbgelaufen { offen, .. } => offen.offen(),
             other => other,
         }
+    }
+}
+
+impl GeraeteubernahmeState {
+    /// The 17009 this process confirmed — `Beantwortet` with `ZB4`/`ZB5`, or
+    /// `Abgeschlossen` after it.
+    fn bestaetigter_wechsel(&self) -> Option<&GeraeteubernahmeData> {
+        match self.offen() {
+            Self::Beantwortet(data) | Self::Abgeschlossen(data) if data.pid.as_u32() == 17_009 => {
+                Some(data)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether this process takes `meldung` from `sender` to `receiver` about
+    /// `location` as the next step of its Gerätewechsel.
+    ///
+    /// It must be the confirmed 17009 of the same MSBN and MSBA at the same
+    /// Messlokation; a Zählerstand must be its Sparte's PID (SR-1402). A
+    /// repeat of the recorded document is taken — it changes nothing — and
+    /// another document for a step already recorded is not, so a stray
+    /// message never overwrites the chain and stays with its own process.
+    #[must_use]
+    pub fn nimmt_nachlauf(
+        &self,
+        meldung: &Nachlaufmeldung,
+        sender: &str,
+        receiver: &str,
+        location: &str,
+        dokument: &str,
+    ) -> bool {
+        let Some(data) = self.bestaetigter_wechsel() else {
+            return false;
+        };
+        let Bestellbezug::Wechsel {
+            melo_id: Some(melo),
+            ..
+        } = &data.bezug
+        else {
+            return false;
+        };
+        if data.msbn.as_str() != sender
+            || data.msba.as_str() != receiver
+            || melo.as_str() != location
+        {
+            return false;
+        }
+        let n = &data.nachlauf;
+        match meldung {
+            Nachlaufmeldung::Uebernahme => n.uebernahme.as_deref().is_none_or(|d| d == dokument),
+            Nachlaufmeldung::Ausbau { .. } => {
+                n.ausbau.as_ref().is_none_or(|a| a.dokument == dokument)
+            }
+            Nachlaufmeldung::Zaehlerstand { pid } => {
+                *pid == zaehlerstand_pid(data.sparte)
+                    && n.zaehlerstand
+                        .as_ref()
+                        .is_none_or(|z| z.dokument == dokument)
+            }
+        }
+    }
+}
+
+fn with_nachlauf(
+    state: GeraeteubernahmeState,
+    record: impl FnOnce(&mut Nachlauf),
+) -> GeraeteubernahmeState {
+    match state {
+        GeraeteubernahmeState::Beantwortet(mut data) => {
+            record(&mut data.nachlauf);
+            GeraeteubernahmeState::Beantwortet(data)
+        }
+        GeraeteubernahmeState::Abgeschlossen(mut data) => {
+            record(&mut data.nachlauf);
+            GeraeteubernahmeState::Abgeschlossen(data)
+        }
+        other => other,
     }
 }
 
@@ -667,6 +909,23 @@ pub enum GeraeteubernahmeCommand {
         /// What the answer's column makes Muss beyond the code.
         angaben: AntwortAngaben,
     },
+    /// A Nachlauf message of a confirmed Gerätewechsel arrived: the 21010,
+    /// the 21036 or the Zählerstand MSCONS. Accepted exactly when
+    /// [`GeraeteubernahmeState::nimmt_nachlauf`] says so.
+    ReceiveNachlauf {
+        /// Which message, and what it carries.
+        meldung: Nachlaufmeldung,
+        /// MP-ID of the sender — the MSBN.
+        sender: MarktpartnerCode,
+        /// MP-ID of the receiver — this MSBA.
+        receiver: MarktpartnerCode,
+        /// The Messlokation the message names.
+        location: MeLo,
+        /// `BGM` DE 1004 of the message.
+        dokument: String,
+        /// Original interchange receipt.
+        received_at: OffsetDateTime,
+    },
     /// Confirm that the physical device transfer is complete.
     ConfirmTransfer {
         /// Gerätenummer confirmed at transfer.
@@ -765,6 +1024,7 @@ impl Workflow for WimGeraeteubernahmeWorkflow {
                 orders_nummer: orders_nummer.clone(),
                 content_digest: content_digest.clone(),
                 sparte: *sparte,
+                nachlauf: Nachlauf::default(),
             }),
             GeraeteubernahmeEvent::ValidationPassed { .. } => {
                 if let GeraeteubernahmeState::OrdersEmpfangen(data) = state {
@@ -809,6 +1069,20 @@ impl Workflow for WimGeraeteubernahmeWorkflow {
                 },
                 other => other,
             },
+            GeraeteubernahmeEvent::UebernahmeGemeldet { dokument } => {
+                with_nachlauf(state, |n| n.uebernahme = Some(dokument.clone()))
+            }
+            GeraeteubernahmeEvent::AusbauGemeldet { ausbau } => {
+                with_nachlauf(state, |n| n.ausbau = Some(ausbau.clone()))
+            }
+            GeraeteubernahmeEvent::ZaehlerstandEmpfangen { zaehlerstand } => {
+                with_nachlauf(state, |n| n.zaehlerstand = Some(zaehlerstand.clone()))
+            }
+            GeraeteubernahmeEvent::ZaehlerstandBewertet { befund } => with_nachlauf(state, |n| {
+                if let Some(z) = n.zaehlerstand.as_mut() {
+                    z.befund = befund.clone();
+                }
+            }),
             GeraeteubernahmeEvent::OrderRedelivered { .. } => state,
             GeraeteubernahmeEvent::DeadlineExpired { label, .. } => match state {
                 GeraeteubernahmeState::OrdersEmpfangen(_)
@@ -1001,6 +1275,76 @@ impl Workflow for WimGeraeteubernahmeWorkflow {
                 let (antwort, ordrsp) =
                     ordrsp_antwort(data, &antwort_code, bemerkung.as_deref(), None, &angaben)?;
                 Ok(WorkflowOutput::with_outbox(vec![antwort], ordrsp))
+            }
+
+            GeraeteubernahmeCommand::ReceiveNachlauf {
+                meldung,
+                sender,
+                receiver,
+                location,
+                dokument,
+                received_at,
+            } => {
+                if !state.nimmt_nachlauf(
+                    &meldung,
+                    sender.as_str(),
+                    receiver.as_str(),
+                    location.as_str(),
+                    &dokument,
+                ) {
+                    return Err(WorkflowError::rejected(
+                        "not a step of this confirmed Gerätewechsel",
+                    ));
+                }
+                let Some(data) = state.bestaetigter_wechsel() else {
+                    unreachable!("nimmt_nachlauf holds only for a confirmed 17009")
+                };
+                let n = &data.nachlauf;
+                let events = match meldung {
+                    Nachlaufmeldung::Uebernahme if n.uebernahme.is_some() => vec![],
+                    Nachlaufmeldung::Uebernahme => {
+                        vec![GeraeteubernahmeEvent::UebernahmeGemeldet { dokument }]
+                    }
+                    Nachlaufmeldung::Ausbau { .. } if n.ausbau.is_some() => vec![],
+                    Nachlaufmeldung::Ausbau { removed_at } => {
+                        let notice = crate::geraetewechsel::RemovalNotice::from_receipt(
+                            removed_at,
+                            received_at,
+                            Some(data.sparte),
+                        )
+                        .ok_or_else(|| {
+                            WorkflowError::rejected("the Ausbau windows cannot be calculated")
+                        })?;
+                        let ausbau = GemeldeterAusbau { dokument, notice };
+                        let mut events = vec![GeraeteubernahmeEvent::AusbauGemeldet {
+                            ausbau: ausbau.clone(),
+                        }];
+                        if let Some(z) = &n.zaehlerstand
+                            && z.befund == ZaehlerstandBefund::Unverankert
+                        {
+                            let verankert = Nachlauf {
+                                ausbau: Some(ausbau),
+                                ..n.clone()
+                            };
+                            events.push(GeraeteubernahmeEvent::ZaehlerstandBewertet {
+                                befund: zaehlerstand_befund(&verankert, z.received_at)?,
+                            });
+                        }
+                        events
+                    }
+                    Nachlaufmeldung::Zaehlerstand { .. } if n.zaehlerstand.is_some() => vec![],
+                    Nachlaufmeldung::Zaehlerstand { pid } => {
+                        vec![GeraeteubernahmeEvent::ZaehlerstandEmpfangen {
+                            zaehlerstand: Zaehlerstand {
+                                pid,
+                                dokument,
+                                received_at,
+                                befund: zaehlerstand_befund(n, received_at)?,
+                            },
+                        }]
+                    }
+                };
+                Ok(WorkflowOutput::events(events))
             }
 
             GeraeteubernahmeCommand::ConfirmTransfer { device_id } => {
@@ -1494,6 +1838,12 @@ impl Projection for GeraeteubernahmeProjection {
                     *status = "FristAbgelaufen";
                 }
             }
+            // The Nachlauf changes no status: the process stays where its
+            // ORDRSP left it.
+            GeraeteubernahmeEvent::UebernahmeGemeldet { .. }
+            | GeraeteubernahmeEvent::AusbauGemeldet { .. }
+            | GeraeteubernahmeEvent::ZaehlerstandEmpfangen { .. }
+            | GeraeteubernahmeEvent::ZaehlerstandBewertet { .. } => {}
         }
     }
 }
@@ -1766,6 +2116,171 @@ mod tests {
                 state.status_str()
             );
         }
+    }
+
+    const MSBN: &str = "4012345000023";
+    const MSBA: &str = "9900357000004";
+
+    /// A 17009 the MSBA confirmed with `ZB5`.
+    fn bestaetigt(sparte: Sparte) -> GeraeteubernahmeState {
+        let state = validated(17009, sparte, Some("20260401"));
+        let out = WimGeraeteubernahmeWorkflow::handle(
+            &state,
+            GeraeteubernahmeCommand::DispatchAntwort {
+                antwort_code: "ZB5".to_owned(),
+                bemerkung: None,
+                angaben: angaben(17009, "ZB5"),
+            },
+        )
+        .expect("ZB5");
+        out.events
+            .iter()
+            .fold(state, WimGeraeteubernahmeWorkflow::apply)
+    }
+
+    fn nachlauf(
+        meldung: Nachlaufmeldung,
+        dokument: &str,
+        received_at: OffsetDateTime,
+    ) -> GeraeteubernahmeCommand {
+        GeraeteubernahmeCommand::ReceiveNachlauf {
+            meldung,
+            sender: MarktpartnerCode::new(MSBN),
+            receiver: MarktpartnerCode::new(MSBA),
+            location: MeLo::new(MELO),
+            dokument: dokument.to_owned(),
+            received_at,
+        }
+    }
+
+    fn step(
+        state: GeraeteubernahmeState,
+        command: GeraeteubernahmeCommand,
+    ) -> (GeraeteubernahmeState, Vec<GeraeteubernahmeEvent>) {
+        let out = WimGeraeteubernahmeWorkflow::handle(&state, command).expect("accepted");
+        let state = out
+            .events
+            .iter()
+            .fold(state, WimGeraeteubernahmeWorkflow::apply);
+        (state, out.events)
+    }
+
+    fn recorded(state: &GeraeteubernahmeState) -> &Nachlauf {
+        &state.bestaetigter_wechsel().expect("confirmed").nachlauf
+    }
+
+    /// WiM Teil 1 Kap. 3.1.2 Nr. 3 (S. 46): the 21010 reaches the confirmed
+    /// 17009 of the same MSBN, MSBA and Messlokation, and no other chain.
+    #[test]
+    fn a_21010_advances_only_its_own_geraetewechsel() {
+        let at = time::macros::datetime!(2026-04-01 08:00 UTC);
+        let state = bestaetigt(Sparte::Strom);
+        let m = Nachlaufmeldung::Uebernahme;
+        assert!(state.nimmt_nachlauf(&m, MSBN, MSBA, MELO, "UEB-1"));
+        for (sender, receiver, melo) in [
+            ("9900888000001", MSBA, MELO),
+            (MSBN, "9900888000001", MELO),
+            (MSBN, MSBA, "DE0000000009999999990000000000001"),
+        ] {
+            assert!(!state.nimmt_nachlauf(&m, sender, receiver, melo, "UEB-1"));
+        }
+        let bestellung = validated(17001, Sparte::Strom, Some("20260401"));
+        assert!(!bestellung.nimmt_nachlauf(&m, MSBN, MSBA, MELO, "UEB-1"));
+        let unbeantwortet = validated(17009, Sparte::Strom, Some("20260401"));
+        assert!(!unbeantwortet.nimmt_nachlauf(&m, MSBN, MSBA, MELO, "UEB-1"));
+
+        let (state, events) = step(state, nachlauf(m.clone(), "UEB-1", at));
+        assert!(matches!(
+            &events[..],
+            [GeraeteubernahmeEvent::UebernahmeGemeldet { dokument }] if dokument == "UEB-1"
+        ));
+        assert_eq!(recorded(&state).uebernahme.as_deref(), Some("UEB-1"));
+        let (state, again) = step(state, nachlauf(m.clone(), "UEB-1", at));
+        assert!(again.is_empty(), "a redelivery changes nothing");
+        assert!(!state.nimmt_nachlauf(&m, MSBN, MSBA, MELO, "UEB-2"));
+        assert!(
+            WimGeraeteubernahmeWorkflow::handle(&state, nachlauf(m, "UEB-2", at)).is_err(),
+            "another 21010 does not overwrite the recorded one"
+        );
+    }
+
+    /// Kap. 3.1.2 Nr. 5 (S. 47–48): Strom 13017 by the 3. WT before the end
+    /// of the 28. Tag after the Ausbau; AWH WiM Gas 2.0 Kap. 4.1.2 Nr. 5
+    /// (S. 50): Gas 13002 by the 7. WT. A reading after its day is a breach,
+    /// and only its Sparte's PID is taken.
+    #[test]
+    fn a_late_zaehlerstand_per_sparte_records_a_breach() {
+        let removed_at = time::macros::datetime!(2026-11-06 09:00 UTC);
+        for (sparte, pid, due) in [
+            (Sparte::Strom, 13_017, time::macros::date!(2026 - 12 - 01)),
+            (Sparte::Gas, 13_002, time::macros::date!(2026 - 11 - 17)),
+        ] {
+            let other = if pid == 13_017 { 13_002 } else { 13_017 };
+            let (state, _) = step(
+                bestaetigt(sparte),
+                nachlauf(Nachlaufmeldung::Ausbau { removed_at }, "AUS-1", removed_at),
+            );
+            assert!(
+                !state.nimmt_nachlauf(
+                    &Nachlaufmeldung::Zaehlerstand { pid: other },
+                    MSBN,
+                    MSBA,
+                    MELO,
+                    "ZST-1"
+                ),
+                "{sparte}: {other} is the other Sparte's reading"
+            );
+            for (day, befund) in [
+                (due, ZaehlerstandBefund::Fristgerecht { faellig_am: due }),
+                (
+                    due.next_day().unwrap(),
+                    ZaehlerstandBefund::Verspaetet { faellig_am: due },
+                ),
+            ] {
+                let (read, _) = step(
+                    state.clone(),
+                    nachlauf(
+                        Nachlaufmeldung::Zaehlerstand { pid },
+                        "ZST-1",
+                        day.with_hms(12, 0, 0).unwrap().assume_utc(),
+                    ),
+                );
+                let z = recorded(&read).zaehlerstand.as_ref().expect("recorded");
+                assert_eq!((z.pid, &z.befund), (pid, &befund), "{sparte} {day}");
+            }
+        }
+    }
+
+    /// A Zählerstand before any 21036 has no anchor and is reported so; the
+    /// 21036 measures it when it arrives.
+    #[test]
+    fn a_zaehlerstand_without_an_ausbau_is_unanchored_until_one_arrives() {
+        let removed_at = time::macros::datetime!(2026-11-06 09:00 UTC);
+        let late = time::macros::datetime!(2026-12-02 12:00 UTC);
+        let (state, _) = step(
+            bestaetigt(Sparte::Strom),
+            nachlauf(Nachlaufmeldung::Zaehlerstand { pid: 13_017 }, "ZST-1", late),
+        );
+        assert_eq!(
+            recorded(&state).zaehlerstand.as_ref().unwrap().befund,
+            ZaehlerstandBefund::Unverankert
+        );
+        let (state, events) = step(
+            state,
+            nachlauf(Nachlaufmeldung::Ausbau { removed_at }, "AUS-1", late),
+        );
+        assert!(matches!(
+            events.last(),
+            Some(GeraeteubernahmeEvent::ZaehlerstandBewertet { .. })
+        ));
+        let nachlauf = recorded(&state);
+        assert!(nachlauf.ausbau.as_ref().unwrap().notice.overdue);
+        assert_eq!(
+            nachlauf.zaehlerstand.as_ref().unwrap().befund,
+            ZaehlerstandBefund::Verspaetet {
+                faellig_am: time::macros::date!(2026 - 12 - 01)
+            }
+        );
     }
 
     /// The answer to a Gerätewechselabsicht is a **Vorlauffrist** — the 2. WT

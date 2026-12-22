@@ -60,6 +60,10 @@ struct QuantitySpec {
     /// `SG10 DTM+7` Gültigkeitsdatum, a UTC instant `CCYYMMDDHHMM` (format
     /// 303) — a Zählerstand's.
     gueltig: Option<String>,
+    /// `SG10 DTM+60` Ausführungs-/Änderungszeitpunkt, a UTC instant
+    /// `CCYYMMDDHHMM` (format 303) — a Zählerstand's, after a change to the
+    /// Messtechnik.
+    ausfuehrungszeitpunkt: Option<String>,
 }
 
 /// Period a `DTM+306` Leistungsperiode covers, with its EDIFACT format code.
@@ -81,8 +85,9 @@ struct LineItemSpec {
     /// `STS+Z32+<Verfahren>` and `STS+Z40+<Grund>` — an Ersatzwert's
     /// Bildungsverfahren and Grund.
     ersatzwert: Option<(String, String)>,
-    /// `STS+10+<4405>` — the Messklassifizierung of an Energiemenge.
-    messklassifizierung: Option<String>,
+    /// `STS+10+<4405>` — the Messklassifizierungen of an Energiemenge, one
+    /// `STS` each.
+    messklassifizierung: Vec<String>,
     /// `PIA` DE 7143: `SRW` OBIS-Kennzahl unless the column says otherwise
     /// (`Z08` Medium on the Redispatch Ausfallarbeits-SZR).
     pia_type: Option<String>,
@@ -458,6 +463,15 @@ impl<S, R> MsconsBuilder<S, R> {
                                     ["7", &super::ccyymmddhhmm_utc("7", instant)?, "303"]
                                 );
                             }
+                            // `DTM+60` Ausführungs-/Änderungszeitpunkt (Nr
+                            // 00031) follows the Gültigkeitsdatum.
+                            if let Some(instant) = &qty.ausfuehrungszeitpunkt {
+                                emit_comp!(
+                                    w,
+                                    "DTM",
+                                    ["60", &super::ccyymmddhhmm_utc("60", instant)?, "303"]
+                                );
+                            }
                             if let Some((start, end)) = &qty.period {
                                 emit_comp!(
                                     w,
@@ -488,7 +502,7 @@ impl<S, R> MsconsBuilder<S, R> {
                                 emit_seg!(w, "STS", "Z40", "", grund);
                             }
                         }
-                        if let Some(k) = &item.messklassifizierung {
+                        for k in &item.messklassifizierung {
                             emit_comp!(w, "STS", ["10"], [k]);
                         }
                     }
@@ -590,7 +604,23 @@ impl<S, R> MeteringPointBuilder<S, R> {
                 period: None,
                 ablesedatum,
                 gueltig: Some(gueltig.into()),
+                ausfuehrungszeitpunkt: None,
             });
+        }
+        self
+    }
+
+    /// Give the current line item's last Zählerstand its `DTM+60`
+    /// Ausführungs-/Änderungszeitpunkt — a UTC instant `CCYYMMDDHHMM`, the
+    /// moment a change to the Messtechnik was carried out (MSCONS AHB 3.2 Kap.
+    /// 6.3.1, S. 27, `[129]`). Without a Zählerstand before it, nothing is set.
+    pub fn ausfuehrungszeitpunkt(mut self, instant: impl Into<String>) -> Self {
+        if let Some(qty) = self
+            .current_item
+            .as_mut()
+            .and_then(|item| item.quantities.last_mut())
+        {
+            qty.ausfuehrungszeitpunkt = Some(instant.into());
         }
         self
     }
@@ -627,7 +657,7 @@ impl<S, R> MeteringPointBuilder<S, R> {
                 quantities: Vec::new(),
                 leistungsperiode: None,
                 ersatzwert: None,
-                messklassifizierung: None,
+                messklassifizierung: Vec::new(),
                 pia_type: None,
             })
             .obis_code = Some(code);
@@ -646,7 +676,7 @@ impl<S, R> MeteringPointBuilder<S, R> {
             quantities: Vec::new(),
             leistungsperiode: None,
             ersatzwert: None,
-            messklassifizierung: None,
+            messklassifizierung: Vec::new(),
             pia_type: None,
         });
         self
@@ -680,7 +710,7 @@ impl<S, R> MeteringPointBuilder<S, R> {
                 quantities: Vec::new(),
                 leistungsperiode: None,
                 ersatzwert: None,
-                messklassifizierung: None,
+                messklassifizierung: Vec::new(),
                 pia_type: None,
             });
         }
@@ -692,6 +722,7 @@ impl<S, R> MeteringPointBuilder<S, R> {
                 period: None,
                 ablesedatum: None,
                 gueltig: None,
+                ausfuehrungszeitpunkt: None,
             });
         }
         self
@@ -719,7 +750,7 @@ impl<S, R> MeteringPointBuilder<S, R> {
                 quantities: Vec::new(),
                 leistungsperiode: None,
                 ersatzwert: None,
-                messklassifizierung: None,
+                messklassifizierung: Vec::new(),
                 pia_type: None,
             });
         }
@@ -731,6 +762,7 @@ impl<S, R> MeteringPointBuilder<S, R> {
                 period: Some((start.into(), end.into())),
                 ablesedatum: None,
                 gueltig: None,
+                ausfuehrungszeitpunkt: None,
             });
         }
         self
@@ -751,7 +783,7 @@ impl<S, R> MeteringPointBuilder<S, R> {
                 quantities: Vec::new(),
                 leistungsperiode: None,
                 ersatzwert: None,
-                messklassifizierung: None,
+                messklassifizierung: Vec::new(),
                 pia_type: None,
             });
         }
@@ -777,12 +809,12 @@ impl<S, R> MeteringPointBuilder<S, R> {
         self
     }
 
-    /// `SG10 STS+10+<4405>` — the Messklassifizierung of an Energiemenge
-    /// (`Z36`…`Z39`: whether a Zählerstand stood at the period's beginning
-    /// and end).
+    /// Add one `SG10 STS+10+<4405>` Messklassifizierung to the current
+    /// Energiemenge (`Z36`…`Z39`: whether a Zählerstand stood at the period's
+    /// beginning and end). A 13019 carries two — its start and its end.
     pub fn messklassifizierung(mut self, code: impl Into<String>) -> Self {
         if let Some(item) = &mut self.current_item {
-            item.messklassifizierung = Some(code.into());
+            item.messklassifizierung.push(code.into());
         }
         self
     }

@@ -133,6 +133,10 @@ pub enum SyntaxFehler {
     /// `7` „Empfänger der Übertragungsdatei ist nicht der tatsächliche
     /// Empfänger" — `UNB` DE 0010 names a party this deployment does not hold.
     FalscherEmpfaenger,
+    /// UNB and UNZ references disagree.
+    ReferenceMismatch,
+    /// UNZ declares a different number of units.
+    CountMismatch,
 }
 
 impl SyntaxFehler {
@@ -143,6 +147,8 @@ impl SyntaxFehler {
             Self::UngueltigerWert => E::InvalidValue.code(),
             Self::TestKennzeichen => E::TestIndicatorNotSupported.code(),
             Self::FalscherEmpfaenger => E::NotActualRecipient.code(),
+            Self::ReferenceMismatch => E::ReferencesDoNotMatch.code(),
+            Self::CountMismatch => E::ControlCountMismatch.code(),
         }
     }
 
@@ -157,8 +163,14 @@ impl SyntaxFehler {
         let edi_energy::Error::Parse(inner) = error else {
             return Self::UngueltigerWert;
         };
+        Self::from_interchange_error(edifact::contrl::SyntaxError::for_error(inner))
+    }
+
+    fn from_interchange_error(code: edifact::contrl::SyntaxError) -> Self {
         use edifact::contrl::SyntaxError as E;
-        match E::for_error(inner) {
+        match code {
+            E::ReferencesDoNotMatch => Self::ReferenceMismatch,
+            E::ControlCountMismatch => Self::CountMismatch,
             E::TestIndicatorNotSupported => Self::TestKennzeichen,
             E::NotActualRecipient => Self::FalscherEmpfaenger,
             _ => Self::UngueltigerWert,
@@ -236,35 +248,47 @@ pub fn syntaxpruefung(
     results: &[Result<AnyMessage, edi_energy::Error>],
 ) -> Syntaxpruefung {
     let first_error = results.iter().find_map(|r| r.as_ref().err());
-    let Some(first_error) = first_error else {
-        return Syntaxpruefung::Fehlerfrei;
-    };
-    let whole_file =
-        Syntaxpruefung::Uebertragungsdatei(SyntaxFehler::from_parse_error(first_error));
+    let whole_file = Syntaxpruefung::Uebertragungsdatei(first_error.map_or(
+        SyntaxFehler::UngueltigerWert,
+        SyntaxFehler::from_parse_error,
+    ));
     let decoded = decoded(interchange);
     let recovered = RecoveredInterchange::scan(&decoded, &RecoveryConfig::default());
-    let Some(faults) = located_faults(&recovered) else {
-        return whole_file;
-    };
-    if !recovered.is_complete()
-        || results.len() > recovered.messages().len()
-        || faults
-            .iter()
-            .any(|(_, location)| location.message().is_none())
-    {
+    let locations = recovered.fault_locations();
+    if !recovered.is_complete() || results.len() > recovered.messages().len() {
         return whole_file;
     }
+    if let Some(at) = locations.iter().find(|at| at.message().is_none()) {
+        return Syntaxpruefung::Uebertragungsdatei(SyntaxFehler::from_interchange_error(
+            at.error(),
+        ));
+    }
+    // A clean token scan can still locate a bad UNT or UNZ. Only token
+    // faults have a corresponding parser error in recovery order.
+    let errors: Vec<_> = recovered
+        .faults()
+        .map(edifact::recover::Fault::error)
+        .collect();
+    if !errors.is_empty() && errors.len() != locations.len() {
+        return whole_file;
+    }
+    let faults: Vec<_> = errors.into_iter().zip(locations.iter().cloned()).collect();
     let mut fehler = Vec::new();
     for (index, window) in recovered.messages().iter().enumerate() {
         let location = match results.get(index) {
-            Some(Ok(_)) => continue,
+            Some(Ok(_)) => {
+                let Some(at) = locations.iter().find(|at| at.message() == Some(index)) else {
+                    continue;
+                };
+                report_location(&recovered, index, fehler.len(), at)
+            }
             Some(Err(error)) => fehlerort(&recovered, &faults, index, fehler.len(), error),
             // The streaming parser stops on a bad segment. A later message can
             // still be named when the complete recovery scan proves its fault.
-            None => faults
+            None => locations
                 .iter()
-                .find(|(_, at)| at.message() == Some(index))
-                .and_then(|(_, at)| report_location(&recovered, index, fehler.len(), at)),
+                .find(|at| at.message() == Some(index))
+                .and_then(|at| report_location(&recovered, index, fehler.len(), at)),
         };
         let (Some(location), Some(identity)) =
             (location, window.identity().and_then(checked_identity))
@@ -273,7 +297,11 @@ pub fn syntaxpruefung(
         };
         fehler.push(MessageFault { identity, location });
     }
-    Syntaxpruefung::Nachrichten(fehler)
+    if fehler.is_empty() {
+        Syntaxpruefung::Fehlerfrei
+    } else {
+        Syntaxpruefung::Nachrichten(fehler)
+    }
 }
 
 /// Where in message `message` of `recovered` the parser's `error` sits, or
@@ -397,19 +425,6 @@ fn tag_is_unique(recovered: &RecoveredInterchange<'_>, message: usize, position:
         return false;
     };
     items.iter().filter(|item| item.tag() == Some(tag)).count() == 1
-}
-
-/// Every fault of the scan with its location, in wire order; `None` when a
-/// fault has no location, so the two lists cannot be paired.
-fn located_faults<'r>(
-    recovered: &'r RecoveredInterchange<'_>,
-) -> Option<Vec<(&'r edifact::EdifactError, ContrlLocation)>> {
-    let faults: Vec<_> = recovered
-        .faults()
-        .map(edifact::recover::Fault::error)
-        .collect();
-    let locations = recovered.fault_locations();
-    (faults.len() == locations.len()).then(|| faults.into_iter().zip(locations).collect())
 }
 
 /// `raw` in the repertoire the parser reads it in.
@@ -1517,6 +1532,8 @@ mod tests {
             (SyntaxFehler::UngueltigerWert, "12"),
             (SyntaxFehler::TestKennzeichen, "25"),
             (SyntaxFehler::FalscherEmpfaenger, "7"),
+            (SyntaxFehler::ReferenceMismatch, "28"),
+            (SyntaxFehler::CountMismatch, "29"),
         ] {
             let verdict = Verdict::Syntaxfehler(fehler);
             assert!(!verdict.accepted());
@@ -1535,6 +1552,8 @@ mod tests {
             SyntaxFehler::UngueltigerWert,
             SyntaxFehler::TestKennzeichen,
             SyntaxFehler::FalscherEmpfaenger,
+            SyntaxFehler::ReferenceMismatch,
+            SyntaxFehler::CountMismatch,
         ] {
             assert!(
                 UCI_0085.contains(&fehler.de0085()),

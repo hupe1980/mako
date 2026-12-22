@@ -86,6 +86,7 @@ for pos in &settlement.positions {
 | `umlagen` | § 19 StromNEV-, Offshore- and KWKG-Umlage per year; an untabled year is refused (`UmlageRateMissing`) |
 | `msbg`, `sect19`, `netzebene`, `gas` | § 30 MsbG Preisobergrenzen, § 19 Abs. 2 StromNEV individual charges, Netzebene, Gas capacity |
 | `redispatch` | § 13a Abs. 2 EnWG Redispatch compensation, on a required `AusfallarbeitBasis` |
+| `bilanzausgleich` | BNetzA BK8-26-001-A, 2027–2031: `aufwendungsersatz` for a measure the VNB does not balance, `quartalswerte` of timely Vorab-Informationen, `kostenanerkennung` with the Selbstbehalt |
 
 `SettlementType::default_pid()` maps a settlement to its INVOIC
 Prüfidentifikator:

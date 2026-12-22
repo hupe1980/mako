@@ -185,6 +185,25 @@ impl UtilmdSequence {
     }
 }
 
+impl UtilmdSequence {
+    /// The `CAV` value of `cav_code` in the SG10 block of the `idx`-th
+    /// product — the same Produkt-Code may repeat (Verbrauchsart, up to five
+    /// times), so the block is found by position, not by code.
+    fn nth_product_value(&self, idx: usize, cav_code: &str) -> Option<&str> {
+        let from = self.products.get(idx)?.first_characteristic;
+        let to = self
+            .products
+            .get(idx + 1)
+            .map_or(self.characteristics.len(), |p| p.first_characteristic);
+        self.characteristics
+            .get(from..to)?
+            .iter()
+            .flat_map(|c| c.values.iter())
+            .find(|v| v.value_code.as_deref() == Some(cav_code))
+            .and_then(|v| v.value.as_deref())
+    }
+}
+
 impl UtilmdTransaction {
     /// The `IDE` DE 7402 Vorgangsnummer.
     #[must_use]
@@ -324,6 +343,115 @@ impl UtilmdTransaction {
                     }
                 })
             })
+    }
+
+    /// Every `SG8 SEQ+Z79` Produktpaket of this Vorgang with its `SEQ+ZH0`
+    /// Umsetzungsgradvorgabe, in the order the NB evaluates them: by the `CAV`
+    /// Priorisierung `Z75`…`Z79`, and in wire order where a single Paket
+    /// carries none (Bedingung `[42]`, UTILMD AHB Strom 2.2 Kap. 5.3).
+    ///
+    /// # Errors
+    ///
+    /// [`crate::Error::Produktpaket`] for a Paket without a readable
+    /// `CCI+Z65` DE 4051 or without a numeric Produktpaket-ID: the AHB marks
+    /// the `SEQ+ZH0` group Muss, and guessing `Z01` or `Z02` decides the
+    /// Zuordnung.
+    pub fn produktpakete(&self) -> Result<Vec<crate::utilmd_codes::Produktpaket>, crate::Error> {
+        use crate::utilmd_codes::{Produkt, Produktpaket, Umsetzungsgrad, produkt};
+
+        let refuse = |reason: String| crate::Error::Produktpaket { reason };
+        let paket_id = |g: &UtilmdSequence| {
+            g.seq
+                .sequence_id
+                .as_deref()
+                .and_then(|id| id.parse::<u32>().ok())
+                .ok_or_else(|| {
+                    refuse(format!(
+                        "SEQ+{} without a numeric Produktpaket-ID",
+                        g.seq.action.as_deref().unwrap_or("")
+                    ))
+                })
+        };
+        let mut pakete: Vec<(usize, Produktpaket)> = Vec::new();
+        for g in self
+            .sequences
+            .iter()
+            .filter(|g| g.seq.action.as_deref() == Some(produkt::SEQ_PRODUKTPAKET))
+        {
+            let id = paket_id(g)?;
+            let idx = if let Some(idx) = pakete.iter().position(|(_, p)| p.paket_id == id) {
+                idx
+            } else {
+                pakete.push((
+                    usize::MAX,
+                    Produktpaket {
+                        paket_id: id,
+                        produkte: Vec::new(),
+                        umsetzung: Umsetzungsgrad::Vollumfaenglich,
+                    },
+                ));
+                pakete.len() - 1
+            };
+            for (i, p) in g.products.iter().enumerate() {
+                let Some(code) = p.produkt_code() else {
+                    continue;
+                };
+                pakete[idx].1.produkte.push(Produkt {
+                    produkt_code: code.to_owned(),
+                    eigenschaft: g
+                        .nth_product_value(i, produkt::CAV_EIGENSCHAFT)
+                        .map(ToOwned::to_owned),
+                    wert: g
+                        .nth_product_value(i, produkt::CAV_WERT)
+                        .map(ToOwned::to_owned),
+                });
+            }
+        }
+        let mut gelesen = vec![false; pakete.len()];
+        for g in self
+            .sequences
+            .iter()
+            .filter(|g| g.seq.action.as_deref() == Some(produkt::SEQ_PRIORISIERUNG))
+        {
+            let id = paket_id(g)?;
+            let Some(idx) = pakete.iter().position(|(_, p)| p.paket_id == id) else {
+                return Err(refuse(format!(
+                    "SEQ+ZH0 names Produktpaket {id}, which no SEQ+Z79 carries"
+                )));
+            };
+            let umsetzung = g
+                .characteristics
+                .iter()
+                .find(|c| c.cci.category.as_deref() == Some(produkt::CCI_UMSETZUNGSGRAD))
+                .and_then(|c| c.cci.relevance.as_deref())
+                .and_then(Umsetzungsgrad::from_code)
+                .ok_or_else(|| {
+                    refuse(format!("Produktpaket {id}: CCI+Z65 carries no Z01 or Z02"))
+                })?;
+            pakete[idx].1.umsetzung = umsetzung;
+            gelesen[idx] = true;
+            if let Some(rang) = g
+                .characteristics
+                .iter()
+                .flat_map(|c| c.values.iter())
+                .find_map(|v| {
+                    produkt::PRIORITAET
+                        .iter()
+                        .position(|p| v.value_code.as_deref() == Some(*p))
+                })
+            {
+                pakete[idx].0 = rang;
+            }
+        }
+        if let Some(idx) = gelesen.iter().position(|g| !g) {
+            return Err(refuse(format!(
+                "Produktpaket {} has no SEQ+ZH0 Umsetzungsgradvorgabe",
+                pakete[idx].1.paket_id
+            )));
+        }
+        // A stable sort keeps wire order where no Priorisierung is given.
+        pakete.sort_by_key(|(rang, _)| *rang);
+        Ok(pakete.into_iter().map(|(_, p)| p).collect())
     }
 
     /// The first `SG12 NAD` with the given DE 3035 qualifier.

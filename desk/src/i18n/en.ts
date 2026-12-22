@@ -400,7 +400,7 @@ export const en: Katalog = {
       pfad: "Setting",
       ganzeDatei: "the whole file",
       referenz: "Setting in the manual",
-      referenzKnopf: (pfad) => `Manual: ${pfad}`,
+      referenzKnopf: (pfad) => `Setting in the manual: ${pfad}`,
       roh: "Answers that are not a report",
       rohText:
         "These services answered with something other than a setup report. Their answer is shown as it came.",
@@ -1082,7 +1082,7 @@ export const en: Katalog = {
     abgelehnt: "rejected",
     storniert: "cancelled",
     angelegt: "created",
-    stelleOeffnen: (malo, stand) => `${malo}: ${stand} — open processes`,
+    stelleOeffnen: (malo, stand) => `${malo} ${stand} — open processes`,
     lieferstellen: "Supply points",
     keineStelle: "No supply point with a MaLo.",
     vertrag: "Contract",
@@ -1960,11 +1960,16 @@ export const en: Katalog = {
     RATED_PRODUCT_UNREPRESENTABLE:
       "This line cannot be billed exactly. Check the quantity, rate and units.",
     RATED_ORIGINAL_INVALID: "The correction needs a valid original charge for this tenant.",
+    term_owner_conflict: "Check the contract owner. Use a new term for a change of customer.",
+    pending_customer_order: "Resolve the open order before erasing this customer.",
     contract_owner_conflict:
       "This ERP contract ID is already in use. Check the customer and framework in the ERP.",
     invalid_contract_reference:
       "Check that the customer and framework belong together in this tenant.",
     event_envelope_invalid: "Check the event for invalid JSON or duplicate fields.",
+    event_delivery_conflict: "Resend the original event unchanged. Use a new ID for a new event.",
+    event_reference_invalid: "Check that the event references agree.",
+    market_answer_invalid: "Check the process, sector, supplier and result in the market response.",
     event_tenant_mismatch: "Check the tenant in the event source and the tenantid field.",
     invalid_request_body: "Check the request fields and data format.",
     unsupported_media_type: "Send the data as JSON.",
@@ -2001,8 +2006,8 @@ export const en: Katalog = {
     erasure_case_open: "Close the case before erasure.",
     erasure_run_active: "Finish all runs for this case first.",
     case_not_found: "Case not found.",
-    reading_order_mismatch:
-      "Check the sender, MSB and document number. Select the PID of the open order.",
+    order_reference_mismatch:
+      "Check the sender, recipient and document number. Select the PID of the open order.",
     ambiguous_process:
       "The key matches more than one process. Search more precisely, by the process ID for one.",
     duplicate_process: "A process already runs for this case.",
@@ -2037,6 +2042,9 @@ export const en: Katalog = {
     esa_consent_denied: "Active consent is required for this request.",
     marktd_unavailable: "Market data is unavailable. Try again once the connection is restored.",
     invalid_payload: "The details do not match what the process requires.",
+    invalid_state:
+      "The process is not at the step this needs. Reload it and check what it expects next.",
+    command_rejected: "The process does not accept this step right now.",
     not_implemented: "The market communication cannot do this yet.",
     engine_error: "The market communication could not process the request.",
   },

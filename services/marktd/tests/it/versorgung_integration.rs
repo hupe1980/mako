@@ -249,9 +249,10 @@ async fn a_tranchierte_marktlokation_holds_several_suppliers_at_once() {
     vs.end_supply(
         &m,
         TENANT,
-        Some("9911111111111"),
+        "9911111111111",
         NB,
-        Some(uuid::Uuid::new_v4()),
+        date!(2026 - 10 - 31),
+        uuid::Uuid::new_v4(),
     )
     .await
     .expect("end one Tranche");
@@ -264,9 +265,16 @@ async fn a_tranchierte_marktlokation_holds_several_suppliers_at_once() {
     );
 
     // The last one does.
-    vs.end_supply(&m, TENANT, None, NB, Some(uuid::Uuid::new_v4()))
-        .await
-        .expect("end the rest");
+    vs.end_supply(
+        &m,
+        TENANT,
+        "9922222222222",
+        NB,
+        date!(2026 - 10 - 31),
+        uuid::Uuid::new_v4(),
+    )
+    .await
+    .expect("end the rest");
     let rec = vs.find(&m, TENANT).await.expect("find").expect("row");
     assert_eq!(rec.aktive().count(), 0);
     assert_eq!(rec.lieferstatus, LieferStatus::Unbeliefert);
@@ -489,7 +497,7 @@ async fn the_nb_event_preserves_each_new_percentage_share() {
         };
         h.ingest(&serde_json::json!({
             "dataclassification":"confidential", "datacategory":"standard", "dataregulation":"GDPR",
-        "specversion": "1.0", "id": uuid::Uuid::new_v4(), "source": "/makod/test",
+        "specversion": "1.0", "id": uuid::Uuid::new_v4(), "source": mako_service::cloudevent::engine_source(SIGNED_TENANT),
             "subject": origin, "time": "2026-09-20T08:00:00Z", "type": ce_type,
             "makopid": pid, "data": data
         }))
@@ -668,9 +676,16 @@ async fn announce_confirm_end_walks_the_lieferstatus_and_records_history() {
     );
 
     // 55005 (Bestätigung Lieferende): end → Unbeliefert, active LF cleared.
-    vs.end_supply(&m, TENANT, None, NB, Some(uuid::Uuid::new_v4()))
-        .await
-        .expect("end");
+    vs.end_supply(
+        &m,
+        TENANT,
+        "9911111111111",
+        NB,
+        date!(2026 - 10 - 31),
+        uuid::Uuid::new_v4(),
+    )
+    .await
+    .expect("end");
     let ended = vs.find(&m, TENANT).await.expect("find").expect("row");
     assert_eq!(ended.lieferstatus.to_string(), "Unbeliefert");
     assert!(ended.lf_mp_id().is_none());
@@ -800,7 +815,7 @@ async fn a_rolled_back_ingest_leaves_neither_marker_nor_projection_nor_outbox() 
     let event_id = uuid::Uuid::new_v4().to_string();
     let mut tx = pool.begin().await.unwrap();
 
-    sqlx::query("INSERT INTO processed_events (event_id, tenant, sender, source) VALUES ($1, $2, 'makod', '/makod/test')")
+    sqlx::query("INSERT INTO processed_events (event_id, tenant, sender, source, body_digest) VALUES ($1, $2, 'makod', '/makod/test', sha256('fixture'::bytea))")
         .bind(&event_id)
         .bind(TENANT)
         .execute(&mut *tx)
@@ -2469,7 +2484,7 @@ async fn a_supply_event_without_its_nb_never_records_the_tenant() {
 
     let (pool, _pg) = crate::test_pool().await;
     let m = malo();
-    let lieferende = serde_json::json!({ "malo_id": m.to_string(), "process_date": "20261031" });
+    let lieferende = serde_json::json!({ "pid":55005,"malo_id": m.to_string(), "process_date": "20261031", "old_supplier":"9911111111111","accepted":true,"outcome":"accepted" });
 
     // No NB anywhere: the Lieferende is skipped, no row is written.
     let mut tx = pool.begin().await.expect("begin");
@@ -2488,7 +2503,7 @@ async fn a_supply_event_without_its_nb_never_records_the_tenant() {
     let vs = PgVersorgungsStatusRepository::new(pool.clone());
     assert!(vs.find(&m, TENANT).await.expect("find").is_none());
 
-    // The grid topology names the NB: the supply record takes it.
+    // Grid topology alone cannot establish that the named LF supplies this MaLo.
     sqlx::query(
         "INSERT INTO malo_grid (malo_id, tenant, nb_mp_id, sparte) VALUES ($1, $2, $3, 'STROM')",
     )
@@ -2510,6 +2525,69 @@ async fn a_supply_event_without_its_nb_never_records_the_tenant() {
     .await
     .expect("derive");
     tx.commit().await.expect("commit");
-    let rec = vs.find(&m, TENANT).await.expect("find").expect("row");
-    assert_eq!(rec.nb_mp_id, NB);
+    assert!(vs.find(&m, TENANT).await.expect("find").is_none());
+}
+
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn signed_lieferende_requires_one_supplier_and_complete_evidence() {
+    use super::write_and_event_commit_together::{TENANT as OWNER, harness};
+    use serde_json::json;
+    let h = harness().await;
+    let vs = PgVersorgungsStatusRepository::new(h.pool.clone());
+    let m = malo();
+    for (lf, tranche) in [("9911111111111", "TR-A"), ("9922222222222", "TR-B")] {
+        let process = uuid::Uuid::new_v4();
+        vs.announce_lf_next(
+            &m,
+            OWNER,
+            lf,
+            Some(date!(2026 - 10 - 01)),
+            Decimal::from(50),
+            Some(tranche),
+            NB,
+            Some(process),
+        )
+        .await
+        .unwrap();
+        vs.confirm_supply(&m, OWNER, Some(lf), Some(process))
+            .await
+            .unwrap();
+    }
+    let event = json!({
+        "dataclassification":"confidential","datacategory":"standard","dataregulation":"GDPR",
+        "specversion":"1.0","id":uuid::Uuid::new_v4(),"subject":uuid::Uuid::new_v4(),
+        "source":mako_service::cloudevent::engine_source(OWNER),"type":mako_events::mako::PROCESS_COMPLETED,
+        "time":"2026-10-10T08:00:00Z","makopid":55005,
+        "data":{"pid":55005,"malo_id":MALO,"old_supplier":"9911111111111","process_date":"20261031","accepted":true,"outcome":"accepted"}
+    });
+    for (path, value, status) in [
+        ("/source", json!(mako_service::source("edmd", OWNER)), 401),
+        ("/subject", json!("invalid"), 422),
+        ("/makopid", json!(55008), 422),
+        ("/data/malo_id", json!("invalid"), 422),
+        ("/data/old_supplier", json!(null), 422),
+        ("/data/old_supplier", json!("invalid"), 422),
+        ("/data/process_date", json!("20260230"), 422),
+        ("/data/process_date", json!(null), 422),
+        ("/data/accepted", json!(null), 422),
+        ("/data/outcome", json!("rejected"), 422),
+    ] {
+        let mut invalid = event.clone();
+        *invalid.pointer_mut(path).unwrap() = value;
+        let response = h.ingest(&invalid).await;
+        assert_eq!(
+            response.status().as_u16(),
+            status,
+            "{path} {:?}",
+            response.text().await
+        );
+    }
+    let before = vs.find(&m, OWNER).await.unwrap().unwrap();
+    assert_eq!(before.aktive().count(), 2);
+    // A refusal cannot consume the delivery ID needed by a corrected receipt.
+    assert_eq!(h.ingest(&event).await.status().as_u16(), 202);
+    let after = vs.find(&m, OWNER).await.unwrap().unwrap();
+    assert_eq!(after.aktive().count(), 1);
+    assert_eq!(after.lieferende, Some(date!(2026 - 10 - 31)));
 }

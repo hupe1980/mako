@@ -30,8 +30,8 @@ use metering::{MeterInterval, ObisCode, Unit};
 use meterstore::delivery::{MeasurementSeries, MeasurementSource};
 use meterstore::encode::StoredSeries;
 use meterstore::{
-    MeterCatalog, MeterStore, MeterStoreBuilder, PostgresHot, ScopedVersion, SubjectRegistry,
-    TableConfig, Version, VersionScope,
+    ApplicationStatement, MeterCatalog, MeterStore, MeterStoreBuilder, PostgresHot, ScopedVersion,
+    SubjectRegistry, TableConfig, Version, VersionScope,
 };
 
 /// The cold-tier object-store credentials type, owned by `meterstore`. Re-exported
@@ -65,6 +65,10 @@ fn store_err(e: meterstore::Error) -> EdmError {
         return EdmError::Database(e.to_string());
     }
     match &e {
+        meterstore::Error::PredecessorMismatch { .. } => EdmError::Rejected {
+            detail: "reading changed during correction".into(),
+            constraint: Some("predecessor_mismatch".into()),
+        },
         meterstore::Error::SubjectSuppressed => EdmError::Rejected {
             detail: e.to_string(),
             constraint: Some("subject_suppressed".into()),
@@ -86,6 +90,37 @@ fn store_err(e: meterstore::Error) -> EdmError {
         _ => EdmError::Internal(e.to_string()),
     }
 }
+
+/// Run one meterstore write again while its failure is retryable, at most
+/// [`WRITE_ATTEMPTS`] times.
+///
+/// Two deliveries for different MaLos land in the same tables, so one of them
+/// can give up on a lock (`LockTimeout`) or exhaust meterstore's own retry of a
+/// serialization failure (`ConcurrentWrite`). Answering that to the sender turns
+/// ordinary parallel ingest into failed deliveries. Repeating is safe after any
+/// retryable failure, an unknown `Storage` outcome included: meterstore runs no
+/// statement for a write whose rows are already stored (`append_with`,
+/// *Retrying*).
+async fn write_again_on_conflict<T, F, Fut>(mut write: F) -> meterstore::Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = meterstore::Result<T>>,
+{
+    let mut attempt = 1;
+    loop {
+        match write().await {
+            Err(e) if attempt < WRITE_ATTEMPTS && e.is_retryable() => {
+                tracing::debug!(attempt, error = %e, "meterstore write aborted; running it again");
+                tokio::time::sleep(std::time::Duration::from_millis(25 << attempt)).await;
+                attempt += 1;
+            }
+            outcome => return outcome,
+        }
+    }
+}
+
+/// How often [`write_again_on_conflict`] runs one write before answering.
+const WRITE_ATTEMPTS: u32 = 5;
 
 /// Map a **`sqlx`** failure — edmd's own PostgreSQL pool, not meterstore's.
 ///
@@ -214,17 +249,24 @@ fn registry(store: &MeterStore) -> Result<&SubjectRegistry, EdmError> {
     })
 }
 
-/// The identity column every store is keyed on. A reading is unique only *within*
-/// a tenant, so every series read is scoped by it — an unscoped read would fold
-/// two tenants' readings for one MaLo into a single series.
-///
-/// Typed reads scope with `column_eq`; the caller-supplied SQL endpoint cannot,
-/// and uses [`MeterStore::scoped`](meterstore::MeterStore::scoped) instead.
+/// The catalogue binds every table to the deployment tenant.
 pub(crate) const TENANT_COL: &str = "tenant";
 
 /// The tenant identity as the store binds it, for [`SeriesQuery::column_eq`].
 fn tenant_scope(tenant: &str) -> ScalarValue {
     ScalarValue::Utf8(Some(tenant.to_owned()))
+}
+
+// Enrolment precedes append, so a foreign subject must fail before either write.
+fn require_tenant(store: &MeterStore, tenant: &str) -> Result<(), EdmError> {
+    if !store
+        .row_scope()
+        .iter()
+        .any(|(name, value)| name == TENANT_COL && value == &tenant_scope(tenant))
+    {
+        return Err(input_err("delivery outside the catalogue tenant"));
+    }
+    Ok(())
 }
 
 /// The erasure-subject natural id for one MaLo **within a tenant**.
@@ -328,83 +370,33 @@ const METERSTORE_POOL_MAX: u32 = 10;
 /// exhaust PostgreSQL's connection slots (the `SqlCatalog` default is 10).
 const CATALOG_POOL_MAX: u32 = 4;
 
-/// The statement [`forget_ephemeral_catalog`] runs; `meterstore` is
-/// [`CATALOG_NAME`].
-const FORGET_EPHEMERAL_CATALOG: &str = "DO $$ BEGIN
-   IF to_regclass('iceberg_tables') IS NOT NULL THEN
-     DELETE FROM iceberg_tables
-      WHERE catalog_name = 'meterstore' AND metadata_location LIKE 'memory:%';
-   END IF;
- END $$";
-
-/// Drop the catalog entries an in-memory warehouse left behind.
-///
-/// The `SqlCatalog` keeps its table entries in edmd's PostgreSQL database, so
-/// they outlive the process; a `memory://` warehouse does not, and an entry
-/// from the previous run names a metadata file that no longer exists. Loading
-/// it fails the start, so a hot-only deployment could not restart against its
-/// own database. Only entries whose metadata lies in a memory warehouse are
-/// dropped — those name nothing a restart can still read — and only when this
-/// start runs on one; a persistent warehouse's entries are never touched.
-///
-/// A hot-only store loses nothing by it: with `[archive]` off nothing is ever
-/// archived, so the in-memory tables were empty. An `[archive]` that is enabled
-/// on a memory warehouse is refused by the config check, because archived
-/// intervals would vanish with the process.
-///
-/// # Errors
-///
-/// Propagates the database error.
-pub async fn forget_ephemeral_catalog(pool: &PgPool, warehouse_uri: &str) -> anyhow::Result<()> {
-    if !warehouse_uri.starts_with("memory:") {
-        return Ok(());
-    }
-    // `DO`, because the catalog table is created by the catalog itself on its
-    // first start and may not exist yet.
-    sqlx::query(FORGET_EPHEMERAL_CATALOG)
-        .execute(pool)
-        .await
-        .map_err(|e| anyhow::anyhow!("dropping stale in-memory catalog entries: {e}"))?;
-    Ok(())
-}
-
-/// Build edmd's three meter-data tables over **one** shared Iceberg catalog and
-/// **one** DataFusion session.
-///
-/// edmd's storage is exactly the shape [`meterstore::MeterCatalog`] exists for:
-/// the authoritative `meter_reads` intervals, the non-authoritative
-/// `esa_typ2_reads` stream that must never reach a billing query, and the
-/// `meter_readings` Zählerstandsgang — a **point** table, register values at
-/// instants rather than energy over spans. One catalog means one `SqlCatalog`
-/// (one metadata pool) and one `SessionContext`; each table still keeps its own
-/// watermark, archiver and tiering. Each returned [`MeterStore`] is a cheap clone
-/// sharing that session; the [`meterstore::ColdTier`] carries the
-/// [`catalog_facade`](meterstore::ColdTier::catalog_facade) for the read-only
-/// Iceberg REST endpoint.
-///
-/// The cold tier (the `SqlCatalog` + object-store backend chosen from
-/// `warehouse_uri`'s scheme) is built by `meterstore` itself — edmd wires none of
-/// the Iceberg catalog stack directly. Returns `(reads, typ2, zsg, cold)`.
+/// Open all three tables under one tenant scope and retain the Iceberg REST facade.
 pub async fn build_stores(
     tenant: &str,
     database_url: &str,
-    warehouse_uri: &str,
+    warehouse_uri: Option<&str>,
     tiering: TieringConfig,
     auth: &WarehouseAuth,
     erasure_keys: &[Vec<u8>],
-) -> anyhow::Result<(MeterStore, MeterStore, MeterStore, meterstore::ColdTier)> {
-    let cold_tier = meterstore::IcebergSqlCatalog {
-        database_url,
-        warehouse_uri,
-        catalog_name: CATALOG_NAME,
-        namespace: CATALOG_NAMESPACE,
-        file_target_bytes: tiering.cold_file_target_bytes,
-        metadata_pool_max_connections: CATALOG_POOL_MAX,
-        auth,
-    }
-    .build()
-    .await?;
-    let cold = cold_tier.cold();
+) -> anyhow::Result<(MeterCatalog, Option<meterstore::ColdTier>)> {
+    let cold_tier = if let Some(warehouse_uri) = warehouse_uri {
+        Some(
+            meterstore::IcebergSqlCatalog {
+                database_url,
+                warehouse_uri,
+                catalog_name: CATALOG_NAME,
+                namespace: CATALOG_NAMESPACE,
+                file_target_bytes: tiering.cold_file_target_bytes,
+                metadata_pool_max_connections: CATALOG_POOL_MAX,
+                auth,
+            }
+            .build()
+            .await?,
+        )
+    } else {
+        None
+    };
+    let cold = cold_tier.as_ref().map(meterstore::ColdTier::cold);
     // meterstore owns its pool: `Database` applies its TLS rule and frees a
     // dropped lease's advisory lock at check-in, and no sqlx type crosses its
     // API. Sized on its own, beside edmd's business pool and the catalog's.
@@ -429,7 +421,7 @@ pub async fn build_stores(
     // same `(tenant, MaLo)` identifier, so one erasure must unlink all of them.
     let registry = subject_registry(&database, erasure_keys)?.with_namespace(tenant)?;
     let reads = table_builder(
-        &cold,
+        cold.as_ref(),
         &hot,
         &registry,
         READS_TABLE,
@@ -439,7 +431,7 @@ pub async fn build_stores(
     )
     .await?;
     let typ2 = table_builder(
-        &cold,
+        cold.as_ref(),
         &hot,
         &registry,
         TYP2_TABLE,
@@ -453,7 +445,7 @@ pub async fn build_stores(
     // tiered like any other measurement rather than growing without bound in the
     // hot tier beside the intervals it produced.
     let zsg = table_builder(
-        &cold,
+        cold.as_ref(),
         &hot,
         &registry,
         ZSG_TABLE,
@@ -476,22 +468,7 @@ pub async fn build_stores(
         "Missing suppression keys for identity.tenant. Restore the original keys in privacy.retired_erasure_secrets alongside privacy.erasure_secret"
     );
 
-    // Clone the per-table handles out for the two repositories. `MeterStore` is a
-    // cheap Arc-backed clone that shares the session the catalog built, so the
-    // catalog wrapper itself is not kept.
-    let reads_store = catalog
-        .table(READS_TABLE)
-        .expect("reads table registered")
-        .clone();
-    let typ2_store = catalog
-        .table(TYP2_TABLE)
-        .expect("typ2 table registered")
-        .clone();
-    let zsg_store = catalog
-        .table(ZSG_TABLE)
-        .expect("zsg table registered")
-        .clone();
-    Ok((reads_store, typ2_store, zsg_store, cold_tier))
+    Ok((catalog.scoped(TENANT_COL, tenant).await?, cold_tier))
 }
 
 /// The subject registry, with the suppression key ring when one is configured.
@@ -527,7 +504,7 @@ fn subject_registry(
 /// only the ingestion-provenance columns, which the Typ-2 stream does not carry.
 /// Provision the Iceberg table from the exact contract shared with PostgreSQL and the writer.
 async fn table_builder(
-    cold: &Arc<meterstore::IcebergCold>,
+    cold: Option<&Arc<meterstore::IcebergCold>>,
     hot: &Arc<PostgresHot>,
     registry: &SubjectRegistry,
     table_name: &str,
@@ -579,6 +556,10 @@ async fn table_builder(
     if time_model.has_interval_end() {
         config = config.assert_on(meterstore::ReplayField::Span);
     }
+    if authoritative && time_model.has_interval_end() {
+        // Equal numbers from different writers must not count as our own retry.
+        config = config.assertion_column(Field::new("write_ref", DataType::Utf8, true));
+    }
     config = if authoritative {
         // The authoritative store: ingestion provenance and the MaBiS delivery
         // label, plus the GDPR subject reference.
@@ -605,34 +586,20 @@ async fn table_builder(
                 &delivery_paths,
                 true,
             ))
-            // `SG1 RFF+AGI` on the delivering MSCONS 13027 — the Belegnummer of
-            // the ORDERS that ordered these values (MSCONS AHB 3.2 Kap. 11.2 hint
-            // [574]), and the first hop of the PID overview's `EZ-03` routing.
-            //
-            // It is the **only** thing on a value delivery that names the
-            // subscription it belongs to, and a Meldepunkt may carry several: a
-            // subscription is the (Meldepunkt, Messprodukt) pair, and the
-            // catalogue offers `9991 00000 305 6` and `9991 00000 314 7` for
-            // the same Marktlokation. Without it the delivery-surveillance
-            // sweep had to infer the subscription from whichever OBIS registers
-            // had stopped, and could not name the one that is silent.
-            .assertion_column(Field::new("bestellung_ref", DataType::Utf8, true))
+            // Two subscriptions may deliver the same OBIS slot at one MaLo.
+            .identity_column(Field::new("bestellung_ref", DataType::Utf8, false))
     };
     let config = config.build()?;
-
-    // `table_provider` eagerly loads the cold table's schema, so the table must
-    // already exist when we ask for it. On a fresh catalog it does not: the
-    // catalog's `create_tables()` provisions it, but that runs *after* the store is
-    // built — and the provider is needed to build the store. Break the cycle by
-    // provisioning the cold tier here first. It is idempotent (an existing table is
-    // loaded and its partition spec checked, never recreated).
-    cold.create_table_for(&config).await?;
-    let provider = cold.table_provider(table_name).await?;
-    let builder = MeterStore::builder()
-        .hot(hot.clone())
-        .cold(cold.clone(), provider)
-        .table(config)
-        .subject_registry(registry.clone());
+    let builder = MeterStore::builder().hot(hot.clone());
+    let builder = if let Some(cold) = cold {
+        // The provider loads the Iceberg schema eagerly.
+        cold.create_table_for(&config).await?;
+        builder.cold(cold.clone(), cold.table_provider(table_name).await?)
+    } else {
+        builder.without_warehouse()
+    }
+    .table(config)
+    .subject_registry(registry.clone());
     Ok(builder)
 }
 
@@ -1020,6 +987,69 @@ impl MeterStoreTimeSeriesRepository {
         Ok(Some(result))
     }
 
+    /// The displacements of a late delivery whose SQL effects are due, each with
+    /// the value it displaced.
+    ///
+    /// A write that changed the current value is due. So is a `Duplicate` whose
+    /// own row is still the current one: the resend of a delivery whose second
+    /// transaction failed after the cold append, which meterstore answers as a
+    /// duplicate. Its displaced value is read as known just before its own
+    /// transaction time; `late_delivery_effects` then decides whether the
+    /// effects already committed.
+    async fn late_effects<'d>(
+        &self,
+        displacements: &'d [meterstore::session::Displacement],
+    ) -> Result<Vec<(&'d meterstore::session::Displacement, Option<Prior>)>, EdmError> {
+        let mut due = Vec::new();
+        for d in displacements {
+            if d.effect.changed_current_value() {
+                let prior = d.superseded.as_ref().map(|p| Prior {
+                    value: p.value,
+                    quality: p.quality,
+                });
+                due.push((d, prior));
+            } else if d.effect == meterstore::session::Effect::Duplicate
+                && d.current() == &d.written
+            {
+                due.push((d, self.known_before(d).await?));
+            }
+        }
+        Ok(due)
+    }
+
+    /// The value of `d`'s reading as known just before `d` was recorded.
+    async fn known_before(
+        &self,
+        d: &meterstore::session::Displacement,
+    ) -> Result<Option<Prior>, EdmError> {
+        let Some(tenant) = d
+            .identity
+            .iter()
+            .find(|(k, _)| k == "tenant")
+            .map(|(_, v)| v)
+        else {
+            return Err(EdmError::Internal(
+                "a measurement displacement lacks the tenant identity".into(),
+            ));
+        };
+        let before = as_time(d.written.recorded_at) - time::Duration::microseconds(1);
+        let store = self
+            .store
+            .as_known_at(store_timestamp(before)?)
+            .await
+            .map_err(store_err)?;
+        let from = as_time(d.from);
+        let to = d.to.map_or(from + time::Duration::minutes(15), as_time);
+        let reads = read_all_channels(&store, &d.malo_id, tenant, from, to, None, false).await?;
+        Ok(reads
+            .into_iter()
+            .find(|r| r.dtm_from == from && r.obis_code.as_deref() == Some(d.obis_code.as_str()))
+            .map(|r| Prior {
+                value: r.quantity_kwh,
+                quality: r.quality,
+            }))
+    }
+
     /// As [`TimeSeriesRepository::query`], but reading the data **as it was known
     /// at** `as_of` — the § 147 Abs. 1 AO / § 146 Abs. 4 AO (GoBD) point-in-time (bitemporal)
     /// reconstruction.
@@ -1098,36 +1128,18 @@ async fn interval_deliveries(
     sparte: Option<Sparte>,
     billable_only: bool,
 ) -> Result<Vec<StoredSeries>, EdmError> {
-    let table = store.resolved_table();
-    let mut sql = format!(
-        r#"SELECT * FROM "{table}" WHERE tenant = $1 AND malo_id = $2 AND "from" >= $3 AND "from" < $4"#
-    );
-    let mut params = vec![
-        tenant_scope(tenant),
-        ScalarValue::Utf8(Some(malo(malo_id)?.to_string())),
-        crate::server::ts_param(from),
-        crate::server::ts_param(to),
-    ];
-    if let Some(sparte) = sparte {
-        sql.push_str(" AND sparte = $5");
-        params.push(ScalarValue::Utf8(Some(sparte.as_str().into())));
-    }
+    let mut query = store
+        .series(malo(malo_id)?)
+        .map_err(store_err)?
+        .column_eq(TENANT_COL, tenant_scope(tenant))
+        .map_err(store_err)?
+        .range(store_timestamp(from)?, store_timestamp(to)?);
     if billable_only {
-        let mut placeholders = Vec::new();
-        for quality in billable_qualities() {
-            params.push(ScalarValue::Utf8(Some(quality.as_str().into())));
-            placeholders.push(format!("${}", params.len()));
-        }
-        sql.push_str(&format!(" AND quality IN ({})", placeholders.join(",")));
+        query = query.quality_in(&billable_qualities());
     }
-    sql.push_str(r#" ORDER BY "from", obis_code"#);
-    let rows = store
-        .query_with_params(&sql, params)
-        .await
-        .map_err(store_err)?;
-    let mut deliveries = Vec::new();
-    for batch in rows.batches() {
-        deliveries.extend(meterstore::encode::from_record_batch(batch).map_err(store_err)?);
+    let mut deliveries = query.collect_deliveries().await.map_err(store_err)?;
+    if let Some(sparte) = sparte {
+        deliveries.retain(|d| d.sparte == sparte);
     }
     Ok(deliveries)
 }
@@ -1172,8 +1184,51 @@ fn stored_unit(sparte: Sparte) -> Unit {
     sparte.billing_unit()
 }
 
+// A register's default cadence may differ from the actual delivered grid.
+fn interval_resolution(from: OffsetDateTime, to: OffsetDateTime) -> Option<metering::Resolution> {
+    let span = to - from;
+    if span.subsec_nanoseconds() != 0 {
+        return None;
+    }
+    metering::Resolution::from_seconds(span.whole_seconds().try_into().ok()?)
+}
+
+/// A logical register is identified by its measuring location and OBIS code.
+fn delivery_source(
+    source: crate::domain::IngestionSource,
+    operator: metering::ids::BdewCode,
+    channel: &str,
+    obis: Option<&str>,
+    pid: Option<u32>,
+) -> Result<MeasurementSource, EdmError> {
+    use crate::domain::IngestionSource as Source;
+    Ok(match source {
+        Source::Mscons => MeasurementSource::Mscons {
+            pid: pid
+                .filter(|p| *p != 0)
+                .ok_or_else(|| input_err("MSCONS delivery requires a PID"))?,
+            message_ref: None,
+            sender_mp_id: operator,
+        },
+        Source::Manual | Source::Estimated => MeasurementSource::ManualEntry {
+            operator_id: operator.to_string(),
+            reason: source.as_str().into(),
+        },
+        Source::DirectPush | Source::DirectGas | Source::ApiImport | Source::IotPush => {
+            MeasurementSource::DeviceLog {
+                device_id: channel.to_owned(),
+                register: obis.map(str::to_owned),
+            }
+        }
+        Source::AutoSubstitute | Source::Correction => {
+            return Err(input_err("missing substitute or correction provenance"));
+        }
+    })
+}
+
 fn read_to_stored(
     r: &MeterRead,
+    authored: Option<MeasurementSource>,
     arrival: Option<OffsetDateTime>,
     own: Option<&metering::ids::BdewCode>,
 ) -> Result<StoredSeries, EdmError> {
@@ -1197,10 +1252,15 @@ fn read_to_stored(
     let recorded_at = storage_instant(r.valid_from_tx.unwrap_or_else(OffsetDateTime::now_utc));
     let version = version_of(r.mscons_version, arrival.unwrap_or(recorded_at))?;
 
-    let source = MeasurementSource::Mscons {
-        pid: r.pid,
-        message_ref: None,
-        sender_mp_id: operator,
+    let source = match authored {
+        Some(source) => source,
+        None => delivery_source(
+            r.source,
+            operator,
+            r.melo_id.as_deref().unwrap_or(&r.malo_id),
+            r.obis_code.as_deref(),
+            Some(r.pid),
+        )?,
     };
     let mut series = MeasurementSeries::new(
         malo(&r.malo_id)?,
@@ -1212,6 +1272,7 @@ fn read_to_stored(
     // A MeLo is optional on a reading; when present it must be a real
     // Zählpunktbezeichnung, so a malformed one is refused here rather than
     // stored as a string nobody can resolve.
+    series.resolution = interval_resolution(r.dtm_from, r.dtm_to);
     series.melo_id = r
         .melo_id
         .as_deref()
@@ -1248,6 +1309,200 @@ fn read_to_stored(
         "ablesung_herkunft",
         ScalarValue::Utf8(r.ablesung_herkunft.map(|h| h.as_str().to_owned())),
     ))
+}
+
+/// Only displacements that become current affect billing and confirmation.
+fn reading_effects(
+    source: crate::domain::IngestionSource,
+) -> Result<Vec<ApplicationStatement>, EdmError> {
+    Ok(vec![
+        ApplicationStatement::new(
+            r#"UPDATE estimated_read_confirmations c
+          SET status='BESTAETIGT', resolved_at=now(), resolved_by=$1
+          FROM meterstore_written w
+          WHERE w.effect IN ('INSERTED','SUPERSEDED') AND w.quality IN ('MEASURED','CORRECTED')
+            AND c.tenant=w.identity->>'tenant' AND c.malo_id=w.malo_id
+            AND c.dtm_from=w."from" AND c.obis_code_norm=w.obis_code
+            AND c.status IN ('OFFEN','UEBERFAELLIG')"#,
+        )
+        .map_err(store_err)?
+        .bind(source.as_str()),
+        ApplicationStatement::new(
+            r#"INSERT INTO estimated_read_confirmations
+              (tenant, malo_id, dtm_from, dtm_to, obis_code_norm, quality)
+            SELECT identity->>'tenant', malo_id, "from", "to", obis_code, quality
+              FROM meterstore_written WHERE effect IN ('INSERTED','SUPERSEDED')
+              AND quality IN ('ESTIMATED','SUBSTITUTED')
+            ON CONFLICT (tenant, malo_id, dtm_from, obis_code_norm) DO NOTHING"#,
+        )
+        .map_err(store_err)?,
+        ApplicationStatement::new(
+            r#"DELETE FROM meter_billing_periods p USING meterstore_written w
+          WHERE w.effect IN ('INSERTED','SUPERSEDED')
+            AND p.tenant=w.identity->>'tenant' AND p.malo_id=w.malo_id
+            AND p.period_from <= (w."to" AT TIME ZONE 'Europe/Berlin')::date
+            AND p.period_to >= (w."from" AT TIME ZONE 'Europe/Berlin')::date"#,
+        )
+        .map_err(store_err)?,
+    ])
+}
+
+pub(crate) struct ObservedReading {
+    pub read: MeterRead,
+    pub version: ScopedVersion,
+}
+
+impl MeterStoreTimeSeriesRepository {
+    pub(crate) async fn substitution_inputs(
+        &self,
+        q: &TimeSeriesQuery,
+    ) -> Result<Vec<ObservedReading>, EdmError> {
+        let deliveries = interval_deliveries(
+            &self.store,
+            &q.malo_id,
+            &q.tenant,
+            q.from,
+            q.to,
+            q.sparte,
+            false,
+        )
+        .await?;
+        Ok(deliveries
+            .iter()
+            .flat_map(|d| {
+                series_to_reads(
+                    &d.series,
+                    &d.extra,
+                    d.sparte,
+                    &q.tenant,
+                    Some(as_time(d.recorded_at)),
+                )
+                .into_iter()
+                .map(|read| ObservedReading {
+                    read,
+                    version: d.version.clone(),
+                })
+            })
+            .collect())
+    }
+
+    async fn enrol(
+        &self,
+        reads: &[MeterRead],
+        stored: &mut [StoredSeries],
+    ) -> Result<(), EdmError> {
+        // Keyed on `(natural id, retention epoch)`: § 60 Abs. 6 MsbG comes due
+        // per value, so a subject reference belongs to one collection year and a
+        // batch straddling New Year carries two. The instant is the reading's
+        // own, never `now()` — a backfill of 2024 must carry 2024's reference.
+        let mut subjects: HashMap<(String, i32), String> = HashMap::new();
+        for (r, delivery) in reads.iter().zip(stored) {
+            let natural = subject_natural_id(&r.tenant, &r.malo_id);
+            let start = store_timestamp(r.dtm_from)?;
+            let key = (
+                natural.clone(),
+                meterstore::erasure::retention_epoch(start, r.sparte),
+            );
+            let subject = match subjects.get(&key) {
+                Some(s) => s.clone(),
+                None => {
+                    let s = registry(&self.store)?
+                        .register(&natural, start, r.sparte)
+                        .await
+                        .map_err(store_err)?
+                        .as_str()
+                        .to_owned();
+                    subjects.insert(key, s.clone());
+                    s
+                }
+            };
+            delivery
+                .extra
+                .insert("subject_ref".into(), ScalarValue::Utf8(Some(subject)));
+        }
+
+        Ok(())
+    }
+
+    pub(crate) async fn store_substitutes(
+        &self,
+        validated: ValidatedReads,
+        observed: HashMap<OffsetDateTime, ObservedReading>,
+        evidence: HashMap<OffsetDateTime, metering::vee::substitute::Substitute>,
+        operator: String,
+        land: Option<String>,
+    ) -> Result<(), EdmError> {
+        let reads = validated.as_slice();
+        let mut stored = Vec::with_capacity(reads.len());
+        let mut starts = Vec::with_capacity(reads.len());
+        let mut reasons = Vec::with_capacity(reads.len());
+        for r in reads {
+            require_tenant(&self.store, &r.tenant)?;
+            let slot = evidence
+                .get(&r.dtm_from)
+                .filter(|s| storage_instant(as_time(s.to)) == r.dtm_to && s.value == r.quantity_kwh)
+                .ok_or_else(|| input_err("substitute lacks matching calculation evidence"))?;
+            starts.push(slot.from);
+            reasons.push(slot.reason.as_str().to_owned());
+            let mut delivery = read_to_stored(
+                r,
+                Some(MeasurementSource::from(slot)),
+                None,
+                self.own_operator.as_ref(),
+            )?
+            .with_extra(
+                "write_ref",
+                ScalarValue::Utf8(Some(uuid::Uuid::new_v4().to_string())),
+            );
+            let obis = normalise_obis(r.obis_code.as_deref());
+            if let Some(prior) = observed.get(&r.dtm_from) {
+                let old = &prior.read;
+                if old.quality.is_billable()
+                    || old.dtm_to != r.dtm_to
+                    || old.malo_id != r.malo_id
+                    || old.tenant != r.tenant
+                    || old.sparte != r.sparte
+                    || normalise_obis(old.obis_code.as_deref()) != obis
+                    || Some(old.quantity_kwh) != slot.original
+                {
+                    return Err(input_err("substitute does not match a rejected reading"));
+                }
+                delivery.version = prior.version.clone();
+            } else {
+                if slot.original.is_some() {
+                    return Err(input_err("missing substitute predecessor"));
+                }
+                delivery.version =
+                    ScopedVersion::new(delivery.version.scope().clone(), Version::ABSENT);
+            }
+            stored.push(delivery);
+        }
+        self.enrol(reads, &mut stored).await?;
+        // A run targets one register. Pair its reasons with the actual
+        // displacements by instant, independently of storage order.
+        let mut statements = reading_effects(crate::domain::IngestionSource::AutoSubstitute)?;
+        statements.push(ApplicationStatement::new(r#"WITH logged AS (
+            INSERT INTO substitute_value_log
+                (malo_id, dtm_from, dtm_to, reason, substitute_kwh, original_kwh, created_by, tenant, bundesland)
+            SELECT w.malo_id, w."from", w."to", r.reason, w.value, w.prior_value, $3, w.identity->>'tenant', $4
+            FROM meterstore_written w JOIN unnest($1::timestamptz[], $2::text[]) r(start_at, reason)
+              ON w."from"=r.start_at WHERE w.effect IN ('INSERTED','SUPERSEDED')
+            RETURNING dtm_from, reason
+        )
+        INSERT INTO meter_read_corrections
+            (malo_id, dtm_from, dtm_to, obis_code_norm, original_kwh, original_quality,
+             corrected_kwh, corrected_quality, reason, source, corrected_by, tenant)
+        SELECT w.malo_id, w."from", w."to", w.obis_code, w.prior_value, w.prior_quality,
+               w.value, w.quality, l.reason, 'AUTO_SUBSTITUTE', $3, w.identity->>'tenant'
+          FROM meterstore_written w JOIN logged l ON w."from"=l.dtm_from
+         WHERE w.effect='SUPERSEDED'"#).map_err(store_err)?
+            .bind(starts).bind(reasons).bind(operator).bind(land));
+        self.store
+            .correct_if_current_with(&stored, &statements)
+            .await
+            .map_err(store_err)?;
+        Ok(())
+    }
 }
 
 impl TimeSeriesRepository for MeterStoreTimeSeriesRepository {
@@ -1292,54 +1547,69 @@ impl TimeSeriesRepository for MeterStoreTimeSeriesRepository {
         // append. `register` is idempotent, so a re-ingest is one lookup per MaLo.
         let mut stored = reads
             .iter()
-            .map(|r| read_to_stored(r, arrival, self.own_operator.as_ref()))
+            .map(|r| {
+                require_tenant(&self.store, &r.tenant)?;
+                read_to_stored(r, None, arrival, self.own_operator.as_ref())
+            })
             .collect::<Result<Vec<_>, _>>()?;
-        // Keyed on `(natural id, retention epoch)`: § 60 Abs. 6 MsbG comes due
-        // per value, so a subject reference belongs to one collection year and a
-        // batch straddling New Year carries two. The instant is the reading's
-        // own, never `now()` — a backfill of 2024 must carry 2024's reference.
-        let mut subjects: HashMap<(String, i32), String> = HashMap::new();
-        for (r, delivery) in reads.iter().zip(&mut stored) {
-            let natural = subject_natural_id(&r.tenant, &r.malo_id);
-            let start = store_timestamp(r.dtm_from)?;
-            let key = (
-                natural.clone(),
-                meterstore::erasure::retention_epoch(start, r.sparte),
+        self.enrol(reads, &mut stored).await?;
+        let authored = batch_source.is_edmd_authored();
+        let watermark = self.store.watermark().await.map_err(store_err)?.get();
+        if authored
+            || stored
+                .iter()
+                .all(|d| d.series.intervals[0].from() >= watermark)
+        {
+            let mut statements = reading_effects(batch_source)?;
+            statements.push(
+                ApplicationStatement::new(
+                    r#"INSERT INTO meter_read_corrections
+                (malo_id, dtm_from, dtm_to, obis_code_norm, original_kwh, original_quality,
+                 corrected_kwh, corrected_quality, reason, source, corrected_by, tenant)
+                SELECT malo_id, "from", "to", obis_code, prior_value, prior_quality,
+                       value, quality, $1, $2, $3, identity->>'tenant'
+                  FROM meterstore_written WHERE effect='SUPERSEDED'"#,
+                )
+                .map_err(store_err)?
+                .bind(format!(
+                    "Neulieferung über {} überschreibt gespeichertes Intervall (§ 146 Abs. 4 AO)",
+                    batch_source.as_str()
+                ))
+                .bind(correction_source_of(batch_source))
+                .bind(format!("edmd-ingest:{}", batch_source.as_str())),
             );
-            let subject = match subjects.get(&key) {
-                Some(s) => s.clone(),
-                None => {
-                    let s = registry(&self.store)?
-                        .register(&natural, start, r.sparte)
-                        .await
-                        .map_err(store_err)?
-                        .as_str()
-                        .to_owned();
-                    subjects.insert(key, s.clone());
-                    s
+            if authored {
+                // A manual entry without a reviewed predecessor may only fill
+                // an empty slot. Replacements use the correction endpoint.
+                for row in &mut stored {
+                    row.version = ScopedVersion::new(row.version.scope().clone(), Version::ABSENT);
                 }
-            };
-            delivery
-                .extra
-                .insert("subject_ref".into(), ScalarValue::Utf8(Some(subject)));
+                write_again_on_conflict(|| {
+                    self.store.correct_if_current_with(&stored, &statements)
+                })
+                .await
+                .map_err(store_err)?;
+            } else {
+                write_again_on_conflict(|| self.store.append_with(&stored, &statements))
+                    .await
+                    .map_err(store_err)?;
+            }
+            return Ok(());
         }
-
-        // A wire version orders an incoming delivery. An edmd-authored substitute must
-        // take effect even when the faulty value it replaces carries a higher wire version.
-        let displacements = if batch_source.is_edmd_authored() {
-            self.store.append_authoritative(&stored).await
-        } else {
-            self.store.append(&stored).await
-        }
-        .map_err(store_err)?
-        .displacements;
+        // Late market deliveries retain wire ordering. Routed append returns
+        // their displacements after publication, so SQL follows separately —
+        // the cold tier cannot join a PostgreSQL transaction.
+        let displacements = self
+            .store
+            .append(&stored)
+            .await
+            .map_err(store_err)?
+            .displacements;
+        let effects = self.late_effects(&displacements).await?;
 
         // ── § 60 Abs. 6 audit + § 60 Abs. 1 confirmation, from displacements ──
         let mut tx = self.pool.begin().await.map_err(pg_err)?;
-        for d in &displacements {
-            if !d.effect.changed_current_value() {
-                continue; // Shadowed / Duplicate: nothing became current.
-            }
+        for (d, prior) in &effects {
             let tenant = d
                 .identity
                 .iter()
@@ -1351,7 +1621,27 @@ impl TimeSeriesRepository for MeterStoreTimeSeriesRepository {
                     )
                 })?;
 
-            if let Some(prior) = d.superseded.as_ref() {
+            // The marker is what makes a resend complete a second transaction
+            // that failed: present, the effects below committed already.
+            let fresh = sqlx::query(
+                r"INSERT INTO late_delivery_effects (tenant, malo_id, obis_code_norm, dtm_from, recorded_at)
+                  VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",
+            )
+            .bind(tenant)
+            .bind(&d.malo_id)
+            .bind(&d.obis_code)
+            .bind(as_time(d.from))
+            .bind(as_time(d.written.recorded_at))
+            .execute(&mut *tx)
+            .await
+            .map_err(pg_err)?
+            .rows_affected()
+                == 1;
+            if !fresh {
+                continue;
+            }
+
+            if let Some(prior) = prior {
                 // A prior value stopped being current → immutable audit row.
                 // § 146 Abs. 4 AO requires the superseded figure to stay
                 // recoverable; the row is reconstructed from the write's own
@@ -1749,13 +2039,20 @@ impl TimeSeriesRepository for MeterStoreTimeSeriesRepository {
     ) -> Result<Vec<uuid::Uuid>, EdmError> {
         use crate::domain::CorrectionSource;
 
-        // Validate the entire request and stage the business rows before the tiered
-        // write. SQL and meterstore have separate commit boundaries.
-        let mut tx = self.pool.begin().await.map_err(pg_err)?;
+        require_tenant(&self.store, tenant)?;
+        if records.is_empty() {
+            return Ok(Vec::new());
+        }
+        if records.iter().any(|r| r.correction_id.is_some()) {
+            let watermark = self.store.watermark().await.map_err(store_err)?.get();
+            if records.iter().any(|r| r.dtm_from < as_time(watermark)) {
+                self.store.resolve_intents().await.map_err(store_err)?;
+            }
+        }
+        let mut statements = reading_effects(crate::domain::IngestionSource::Correction)?;
         let mut stored = Vec::with_capacity(records.len());
         let mut ids = Vec::with_capacity(records.len());
-        let mut touched: Vec<(String, OffsetDateTime, OffsetDateTime)> =
-            Vec::with_capacity(records.len());
+        let mut seen_ids = std::collections::HashSet::new();
         for rec in records {
             quantity_mantissa(rec.original_kwh)?;
             quantity_mantissa(rec.corrected_kwh)?;
@@ -1778,34 +2075,53 @@ impl TimeSeriesRepository for MeterStoreTimeSeriesRepository {
                 CorrectionSource::Other => "OTHER",
             };
             let obis_norm = normalise_obis(rec.obis_code.as_deref());
-            let row = sqlx::query(
+            let correction_id = rec.correction_id.unwrap_or_else(uuid::Uuid::new_v4);
+            if !seen_ids.insert(correction_id) {
+                return Err(input_err("duplicate correction_id in batch"));
+            }
+            ids.push(correction_id);
+            // Meterstore compares assertion columns for retries. Equal amounts
+            // alone cannot identify the author or the reason for a correction.
+            use sha2::{Digest, Sha256};
+            let write_ref = hex::encode(Sha256::digest(
+                serde_json::to_vec(&(tenant, correction_id, rec)).map_err(input_err)?,
+            ));
+            // Receipts remain authoritative after a later value wins the slot.
+            if rec.correction_id.is_some() {
+                let recorded: Option<Option<String>> = sqlx::query_scalar(
+                    "SELECT write_ref FROM meter_read_corrections WHERE tenant=$1 AND correction_id=$2"
+                ).bind(tenant).bind(correction_id).fetch_optional(&self.pool).await.map_err(pg_err)?;
+                if let Some(reference) = recorded {
+                    if reference.as_deref() == Some(write_ref.as_str()) {
+                        continue;
+                    }
+                    return Err(input_err(
+                        "correction_id already used for a different request",
+                    ));
+                }
+            }
+            let receipt = ApplicationStatement::new(
                 r"INSERT INTO meter_read_corrections
                       (malo_id, dtm_from, dtm_to, obis_code_norm,
                        original_kwh, original_quality, corrected_kwh, corrected_quality,
-                       reason, source, corrected_by, process_id, pid, tenant)
-                  VALUES ($1,$2,$3,$14,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
-                  RETURNING correction_id",
-            )
+                       reason, source, corrected_by, process_id, pid, tenant, correction_id, write_ref)
+                  VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::text::uuid,$13::bigint::int,$14,$15::text::uuid,$16)",
+            ).map_err(store_err)?
             .bind(&rec.malo_id)
-            .bind(from)
-            .bind(to)
+            .bind(store_timestamp(from)?)
+            .bind(store_timestamp(to)?)
+            .bind(&obis_norm)
             .bind(rec.original_kwh)
             .bind(quality_to_str(rec.original_quality))
             .bind(rec.corrected_kwh)
             .bind(quality_to_str(rec.corrected_quality))
             .bind(&rec.reason)
             .bind(source_str)
-            .bind(&rec.corrected_by)
-            .bind(rec.process_id)
-            .bind(rec.pid.map(|p| p as i32))
+            .bind(rec.corrected_by.clone())
+            .bind(rec.process_id.map(|id| id.to_string()))
+            .bind(rec.pid)
             .bind(tenant)
-            .bind(&obis_norm)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(pg_err)?;
-            let correction_id: uuid::Uuid = row.try_get("correction_id").map_err(pg_err)?;
-            ids.push(correction_id);
-            touched.push((rec.malo_id.clone(), from, to));
+            .bind(correction_id.to_string()).bind(&write_ref);
 
             // The stored register, month and parties identify exactly one value to
             // replace. A wider range can otherwise borrow an adjacent slot’s metadata.
@@ -1821,16 +2137,14 @@ impl TimeSeriesRepository for MeterStoreTimeSeriesRepository {
                 .obis(rec.obis_code.as_deref().unwrap_or_default())
                 .map_err(store_err)?
                 .range(store_timestamp(from)?, store_timestamp(to)?)
-                .collect_resolved()
+                .collect_deliveries()
                 .await
-                .map_err(store_err)?
-                .ok_or_else(|| {
-                    input_err(format!(
-                        "MaLo {}: no stored reading in [{}, {}) to correct — its Sparte and \
-                         reporting operator come from that reading",
-                        rec.malo_id, from, to
-                    ))
-                })?;
+                .map_err(store_err)?;
+            let [original] = original.as_slice() else {
+                return Err(input_err(
+                    "a correction must match exactly one stored delivery",
+                ));
+            };
             let [interval] = original.series.intervals.as_slice() else {
                 return Err(input_err("a correction must identify one stored interval"));
             };
@@ -1843,6 +2157,8 @@ impl TimeSeriesRepository for MeterStoreTimeSeriesRepository {
                     "the original span, quantity and quality must match the stored reading",
                 ));
             }
+            statements.push(receipt);
+
             let sparte = original.sparte;
             let operator = extra_str(&original.extra, "sender_mp_id");
             let corrected = MeterRead {
@@ -1878,63 +2194,36 @@ impl TimeSeriesRepository for MeterStoreTimeSeriesRepository {
                 .await
                 .map_err(store_err)?;
             // Submit all corrected values together after preparing every interval.
-            stored.push(
-                read_to_stored(&corrected, None, self.own_operator.as_ref())?.with_extra(
-                    "subject_ref",
-                    ScalarValue::Utf8(Some(subject.as_str().to_owned())),
-                ),
+            let mut successor = read_to_stored(
+                &corrected,
+                Some(MeasurementSource::RetroactiveCorrection {
+                    correction_ref: correction_id.to_string(),
+                    corrected_by: rec
+                        .corrected_by
+                        .clone()
+                        .filter(|s| !s.trim().is_empty())
+                        .ok_or_else(|| input_err("correction requires an actor"))?,
+                }),
+                None,
+                self.own_operator.as_ref(),
+            )?
+            .with_extra(
+                "subject_ref",
+                ScalarValue::Utf8(Some(subject.as_str().to_owned())),
             );
-
-            // 3. § 60 Abs. 1: a corrected real value discharges the open
-            //    confirmation for the slot.
-            if matches!(
-                rec.corrected_quality,
-                QualityFlag::Measured | QualityFlag::Corrected
-            ) {
-                sqlx::query(
-                    r"UPDATE estimated_read_confirmations
-                      SET status='BESTAETIGT', resolved_at=now(), resolved_by=$5
-                      WHERE tenant=$4 AND malo_id=$1 AND dtm_from=$2 AND obis_code_norm=$3
-                        AND status IN ('OFFEN','UEBERFAELLIG')",
-                )
-                .bind(&rec.malo_id)
-                .bind(from)
-                .bind(&obis_norm)
-                .bind(tenant)
-                .bind(source_str)
-                .execute(&mut *tx)
+            successor
+                .extra
+                .insert("write_ref".into(), ScalarValue::Utf8(Some(write_ref)));
+            // Compare against the exact version whose amount and quality we checked.
+            successor.version = original.version.clone();
+            stored.push(successor);
+        }
+        if !stored.is_empty() {
+            self.store
+                .correct_if_current_with(&stored, &statements)
                 .await
-                .map_err(pg_err)?;
-            }
+                .map_err(store_err)?;
         }
-
-        // 4. Drop the cached billing-period aggregates the corrected intervals
-        //    fall inside. `billing_period` is read-through, so a stale cache row
-        //    is not merely old — it is what `invoicd` and `netzbilanzd` invoice
-        //    from, and it would keep serving the pre-correction total forever.
-        //    The ingest path has always done this; the correction path did not,
-        //    which made an explicit § 60 correction the one write that could not
-        //    reach a bill.
-        for (malo_id, from, to) in &touched {
-            sqlx::query(
-                r"DELETE FROM meter_billing_periods
-                  WHERE tenant = $1 AND malo_id = $2
-                    AND period_from <= $4::date AND period_to >= $3::date",
-            )
-            .bind(tenant)
-            .bind(malo_id)
-            .bind(mako_fristen::berlin_date(*from))
-            .bind(mako_fristen::berlin_date(*to))
-            .execute(&mut *tx)
-            .await
-            .map_err(pg_err)?;
-        }
-
-        self.store
-            .append_authoritative(&stored)
-            .await
-            .map_err(store_err)?;
-        tx.commit().await.map_err(pg_err)?;
         Ok(ids)
     }
 
@@ -1959,12 +2248,13 @@ impl TimeSeriesRepository for MeterStoreTimeSeriesRepository {
             scope: VersionScope,
             source: crate::domain::IngestionSource,
             sender: Option<&'a str>,
-            session: Option<&'a str>,
+            mscons_pid: Option<u32>,
             origin: Option<crate::domain::AblesungHerkunft>,
         }
 
         let mut groups = HashMap::new();
         for r in readings {
+            require_tenant(&self.zsg, &r.tenant)?;
             quantity_mantissa(r.zaehlerstand)?;
             let operator = reading_operator(r.sender_mp_id.as_deref(), self.own_operator.as_ref())?;
             let at = storage_instant(r.read_at);
@@ -1988,7 +2278,7 @@ impl TimeSeriesRepository for MeterStoreTimeSeriesRepository {
                     .map_err(input_err)?,
                 source: r.source,
                 sender: r.sender_mp_id.as_deref(),
-                session: r.push_session.as_deref(),
+                mscons_pid: r.mscons_pid,
                 origin: r.ablesung_herkunft,
             };
             let obis_code = Some(key.obis);
@@ -2017,17 +2307,13 @@ impl TimeSeriesRepository for MeterStoreTimeSeriesRepository {
                 .map_err(store_err)?;
             let cadence = metering::series::reading::detect_reading_cadence(&values);
             let operator = key.scope.operator();
-            let source = match key.source {
-                crate::domain::IngestionSource::Manual => MeasurementSource::ManualEntry {
-                    operator_id: operator.to_string(),
-                    reason: "Ablesung".to_owned(),
-                },
-                _ => MeasurementSource::Mscons {
-                    pid: 0,
-                    message_ref: key.session.map(str::to_owned),
-                    sender_mp_id: operator,
-                },
-            };
+            let source = delivery_source(
+                key.source,
+                operator,
+                &key.melo.to_string(),
+                Some(&key.obis.to_string()),
+                key.mscons_pid,
+            )?;
             let mut stored = meterstore::encode::StoredReadings::new(
                 key.malo,
                 key.obis,
@@ -2112,6 +2398,10 @@ impl TimeSeriesRepository for MeterStoreTimeSeriesRepository {
                             crate::domain::IngestionSource::from_db_str(&s)
                         }),
                     sender_mp_id: extra_str(&d.extra, "sender_mp_id"),
+                    mscons_pid: match &d.source {
+                        MeasurementSource::Mscons { pid, .. } => Some(*pid),
+                        _ => None,
+                    },
                     push_session: None,
                     ablesung_herkunft: extra_str(&d.extra, "ablesung_herkunft")
                         .as_deref()
@@ -2259,6 +2549,12 @@ fn typ2_to_stored(
     r: &Typ2Read,
     own: Option<&metering::ids::BdewCode>,
 ) -> Result<StoredSeries, EdmError> {
+    if r.bestellung_ref
+        .as_deref()
+        .is_none_or(|id| id.trim().is_empty())
+    {
+        return Err(input_err("Typ-2 delivery requires bestellung_ref"));
+    }
     quantity_mantissa(r.quantity_kwh)?;
     let obis = r
         .obis_code
@@ -2285,10 +2581,19 @@ fn typ2_to_stored(
     // millisecond resolution (see `version_of`): two deliveries in the same
     // second are two versions rather than one merge-key conflict.
     let version = version_of(None, recorded_at)?;
-    let source = MeasurementSource::Mscons {
-        pid: r.pid,
-        message_ref: None,
-        sender_mp_id: operator,
+    let source = match r.delivery_path {
+        Typ2DeliveryPath::MsconsBackend => MeasurementSource::Mscons {
+            pid: r.pid,
+            message_ref: None,
+            sender_mp_id: operator,
+        },
+        Typ2DeliveryPath::SmgwDirect => MeasurementSource::DeviceLog {
+            device_id: r
+                .melo_id
+                .clone()
+                .ok_or_else(|| input_err("direct Typ-2 delivery requires melo_id"))?,
+            register: r.obis_code.clone(),
+        },
     };
     let mut series = MeasurementSeries::new(
         malo(&r.malo_id)?,
@@ -2300,6 +2605,7 @@ fn typ2_to_stored(
     // A MeLo is optional on a reading; when present it must be a real
     // Zählpunktbezeichnung, so a malformed one is refused here rather than
     // stored as a string nobody can resolve.
+    series.resolution = interval_resolution(r.dtm_from, r.dtm_to);
     series.melo_id = r
         .melo_id
         .as_deref()
@@ -2338,6 +2644,9 @@ impl Typ2Repository for MeterStoreTyp2Repository {
     async fn store_typ2_reads(&self, reads: &[Typ2Read]) -> Result<(), EdmError> {
         if reads.is_empty() {
             return Ok(());
+        }
+        for r in reads {
+            require_tenant(&self.store, &r.tenant)?;
         }
         // Same erasure enrolment as the authoritative store, and deliberately the
         // same natural id: one `(tenant, MaLo)` subject, one mapping, so a single
@@ -2576,14 +2885,6 @@ fn str_to_sparte(s: &str) -> Option<Sparte> {
 #[cfg(test)]
 mod tests {
 
-    #[test]
-    fn the_ephemeral_catalog_reset_names_edmds_own_catalog() {
-        assert!(
-            super::FORGET_EPHEMERAL_CATALOG
-                .contains(&format!("catalog_name = '{}'", super::CATALOG_NAME))
-        );
-    }
-
     use super::*;
     use time::macros::datetime;
 
@@ -2744,5 +3045,54 @@ mod tests {
         // Electricity's long day *is* the Sunday — the two calendars differ.
         let (from, to) = period_window(Sparte::Strom, sunday, sunday).expect("in the calendar");
         assert_eq!((to - from).whole_hours(), 25);
+    }
+}
+
+/// A reading's value and quality before a write displaced it.
+struct Prior {
+    value: Decimal,
+    quality: QualityFlag,
+}
+
+#[cfg(test)]
+mod write_again_tests {
+    use super::{WRITE_ATTEMPTS, write_again_on_conflict};
+    use std::cell::Cell;
+
+    /// A retryable failure is run again until the write commits or the attempts
+    /// run out; a refusal is answered at once.
+    #[tokio::test]
+    async fn only_a_retryable_failure_runs_again() {
+        let calls = Cell::new(0);
+        let outcome = write_again_on_conflict(|| {
+            calls.set(calls.get() + 1);
+            async {
+                if calls.get() < 3 {
+                    Err(meterstore::Error::ConcurrentWrite)
+                } else {
+                    Ok(())
+                }
+            }
+        })
+        .await;
+        assert!(outcome.is_ok());
+        assert_eq!(calls.get(), 3);
+
+        let calls = Cell::new(0);
+        let outcome: meterstore::Result<()> = write_again_on_conflict(|| {
+            calls.set(calls.get() + 1);
+            async { Err(meterstore::Error::Storage("connection reset".into())) }
+        })
+        .await;
+        assert!(matches!(outcome, Err(meterstore::Error::Storage(_))));
+        assert_eq!(calls.get(), WRITE_ATTEMPTS);
+
+        let calls = Cell::new(0);
+        let _ = write_again_on_conflict(|| {
+            calls.set(calls.get() + 1);
+            async { Err::<(), _>(meterstore::Error::config("refused")) }
+        })
+        .await;
+        assert_eq!(calls.get(), 1);
     }
 }

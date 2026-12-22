@@ -115,6 +115,7 @@
 //! ```
 #![forbid(unsafe_code)]
 
+pub mod bilanzausgleich;
 pub mod billing;
 /// BO4E bridge (feature `bo4e`): [`crate::InvoiceDocument`] → `rubo4e` Rechnung.
 #[cfg(feature = "bo4e")]
@@ -139,6 +140,11 @@ pub mod umsatzsteuer;
 /// here; it just belongs to the domain crate rather than the engine.
 pub type EuroAmount = ::billing::Amount<5>;
 
+pub use bilanzausgleich::{
+    Anpassung, Anwendungsbereich, Aufwendungsersatz, IntradayIndex, IntradayPreis,
+    Kostenanerkennung, Quartal, Quartalswerte, Viertelstunde, aufwendungsersatz, kostenanerkennung,
+    quartalswerte,
+};
 pub use billing::{
     correct, reverse, settle_abschlag, settle_gas_awh, settle_mmm, settle_msb, settle_nne,
 };
@@ -160,9 +166,7 @@ pub use regulatory::{
     SECT19_ABS3_LETZTER_TAG,
     SECT19_ABS3_UEBERGANG_ENDE,
 };
-pub use stromsteuer::{
-    STROMSTEUER_REGELSATZ_CT_PER_KWH, STROMSTEUER_SERIE, SatzZeile, stromsteuer_for_year,
-};
+pub use stromsteuer::{stromsteuer_for_year, stromsteuer_rechtsgrundlage};
 pub use types::{
     // Abschlagsrechnung — a payment on account, and its later deduction.
     AbschlagGrundlage,

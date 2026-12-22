@@ -282,6 +282,20 @@ async fn settled_then_second_spawns<W>(
     };
     let location = makod::ingest_dispatcher::extract_malo_from_msg(&msg);
     let key = match (pid, location.as_str()) {
+        (55022, _) => {
+            let edi_energy::AnyMessage::Utilmd(u) = &msg else {
+                unreachable!()
+            };
+            serde_json::json!([
+                "strom-withdrawal",
+                pid,
+                SENDER,
+                OWN,
+                u.bgm().unwrap().document_id,
+                u.transactions()[0].vorgangsnummer().unwrap()
+            ])
+            .to_string()
+        }
         (44022, _) => {
             let edi_energy::AnyMessage::Utilmd(withdrawal) = &msg else {
                 panic!("44022 is a UTILMD");
@@ -314,7 +328,7 @@ async fn settled_then_second_spawns<W>(
             .expect("the process settles");
     }
     // The original reference remains occupied after settlement; a new inquiry has a new reference.
-    let msg = if matches!(pid, 17103 | 55010 | 35001 | 44022 | 44112) {
+    let msg = if matches!(pid, 17103 | 55010 | 35001 | 44022 | 44112 | 55022) {
         let duplicate = d
             .dispatch(&msg, workflow, pid, time::OffsetDateTime::now_utc())
             .await;

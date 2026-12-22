@@ -59,9 +59,11 @@
 //! [`DatenabrufMsbCommand::SendZaehlerstaende`]: the Messlokation with its
 //! Zähler (`SG7 RFF+MG`), or for values from an iMS the Konfigurations-ID
 //! (`SG7 RFF+AGK`) and no Lokation, each Stand with its Gültigkeitsdatum
-//! (MSCONS AHB 3.2 Kap. 6.3.1, S. 23–29). The Energiemenge Einzelwert (`Z35`)
-//! and `BGM+Z28` are not sent from here, and a command for one is refused
-//! naming it. An
+//! (MSCONS AHB 3.2 Kap. 6.3.1, S. 23–29). The Energiemenge Einzelwert
+//! (`IMD++Z35`) goes out on MSCONS 13019 (lfd. Nr. 25720) and the Energiemenge
+//! und Leistungsmaximum (`BGM+Z28`) on 13016 (lfd. Nr. 25740), both for the
+//! Marktlokation, through [`DatenabrufMsbCommand::SendEnergiemenge`] (MSCONS
+//! AHB 3.2 Kap. 6.3.7, S. 33–43). An
 //! Anforderung 17004 or a Reklamation 17113 is answered by the referenced
 //! Use-Case „Aufbereitung und Übermittlung von Werten" (WiM Strom Teil 2 Kap.
 //! 2.6.3 Nr. 3, S. 43; Kap. 2.7.3), not by a message of this process.
@@ -156,6 +158,22 @@ pub const LASTGANG_MELO_PID: u32 = 13_018;
 pub const LASTGANG_MALO_PID: u32 = 13_025;
 /// MSCONS 13017 „Zählerstand (Strom)" — the answer to `IMD++Z12`.
 pub const ZAEHLERSTAND_PID: u32 = 13_017;
+/// MSCONS 13019 „Energiemenge (Strom)" — the answer to `IMD++Z35`.
+pub const ENERGIEMENGE_PID: u32 = 13_019;
+/// MSCONS 13016 „Energiemenge u. Leistungsmax. (Strom)" — the answer to `BGM+Z28`.
+pub const ENERGIEMENGE_LEISTUNGSMAX_PID: u32 = 13_016;
+
+/// The MSCONS an Anfrage von Werten for an Energiemenge is answered on:
+/// `IMD++Z35` on 13019, `BGM+Z28` on 13016 (Anwendungsübersicht der
+/// Prüfidentifikatoren 4.0, lfd. Nr. 25720 and 25740).
+#[must_use]
+pub fn energiemenge_pid(anfrage: &WerteAnfrage) -> Option<u32> {
+    match (anfrage.bgm.as_str(), anfrage.leistung.as_deref()) {
+        ("7", Some("Z35")) => Some(ENERGIEMENGE_PID),
+        ("Z28", _) => Some(ENERGIEMENGE_LEISTUNGSMAX_PID),
+        _ => None,
+    }
+}
 
 /// The MSCONS that carries the values a received Anfrage von Werten asks for
 /// (see the module table), or why none is sent from here.
@@ -178,9 +196,16 @@ pub fn werte_pid(pid: u32, anfrage: &WerteAnfrage) -> Result<u32, String> {
             "a Zählerstand Anfrage is answered on MSCONS {ZAEHLERSTAND_PID} with its \
              zaehlerstaende, not with interval werte"
         )),
+        _ if energiemenge_pid(anfrage).is_some() => Err(format!(
+            "an Anfrage BGM+{} IMD {:?} is answered on MSCONS {} with its energiemenge, \
+             not with interval werte",
+            anfrage.bgm,
+            anfrage.leistung,
+            energiemenge_pid(anfrage).unwrap_or_default()
+        )),
         (bgm, leistung) => Err(format!(
-            "the values of an Anfrage BGM+{bgm} IMD {leistung:?} are not sent from here — only \
-             Lastgangdaten (MSCONS 13018 / 13025)"
+            "an Anfrage BGM+{bgm} IMD {leistung:?} asks for nothing an Anfrage von Werten \
+             names (ORDERS AHB 1.1b Kap. 4.1.2.1)"
         )),
     }
 }
@@ -280,7 +305,7 @@ pub enum DatenabrufMsbEvent {
         /// Issued intervals available for a later Reklamation after delivery.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         reads: Vec<IssuedInterval>,
-        /// 13018 or 13025.
+        /// 13016, 13017, 13018, 13019 or 13025.
         pid: Pruefidentifikator,
         /// Reference of the outbound MSCONS.
         message_ref: MessageRef,
@@ -336,7 +361,7 @@ impl EventPayload for DatenabrufMsbEvent {
 ///
 /// ```text
 /// New → Offen → Abgelehnt         (ORDRSP 19102 / 19007 / 19114 sent)
-///            ↘ Beantwortet       (MSCONS 13018 / 13025 sent)
+///            ↘ Beantwortet       (MSCONS 13016 / 13017 / 13018 / 13019 / 13025 sent)
 ///            ↘ FristAbgelaufen   (the window passed; still owed)
 ///     ↘ Ungueltig                 (AHB check failed)
 /// ```
@@ -388,6 +413,20 @@ pub enum DatenabrufMsbState {
 }
 
 impl DatenabrufMsbState {
+    /// The answer remains due after the Frist lapses.
+    #[must_use]
+    pub fn outstanding_order(&self) -> Option<(Pruefidentifikator, &WerteAnfrage)> {
+        match self {
+            Self::Offen { pid, anfrage } | Self::FristAbgelaufen { pid, anfrage, .. } => {
+                Some((*pid, anfrage))
+            }
+            Self::New
+            | Self::Ungueltig { .. }
+            | Self::Abgelehnt { .. }
+            | Self::Beantwortet { .. } => None,
+        }
+    }
+
     /// Stable label of the variant.
     #[must_use]
     pub const fn label(&self) -> &'static str {
@@ -454,6 +493,22 @@ pub enum DatenabrufMsbCommand {
         konfigurations_id: Option<String>,
         /// The Stände, one per OBIS-Kennzahl.
         staende: Vec<mako_engine::payload::MsconsZaehlerstand>,
+        /// Reference of the outbound MSCONS.
+        message_ref: MessageRef,
+    },
+    /// The MSB sends the Energiemenge an Anfrage for `IMD++Z35` (MSCONS
+    /// 13019) or `BGM+Z28` (13016, with its Leistungsmaxima) asked for.
+    SendEnergiemenge {
+        /// The Energiemenge with its Messperiode (`DTM+163`/`164`).
+        arbeit: mako_engine::payload::MsconsWert,
+        /// 13016: the Leistungsmaxima, each with its Leistungsperiode
+        /// (`DTM+306`). Empty on 13019.
+        #[cfg_attr(feature = "testing", serde(default))]
+        leistungsmaxima: Vec<mako_engine::payload::MsconsWert>,
+        /// 13019: the two `SG10 STS+10` Messklassifizierungen — the Stand at
+        /// the start (`Z36` or `Z38`) and at the end (`Z37` or `Z39`).
+        #[cfg_attr(feature = "testing", serde(default))]
+        messklassifizierung: Vec<String>,
         /// Reference of the outbound MSCONS.
         message_ref: MessageRef,
     },
@@ -603,6 +658,130 @@ fn zaehlerstaende(
     Ok(WorkflowOutput::with_outbox(
         vec![DatenabrufMsbEvent::WerteGesendet {
             reads: Vec::new(),
+            pid: answer,
+            message_ref,
+        }],
+        vec![
+            mako_engine::outbox::PendingOutbox::typed(anfrage.anfragender.as_str(), &payload)
+                .caused_by(0),
+        ],
+    ))
+}
+
+/// The MSCONS 13019 or 13016 carrying the Energiemenge an Anfrage asked for
+/// (MSCONS AHB 3.2 Kap. 6.3.7, S. 33–43).
+fn energiemenge(
+    pid: Pruefidentifikator,
+    anfrage: &WerteAnfrage,
+    arbeit: mako_engine::payload::MsconsWert,
+    leistungsmaxima: Vec<mako_engine::payload::MsconsWert>,
+    messklassifizierung: Vec<String>,
+    message_ref: MessageRef,
+) -> Result<WorkflowOutput<DatenabrufMsbEvent>, WorkflowError> {
+    let mscons = energiemenge_pid(anfrage)
+        .filter(|_| pid.as_u32() == ANFRAGE_WERTE_PID)
+        .ok_or_else(|| {
+            WorkflowError::validation(format!(
+                "only an Anfrage von Werten {ANFRAGE_WERTE_PID} with IMD++Z35 or BGM+Z28 is \
+                 answered with an Energiemenge; this one is ORDERS {pid} BGM+{} IMD {:?}",
+                anfrage.bgm, anfrage.leistung
+            ))
+        })?;
+    let (Some(from), Some(to)) = (
+        arbeit.from.clone().filter(|f| !f.is_empty()),
+        arbeit.to.clone().filter(|t| !t.is_empty()),
+    ) else {
+        return Err(WorkflowError::validation(
+            "the Energiemenge names its Messperiode (SG10 DTM+163 and DTM+164, Muss)",
+        ));
+    };
+    if arbeit.quantity.trim().is_empty() {
+        return Err(WorkflowError::validation(
+            "the Energiemenge carries its quantity (SG10 QTY is Muss)",
+        ));
+    }
+    for wert in std::iter::once(&arbeit).chain(&leistungsmaxima) {
+        let named = |v: &Option<String>| v.as_deref().is_some_and(|s| !s.is_empty());
+        if wert.ersatzwert && !(named(&wert.ersatzwert_verfahren) && named(&wert.ersatzwert_grund))
+        {
+            return Err(WorkflowError::validation(
+                "an Ersatzwert names its Verfahren (STS+Z32) and Grund (STS+Z40), Muss beside \
+                 a QTY+67 ([92])",
+            ));
+        }
+    }
+    if mscons == ENERGIEMENGE_PID {
+        // `SG10 STS+10` is Muss on a MSB's 13019 for a Marktlokation under
+        // `BGM+7` and stands exactly twice per `SG9 LIN` (`[68]` ∧ `[35]` ∧
+        // `[46]` ∧ `[2003]`, MSCONS AHB 3.2 S. 42–43): the Stand at the start
+        // of the Energiemenge and the one at its end.
+        let beginn = messklassifizierung
+            .iter()
+            .filter(|k| matches!(k.as_str(), "Z36" | "Z38"))
+            .count();
+        let ende = messklassifizierung
+            .iter()
+            .filter(|k| matches!(k.as_str(), "Z37" | "Z39"))
+            .count();
+        if messklassifizierung.len() != 2 || beginn != 1 || ende != 1 {
+            return Err(WorkflowError::validation(
+                "a 13019 carries two Messklassifizierungen (SG10 STS+10, [2003]): the start \
+                 (Z36 Zählerstand vorhanden / Z38 Mengenabgrenzung) and the end (Z37 / Z39)",
+            ));
+        }
+        if !leistungsmaxima.is_empty() {
+            return Err(WorkflowError::validation(format!(
+                "a 13019 carries the Energiemenge alone; a Leistungsmaximum answers BGM+Z28 \
+                 on {ENERGIEMENGE_LEISTUNGSMAX_PID}"
+            )));
+        }
+    } else {
+        if !messklassifizierung.is_empty() {
+            return Err(WorkflowError::validation(
+                "SG10 STS+10 Messklassifizierung is a place of the 13019 column only",
+            ));
+        }
+        if leistungsmaxima.is_empty() || leistungsmaxima.len() > 2 {
+            return Err(WorkflowError::validation(
+                "a 13016 carries one or two Leistungsmaxima beside the Energiemenge, each with \
+                 its Leistungsperiode (SG10 DTM+306)",
+            ));
+        }
+        if leistungsmaxima
+            .iter()
+            .any(|m| m.period.as_deref().is_none_or(str::is_empty))
+        {
+            return Err(WorkflowError::validation(
+                "every Leistungsmaximum names its Leistungsperiode (SG10 DTM+306, Muss)",
+            ));
+        }
+    }
+    let reads = vec![IssuedInterval {
+        obis_code: arbeit
+            .obis
+            .clone()
+            .unwrap_or_else(|| "1-1:1.9.0".to_owned()),
+        dtm_from: from,
+        dtm_to: to,
+    }];
+    let payload = mako_engine::payload::MsconsPayload {
+        pid: Some(mscons),
+        sender_mp_id: Some(anfrage.empfaenger.as_str().to_owned()),
+        receiver_mp_id: Some(anfrage.anfragender.as_str().to_owned()),
+        message_ref: Some(message_ref.as_str().to_owned()),
+        // `SG1 RFF+AGI` — the 17102's `BGM` DE 1004 (`[529]`).
+        korrelation_ref: Some(anfrage.dokumentennummer.clone()),
+        malo_id: Some(anfrage.lokation_id.clone()),
+        arbeit: Some(arbeit),
+        leistungsmaxima,
+        messklassifizierung,
+        ..Default::default()
+    };
+    let answer = Pruefidentifikator::new(mscons)
+        .map_err(|e| WorkflowError::validation(format!("answer PID {mscons}: {e}")))?;
+    Ok(WorkflowOutput::with_outbox(
+        vec![DatenabrufMsbEvent::WerteGesendet {
+            reads,
             pid: answer,
             message_ref,
         }],
@@ -799,13 +978,11 @@ impl Workflow for GpkeDatenabrufMsbWorkflow {
                 ansprechpartner,
                 message_ref,
             } => {
-                let (DatenabrufMsbState::Offen { pid, anfrage }
-                | DatenabrufMsbState::FristAbgelaufen { pid, anfrage, .. }) = state
-                else {
+                let Some((pid, anfrage)) = state.outstanding_order() else {
                     return Err(WorkflowError::invalid_state("Offen", state.label()));
                 };
                 ablehnung(
-                    *pid,
+                    pid,
                     anfrage,
                     &codeliste,
                     antwortcode,
@@ -817,12 +994,10 @@ impl Workflow for GpkeDatenabrufMsbWorkflow {
                 werte: w,
                 message_ref,
             } => {
-                let (DatenabrufMsbState::Offen { pid, anfrage }
-                | DatenabrufMsbState::FristAbgelaufen { pid, anfrage, .. }) = state
-                else {
+                let Some((pid, anfrage)) = state.outstanding_order() else {
                     return Err(WorkflowError::invalid_state("Offen", state.label()));
                 };
-                werte(*pid, anfrage, w, message_ref)
+                werte(pid, anfrage, w, message_ref)
             }
             DatenabrufMsbCommand::SendZaehlerstaende {
                 geraetenummer,
@@ -830,17 +1005,33 @@ impl Workflow for GpkeDatenabrufMsbWorkflow {
                 staende,
                 message_ref,
             } => {
-                let (DatenabrufMsbState::Offen { pid, anfrage }
-                | DatenabrufMsbState::FristAbgelaufen { pid, anfrage, .. }) = state
-                else {
+                let Some((pid, anfrage)) = state.outstanding_order() else {
                     return Err(WorkflowError::invalid_state("Offen", state.label()));
                 };
                 zaehlerstaende(
-                    *pid,
+                    pid,
                     anfrage,
                     geraetenummer,
                     konfigurations_id,
                     staende,
+                    message_ref,
+                )
+            }
+            DatenabrufMsbCommand::SendEnergiemenge {
+                arbeit,
+                leistungsmaxima,
+                messklassifizierung,
+                message_ref,
+            } => {
+                let Some((pid, anfrage)) = state.outstanding_order() else {
+                    return Err(WorkflowError::invalid_state("Offen", state.label()));
+                };
+                energiemenge(
+                    pid,
+                    anfrage,
+                    arbeit,
+                    leistungsmaxima,
+                    messklassifizierung,
                     message_ref,
                 )
             }
@@ -1110,6 +1301,86 @@ mod tests {
         }
     }
 
+    /// An Energiemenge Anfrage is answered on the MSCONS its `BGM`/`IMD` names:
+    /// `IMD++Z35` on 13019 with exactly the start and the end
+    /// Messklassifizierung, `BGM+Z28` on 13016 with one or two Leistungsmaxima
+    /// (Anwendungsübersicht 4.0 lfd. Nr. 25720 / 25740; MSCONS AHB 3.2 Kap.
+    /// 6.3.7, S. 42–43, `[2003]`). Each missing or misplaced fact is refused.
+    #[test]
+    fn an_energiemenge_anfrage_is_answered_on_its_mscons() {
+        use mako_engine::payload::MsconsWert;
+        let arbeit = MsconsWert {
+            quantity: "1234.5".to_owned(),
+            from: Some("202609302200+00".to_owned()),
+            to: Some("202610312300+00".to_owned()),
+            ..Default::default()
+        };
+        let maximum = MsconsWert {
+            quantity: "42.0".to_owned(),
+            period: Some("202610".to_owned()),
+            ..Default::default()
+        };
+        let senden =
+            |maxima: Vec<MsconsWert>, klassen: &[&str]| DatenabrufMsbCommand::SendEnergiemenge {
+                arbeit: arbeit.clone(),
+                leistungsmaxima: maxima,
+                messklassifizierung: klassen.iter().map(|k| (*k).to_owned()).collect(),
+                message_ref: MessageRef::new("MSC-E"),
+            };
+        let z35 = offen(ANFRAGE_WERTE_PID, "7", Some("Z35"));
+        let z28 = offen(ANFRAGE_WERTE_PID, "Z28", None);
+        for (state, cmd, pid) in [
+            (&z35, senden(vec![], &["Z36", "Z39"]), ENERGIEMENGE_PID),
+            (
+                &z28,
+                senden(vec![maximum.clone()], &[]),
+                ENERGIEMENGE_LEISTUNGSMAX_PID,
+            ),
+        ] {
+            let out = GpkeDatenabrufMsbWorkflow::handle(state, cmd).expect("answered");
+            let p = <mako_engine::payload::MsconsPayload as mako_engine::payload::OutboundPayload>::from_payload(&out.outbox[0].payload)
+                .expect("reads back typed");
+            assert_eq!(p.pid, Some(pid));
+            assert_eq!(p.malo_id.as_deref(), Some("51238696012"));
+            assert_eq!(p.korrelation_ref.as_deref(), Some("DOK-1"));
+            let ende = out
+                .events
+                .iter()
+                .fold(state.clone(), GpkeDatenabrufMsbWorkflow::apply);
+            assert!(ende.is_terminal(), "{ende:?}");
+        }
+        let lastgang = offen(ANFRAGE_WERTE_PID, "7", Some("Z11"));
+        for (why, state, cmd) in [
+            ("no Messklassifizierung", &z35, senden(vec![], &[])),
+            ("two starts", &z35, senden(vec![], &["Z36", "Z38"])),
+            (
+                "a maximum on 13019",
+                &z35,
+                senden(vec![maximum.clone()], &["Z36", "Z37"]),
+            ),
+            ("no maximum on 13016", &z28, senden(vec![], &[])),
+            (
+                "STS+10 on 13016",
+                &z28,
+                senden(vec![maximum.clone()], &["Z36", "Z37"]),
+            ),
+            (
+                "a Lastgang Anfrage",
+                &lastgang,
+                senden(vec![], &["Z36", "Z37"]),
+            ),
+        ] {
+            assert!(
+                GpkeDatenabrufMsbWorkflow::handle(state, cmd).is_err(),
+                "{why} is refused"
+            );
+        }
+        assert!(
+            werte_pid(ANFRAGE_WERTE_PID, z35.outstanding_order().unwrap().1)
+                .is_err_and(|e| e.contains("13019"))
+        );
+    }
+
     /// A Zählerstand Anfrage (`IMD++Z12`) is answered on MSCONS 13017 with
     /// the Zähler — or the Konfigurations-ID of an iMS — and every Stand's
     /// Gültigkeitsdatum; a Zählerstand on a Lastgang Anfrage, a Stand with no
@@ -1123,6 +1394,7 @@ mod tests {
             quantity: "12345.000".to_owned(),
             gueltig: "2026-11-01".to_owned(),
             ablesedatum: ablesung.then(|| "2026-11-01".to_owned()),
+            ausfuehrungszeitpunkt: None,
             ersatzwert: ersatz,
             ersatzwert_verfahren: ersatz.then(|| "Z88".to_owned()),
             ersatzwert_grund: ersatz.then(|| "Z74".to_owned()),

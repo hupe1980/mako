@@ -1254,6 +1254,39 @@ pub(crate) static COMMAND_REGISTRY: &[CommandDescriptor] = &[
         workflow: Some("wim-geraeteubernahme-msbn"),
         dispatch: cmd_wim_geraeteuebernahme_bestellen,
     },
+    // The MSBA's side: its ORDRSP to a received 17009 / 17001, out of the
+    // column's Entscheidungsbaum (ORDRSP AHB 1.1b Kap. 4.9–4.10).
+    CommandDescriptor {
+        name: "wim.geraeteuebernahme.beantworten",
+        permitted_roles: &[Marktrolle::Msb, Marktrolle::Amsb],
+        primary_pid: None,
+        workflow: Some("wim-geraeteubernahme"),
+        dispatch: cmd_wim_geraeteuebernahme_beantworten,
+    },
+    // After the Ausbau the MSBN owes the 21036 by the 3. WT and the
+    // Zählerstand MSCONS (13017 Strom, 13002 Gas); the confirmed 17009's
+    // process holds both windows (WiM Teil 1 Kap. 3.1.2 Nr. 5–6).
+    CommandDescriptor {
+        name: "wim.geraeteausbau.erfassen",
+        permitted_roles: &[Marktrolle::Msb, Marktrolle::Nmsb],
+        primary_pid: None,
+        workflow: Some("wim-geraeteubernahme-msbn"),
+        dispatch: cmd_wim_geraeteausbau_erfassen,
+    },
+    CommandDescriptor {
+        name: "wim.geraeteausbau.melden",
+        permitted_roles: &[Marktrolle::Msb, Marktrolle::Nmsb],
+        primary_pid: pid(21036),
+        workflow: Some("wim-geraeteubernahme-msbn"),
+        dispatch: cmd_wim_geraeteausbau_melden,
+    },
+    CommandDescriptor {
+        name: "wim.geraeteausbau.zaehlerstand-gemeldet",
+        permitted_roles: &[Marktrolle::Msb, Marktrolle::Nmsb],
+        primary_pid: None,
+        workflow: Some("wim-geraeteubernahme-msbn"),
+        dispatch: cmd_wim_geraeteausbau_zaehlerstand_gemeldet,
+    },
     CommandDescriptor {
         name: "wim.weiterverpflichtung.beantworten",
         permitted_roles: &[Marktrolle::Msb, Marktrolle::Amsb],
@@ -1650,6 +1683,15 @@ pub(crate) static COMMAND_REGISTRY: &[CommandDescriptor] = &[
         primary_pid: pid(13010),
         workflow: Some("mabis-profile"),
         dispatch: cmd_mabis_profile_issue,
+    },
+    // BKV an NB: the Zuordnungsermächtigung 55071 / 55072 (MaBiS Kap. 10.2 /
+    // 10.3); no Antwort follows.
+    CommandDescriptor {
+        name: "mabis.zuordnungsermaechtigung.uebermitteln",
+        permitted_roles: &[Marktrolle::Bkv],
+        primary_pid: pid(55071),
+        workflow: Some("mabis-zp-lifecycle"),
+        dispatch: cmd_mabis_zuordnungsermaechtigung_uebermitteln,
     },
     CommandDescriptor {
         name: "mabis.zp.request",

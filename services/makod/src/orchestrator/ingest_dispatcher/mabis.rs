@@ -109,7 +109,10 @@ impl EdifactIngestDispatcher {
             // The order of the three questions is load-bearing: for the eleven
             // generic Summenzeitreihen Prozessschritt 4 re-uses the *request*
             // code, so 55062/55063 are both an Anfrage PID and a Weiterleitung
-            // PID and must be asked about as Anfragen first.
+            // PID and must be asked about as Anfragen first. Whether such a
+            // code is an Anfrage or the forward of one is then the receiving
+            // role's question: the party a series is forwarded to records it
+            // (`als_weiterleitung`) and owes no Antwort.
             //
             // 55062/55063 are shared by eleven Summenzeitreihen, so membership
             // is checked against the PID set rather than resolved to a family —
@@ -134,7 +137,11 @@ impl EdifactIngestDispatcher {
                         mako_engine::workflow::OccupiesBusinessKey::occupies_business_key,
                     )
                     .await
-                } else if !mako_mabis::serien_fuer_pid(pid).is_empty() {
+                } else if !mako_mabis::serien_fuer_pid(pid).is_empty()
+                    || inbound
+                        .rolle
+                        .is_some_and(|rolle| !mako_mabis::weiterleitungen_an(pid, rolle).is_empty())
+                {
                     // A Deaktivierung 55063 carries no `SG8 SEQ+Z22` / `SG10`
                     // (UTILMD AHB Strom 2.2 Kap. 13.1, S. 835–836): the series is
                     // the one the MaBiS-ZP was activated for.
@@ -142,12 +149,24 @@ impl EdifactIngestDispatcher {
                     let aktiviert = self.aktivierte_serie(malo_id.as_str()).await?;
                     let cmd = adapters::mabis_zp_lifecycle_registry(aktiviert)
                         .dispatch(msg as &dyn Any, &fv)?;
-                    let mako_mabis::ZpLifecycleCommand::ReceiveAnfrage {
+                    // Prozessschritt 4 re-uses the request code for the
+                    // generic series, so a 55062/55063 reaching the party the
+                    // series is forwarded to is the forward of a Vorgang the
+                    // BIKO (or verantwortlicher NB) already accepted: recorded,
+                    // never answered with a 55064 of its own.
+                    let cmd = als_weiterleitung(cmd, inbound.rolle);
+                    let (mako_mabis::ZpLifecycleCommand::ReceiveAnfrage {
                         original,
                         sender,
                         receiver,
                         ..
-                    } = &cmd
+                    }
+                    | mako_mabis::ZpLifecycleCommand::ReceiveWeiterleitung {
+                        original,
+                        sender,
+                        receiver,
+                        ..
+                    }) = &cmd
                     else {
                         unreachable!("the ZP request adapter constructs ReceiveAnfrage")
                     };
@@ -233,12 +252,11 @@ impl EdifactIngestDispatcher {
                     self.resume_identity::<MabisZpLifecycleWorkflow>(inbound, NAME, identity, cmd)
                         .await
                 } else if mako_mabis::ist_weiterleitung_pid(pid) {
-                    // Prozessschritt 4 is addressed to the **BKV**, not to this
-                    // deployment: „Der BIKO leitet nur den nicht abgelehnten
-                    // MaBiS-ZP an den BKV … weiter." A Netzbetreiber is neither
-                    // the BIKO that forwards nor the BKV that receives, so there
-                    // is no command to build. It stays a coverage-gap skip so it
-                    // dead-letters — the router resolved the PID, which means
+                    // A Prozessschritt-4 code addressed to a role this
+                    // deployment does not act as: „Der BIKO leitet nur den
+                    // nicht abgelehnten MaBiS-ZP an den BKV … weiter." The
+                    // recipient's own case is taken above. It stays a
+                    // coverage-gap skip so it dead-letters — the router resolved the PID, which means
                     // the transport was told this message is handled, and an
                     // acknowledged inbound message that is not processed is a
                     // § 147 AO / GoBD record.
@@ -908,6 +926,67 @@ fn list_objects_match(
             .is_some_and(|r| r.reference.as_deref() == Some(expected))
             && versions.next().is_none()
     })
+}
+
+/// Turn the adapter's `ReceiveAnfrage` into a `ReceiveWeiterleitung` when the
+/// code is the family's Prozessschritt-4 code and this deployment acts as the
+/// role the series is forwarded to ([`mako_mabis::ZpSerie::weiterleitung_an`]).
+fn als_weiterleitung(
+    cmd: mako_mabis::ZpLifecycleCommand,
+    rolle: Option<&str>,
+) -> mako_mabis::ZpLifecycleCommand {
+    let mako_mabis::ZpLifecycleCommand::ReceiveAnfrage {
+        original,
+        pid,
+        serie,
+        vorgang,
+        mabis_zp_id,
+        sender,
+        receiver,
+        billing_period,
+        document_date,
+        message_ref,
+        validation_passed,
+        validation_errors,
+    } = cmd
+    else {
+        return cmd;
+    };
+    let weitergeleitet = rolle.is_some()
+        && serie.weiterleitung_an() == rolle
+        && mako_mabis::familie_for(serie, vorgang).and_then(|f| f.weiterleitung)
+            == Some(pid.as_u32());
+    if weitergeleitet {
+        mako_mabis::ZpLifecycleCommand::ReceiveWeiterleitung {
+            original,
+            pid,
+            serie,
+            vorgang,
+            mabis_zp_id,
+            sender,
+            receiver,
+            billing_period,
+            document_date,
+            message_ref,
+            validation_passed,
+            validation_errors,
+        }
+    } else {
+        mako_mabis::ZpLifecycleCommand::ReceiveAnfrage {
+            original,
+            pid,
+            serie,
+            vorgang,
+            mabis_zp_id,
+            sender,
+            receiver,
+            billing_period,
+            document_date,
+            message_ref,
+            validation_passed,
+            validation_errors,
+        }
+    }
 }
 
 pub(crate) async fn activation_series(

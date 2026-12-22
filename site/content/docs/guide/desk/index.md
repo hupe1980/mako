@@ -746,8 +746,12 @@ is tinted text on its own faint fill, and the only solid fill is the one
 primary button. There is one accent colour, teal, for every role — the
 primary button, a selection, a link; the only other hue is the assistant's
 violet, kept for what a model wrote: upright text behind a thin violet rule
-and its sparkle. `desk/src/design/tokens.test.ts` refuses a second accent and
-holds every text colour to WCAG AA on every surface, light and dark.
+and its sparkle. The tokens come from the platform stack's `stack.css`, copied
+with its stamp, and the stack's own contrast check holds every text colour to
+WCAG AA on every surface, light and dark; `desk/src/design/stack.test.ts`
+refuses a copy whose stamp differs and a Desk token that redefines a stack
+one, and `desk/lint/gestaltung.grit` refuses a raw colour, duration, radius or
+type size outside the ramp.
 
 When a service's contract differs from the Desk's generated snapshot, the
 banner names the service. The process, Freigabe and Klärfall views withhold

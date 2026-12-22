@@ -101,3 +101,24 @@ fn an_unknown_price_type_is_still_rejected() {
     let bad = normalize_tarifpreisblatt("STROM", product("NOT_A_PRICE_TYPE"));
     assert!(bad.is_err(), "an unlisted preistyp must be a 422");
 }
+
+/// billingd reads these prices as top-level keys of `data`; the gate keeps them.
+#[test]
+fn heat_and_water_price_keys_survive_the_gate() {
+    for (category, key) in [
+        ("WAERME", "waerme_leistungspreis_eur_per_kw_year"),
+        ("WAERME", "waerme_co2_kosten_ct_per_kwh"),
+        ("WAERME", "waerme_co2_emission_g_per_kwh"),
+        ("WAERME", "waerme_erneuerbar_anteil_pct"),
+        ("WASSER", "wasser_grundpreis_eur_per_month"),
+        ("WASSER", "wasser_mengenpreis_eur_per_m3"),
+        ("WASSER", "schmutzwasser_eur_per_m3"),
+        ("WASSER", "niederschlagswasser_eur_per_m2_year"),
+        ("WASSER", "abwasser_regime"),
+    ] {
+        let mut data = product("GRUNDPREIS");
+        data[key] = "1".into();
+        let stored = normalize_tarifpreisblatt(category, data).expect("accepted");
+        assert_eq!(stored[key], "1", "{category}: {key}");
+    }
+}

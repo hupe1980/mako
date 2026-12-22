@@ -10,7 +10,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.58.0"
+    "version": "0.59.0"
   },
   "paths": {
     "/api/v1/anlagen": {
@@ -3356,6 +3356,13 @@
             ],
             "format": "date-time"
           },
+          "verguetungsanspruch_ende_2020": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "§ 100 Abs. 7 EEG 2023 — a claim to the Einspeisevergütung on 31.12.2020."
+          },
           "verguetungsform": {
             "type": "string"
           },
@@ -3937,7 +3944,7 @@
               "null"
             ],
             "format": "decimal",
-            "description": "Override EPEX monthly average ct/kWh (only for DIREKTVERMARKTUNG /\nPOST_EEG_SPOT).  When absent, the value stored in `epex_monthly_prices`\nis used automatically."
+            "description": "Override EPEX monthly average ct/kWh (only for DIREKTVERMARKTUNG on the\nMonatsmarktwert).  When absent, the value stored in `epex_monthly_prices`\nis used automatically."
           },
           "kwh_during_negative_epex": {
             "type": [
@@ -4123,7 +4130,7 @@
           "befreiung_ct_kwh": {
             "type": "string",
             "format": "decimal",
-            "description": "The exemption granted, in ct/kWh. Capped at the §3 StromStG full rate of\n2,05 ct/kWh — an exemption cannot exceed the tax it exempts from."
+            "description": "The exemption granted, in ct/kWh. Capped at the §3 StromStG full rate of\n2,05 ct/kWh, and in each month at that year's rate (0,1 ct/kWh in 2027):\nan exemption cannot exceed the tax it exempts from."
           },
           "effective_from": {
             "type": "string"

@@ -37,14 +37,8 @@ pub use eeg::{Date as DeliveryDate, Price, QuarterHour};
 use rust_decimal::{Decimal, dec};
 use time::{Date, macros::date};
 
-/// The day the Solarspitzengesetz took effect.
-pub const SOLARSPITZENGESETZ_INKRAFTTRETEN: Date = date!(2025 - 02 - 25);
-
-/// Installed capacity below which §51 does not apply until the Bundesnetzagentur
-/// has made its Festlegung under §85 Abs. 2 Nr. 12 EEG (§51 Abs. 2 Nr. 2).
-///
-/// No such Festlegung has been issued, so the exemption is unconditional today.
-pub const SECT51_KLEINSTANLAGEN_GRENZE_KW: Decimal = dec!(2);
+/// A technology without a § 51 rule of its own.
+const OHNE_TECHNOLOGIE: eeg::Technology = eeg::Technology::Solar(eeg::Solar::Other);
 
 /// The uplift on the anzulegender Wert for a Bestandsanlage that opts into the
 /// Solarspitzengesetz regime: **0,6 ct/kWh** (§100 EEG).
@@ -224,19 +218,27 @@ impl NegativpreisRegime {
         {
             return Self::Solarspitzen;
         }
-        if inbetriebnahme.year() < 2016 {
+        // `eeg` reads dates from 1900; an older plant (hydro) has no § 51.
+        let (Ok(commissioned), Ok(kw)) = (
+            DeliveryDate::try_from(inbetriebnahme),
+            eeg::Kilowatt::new(Decimal::ONE),
+        ) else {
             return Self::Keine;
+        };
+        // The cohort turns on dates alone; § 51b is the caller's own rule, so
+        // the technology and the capacity stated here decide nothing.
+        let mut plant = eeg::Plant::new(OHNE_TECHNOLOGIE, kw, commissioned);
+        if let Some(bid) = bid_date.and_then(|bid| DeliveryDate::try_from(bid).ok()) {
+            plant = plant.with_tender(eeg::Tender::bid(bid));
         }
-        // EEG 2021 § 100 Abs. 1, EEG 2023 § 100 Abs. 1 and 46. The pre-2016
-        // exemption uses commissioning alone (EEG 2014 § 24 Abs. 3 Nr. 1).
-        let cutoff = bid_date.map_or(inbetriebnahme, |bid| bid.min(inbetriebnahme));
-        if cutoff >= SOLARSPITZENGESETZ_INKRAFTTRETEN {
-            return Self::Solarspitzen;
-        }
-        match cutoff.year() {
-            ..=2020 => Self::Eeg2017,
-            2021..=2022 => Self::Eeg2021,
-            _ => Self::Eeg2023Gestaffelt,
+        match plant.regime() {
+            Ok(eeg::Regime::NotApplicable) => Self::Keine,
+            Ok(eeg::Regime::SixHours) => Self::Eeg2017,
+            Ok(eeg::Regime::FourHours) => Self::Eeg2021,
+            Ok(eeg::Regime::YearlyHours) => Self::Eeg2023Gestaffelt,
+            // The EEG 2027 cohort zeroes the same quarter hours; its claim is
+            // held before any amount is paid ([`crate::version::Fassung`]).
+            _ => Self::Solarspitzen,
         }
     }
 
@@ -246,7 +248,7 @@ impl NegativpreisRegime {
         Self::fuer_periode(inbetriebnahme, None, None, None)
     }
 
-    fn price_rule(self) -> eeg::Rule {
+    const fn regime(self) -> eeg::Regime {
         match self {
             Self::Keine => eeg::Regime::NotApplicable,
             Self::Eeg2017 => eeg::Regime::SixHours,
@@ -254,7 +256,10 @@ impl NegativpreisRegime {
             Self::Eeg2023Gestaffelt => eeg::Regime::YearlyHours,
             Self::Solarspitzen => eeg::Regime::EveryQuarterHour,
         }
-        .rule_without_exemptions()
+    }
+
+    const fn price_rule(self) -> eeg::Rule {
+        self.regime().rule_without_exemptions()
     }
 
     /// Minimum qualifying quarter-hours for a run starting on this Berlin day.
@@ -265,30 +270,6 @@ impl NegativpreisRegime {
             eeg::Granularity::PerQuarterHour => Some(1),
             _ => None,
         })
-    }
-
-    /// Installed capacity **below** which §51 does not apply.
-    ///
-    /// `None` when §51 never applies. Under [`Solarspitzen`](Self::Solarspitzen)
-    /// the 100-kW figure is transitional — it lapses at the end of the calendar
-    /// year in which an iMSys is fitted — which
-    /// [`ist_befreit`](Self::ist_befreit) accounts for; the 2-kW floor below it
-    /// does not.
-    #[must_use]
-    pub fn kw_grenze(self, art: Option<ErzeugungsArt>) -> Option<Decimal> {
-        match self {
-            Self::Keine => None,
-            // §51 Abs. 3 Nr. 1 EEG 2017: Wind < 3 MW; Nr. 2: sonstige < 500 kW.
-            Self::Eeg2017 => Some(if art.is_some_and(|a| a.is_wind()) {
-                dec!(3000)
-            } else {
-                dec!(500)
-            }),
-            // EEG 2021 dropped the wind carve-out: 500 kW for everything.
-            Self::Eeg2021 => Some(dec!(500)),
-            Self::Eeg2023Gestaffelt => Some(dec!(400)),
-            Self::Solarspitzen => Some(dec!(100)),
-        }
     }
 
     /// Whether size or technology exempts the plant under this §51 regime (EEG 2017 onward).
@@ -305,35 +286,38 @@ impl NegativpreisRegime {
         has_imesys: bool,
         pilot: Option<PilotWindBasis>,
     ) -> bool {
-        let Some(grenze) = self.kw_grenze(art) else {
+        // `has_imesys` already states the turn of the year, and the aggregated
+        // capacity is stated as both figures, so the day picks no edition.
+        const TAG: Date = date!(2026 - 01 - 01);
+        if self == Self::Keine {
             return true; // §51 does not exist for this vintage
-        };
-        // BT-Drs. 18/12988, p. 33: the onshore exemption requires category b.
-        if let Some(basis) = pilot
-            && art == Some(basis.technology())
-            && self != Self::Solarspitzen
-            && basis != PilotWindBasis::OnshorePrototype
-        {
-            return true;
         }
-        let Some(kw) = leistung_kwp else {
-            return false;
+        let Ok(capacity) = eeg::Kilowatt::new(leistung_kwp.unwrap_or(Decimal::MAX)) else {
+            return true; // no capacity, no feed-in to reduce
         };
-        if self == Self::Solarspitzen {
-            // §51 Abs. 2 Nr. 2: below 2 kW the rule is suspended until the
-            // Bundesnetzagentur's §85 Abs. 2 Nr. 12 Festlegung, which does not
-            // exist. An iMSys does not lift this one.
-            if kw < SECT51_KLEINSTANLAGEN_GRENZE_KW {
-                return true;
-            }
-            // §51 Abs. 2 Nr. 1: the sub-100-kW exemption covers „Zeiträume vor
-            // dem Ablauf des Kalenderjahres, in dem die Anlage mit einem
-            // intelligenten Messsystem ausgestattet wird" — it survives the
-            // installation year and lapses at the turn of the year, which is
-            // what `has_imesys` states (see `imesys_befreiung_entfallen`).
-            return kw < grenze && !has_imesys;
-        }
-        kw < grenze
+        let facts = eeg::Exemptions {
+            technology: if art.is_some_and(|a| a.is_wind()) {
+                eeg::Technology::WindOnshore
+            } else {
+                OHNE_TECHNOLOGIE
+            },
+            capacity,
+            grouped_capacity: capacity,
+            smart_meter: Some(if has_imesys {
+                eeg::SmartMeter::InstalledBefore(TAG.year())
+            } else {
+                eeg::SmartMeter::None
+            }),
+            direct_marketing: None,
+            // BT-Drs. 18/12988, p. 33: the onshore exemption requires category b.
+            pilot_wind: pilot.is_some_and(|basis| {
+                art == Some(basis.technology()) && basis != PilotWindBasis::OnshorePrototype
+            }),
+            demonstration: false,
+        };
+        DeliveryDate::try_from(TAG)
+            .and_then(|tag| self.regime().rule(facts)?.exemption_on(tag))
+            .is_ok_and(|befreiung| befreiung.is_some())
     }
 
     /// Whether §51a extends the Vergütungszeitraum for the lost quarter-hours.
@@ -574,6 +558,21 @@ pub fn derive_negativpreis_with_context(
 mod tests {
     use super::*;
     use time::macros::datetime;
+
+    #[test]
+    fn settlement_selects_only_rules_without_an_approval_hold() {
+        use NegativpreisRegime as R;
+
+        for regime in [
+            R::Keine,
+            R::Eeg2017,
+            R::Eeg2021,
+            R::Eeg2023Gestaffelt,
+            R::Solarspitzen,
+        ] {
+            assert_eq!(regime.price_rule().held(), None, "{regime:?}");
+        }
+    }
 
     fn qh(n: i64, kwh: &str, neg: bool) -> NegativpreisInterval {
         NegativpreisInterval {

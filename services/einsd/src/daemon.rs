@@ -8,7 +8,7 @@
 //! |---|---|---|
 //! | `VERGUETUNG` | §21 EEG 2023 | Fixed tariff NB → Anlagenbetreiber |
 //! | `DIREKTVERMARKTUNG` | §20 EEG 2023 | Marktprämie (max(0, AW−EPEX)) NB → ÜNB |
-//! | `POST_EEG_SPOT` | post-20yr | Spot market reference value |
+//! | `POST_EEG_SPOT` | § 23b, § 53 Abs. 4 | Jahresmarktwert, at most 10 ct, less the published deduction |
 //! | `EIGENVERBRAUCH` | §21 Abs. 3 EEG | Self-consumption; no settlement |
 //!
 //! Emits CloudEvents:
@@ -244,29 +244,10 @@ impl Daemon for Einsd {
                     let (year, month) = month_offset(today.year(), today.month() as i32, -back);
                     auto_settle_period(&auto_pool, &auto_cfg, &auto_client, year, month).await;
                 }
-                // Payments held under `[policy] beihilfe_politik = "halten"`:
-                // released once a recorded approval covers their month,
-                // wherever it lies relative to the catch-up window.
-                match pg::list_gehalten_perioden(&auto_pool, &auto_cfg.tenant).await {
-                    Ok(perioden) => {
-                        for (year, month) in perioden {
-                            if crate::settle::genehmigung_deckt(&auto_cfg, year, month) {
-                                auto_settle_period(
-                                    &auto_pool,
-                                    &auto_cfg,
-                                    &auto_client,
-                                    year,
-                                    month,
-                                )
-                                .await;
-                            }
-                        }
-                    }
-                    Err(e) => tracing::warn!(
-                        error = %e,
-                        "auto-settle worker: held-payment lookup failed"
-                    ),
-                }
+                // Payments held under § 104 Abs. 1 EEG 2027: released once a
+                // recorded approval covers their month, wherever it lies
+                // relative to the catch-up window.
+                crate::settle::freigeben(&auto_pool, &auto_cfg, &auto_client).await;
 
                 // Run again in ~23 h (drift-proof; avoids DST edge at midnight).
                 tokio::time::sleep(tokio::time::Duration::from_secs(82_800)).await;

@@ -19,6 +19,10 @@
 //!   whole of the contract, and nothing shows it holds;
 //! - **a key no production code reads** — a setting that is printed and never
 //!   consulted is the „configured but never enforced" shape;
+//! - **a retention table without its reader** — a service declaring
+//!   `AUFBEWAHRUNG` whose sweep module does not read
+//!   `[policy] aufbewahrung_zusatz_jahre`, whose `validate` does not refuse a
+//!   key naming no swept table, or whose guide has no `{#policy-aufbewahrung}`;
 //! - **a `#[serde(default)]` enum field in a service config that is not a
 //!   policy** — the defaulted value is taken silently, and nothing records that
 //!   it was a default. Such a field is either a `Policy<T>` or carries a
@@ -71,8 +75,12 @@ pub fn run(root: &Path) -> bool {
         findings.extend(read_findings(root, d));
         findings.extend(required_test_findings(root, d));
     }
+    let retention = policy_inventory::collect_retention(root);
+    for r in &retention {
+        findings.extend(retention_findings(root, r));
+    }
     let page = std::fs::read_to_string(root.join(policy_inventory::PAGE)).unwrap_or_default();
-    if page != policy_inventory::render(&decls) {
+    if page != policy_inventory::render(&decls, &retention) {
         findings.push((
             policy_inventory::PAGE.to_owned(),
             "differs from the policy_choice! declarations — run `cargo xtask policy-inventory`"
@@ -103,6 +111,54 @@ pub fn run(root: &Path) -> bool {
         eprintln!("  {at}: {msg}");
     }
     false
+}
+
+/// A retention declaration names known classes, is read by its sweep,
+/// refuses an unknown table key at `validate`, and is documented.
+fn retention_findings(root: &Path, r: &policy_inventory::RetentionDecl) -> Vec<Finding> {
+    let at = format!("{}:{} (aufbewahrung_zusatz_jahre)", r.file, r.line);
+    let mut out = Vec::new();
+    if r.tables.is_empty() {
+        out.push((at.clone(), "declares no table".to_owned()));
+    }
+    for (table, variant) in &r.tables {
+        if policy_inventory::klasse(variant).is_none() {
+            out.push((
+                at.clone(),
+                format!("`{table}` names no Klasse (`{variant}`)"),
+            ));
+        }
+    }
+    let declaring = std::fs::read_to_string(root.join(&r.file)).unwrap_or_default();
+    let declaring = declaring.split("#[cfg(test)]").next().unwrap_or("");
+    if !declaring.contains(".aufbewahrung_zusatz_jahre") {
+        out.push((
+            at.clone(),
+            "the sweep module does not read `[policy] aufbewahrung_zusatz_jahre` — the extra \
+             years would be printed and never applied"
+                .to_owned(),
+        ));
+    }
+    if !production_sources(root, &r.service)
+        .iter()
+        .any(|(_, src)| src.contains("zusatz_jahre_befunde("))
+    {
+        out.push((
+            at.clone(),
+            "no `validate` calls `zusatz_jahre_befunde` — a key naming no swept table would \
+             lengthen nothing, silently"
+                .to_owned(),
+        ));
+    }
+    let page = format!("site/content/docs/services/{}.md", r.service);
+    let text = std::fs::read_to_string(root.join(&page)).unwrap_or_default();
+    if !text.contains("{#policy-aufbewahrung}") {
+        out.push((
+            at,
+            format!("{page} has no heading with the id `{{#policy-aufbewahrung}}`"),
+        ));
+    }
+    out
 }
 
 fn at(d: &PolicyDecl) -> String {
@@ -523,16 +579,16 @@ mod tests {
 pub struct C {
     /// A choice nobody sees.
     #[serde(default)]
-    pub politik: BeihilfePolitik,
+    pub politik: Sect52Aufrechnung,
     #[serde(default)]
     pub format: LogFormat,
     #[serde(default)]
-    pub beihilfe_politik: mako_service::policy::Policy<BeihilfePolitik>,
+    pub aufrechnung: mako_service::policy::Policy<Sect52Aufrechnung>,
     #[serde(default)]
     pub flag: bool,
 }
 ";
-        let enums: BTreeSet<String> = ["BeihilfePolitik", "LogFormat"]
+        let enums: BTreeSet<String> = ["Sect52Aufrechnung", "LogFormat"]
             .into_iter()
             .map(str::to_owned)
             .collect();
@@ -541,7 +597,7 @@ pub struct C {
         assert_eq!(f.len(), 2, "{f:?}");
         assert!(f[0].0.ends_with(":5"), "{f:?}");
         let allowed = [("x/format", "a log format, not a reading of the law")];
-        let policies: BTreeSet<String> = ["BeihilfePolitik".to_owned()].into();
+        let policies: BTreeSet<String> = ["Sect52Aufrechnung".to_owned()].into();
         let f =
             defaulted_enum_findings("services/x/src/config.rs", src, &enums, &policies, &allowed);
         assert!(f.is_empty(), "{f:?}");

@@ -34,7 +34,7 @@ mako-wim   = { workspace = true }
 metering  = { workspace = true, features = ["serde"] }
 # edmd opens the SQL catalog and serves it through a read-only REST facade.
 # Cloud warehouses use meterstore’s object-store backends.
-meterstore = { version = "0.23", default-features = false, features = ["catalog-facade", "object-store-all", "sql-catalog"] }
+meterstore = { version = "0.26", default-features = false, features = ["catalog-facade", "object-store-all", "sql-catalog"] }
 rubo4e     = { workspace = true }
 
 anyhow             = { workspace = true }
@@ -70,6 +70,8 @@ toml       = "0.8"
 ## `test-broker` gives the kafka_ingest e2e test an in-process broker.
 krafka              = { workspace = true, features = ["test-broker"] }
 tempfile            = "3"
+## Concurrent requests in the sharing-month test.
+futures             = "0.3"
 tokio               = { version = "1", features = ["full"] }
 tower               = { workspace = true }
 ## Real-PostgreSQL storage integration tests (`tests/it/meterstore_integration.rs`).

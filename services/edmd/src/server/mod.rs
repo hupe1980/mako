@@ -451,20 +451,12 @@ pub async fn build(cfg: RunConfig) -> anyhow::Result<Router> {
     let pool = cfg.pool.clone();
 
     // ── meterstore-backed storage tier ─────────────────────────────────────────
-    // The hot PostgreSQL window and the cold Iceberg history are owned by
-    // `meterstore`: `build_stores` constructs one `SqlCatalog` over this same
-    // Postgres and an OpenDAL S3 warehouse, then builds every table over it as a
-    // shared `MeterCatalog`. `meter_reads` is the authoritative store (with a GDPR
-    // subject registry); `esa_typ2_reads` is a second, non-authoritative table for
-    // the ESA "Werte nach Typ 2" stream. The warehouse URI comes from
-    // `[archive].storage_uri` when configured.
     let database_url = cfg.database_url.expose_secret().to_owned();
     let warehouse_uri = cfg
         .archive
         .as_ref()
-        .map(|a| a.storage_uri.clone())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "memory://".to_string());
+        .filter(|a| a.enabled)
+        .map(|a| a.storage_uri.as_str());
 
     // meterstore runs in-process, so every tiering knob it needs comes from edmd's
     // `[archive]` config (whole days → `Duration`); an absent section falls back
@@ -480,7 +472,7 @@ pub async fn build(cfg: RunConfig) -> anyhow::Result<Router> {
         })
         .unwrap_or_default();
 
-    // Object-store credentials for an `s3://` warehouse (empty for file/memory, or
+    // Object-store credentials for an `s3://` warehouse (empty for file, or
     // when the deployment relies on an instance-role credential chain).
     let warehouse_auth = cfg
         .archive
@@ -493,62 +485,37 @@ pub async fn build(cfg: RunConfig) -> anyhow::Result<Router> {
         })
         .unwrap_or_default();
 
-    // All three tables share one Iceberg catalog and one DataFusion session
-    // (§15.3): `meter_reads` (authoritative intervals, with the GDPR subject
-    // registry), `esa_typ2_reads` (non-authoritative ESA stream) and
-    // `meter_readings` (the Zählerstandsgang — register values at instants).
-    //
-    // The catalog lives in this database and outlives the process; an
-    // in-memory warehouse does not. Its entries from the last run name files
-    // that are gone, so they are dropped before the tables are provisioned.
-    crate::store::forget_ephemeral_catalog(&pool, &warehouse_uri).await?;
-    let (reads_store, typ2_store, zsg_store, reads_cold) = build_stores(
+    let (catalog, reads_cold) = build_stores(
         &cfg.tenant,
         &database_url,
-        &warehouse_uri,
+        warehouse_uri,
         tiering,
         &warehouse_auth,
         &cfg.erasure_keys,
     )
     .await?;
-    tracing::info!(warehouse = %warehouse_uri, "edmd: meterstore tiers ready");
+    tracing::info!(
+        warehouse = warehouse_uri.is_some(),
+        "edmd: meterstore tiers ready"
+    );
 
-    // Start meterstore's tiering maintenance loop for each store. Without it,
-    // settled intervals never move from the hot PostgreSQL tier into the cold
-    // Iceberg tier — the watermark advances only when a cycle archives the windows
-    // it covers. Each handle **owns** its loop (dropping it stops the loop), so
-    // they are held for the whole process lifetime. Gated on `enabled`: a hot-only
-    // dev store (in-memory warehouse) has nowhere to tier to.
-    let _maintenance = if cfg.archive.as_ref().is_some_and(|a| a.enabled) {
-        let period = time::Duration::seconds(i64::from(
-            cfg.archive
-                .as_ref()
-                .map_or(3_600, |a| a.maintenance_interval_secs),
-        ));
-        vec![
-            reads_store
-                .admin()
-                .maintenance()
-                .interval(meter_duration(period))
-                .spawn(),
-            typ2_store
-                .admin()
-                .maintenance()
-                .interval(meter_duration(period))
-                .spawn(),
-            // The Zählerstandsgang tiers too: a quarter-hourly ZSG is the same
-            // volume as the Lastgang it produces, and settling one while the
-            // other grows unbounded in the hot tier is not a decision anyone
-            // made.
-            zsg_store
-                .admin()
-                .maintenance()
-                .interval(meter_duration(period))
-                .spawn(),
-        ]
-    } else {
-        Vec::new()
-    };
+    let maintenance = cfg.archive.as_ref().filter(|a| a.enabled).map(|a| {
+        let period = time::Duration::seconds(i64::from(a.maintenance_interval_secs));
+        catalog
+            .maintenance()
+            .interval(meter_duration(period))
+            .spawn()
+    });
+    // Billing SQL may never resolve a Typ-2 or register table, even through a join.
+    let reads_store = catalog.isolated(crate::store::READS_TABLE).await?;
+    let typ2_store = catalog
+        .table(crate::store::TYP2_TABLE)
+        .expect("Typ-2 table")
+        .clone();
+    let zsg_store = catalog
+        .table(crate::store::ZSG_TABLE)
+        .expect("register table")
+        .clone();
 
     let repo = MeterStoreTimeSeriesRepository::new(reads_store, zsg_store, pool.clone())
         .with_own_operator(cfg.own_mp_id.as_deref())?;
@@ -606,6 +573,7 @@ pub async fn build(cfg: RunConfig) -> anyhow::Result<Router> {
     let smgw_tenant = cfg.tenant.clone();
     let expected_tenant = mako_service::oidc::ExpectedTenant(cfg.tenant.clone());
     let state = HandlerState {
+        catalog: Arc::new(catalog),
         repo,
         typ2_repo,
         inbound_secret: Arc::new(cfg.inbound_secret),
@@ -643,21 +611,25 @@ pub async fn build(cfg: RunConfig) -> anyhow::Result<Router> {
     // Gated by the same Cedar `read-archive-olap` action as the archive queries it
     // describes; the outer OIDC/Cedar Extension layers below reach it because they
     // wrap the nested routes too.
-    let iceberg_facade =
-        reads_cold
-            .catalog_facade()
+    let iceberg_facade = reads_cold.map(|cold| {
+        cold.catalog_facade()
             .router()
             .route_layer(axum::middleware::from_fn_with_state(
                 state.clone(),
                 iceberg_catalog_guard,
-            ));
+            ))
+    });
 
     // Both limiters apply: the keyed one bounds any single caller, the global one
     // bounds their sum. Health, tracing and the generic `/metrics` come from the
     // runner, so they are not added again here.
     let (api, doc) = domain_routes(state, &subscriptions);
+    let api = if let Some(facade) = iceberg_facade {
+        api.nest("/api/v1/iceberg", facade)
+    } else {
+        api
+    };
     let api = api
-        .nest("/api/v1/iceberg", iceberg_facade)
         .merge(mako_service::setup::router(Arc::clone(&cfg.einrichtung)))
         .layer(Extension(expected_tenant))
         .layer(Extension(cfg.cedar))
@@ -734,15 +706,11 @@ pub async fn build(cfg: RunConfig) -> anyhow::Result<Router> {
         );
     }
 
-    // The maintenance handles own their tiering loops — dropping one stops it —
-    // so they are parked on the shutdown token's lifetime rather than on this
-    // function's, which returns as soon as the router is built.
-    if !_maintenance.is_empty() {
+    if let Some(maintenance) = maintenance {
         let shutdown = cfg.shutdown.clone();
         tokio::spawn(async move {
-            let _held = _maintenance;
             shutdown.cancelled().await;
-            tracing::info!("edmd: meterstore tiering loops stopping");
+            maintenance.shutdown().await;
         });
     }
 

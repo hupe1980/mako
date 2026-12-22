@@ -24467,7 +24467,7 @@
   "schema_version": 2,
   "source": {
     "file": "PARTIN_AHB_1.0f_-_konsolidierte_Lesefassung_Stand_02.03.2026.pdf",
-    "pdftotext": "26.10.0",
+    "pdftotext": "26.12.0",
     "sha256": "1f3ed3abdc7be82c18fdf105a87772637ec0791d3af8d2030d9e8bd596d1f92a",
     "title": "PARTIN AHB 1.0f - konsolidierte Lesefassung mit Fehlerkorrekturen Stand: 02.03.2026"
   }

@@ -65,9 +65,14 @@ pub(crate) fn ingest_refusal(err: crate::domain::error::EdmError, what: String) 
         | EdmError::NoData { .. } => {
             ApiError::unprocessable(format!("{what}: {err}")).with_code("reading_refused")
         }
-        EdmError::Database(_) | EdmError::Internal(_) => {
-            ApiError::internal(anyhow::Error::new(err).context(what))
+        // Transient by `store_err`'s split: the sender may send the same
+        // delivery again, so the answer says so instead of a bare 500.
+        EdmError::Database(_) => {
+            tracing::warn!(error = %err, "{what}: storage did not take the delivery");
+            ApiError::unavailable(format!("{what}: storage is busy; send the delivery again"))
+                .with_code("store_busy")
         }
+        EdmError::Internal(_) => ApiError::internal(anyhow::Error::new(err).context(what)),
     }
 }
 
@@ -80,7 +85,7 @@ use axum::{
 };
 use mako_service::ApiError;
 use secrecy::{ExposeSecret, SecretString};
-use tracing::{debug, info, warn};
+use tracing::debug;
 
 use crate::store::{MeterStoreTimeSeriesRepository, MeterStoreTyp2Repository};
 
@@ -101,6 +106,8 @@ pub(crate) fn month_of(day: time::Date) -> (time::Date, time::Date) {
 /// Shared application state for the webhook handler.
 #[derive(Clone)]
 pub struct HandlerState {
+    /// Tenant-scoped storage and maintenance status.
+    pub catalog: std::sync::Arc<meterstore::MeterCatalog>,
     /// Authoritative meter-data store (hot Postgres + cold Iceberg via meterstore),
     /// plus the edmd business-table pool it exposes through `repo.pool()`.
     pub repo: MeterStoreTimeSeriesRepository,
@@ -123,12 +130,7 @@ pub struct HandlerState {
     /// Delivery-surveillance thresholds, shared by the worker and the on-demand
     /// scan endpoint so both judge by the same numbers.
     pub surveillance: crate::config::SurveillanceConfig,
-    /// Whether a real cold tier is configured and its maintenance loop running.
-    ///
-    /// `false` means meterstore is hot-only against an in-memory warehouse:
-    /// nothing is ever archived and the settled history has nowhere to go.
-    /// `GET /api/v1/archive/status` reports this rather than a constant, so it
-    /// cannot read as "archival is working" on the deployment where it is not.
+    /// Whether the deployment archives readings to Iceberg.
     pub cold_tier_enabled: bool,
     /// `[policy] physische_loeschung` — the reading every erasure result names.
     pub physische_loeschung: mako_service::policy::PolicyTriple,
@@ -161,11 +163,24 @@ pub async fn handle_webhook(
     };
 
     let ce_type = event["type"].as_str().unwrap_or("").to_owned();
-    // Prefer the forwarded makopid extension; fall back to data["pid"].
-    let pid = event["makopid"]
-        .as_u64()
-        .or_else(|| event["data"]["pid"].as_u64())
-        .unwrap_or(0) as u32;
+    if !matches!(
+        ce_type.as_str(),
+        mako_events::mako::PROCESS_COMPLETED | mako_events::markt::MALO_UPDATED
+    ) {
+        return StatusCode::NO_CONTENT.into_response();
+    }
+    if let Err(err) = mako_service::webhook::require_event_source(
+        &event,
+        &mako_service::source("marktd", &state.tenant),
+    ) {
+        return err.into_response();
+    }
+    let pid = match mako_service::webhook::event_pid(&event) {
+        Ok(Some(pid)) => pid,
+        Ok(None) if ce_type == mako_events::markt::MALO_UPDATED => 0,
+        Ok(None) => return StatusCode::NO_CONTENT.into_response(),
+        Err(err) => return err.into_response(),
+    };
 
     debug!(ce_type, pid, "edmd: received event");
 
@@ -186,81 +201,53 @@ pub async fn handle_webhook(
     // Legal basis: GPKE (BK6-24-174) Teil 1 — Ablesung bei Lieferbeginn/-ende.
     // Not BK6-22-024: GPKE Teil 1–3 were reissued under BK6-24-174, and what
     // stayed behind there is GPKE Teil 4 and WiM Strom Teil 1/2.
-    if let Some((anlass, label)) = ablese_anlass(&ce_type, pid, &event["data"]) {
+    if let Some((anlass, _)) = ablese_anlass(&ce_type, pid, &event["data"]) {
         let data = &event["data"];
-        let malo_id = data["malo_id"]
-            .as_str()
-            .or_else(|| data["location_id"].as_str())
-            .unwrap_or("")
-            .to_owned();
-
-        // The reading date is the Lieferbeginndatum / Lieferendedatum from the event.
-        // Fall back to today when the field is absent.
-        let geplant_am = ablese_datum(data).unwrap_or_else(mako_fristen::heute);
-
-        let ausfuehrt_bis = geplant_am
-            .checked_add(time::Duration::days(3))
-            .unwrap_or(geplant_am);
-
-        // The role that ordered the reading is the one whose process the
-        // completion came from: the NB's on a 55007 it sent or a 55005 it
-        // confirmed, the LF's on an answer it received or sent.
-        let auftraggeber = auftraggeber_rolle(&event);
-        if auftraggeber.is_none() {
-            warn!(
-                malo_id = %malo_id, pid,
-                "edmd: {label} completion names no marktrole — no reading order without the \
-                 role that orders it"
-            );
-        }
-        if let (false, Some(auftraggeber)) = (malo_id.is_empty(), auftraggeber) {
-            let process_id_str = event["subject"].as_str().unwrap_or("").to_owned();
-            let pool = state.repo.pool();
-            // 55002/55078/55005/55007/55008 are UTILMD Strom PIDs (GPKE), so the order reads
-            // an electricity meter; the Gas Lieferbeginn is a 44xxx PID and
-            // never reaches this branch.
-            let result = sqlx::query(
-                r#"INSERT INTO ablese_auftraege
-                   (malo_id, tenant, anlass, auftraggeber_rolle,
-                    geplant_am, ausfuehrt_bis, insrpt_process_id, sparte)
-                   VALUES ($1, $2, $3, $7, $4, $5, $6, 'STROM')
-                   ON CONFLICT DO NOTHING"#,
+        let (Some(malo_id), Some(geplant_am), Some(auftraggeber), Some(process)) = (
+            data["malo_id"]
+                .as_str()
+                .filter(|s| s.parse::<rubo4e::identifiers::MaloId>().is_ok()),
+            ablese_datum(data),
+            auftraggeber_rolle(&event),
+            event["subject"]
+                .as_str()
+                .and_then(|s| s.parse::<uuid::Uuid>().ok())
+                .filter(|id| !id.is_nil()),
+        ) else {
+            return ApiError::unprocessable(
+                "reading requires process UUID, MaLo, date and ordering role",
             )
-            .bind(&malo_id)
-            .bind(&state.tenant)
-            .bind(anlass)
-            .bind(geplant_am)
-            .bind(ausfuehrt_bis)
-            .bind(if process_id_str.is_empty() {
-                None
-            } else {
-                Some(process_id_str.clone())
-            })
-            .bind(auftraggeber)
-            .execute(pool)
-            .await;
-
-            match result {
-                Ok(r) if r.rows_affected() > 0 => {
-                    info!(
-                        malo_id = %malo_id,
-                        anlass,
-                        geplant_am = %geplant_am,
-                        "edmd: auto-created {label} reading order (GPKE Beginn-/Schlussablesung)"
-                    );
-                }
-                Ok(_) => debug!(malo_id = %malo_id, "edmd: {label} reading order already exists"),
-                Err(e) => {
-                    // As above: a 2xx here would be read as delivered by marktd.
-                    return ApiError::internal(anyhow::Error::from(e).context(format!(
-                        "failed to create {label} reading order (malo_id {malo_id})"
-                    )))
-                    .into_response();
-                }
+            .with_code("reading_evidence_invalid")
+            .into_response();
+        };
+        let Some(ausfuehrt_bis) = geplant_am.checked_add(time::Duration::days(3)) else {
+            return ApiError::unprocessable("reading deadline out of range")
+                .with_code("reading_evidence_invalid")
+                .into_response();
+        };
+        // Redelivery may acknowledge the same order, never replace its terms.
+        let result = sqlx::query(
+            r#"INSERT INTO ablese_auftraege AS a
+               (malo_id, tenant, anlass, auftraggeber_rolle,
+                geplant_am, ausfuehrt_bis, insrpt_process_id, sparte)
+               VALUES ($1, $2, $3, $7, $4, $5, $6, 'STROM')
+               ON CONFLICT (tenant, insrpt_process_id) WHERE insrpt_process_id IS NOT NULL
+               DO UPDATE SET insrpt_process_id = EXCLUDED.insrpt_process_id
+               WHERE (a.malo_id,a.anlass,a.auftraggeber_rolle,a.geplant_am,a.sparte) =
+                     (EXCLUDED.malo_id,EXCLUDED.anlass,EXCLUDED.auftraggeber_rolle,EXCLUDED.geplant_am,EXCLUDED.sparte)"#,
+        )
+        .bind(malo_id).bind(&state.tenant).bind(anlass).bind(geplant_am).bind(ausfuehrt_bis)
+        .bind(process.to_string()).bind(auftraggeber).execute(state.repo.pool()).await;
+        return match result {
+            Ok(r) if r.rows_affected() == 0 => {
+                ApiError::conflict("process already identifies a different reading order")
+                    .with_code("reading_order_conflict")
+                    .into_response()
             }
-        }
-        // Fall through to MSCONS handling (none of these is an MSCONS PID — returns NO_CONTENT)
-        return StatusCode::NO_CONTENT.into_response();
+            Ok(_) => StatusCode::NO_CONTENT.into_response(),
+            Err(e) => ApiError::internal(anyhow::Error::from(e).context("creating reading order"))
+                .into_response(),
+        };
     }
 
     // 3. Route: only process.completed events for known MSCONS PIDs (Messwesen + Redispatch 2.0).
@@ -277,8 +264,14 @@ pub async fn handle_webhook(
     // the fan-out redelivers.
     if ce_type == mako_events::markt::MALO_UPDATED {
         let malo_id = event["subject"].as_str().unwrap_or("").to_owned();
-        if malo_id.is_empty() {
-            return StatusCode::NO_CONTENT.into_response();
+        if malo_id.parse::<rubo4e::identifiers::MaloId>().is_err()
+            || event
+                .get("marktmaloid")
+                .is_some_and(|id| id != &event["subject"])
+        {
+            return ApiError::unprocessable("invalid or conflicting MaLo")
+                .with_code("event_malo_invalid")
+                .into_response();
         }
         return match crate::bundesland_cache::refresh(
             state.repo.pool(),
@@ -356,32 +349,14 @@ mod json_decimal_tests {
     }
 }
 
-/// The reading a completed process orders, as `(anlass, label)`.
-///
-/// A `de.mako.engine.process.completed` names the **answer** that ended the process —
-/// `makopid` is the Prüfidentifikator the NB answered with, not the one the
-/// Lieferant sent — and `data.accepted` / `data.outcome` carry the verdict. A
-/// Bestätigung der Anmeldung (55002 verb. MaLo, 55078 erz. MaLo) starts supply,
-/// a Bestätigung der Abmeldung (55005) ends it (PID-Übersicht 4.0, GPKE
-/// Teil 2), and so does the Lieferant's Zustimmung to an NB-initiated
-/// Lieferende (55008, Kap. 2.5.2.2 Nr. 2, S. 62); their Ablehnungen (55003,
-/// 55080, 55006, 55009) leave supply as it was.
-/// The date a reading order is planned for: the `process_date` the GPKE
-/// completions carry (`CCYYMMDD`, as the UTILMD states it), else an ISO date
-/// under `lieferbeginn_datum` / `lieferende_datum` / `wechseldatum`.
+/// The contractual date remains independent of the delivery time.
 fn ablese_datum(data: &serde_json::Value) -> Option<time::Date> {
-    use time::format_description::well_known::Iso8601;
-    let ccyymmdd = time::macros::format_description!("[year][month][day]");
-    data["process_date"]
-        .as_str()
-        .and_then(|s| time::Date::parse(s, &ccyymmdd).ok())
-        .or_else(|| {
-            data["lieferbeginn_datum"]
-                .as_str()
-                .or_else(|| data["lieferende_datum"].as_str())
-                .or_else(|| data["wechseldatum"].as_str())
-                .and_then(|s| time::Date::parse(s, &Iso8601::DEFAULT).ok())
-        })
+    let value = data["process_date"].as_str()?;
+    let compact = time::macros::format_description!("[year][month][day]");
+    let iso = time::macros::format_description!("[year]-[month]-[day]");
+    time::Date::parse(value, &compact)
+        .or_else(|_| time::Date::parse(value, &iso))
+        .ok()
 }
 
 /// The Marktrolle that ordered a reading: the `marktrole` marktd sets on its
@@ -404,9 +379,7 @@ fn ablese_anlass(
     if ce_type != mako_events::mako::PROCESS_COMPLETED {
         return None;
     }
-    let refused =
-        data["accepted"].as_bool() == Some(false) || data["outcome"].as_str() == Some("rejected");
-    if refused {
+    if data["accepted"] != true || data["outcome"] != "accepted" || data["pid"] != pid {
         return None;
     }
     match pid {
@@ -493,7 +466,7 @@ mod ablese_anlass_tests {
             Some(time::macros::date!(2026 - 01 - 01))
         );
         assert_eq!(
-            super::ablese_datum(&serde_json::json!({ "lieferende_datum": "2026-02-01" })),
+            super::ablese_datum(&serde_json::json!({ "process_date": "2026-02-01" })),
             Some(time::macros::date!(2026 - 02 - 01))
         );
         assert_eq!(super::ablese_datum(&serde_json::json!({})), None);
@@ -532,8 +505,9 @@ mod ingest_refusal_tests {
     use axum::http::StatusCode;
 
     /// A refusal about the delivery is 422 under `reading_refused`, so the
-    /// fan-out stops redelivering it; a transient failure and a fault of edmd's
-    /// own stay 500.
+    /// fan-out stops redelivering it; a transient failure is 503 `store_busy`,
+    /// so the sender knows the same delivery may be sent again; a fault of
+    /// edmd's own stays 500.
     #[test]
     fn only_a_statement_about_the_delivery_is_422() {
         let refused = ingest_refusal(
@@ -555,15 +529,21 @@ mod ingest_refusal_tests {
         );
         assert_eq!(bad_malo.status(), StatusCode::UNPROCESSABLE_ENTITY);
 
-        for own in [
-            EdmError::Database("connection reset".to_owned()),
-            EdmError::Internal("no subject registry".to_owned()),
-        ] {
-            assert_eq!(
-                ingest_refusal(own, "direct push".to_owned()).status(),
-                StatusCode::INTERNAL_SERVER_ERROR
-            );
-        }
+        let busy = ingest_refusal(
+            EdmError::Database("concurrent write conflict".to_owned()),
+            "direct push".to_owned(),
+        );
+        assert_eq!(busy.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(busy.code(), Some("store_busy"));
+
+        assert_eq!(
+            ingest_refusal(
+                EdmError::Internal("no subject registry".to_owned()),
+                "direct push".to_owned()
+            )
+            .status(),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
     }
 
     #[tokio::test]

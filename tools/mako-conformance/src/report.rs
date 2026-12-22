@@ -246,7 +246,7 @@ impl Reason {
                 "Supply --refused-token for a test principal the service refuses, then rerun full acceptance."
             }
             Self::MissingInboundSecret => {
-                "Supply --inbound-secret for the test deployment, then rerun full acceptance."
+                "Supply --tenant and --inbound-secret for the test deployment, then rerun full acceptance."
             }
             Self::DeliveryUnobserved => {
                 "Check the test listener, callback and seed, then rerun full acceptance."

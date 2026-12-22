@@ -1216,8 +1216,10 @@ mod webhook_signing_tests {
             assert!(headers.contains_key(required), "{required} must be sent");
         }
         assert_eq!(
-            webhook::verify_request(Some(secret), &headers, body),
-            Ok(Some(webhook::WebhookId(id.to_owned())))
+            webhook::verify_request(Some(secret), &headers, body)
+                .unwrap()
+                .as_str(),
+            id
         );
     }
 

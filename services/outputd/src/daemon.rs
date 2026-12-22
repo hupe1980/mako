@@ -33,7 +33,10 @@ impl Daemon for Outputd {
 
     fn validate(cfg: &config::OutputdConfig) -> Vec<mako_service::Befund> {
         use mako_service::findings::{Befund, Bereich};
-        let mut out = Vec::new();
+        let mut out = mako_service::policy::zusatz_jahre_befunde(
+            &cfg.policy.aufbewahrung_zusatz_jahre,
+            &crate::aufbewahrung::tabellen(),
+        );
         if cfg.allow_insecure_no_auth {
             return out;
         }
@@ -111,6 +114,7 @@ impl Daemon for Outputd {
         // A relay worker per configured channel drains the outbox commands
         // `issue` committed with each document.
         crate::delivery::worker::spawn(ctx.pool().clone(), Arc::clone(&cfg), ctx.shutdown.clone());
+        crate::aufbewahrung::spawn(ctx.pool().clone(), Arc::clone(&cfg), ctx.shutdown.clone());
 
         let (evidence, document) = crate::openapi::router();
         Ok(evidence

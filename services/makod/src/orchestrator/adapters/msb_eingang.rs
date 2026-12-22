@@ -223,6 +223,11 @@ pub fn gpke_konfiguration_auftrag_registry()
                     lokation: Some(kopf.lokation).filter(|l| !l.is_empty()),
                     dokumentennummer: kopf.dokumentennummer,
                     bgm: kopf.bgm,
+                    definition: if pid.as_u32() == 17_122 {
+                        super::gpke::definition_references(msg).unwrap_or_default()
+                    } else {
+                        Default::default()
+                    },
                     message_ref: MessageRef::new(msg.message_ref()),
                 },
                 validation_passed,

@@ -7,7 +7,7 @@ import { useRolle } from "../app/rollen";
 import type { Lieferstelle } from "../data/gen/vertragd";
 import { call, ServiceUnavailable, ToolRefusal } from "../data/mcp";
 import { FristUhr } from "../design/FristUhr";
-import { Icon } from "../design/Icon";
+import { Icon, STATUS_ICON } from "../design/Icon";
 import { Kbd } from "../design/Kbd";
 import { Page } from "../design/Page";
 import { Notice, Panel } from "../design/Panel";
@@ -63,9 +63,12 @@ function StelleCapsule({ stelle }: { stelle: Lieferstelle }) {
     <Link
       href={`/prozess?key=${stelle.malo_id}`}
       aria-label={t.kundeAnsicht.stelleOeffnen(stelle.malo_id, text)}
-      className={`focus-ring inline-flex h-8 items-center gap-2 rounded-full px-3 text-body no-underline data-[hovered]:brightness-95 ${TONE[tone]}`}
+      className={`inline-flex h-8 items-center gap-2 rounded-full px-3 text-body no-underline data-[hovered]:underline ${TONE[tone]}`}
     >
-      <span className="font-semibold">{stelle.malo_id}</span>
+      <span className="font-semibold">{stelle.malo_id}</span>{" "}
+      {tone in STATUS_ICON && (
+        <Icon name={STATUS_ICON[tone as keyof typeof STATUS_ICON]} size={14} />
+      )}
       <span>{text}</span>
     </Link>
   );
@@ -140,6 +143,7 @@ export function KundeView() {
 
   return (
     <Page width="reading">
+      {!kunde.data && <h1 className="sr-only">{t.shell.kunden}</h1>}
       {kunde.isPending && (
         <div role="status" aria-busy="true">
           <span className="sr-only">{k.laedt}</span>
@@ -165,14 +169,13 @@ export function KundeView() {
               ? nichtErreichbar(kunde.error.service)
               : k.unerwartet
           }
-        >
-          {kunde.error.message}
-        </Notice>
+          raw={kunde.error.message}
+        />
       )}
       {kunde.data && (
         <Panel>
           <div className="flex items-center gap-5 px-6 pt-6 pb-5">
-            <span className="squircle flex size-16 shrink-0 items-center justify-center rounded-[18px] bg-[color-mix(in_srgb,var(--accent)_16%,transparent)] text-title2 font-semibold text-accent">
+            <span className="squircle flex size-16 shrink-0 items-center justify-center rounded-panel bg-accent-fill text-title2 font-semibold text-accent">
               {monogram(kunde.data.name)}
             </span>
             <div className="min-w-0 flex-1">

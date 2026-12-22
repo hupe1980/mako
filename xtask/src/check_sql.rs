@@ -197,7 +197,7 @@ fn migrations(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Every SQL statement handed to a `sqlx::query*` call in the service's
+/// Every SQL statement handed to SQLx or a Meterstore application statement in the service's
 /// sources, with the constants an assembled one interpolates resolved.
 ///
 /// Returns the statements and how many call sites could not be resolved.
@@ -326,6 +326,7 @@ fn resolve(fragment: Fragment, consts: &BTreeMap<String, String>) -> Option<Stri
 }
 
 const CALLS: &[&str] = &[
+    "ApplicationStatement::new(",
     "sqlx::query(",
     "sqlx::query_as(",
     "sqlx::query_scalar(",
@@ -384,7 +385,7 @@ fn bindings(after_literal: &str) -> BTreeMap<String, String> {
     out
 }
 
-/// The statement text of each `sqlx::query…(` call, whether it is written as a
+/// The statement text of each SQLx or Meterstore call, whether it is written as a
 /// literal or assembled with `format!`.
 fn call_sites(src: &str) -> Vec<(usize, Fragment)> {
     let mut out = Vec::new();
@@ -669,6 +670,19 @@ impl Postgres {
             script.push_str(&sql);
             script.push('\n');
         }
+        if service == "edmd" {
+            // Meterstore 0.25 creates this transaction-local relation for
+            // application statements (src/statement.rs, OUTCOME_DDL).
+            script.push_str(
+                r#"CREATE TEMP TABLE meterstore_written (
+                    malo_id text, obis_code text, "from" timestamptz, "to" timestamptz,
+                    identity jsonb, effect text, value numeric, unit text, quality text,
+                    version numeric, version_scope text, recorded_at timestamptz,
+                    prior_value numeric, prior_unit text, prior_quality text, prior_version numeric
+                );
+"#,
+            );
+        }
         // A marker line before each statement, so a `psql` error can be traced
         // back to the source line that wrote it.
         for (i, s) in statements.iter().enumerate() {
@@ -746,6 +760,7 @@ impl Drop for Postgres {
 #[test]
 fn postgres_braces_are_only_captures_in_format_macros() {
     let src = r#"
+        ApplicationStatement::new("DELETE FROM audit WHERE tenant = $1");
         sqlx::query("SELECT '{}'::jsonb, '{path}'");
         sqlx::query(&format!("SELECT {path}, '{{}}'", path = schema::COLS));
         sqlx::query(&format!("SELECT {unknown}"));
@@ -758,6 +773,7 @@ fn postgres_braces_are_only_captures_in_format_macros() {
     assert_eq!(
         results,
         [
+            Some("DELETE FROM audit WHERE tenant = $1".into()),
             Some("SELECT '{}'::jsonb, '{path}'".into()),
             Some("SELECT id, '{}'".into()),
             None

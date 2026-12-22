@@ -33,6 +33,7 @@ fn app(pool: &PgPool, policy: &str) -> axum::Router {
         "edmd_url": "http://edmd.invalid",
         "ersatzversorgung_produkt": "STROM-ERSATZ-2026",
         "allow_insecure_no_auth": true,
+        "inbound_secret": super::inbound_marker::KEY,
         "policy": { "nach_kuendigungsablehnung": policy },
     }))
     .expect("config");
@@ -67,12 +68,15 @@ async fn post(
     tokio::spawn(async move {
         let _ = axum::serve(listener, router).await;
     });
-    let r = reqwest::Client::new()
-        .post(format!("http://{addr}{path}"))
-        .json(body)
-        .send()
-        .await
-        .unwrap();
+    let request = reqwest::Client::new().post(format!("http://{addr}{path}"));
+    let r = if path == "/api/v1/events" {
+        super::inbound_marker::signed_event(request, body)
+    } else {
+        request.json(body)
+    }
+    .send()
+    .await
+    .unwrap();
     let status = r.status();
     (status, r.json().await.unwrap_or(serde_json::Value::Null))
 }
@@ -90,7 +94,7 @@ fn ce(id: &str, ce_type: &str, subject: &str, data: serde_json::Value) -> serde_
         "dataclassification":"confidential", "datacategory":"standard", "dataregulation":"GDPR",
         "specversion": "1.0",
         "id": id,
-        "source": mako_service::cloudevent::engine_source(TENANT),
+        "source": mako_service::source("marktd", TENANT),
         "type": ce_type,
         "subject": subject,
         "data": data,
@@ -254,7 +258,7 @@ fn eog(id: &str) -> serde_json::Value {
         serde_json::json!({
             "pid": 55013, "malo_id": MALO, "new_supplier": TENANT, "grid_operator": NB,
             "process_date": "20261201", "eog_art": "ERSATZVERSORGUNG", "haushaltskunde": true,
-            "accepted": true,
+            "ohne_antwort": false,
             "kunde_name": { "namensformat": "Z01", "teile": ["Mustermann", "Erika"] },
         }),
     )
@@ -266,6 +270,24 @@ fn eog(id: &str) -> serde_json::Value {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_ersatzversorgung_opens_one_contract() {
     let (pool, _pg) = test_pool().await;
+    for (field, value) in [
+        ("haushaltskunde", serde_json::Value::Null),
+        ("accepted", false.into()),
+        ("malo_id", "51238696782".into()),
+        ("process_date", "invalid".into()),
+    ] {
+        let mut invalid = eog("ce-e-1");
+        invalid["data"][field] = value;
+        let (status, body) = post(&pool, "halten", "/api/v1/events", &invalid).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{field}");
+        assert_eq!(body["code"], "market_answer_invalid");
+    }
+    let mut crossed = eog("ce-e-1");
+    crossed["makopid"] = 55003.into();
+    assert_eq!(
+        post(&pool, "halten", "/api/v1/events", &crossed).await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
     assert_eq!(
         post(&pool, "halten", "/api/v1/events", &eog("ce-e-1"))
             .await
@@ -375,6 +397,16 @@ async fn a_vertragsbindung_refusal_holds_the_anmeldung_until_released() {
     assert_eq!(owed(&pool, TENANT, "LIEFERBEGINN").await, 0);
 
     let refusal = antwort("ce-k-1", "K-BIND", false, "A06");
+    for invalid in [antwort("ce-k-1", "K-BIND", true, "A06"), {
+        let mut gas = refusal.clone();
+        gas["data"]["pid"] = serde_json::json!(44018);
+        gas
+    }] {
+        let (status, body) = post(&pool, "halten", "/api/v1/events", &invalid).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["code"], "market_answer_invalid");
+        assert_eq!(owed(&pool, TENANT, "LIEFERBEGINN").await, 0);
+    }
     assert_eq!(
         post(&pool, "halten", "/api/v1/events", &refusal).await.0,
         StatusCode::OK

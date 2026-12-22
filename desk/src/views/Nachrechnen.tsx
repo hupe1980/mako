@@ -10,6 +10,7 @@ import { Icon } from "../design/Icon";
 import { Page } from "../design/Page";
 import { Notice, Panel } from "../design/Panel";
 import { Refusal } from "../design/Refusal";
+import { Skeleton } from "../design/Skeleton";
 import { SourceChip } from "../design/SourceChip";
 import type { Decimal } from "../format/brands";
 import { formatBusinessDate } from "../format/date";
@@ -37,9 +38,7 @@ function Urteil({ n }: { n: Nachrechnung }) {
     <section
       aria-labelledby={id}
       className={`squircle relative overflow-hidden rounded-panel border px-7 py-6 ${
-        v.matches
-          ? "border-[color-mix(in_srgb,var(--done)_25%,transparent)] bg-done-fill"
-          : "border-[color-mix(in_srgb,var(--critical)_25%,transparent)] bg-critical-fill"
+        v.matches ? "border-done/30 bg-done-fill" : "border-critical/30 bg-critical-fill"
       }`}
     >
       <span
@@ -128,7 +127,7 @@ function Zeile({ l }: { l: LineView }) {
               <dt className="text-text-2">{k.menge}</dt>
               <dd className="m-0 text-text">
                 {l.quantity_source}
-                {l.estimated && <span className="ml-2 text-soon">{k.geschaetzt}</span>}
+                {l.estimated && <span className="ml-2 text-text-2">{k.geschaetzt}</span>}
               </dd>
             </>
           )}
@@ -181,12 +180,10 @@ export function NachrechnenView() {
           : undefined
       }
     >
-      {q.isPending && <div className="skeleton h-48" />}
+      {q.isPending && <Skeleton className="h-48" />}
       {q.isError &&
         (q.error instanceof ServiceUnavailable ? (
-          <Notice tone="failure" title={nichtErreichbar("billingd")}>
-            {q.error.message}
-          </Notice>
+          <Notice tone="failure" title={nichtErreichbar("billingd")} raw={q.error.message} />
         ) : (
           <Refusal title={k.nichtNachrechenbar} raw={q.error.message} />
         ))}

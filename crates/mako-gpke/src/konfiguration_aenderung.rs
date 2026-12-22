@@ -29,8 +29,10 @@
 //! ([`antwort_auf`]; ORDRSP AHB 1.1b Kap. 4.4–4.7): `SG1
 //! RFF+ON` the ORDERS' `BGM` DE 1004, `SG2 AJT` the code with „EBD Nr.", and
 //! `SG2 FTX+AAP` where the code needs the problem named (`[28]`, `[72]`–`[74]`).
-//! The recipient command refuses to issue a 19123 without the references to
-//! the UTILTS that carried the selected Definition.
+//! A received 17122 is answered on 19123 out of `E_0544`–`E_0547` (an
+//! Übersicht) or `E_0548`–`E_0551` (ausgerollte Definitionen), echoing the
+//! reclaimed UTILTS the 17122 named in `SG1 RFF+ACW` / `RFF+TN` where the tree
+//! and code require it (ORDRSP AHB 1.1b Kap. 4.5, S. 33–34, `[56]`–`[69]`).
 //!
 //! # Process families
 //!
@@ -167,16 +169,25 @@ pub fn ist_auftrag(pid: u32) -> bool {
 /// | 17118 | 19127 | `Z31` | `E_0527`, `E_0539` |
 /// | 17129 | 19131 | `Z72` | `E_0538` to a NB, `E_0539` to a MSB, `E_0540` to a LF |
 /// | 17128 | 19130 | `Z76` | `E_0552` to a NB, `E_0553` to a LF, `E_0554` to a MSB |
+/// | 17122 | 19123 | `Z55` | `E_0544`–`E_0547` for an Übersicht, `E_0548`–`E_0551` for ausgerollte Definitionen |
 ///
-/// The Ablehnung der Reklamation einer Definition 19123 (17122, `E_0544`–
-/// `E_0551`) is not answered here: its column requires `SG1 RFF+ACW` / `RFF+TN`
-/// naming the UTILTS that carried the Definition (Kap. 4.5, S. 33–35,
-/// `[56]`–`[69]`), which this process does not hold.
+/// For a 17122 this returns all eight trees; the answer narrows them to the
+/// kind of Reklamation the 17122 names (`reklamation_trees`; Kap. 4.5, S.
+/// 33–35).
 #[must_use]
 pub fn antwort_auf(
     orders_pid: u32,
     orders_bgm: &str,
 ) -> Option<(u32, &'static str, &'static [&'static str])> {
+    if orders_pid == 17_122 {
+        return Some((
+            19_123,
+            "Z55",
+            &[
+                "E_0544", "E_0545", "E_0546", "E_0547", "E_0548", "E_0549", "E_0550", "E_0551",
+            ],
+        ));
+    }
     let reply = configuration_reply(orders_pid)?;
     if matches!(orders_pid, 17_130 | 17_131) && orders_bgm != reply.1 {
         return None;
@@ -261,20 +272,39 @@ pub struct DefinitionReferences {
     pub transaction: Option<String>,
 }
 
+/// Which references a 19123 carries for `code` out of `tree`: `SG1
+/// RFF+ACW` (the UTILTS document) under `[66]`–`[69]` and `SG1 RFF+TN` (its
+/// Vorgang) under `[56]`–`[59]` (ORDRSP AHB 1.1b Kap. 4.5, S. 33–34).
+fn required_references(tree: &str, code: &str) -> (bool, bool) {
+    let document = match tree {
+        "E_0544" | "E_0545" | "E_0547" => matches!(code, "A01" | "A02" | "A03"),
+        "E_0546" => matches!(code, "A02" | "A03"),
+        _ => false,
+    };
+    let transaction = match tree {
+        "E_0548" | "E_0549" | "E_0551" => {
+            matches!(code, "A02" | "A03" | "A06" | "A07" | "A10" | "A11")
+        }
+        "E_0550" => matches!(code, "A02" | "A03" | "A06" | "A07"),
+        _ => false,
+    };
+    (document, transaction)
+}
+
+/// The trees a 19123 answers a 17122 out of: `E_0544`–`E_0547` for the
+/// Reklamation of an Übersicht, `E_0548`–`E_0551` for one of ausgerollte
+/// Definitionen (ORDRSP AHB 1.1b Kap. 4.5, S. 34; EBD 4.3 Kap. 6.38–6.45).
+fn reklamation_trees(overview: bool) -> &'static [&'static str] {
+    if overview {
+        &["E_0544", "E_0545", "E_0546", "E_0547"]
+    } else {
+        &["E_0548", "E_0549", "E_0550", "E_0551"]
+    }
+}
+
 impl DefinitionReferences {
     fn matches_answer(&self, reply: &Self, code: &str, tree: &str) -> bool {
-        let document_required = match tree {
-            "E_0544" | "E_0545" | "E_0547" => matches!(code, "A01" | "A02" | "A03"),
-            "E_0546" => matches!(code, "A02" | "A03"),
-            _ => false,
-        };
-        let transaction_required = match tree {
-            "E_0548" | "E_0549" | "E_0551" => {
-                matches!(code, "A02" | "A03" | "A06" | "A07" | "A10" | "A11")
-            }
-            "E_0550" => matches!(code, "A02" | "A03" | "A06" | "A07"),
-            _ => false,
-        };
+        let (document_required, transaction_required) = required_references(tree, code);
         let matches_known = |original: &Option<String>, answer: &Option<String>| {
             original
                 .as_ref()
@@ -638,6 +668,10 @@ pub struct EingangAuftrag {
     pub dokumentennummer: String,
     /// `BGM` DE 1001.
     pub bgm: String,
+    /// The UTILTS a received 17122 reclaims (`SG1 RFF+ACW` / `RFF+TN`,
+    /// `SG29 FTX`), which its 19123 echoes.
+    #[serde(default)]
+    pub definition: DefinitionReferences,
     /// Interchange reference of the inbound ORDERS.
     pub message_ref: MessageRef,
 }
@@ -1078,19 +1112,21 @@ impl Workflow for GpkeKonfigurationAenderungWorkflow {
                         state.label(),
                     ));
                 };
-                if pid.as_u32() == 17_122 {
-                    return Err(WorkflowError::validation(
-                        "the Ablehnung der Reklamation einer Definition 19123 names the UTILTS \
-                         that carried the Definition in SG1 RFF+ACW / RFF+TN (ORDRSP AHB 1.1b \
-                         Kap. 4.5, [56]–[69]); this process does not hold it",
-                    ));
-                }
-                let (ordrsp, bgm, baeume) =
+                let (ordrsp, bgm, baeume) = if pid.as_u32() == 17_122 {
+                    let overview = auftrag.definition.overview.ok_or_else(|| {
+                        WorkflowError::validation(
+                            "the 17122 names no SG29 FTX Z07–Z10, so neither an Übersicht nor \
+                             ausgerollte Definitionen are reclaimed and no 19123 tree applies",
+                        )
+                    })?;
+                    (19_123, "Z55", reklamation_trees(overview))
+                } else {
                     antwort_auf(pid.as_u32(), &auftrag.bgm).ok_or_else(|| {
                         WorkflowError::validation(format!(
                             "ORDERS {pid} is not answered by an ORDRSP of this process"
                         ))
-                    })?;
+                    })?
+                };
                 if !baeume.contains(&codeliste.as_str()) {
                     return Err(WorkflowError::validation(format!(
                         "{codeliste:?} does not answer ORDERS {pid} (admitted: {baeume:?})"
@@ -1142,6 +1178,36 @@ impl Workflow for GpkeKonfigurationAenderungWorkflow {
                          FTX+AAP ([28])"
                     )));
                 }
+                // A 19123 echoes the reclaimed UTILTS exactly where its tree
+                // and code require it (`[56]`–`[69]`), from the 17122 itself.
+                let (korrelation_ref, referenz_vorgangsnummer) = if ordrsp == 19_123 {
+                    let (document, transaction) = required_references(&codeliste, &antwortcode);
+                    let echo = |required: bool, stored: &Option<String>, what: &str| {
+                        if !required {
+                            return Ok(None);
+                        }
+                        stored.clone().map(Some).ok_or_else(|| {
+                            WorkflowError::validation(format!(
+                                "{antwortcode} of {codeliste} echoes the reclaimed UTILTS' {what} \
+                                 (ORDRSP AHB 1.1b Kap. 4.5, [56]–[69]); the 17122 named none"
+                            ))
+                        })
+                    };
+                    (
+                        echo(
+                            document,
+                            &auftrag.definition.document,
+                            "document in SG1 RFF+ACW",
+                        )?,
+                        echo(
+                            transaction,
+                            &auftrag.definition.transaction,
+                            "Vorgang in SG1 RFF+TN",
+                        )?,
+                    )
+                } else {
+                    (None, None)
+                };
                 let ordrsp_pid = Pruefidentifikator::new(ordrsp)
                     .map_err(|e| WorkflowError::validation(format!("answer PID {ordrsp}: {e}")))?;
                 let outbox = vec![
@@ -1159,6 +1225,8 @@ impl Workflow for GpkeKonfigurationAenderungWorkflow {
                             antwort_codeliste: Some(codeliste.clone()),
                             antwort_freitext: freitext,
                             behebungszeitpunkt,
+                            korrelation_ref,
+                            referenz_vorgangsnummer,
                             ..Default::default()
                         },
                     )
@@ -1294,9 +1362,9 @@ impl Workflow for GpkeKonfigurationAenderungWorkflow {
 #[cfg(test)]
 mod tests {
     use super::{
-        ANTWORT_WINDOW_LABEL, GpkeKonfigurationAenderungWorkflow, KonfigurationAenderungCommand,
-        KonfigurationAenderungState, MarktpartnerCode, MessageRef, Pruefidentifikator,
-        Workflow as _,
+        ANTWORT_WINDOW_LABEL, DefinitionReferences, GpkeKonfigurationAenderungWorkflow,
+        KonfigurationAenderungCommand, KonfigurationAenderungState, MarktpartnerCode, MessageRef,
+        Pruefidentifikator, Workflow as _,
     };
     use super::{
         ORDERS_ANFRAGE_MSB_PIDS, ORDERS_ANFRAGE_NB_PIDS, ORDERS_ANFRAGE_PIDS,
@@ -1321,6 +1389,7 @@ mod tests {
                 assigned_supplier: None,
                 dokumentennummer: "ORDER-1".into(),
                 bgm: "Z30".into(),
+                definition: DefinitionReferences::default(),
                 message_ref: MessageRef::new("ORDERS-1"),
             },
             roles: super::OrderRoles {
@@ -1450,6 +1519,7 @@ mod tests {
                     assigned_supplier: None,
                     dokumentennummer: "ORDER-1".into(),
                     bgm: "Z30".into(),
+                    definition: DefinitionReferences::default(),
                     message_ref: MessageRef::new("ORDERS-1"),
                 },
                 roles: super::OrderRoles {
@@ -1519,6 +1589,7 @@ mod tests {
                         lokation: Some("DE00056266802AO6G56M11SN51G21M24S".to_owned()),
                         dokumentennummer: "KONF-1".to_owned(),
                         bgm: "Z73".to_owned(),
+                        definition: DefinitionReferences::default(),
                         message_ref: MessageRef::new("UNH-1"),
                     },
                     validation_passed: true,
@@ -1573,6 +1644,7 @@ mod tests {
                 lokation: None,
                 dokumentennummer: "KONF-1".to_owned(),
                 bgm: "Z73".to_owned(),
+                definition: DefinitionReferences::default(),
                 message_ref: MessageRef::new("UNH-1"),
             },
         };
@@ -1626,6 +1698,7 @@ mod tests {
                 lokation: None,
                 dokumentennummer: "KONF-2".to_owned(),
                 bgm: "Z73".to_owned(),
+                definition: DefinitionReferences::default(),
                 message_ref: MessageRef::new("UNH-2"),
             },
         };
@@ -1691,11 +1764,85 @@ mod tests {
             .is_err(),
             "A06 needs DTM+292"
         );
-        let refused = GpkeKonfigurationAenderungWorkflow::handle(
-            &offen(17_122),
-            antwort("E_0544", "A01", None),
-        )
-        .expect_err("19123 is refused by name");
-        assert!(refused.to_string().contains("RFF+ACW"), "{refused}");
+    }
+
+    /// A received 17122 is answered on 19123 out of the trees its kind of
+    /// Reklamation names, echoing the reclaimed UTILTS where the tree and code
+    /// require it: `RFF+ACW` for an Übersicht, `RFF+TN` for ausgerollte
+    /// Definitionen (ORDRSP AHB 1.1b Kap. 4.5, S. 33–34, `[56]`–`[69]`).
+    #[test]
+    fn a_reklamation_einer_definition_is_answered_on_19123() {
+        use super::{DefinitionReferences, EingangAuftrag};
+        let reklamation = |overview: Option<bool>, document: Option<&str>, tn: Option<&str>| {
+            KonfigurationAenderungState::AuftragEingegangen {
+                pid: Pruefidentifikator::new(17_122).expect("valid PID"),
+                auftrag: EingangAuftrag {
+                    backend_values: false,
+                    assigned_supplier: None,
+                    absender: MarktpartnerCode::new("9900000000003"),
+                    empfaenger: MarktpartnerCode::new("9900555000005"),
+                    lokation: None,
+                    dokumentennummer: "REKL-1".to_owned(),
+                    bgm: "Z55".to_owned(),
+                    definition: DefinitionReferences {
+                        overview,
+                        document: document.map(str::to_owned),
+                        transaction: tn.map(str::to_owned),
+                    },
+                    message_ref: MessageRef::new("UNH-R"),
+                },
+            }
+        };
+        let antwort = |tree: &str, code: &str| KonfigurationAenderungCommand::SendAntwort {
+            codeliste: tree.to_owned(),
+            antwortcode: code.to_owned(),
+            freitext: None,
+            planned_correction_at: None,
+            message_ref: MessageRef::new("ORDRSP-R"),
+        };
+        let uebersicht = reklamation(Some(true), Some("UTILTS-DOK"), None);
+        let out = GpkeKonfigurationAenderungWorkflow::handle(&uebersicht, antwort("E_0544", "A01"))
+            .expect("answered");
+        let p = &out.outbox[0].payload;
+        assert_eq!(p["pid"], 19_123);
+        assert_eq!(p["document_code"], "Z55");
+        assert_eq!(p["order_reference"], "REKL-1");
+        assert_eq!(p["korrelation_ref"], "UTILTS-DOK");
+        assert!(p.get("referenz_vorgangsnummer").is_none());
+
+        let ausgerollt = reklamation(Some(false), None, Some("VG-7"));
+        let out = GpkeKonfigurationAenderungWorkflow::handle(&ausgerollt, antwort("E_0548", "A02"))
+            .expect("answered");
+        let p = &out.outbox[0].payload;
+        assert_eq!(p["referenz_vorgangsnummer"], "VG-7");
+        assert!(p.get("korrelation_ref").is_none());
+
+        for (why, state, cmd) in [
+            (
+                "a rolled-out tree on an Übersicht",
+                &uebersicht,
+                antwort("E_0548", "A02"),
+            ),
+            (
+                "an Übersicht tree on rolled-out ones",
+                &ausgerollt,
+                antwort("E_0544", "A01"),
+            ),
+            (
+                "no reference to echo",
+                &reklamation(Some(true), None, None),
+                antwort("E_0544", "A01"),
+            ),
+            (
+                "no kind of Reklamation",
+                &reklamation(None, Some("UTILTS-DOK"), None),
+                antwort("E_0544", "A01"),
+            ),
+        ] {
+            assert!(
+                GpkeKonfigurationAenderungWorkflow::handle(state, cmd).is_err(),
+                "{why} is refused"
+            );
+        }
     }
 }

@@ -90,9 +90,9 @@ export function Drift() {
   return (
     <div
       role="alert"
-      className="flex items-start gap-2 border-b border-soon/30 bg-soon-fill px-(--page-gutter) py-2 text-body text-text lg:px-(--page-gutter-wide)"
+      className="flex items-start gap-2 border-b border-critical/30 bg-critical-fill px-(--page-gutter) py-2 text-body text-text lg:px-(--page-gutter-wide)"
     >
-      <Icon name="warn" size={14} className="mt-0.5 shrink-0 text-soon" />
+      <Icon name="warn" size={14} className="mt-0.5 shrink-0 text-critical" />
       <span>{t.drift.text(abweichend.map((s) => DIENST[s]).join(", "), abweichend.length)}</span>
     </div>
   );

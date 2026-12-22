@@ -28,7 +28,10 @@ async fn the_router_builds_from_the_demo_config() {
 /// and the sender has to see a 500 it retries.
 #[tokio::test]
 async fn a_database_failure_answers_with_an_error_id_and_no_driver_text() {
-    let app = mako_service::build_for_test::<Billingd>(load("../../deploy/demo/billingd.toml"))
+    const KEY: &str = "dispatch-test-key";
+    let mut cfg = load("../../deploy/demo/billingd.toml");
+    cfg.inbound_webhook_secret = Some(KEY.into());
+    let app = mako_service::build_for_test::<Billingd>(cfg)
         .await
         .expect("the router builds");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -43,6 +46,33 @@ async fn a_database_failure_answers_with_an_error_id_and_no_driver_text() {
         "dispatch",
         serde_json::json!({"tx_id":"tx-1"}),
     );
+    assert_eq!(
+        client
+            .post(&url)
+            .json(&event)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    let signed = |value: &serde_json::Value| {
+        let bytes = serde_json::to_vec(value).unwrap();
+        let mut req = client
+            .post(&url)
+            .header("content-type", "application/cloudevents+json");
+        for (name, value) in mako_service::webhook::configured_headers(
+            KEY,
+            value["id"].as_str().unwrap(),
+            time::OffsetDateTime::now_utc().unix_timestamp(),
+            &bytes,
+        )
+        .unwrap()
+        {
+            req = req.header(name, value);
+        }
+        req.body(bytes)
+    };
     for key in [
         "type",
         "dataclassification",
@@ -51,7 +81,7 @@ async fn a_database_failure_answers_with_an_error_id_and_no_driver_text() {
     ] {
         let mut bad = serde_json::to_value(&event).unwrap();
         bad.as_object_mut().unwrap().remove(key);
-        let response = client.post(&url).json(&bad).send().await.unwrap();
+        let response = signed(&bad).send().await.unwrap();
         assert_eq!(response.status(), 422, "{key}");
         assert_eq!(
             response.json::<serde_json::Value>().await.unwrap()["code"],
@@ -59,9 +89,7 @@ async fn a_database_failure_answers_with_an_error_id_and_no_driver_text() {
         );
     }
     event.dataclassification = Some("restricted".into());
-    let resp = client
-        .post(url)
-        .json(&event)
+    let resp = signed(&serde_json::to_value(&event).unwrap())
         .send()
         .await
         .expect("the request is answered");

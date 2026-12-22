@@ -151,6 +151,27 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
+// Freeze the origin before commit. A relay's explicit event context takes precedence
+// over the HTTP hop, and a delivery worker cannot supply a missing origin later.
+fn event_envelope<E: serde::Serialize>(
+    event: &CloudEvent<E>,
+) -> Result<serde_json::Value, sqlx::Error> {
+    event
+        .check_catalogue()
+        .map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
+    stored_envelope(event)
+}
+
+fn stored_envelope(value: &impl serde::Serialize) -> Result<serde_json::Value, sqlx::Error> {
+    let mut envelope = serde_json::to_value(value).map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
+    if envelope.get("traceparent").is_none()
+        && let Ok(Some(parent)) = crate::builder::TRACEPARENT.try_with(Clone::clone)
+    {
+        envelope["traceparent"] = parent.into();
+    }
+    Ok(envelope)
+}
+
 /// Persist a `CloudEvent` to the outbox **within the caller's transaction**.
 ///
 /// Pass the business transaction (`&mut tx`) so the event and the domain write
@@ -173,10 +194,7 @@ pub async fn enqueue<E: serde::Serialize + Sync>(
     event: &CloudEvent<E>,
 ) -> Result<(), sqlx::Error> {
     let ordering_key = event.partitionkey.as_deref();
-    event
-        .check_catalogue()
-        .map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
-    let envelope = serde_json::to_value(event).map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
+    let envelope = event_envelope(event)?;
     sqlx::query(
         "INSERT INTO event_outbox (event_id, ce_type, envelope, ordering_key)
          VALUES ($1, $2, $3, $4)
@@ -205,10 +223,7 @@ pub async fn enqueue_to(
     target: &str,
     event: &CloudEvent,
 ) -> Result<(), sqlx::Error> {
-    event
-        .check_catalogue()
-        .map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
-    let envelope = serde_json::to_value(event).map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
+    let envelope = event_envelope(event)?;
     sqlx::query(
         "INSERT INTO event_outbox (event_id, upstream, ce_type, envelope, ordering_key) VALUES ($1, $2, $3, $4, $5)
          ON CONFLICT (event_source, event_id) DO NOTHING",
@@ -272,7 +287,7 @@ pub async fn enqueue_command(
     conn: &mut sqlx::PgConnection,
     command: &Command,
 ) -> Result<(), sqlx::Error> {
-    let envelope = serde_json::to_value(command).map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
+    let envelope = stored_envelope(command)?;
     sqlx::query(
         "INSERT INTO event_outbox (event_id, kind, upstream, ce_type, envelope)
          VALUES ($1, 'command', $2, $3, $4)
@@ -758,17 +773,18 @@ impl OutboxWorker {
                 bearer,
                 signed,
                 ..
-            } => match serde_json::from_value::<Command>(envelope) {
-                Ok(cmd) => self
-                    .send_command(base_url, bearer.as_ref(), *signed, &cmd)
+            } => {
+                let trace = envelope.get("traceparent").cloned();
+                let cmd = serde_json::from_value::<Command>(envelope)
+                    .map_err(|e| (true, format!("undecodable command: {e}")))?;
+                self.send_command(base_url, bearer.as_ref(), *signed, &cmd, trace.as_ref())
                     .await
                     .map(|reply| Delivered {
-                        ce_type: cmd.label.clone(),
-                        subject: Some(cmd.key.clone()),
+                        ce_type: cmd.label,
+                        subject: Some(cmd.key),
                         reply,
-                    }),
-                Err(e) => Err((true, format!("undecodable command: {e}"))),
-            },
+                    })
+            }
         }
     }
 
@@ -781,6 +797,7 @@ impl OutboxWorker {
         bearer: Option<&SecretString>,
         signed: bool,
         cmd: &Command,
+        trace: Option<&serde_json::Value>,
     ) -> Result<Option<serde_json::Value>, (bool, String)> {
         let url = if cmd.path.is_empty() {
             base_url.to_owned()
@@ -795,6 +812,7 @@ impl OutboxWorker {
         }
         .header("Idempotency-Key", &cmd.key)
         .header("Content-Type", "application/json");
+        req = crate::webhook::with_traceparent(req, trace);
         if let Some(b) = bearer {
             req = req.bearer_auth(b.expose_secret());
             if signed {

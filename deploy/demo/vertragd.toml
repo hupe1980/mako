@@ -26,6 +26,7 @@ ersatzversorgung_produkt = "MUSTERSTADT-STROM-ZUHAUSE"
 # marktd delivers makod's process events to vertragd's endpoint in
 # deploy/demo/marktd.toml, signed with this secret, which vertragd verifies.
 inbound_secret = "dev-vertragd-webhook-secret"
+# Set angebot_secret separately when productd delivers accepted quotations.
 
 [http]
 addr = "0.0.0.0:9780"

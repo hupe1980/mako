@@ -46,7 +46,7 @@ pub enum SanktionAlt {
     /// - Nr. 4: §27a violation for Ausschreibungsanlagen (full calendar year)
     VerguetungAufNull,
     /// §52 Abs. 2 EEG ≤2021: Vergütung verringert sich auf den **Monatsmarktwert**
-    /// (= EPEX monthly average ct/kWh, same price as `PostEegSpot`).
+    /// (= EPEX monthly average ct/kWh).
     ///
     /// Applies to:
     /// - Nr. 1: §9 Abs. 1/1a/2/5 violation (Fernsteuerbarkeit not installed)
@@ -516,7 +516,7 @@ pub struct CapacityBlock {
     /// Subsidy end date for this block (`inbetriebnahme + 20 years`).
     ///
     /// When the billing period start date exceeds this, the block is expired
-    /// and contributes EUR 0 (or EPEX spot price for `PostEegSpot` transition).
+    /// and contributes EUR 0.
     pub foerderendedatum: Date,
 }
 
@@ -548,7 +548,7 @@ pub struct SettleInput {
     /// - `FeedInTariff` → §21 EEG Einspeisevergütung
     /// - `MarketPremium` → §20 EEG Gleitende Marktprämie (incl. Ausschreibung via `tariff_source`)
     /// - `TenantElectricity` → §21 Abs. 3 Mieterstrom
-    /// - `PostEeg` → post-Förderung spot (configurable `post_eeg_price_floor`)
+    /// - `PostEeg` → § 23b ausgeförderte Anlage
     /// - `KwkSurcharge` → §7 KWKG
     /// - `TemporaryFeedInTariff` → §21 Abs. 1 Satz 1 Nr. 3 Ausfallvergütung
     /// - `Eigenverbrauch` → no payment
@@ -578,7 +578,6 @@ pub struct SettleInput {
     /// This is the **market reference price** used for all calculations that compare
     /// EEG payment against the market:
     /// - `MarketPremium`: spread = `max(0, eff_AW - marktwert_ct_kwh)`
-    /// - `PostEeg`: plant paid at `marktwert_ct_kwh` per kWh
     /// - `SanktionAlt::VerguetungAufMarktwert`: old-regime sanction uses this as rate
     /// - `§44b` biogas excess: excess kWh paid at `marktwert_ct_kwh`
     ///
@@ -740,15 +739,6 @@ pub struct SettleInput {
     /// Used together with `foerderendedatum` for automatic `FoerderungBeendet`
     /// detection. When omitted, the caller must check FoerderungBeendet manually.
     pub billing_date: Option<Date>,
-
-    /// The state-aid approvals recorded beyond the EEG 2023 approval
-    /// ([`crate::Beihilfegenehmigung`]). A recorded extension of the EEG 2023
-    /// approval keeps the periods it covers on the EEG 2023
-    /// ([`crate::Fassung::fuer_periode`]); with none, a period from 01.01.2027
-    /// has no tabled Fassung and a reduction of the anzulegender Wert in it is
-    /// refused.
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub beihilfegenehmigungen: Vec<crate::version::Beihilfegenehmigung>,
 
     // ── §24 Anlagenerweiterung / Zusammenlegung ───────────────────────────────
     /// Additional capacity blocks for §24 EEG Anlagenerweiterung / Zusammenlegung.
@@ -1107,7 +1097,7 @@ pub struct SettlePosition {
     /// Energy quantity this position applies to (kWh).
     pub kwh: Decimal,
 
-    /// Rate in ct/kWh. May be negative (e.g. `PostEegSpot` at negative EPEX).
+    /// Rate in ct/kWh. Negative where a sanction prices at a negative Marktwert.
     pub rate_ct_kwh: Decimal,
 
     /// Net entitlement in EUR at the settlement scale (5 decimal places).

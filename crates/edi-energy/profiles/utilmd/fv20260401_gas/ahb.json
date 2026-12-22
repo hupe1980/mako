@@ -86449,7 +86449,7 @@
   "schema_version": 2,
   "source": {
     "file": "UTILMD_AHB_Gas_1.1_-_konsolidierte_Lesefassung_Stand_27.03.2026.pdf",
-    "pdftotext": "26.10.0",
+    "pdftotext": "26.12.0",
     "sha256": "5cb519f1453ba2882c5af5e6ce58002dff36311aed9e4f50b91d810d1663823f",
     "title": "UTILMD AHB Gas 1.1 - konsolidierte Lesefassung mit Fehlerkorrekturen Stand: 27.03.2026"
   }

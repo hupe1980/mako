@@ -10,7 +10,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.58.0"
+    "version": "0.59.0"
   },
   "paths": {
     "/api/v1/accounts/{malo_id}": {
@@ -2135,7 +2135,7 @@
           "dunning"
         ],
         "summary": "`POST /api/v1/dunning/{id}/abwendung/angebot` — § 41g Abs. 1 S. 2 EnWG.",
-        "description": "Records that the Grundversorger's **offer** went out, and emits\n`de.mako.accounting.abwendung.angeboten` with the interest-free instalment terms.\n\nOwed within **one week** of the customer demanding it after the Androhung, and\nno later than the Ankündigung. Recorded separately from acceptance because it\nis the only evidence the obligation was met — a supplier that never offered\nand one that offered and was refused are otherwise indistinguishable.\n\nThe instalment period follows § 41g Abs. 1 S. 7–9: **6 to 18 months** in\ngeneral, and **12 to 24 months** once the arrears exceed 300 EUR.",
+        "description": "Records that the Grundversorger's **offer** went out, and emits\n`de.mako.accounting.abwendung.angeboten` with the interest-free instalment terms.\n\nOwed within **one week** of the customer demanding it after the Androhung. The\nAnkündigung carries the offer in every other case. Recorded separately from acceptance because it\nis the only evidence the obligation was met — a supplier that never offered\nand one that offered and was refused are otherwise indistinguishable.\n\nThe instalment period follows § 41g Abs. 1 S. 7–9: **6 to 18 months** in\ngeneral, and **12 to 24 months** once the arrears exceed 300 EUR.",
         "operationId": "abwendung_angebot",
         "parameters": [
           {

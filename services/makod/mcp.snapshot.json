@@ -420,7 +420,7 @@
           "type": "object",
           "properties": {
             "key": {
-              "description": "The key, e.g. `beihilfe_politik` or `allow_insecure_no_auth`.",
+              "description": "The key, e.g. `sect52_aufrechnung` or `allow_insecure_no_auth`.",
               "type": "string"
             },
             "value": {
@@ -2541,6 +2541,12 @@
               "items": {
                 "$ref": "#/$defs/MarketReference"
               }
+            },
+            "open_orders": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/OrderReference"
+              }
             }
           },
           "required": [
@@ -2640,6 +2646,35 @@
               "type": "string",
               "const": "outbound"
             }
+          ]
+        },
+        "OrderReference": {
+          "description": "The address of an ORDERS the recipient can answer.",
+          "type": "object",
+          "properties": {
+            "sender_mp_id": {
+              "type": "string",
+              "pattern": "^[0-9]{13}$"
+            },
+            "receiver_mp_id": {
+              "type": "string",
+              "pattern": "^[0-9]{13}$"
+            },
+            "document": {
+              "type": "string"
+            },
+            "orders_pid": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "sender_mp_id",
+            "receiver_mp_id",
+            "document",
+            "orders_pid"
           ]
         },
         "ProbeNachricht": {

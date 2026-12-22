@@ -4824,271 +4824,220 @@ async fn the_settlements_endpoint_honours_year_and_month() {
     );
 }
 
-/// From 01.01.2027 every EEG Teil-3 payment is under the Beihilfevorbehalt: the
-/// Commission's approval of the EEG 2023 „bis zum 31. Dezember 2026 befristet
-/// ist" (BT-Drs. 21/7867, Begründung zu § 104). With no approval recorded and
-/// the default policy, a January-2027 settlement is refused naming § 104 and
-/// writes no receipt; December 2026 settles as before.
-#[tokio::test]
-#[ignore = "requires Docker (testcontainers PostgreSQL)"]
-async fn a_january_2027_payment_is_refused_under_the_beihilfevorbehalt() {
-    let (pool, _pg) = test_pool().await;
-    let app = test_router(pool.clone());
-    let (status, body) = post_json(&app, "/api/v1/anlagen", anlage_json("P-BV")).await;
-    assert!(status.is_success(), "{status} {body}");
-
-    let (status, body) = post_json(
-        &app,
-        "/api/v1/anlagen/P-BV/settle/2026/12",
-        serde_json::json!({ "einspeisemenge_kwh": "500" }),
-    )
-    .await;
-    assert!(status.is_success(), "December 2026: {status} {body}");
-
-    let (status, body) = post_json(
-        &app,
-        "/api/v1/anlagen/P-BV/settle/2027/1",
-        serde_json::json!({ "einspeisemenge_kwh": "500" }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-    assert!(body.contains("§ 104"), "{body}");
-    let receipts: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM settlement_receipts WHERE tr_id = 'P-BV' AND billing_year = 2027",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(receipts, 0, "a refused payment leaves no receipt");
-}
-
-/// The two other answers to the Beihilfevorbehalt: a recorded approval opens
-/// the period, and the `unter_vorbehalt` policy pays with the reservation
-/// stated on the receipt.
-#[tokio::test]
-#[ignore = "requires Docker (testcontainers PostgreSQL)"]
-async fn an_approval_or_the_vorbehalt_policy_opens_january_2027() {
-    let (pool, _pg) = test_pool().await;
-    seed_plant(&pool, "P-GEN", TENANT, "", "").await;
-    seed_plant(&pool, "P-VOR", TENANT, "", "").await;
-    let http = reqwest::Client::new();
-    let req = || einsd::settle::SettleRequest {
-        einspeisemenge_kwh: Some(rust_decimal::Decimal::from(500)),
-        ..Default::default()
-    };
-
-    let mut genehmigt = test_config();
-    genehmigt.beihilfevorbehalt.genehmigungen = vec![eeg_billing::Beihilfegenehmigung {
-        regelung: eeg_billing::Beihilferegelung::Eeg2027,
+fn eeg2027_genehmigung() -> eeg_billing::Beihilfegenehmigung {
+    eeg_billing::Beihilfegenehmigung {
         eingang: time::macros::date!(2027 - 02 - 10),
         gilt_ab: time::macros::date!(2027 - 01 - 01),
         gilt_bis: None,
         bundesanzeiger: "BAnz AT (Fixture)".to_owned(),
-    }];
-    let anlage = einsd::pg::fetch_anlage(&pool, TENANT, "P-GEN")
-        .await
-        .unwrap()
-        .unwrap();
-    let r = einsd::settle::settle_plant(&pool, &genehmigt, &http, &anlage, 2027, 1, req())
-        .await
-        .expect("a recorded approval opens the period");
-    assert_eq!(r.status, "calculated");
-
-    let mut vorbehalt = test_config();
-    vorbehalt.policy.beihilfe_politik =
-        mako_service::policy::Policy::explicit(einsd::config::BeihilfePolitik::UnterVorbehalt);
-    let anlage = einsd::pg::fetch_anlage(&pool, TENANT, "P-VOR")
-        .await
-        .unwrap()
-        .unwrap();
-    let r = einsd::settle::settle_plant(&pool, &vorbehalt, &http, &anlage, 2027, 1, req())
-        .await
-        .expect("the vorbehalt policy settles");
-    assert_eq!(r.status, "calculated");
-    let positions: serde_json::Value = sqlx::query_scalar(
-        "SELECT positions_json FROM settlement_receipts WHERE tr_id = 'P-VOR' AND billing_year = 2027",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert!(
-        positions.to_string().contains("Beihilfevorbehalt"),
-        "the receipt states the reservation: {positions}"
-    );
-    assert_eq!(
-        r.policy.as_ref().map(|t| t.value.as_str()),
-        Some("unter_vorbehalt"),
-        "the receipt names the reading it was paid under"
-    );
+    }
 }
 
-/// A recorded short-term extension of the EEG 2023 approval
-/// (`regelung = "eeg2023_verlaengerung"`) opens January 2027 under the
-/// EEG 2023: the plant's § 53c Stromsteuerbefreiung is deducted and labelled
-/// „EEG 2023". An EEG 2027 approval for the same month is never read as that
-/// extension — the reduction has no tabled Fassung and the period is not paid.
-#[tokio::test]
-#[ignore = "requires Docker (testcontainers PostgreSQL)"]
-async fn an_eeg_2023_extension_settles_january_2027_on_the_eeg_2023() {
-    let (pool, _pg) = test_pool().await;
-    let http = reqwest::Client::new();
-    let req = || einsd::settle::SettleRequest {
-        einspeisemenge_kwh: Some(rust_decimal::Decimal::from(1000)),
-        ..Default::default()
-    };
-    let genehmigung = |regelung| eeg_billing::Beihilfegenehmigung {
-        regelung,
-        eingang: time::macros::date!(2026 - 12 - 18),
-        gilt_ab: time::macros::date!(2027 - 01 - 01),
-        gilt_bis: Some(time::macros::date!(2027 - 06 - 30)),
-        bundesanzeiger: "BAnz AT (Fixture)".to_owned(),
-    };
-    for tr_id in ["P-VERL", "P-E27"] {
-        seed_plant(&pool, tr_id, TENANT, "", "").await;
-        einsd::pg::record_stromsteuerbefreiung(
-            &pool,
-            TENANT,
-            tr_id,
-            rust_decimal::Decimal::new(205, 2),
-            "§9 Abs. 1 Nr. 1 StromStG",
-            time::macros::date!(2026 - 01 - 01),
-            None,
-        )
-        .await
-        .expect("record Stromsteuerbefreiung");
-    }
-
-    let mut verlaengert = test_config();
-    verlaengert.beihilfevorbehalt.genehmigungen = vec![genehmigung(
-        eeg_billing::Beihilferegelung::Eeg2023Verlaengerung,
-    )];
-    let anlage = einsd::pg::fetch_anlage(&pool, TENANT, "P-VERL")
+async fn payout_events(pool: &PgPool, tr_id: &str) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM event_outbox WHERE envelope->>'subject' = $1")
+        .bind(tr_id)
+        .fetch_one(pool)
         .await
         .unwrap()
-        .unwrap();
-    let r = einsd::settle::settle_plant(&pool, &verlaengert, &http, &anlage, 2027, 1, req())
-        .await
-        .expect("an extension opens the period");
-    assert_eq!(r.status, "calculated");
-    let positions: serde_json::Value = sqlx::query_scalar(
-        "SELECT positions_json FROM settlement_receipts WHERE tr_id = 'P-VERL' AND billing_year = 2027",
+}
+
+/// § 104 Abs. 1 EEG 2027 (BT-Drs. 21/9691 S. 135) holds only claims founded
+/// after 31.12.2026. A plant commissioned in 2024 must be paid for January 2027
+/// with no approval recorded: holding it would withhold a payment that is due.
+/// Its § 53c reduction is still read from the EEG 2023 (§ 100 Abs. 1).
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn an_existing_plant_is_paid_in_january_2027_without_an_approval() {
+    let (pool, _pg) = test_pool().await;
+    seed_plant(&pool, "P-BESTAND", TENANT, "", "").await;
+    einsd::pg::record_stromsteuerbefreiung(
+        &pool,
+        TENANT,
+        "P-BESTAND",
+        rust_decimal::Decimal::new(1, 1),
+        "§9 Abs. 1 Nr. 1 StromStG",
+        time::macros::date!(2027 - 01 - 01),
+        None,
+    )
+    .await
+    .expect("record Stromsteuerbefreiung");
+    let app = test_router(pool.clone());
+    let (status, body) = post_json(
+        &app,
+        "/api/v1/anlagen/P-BESTAND/settle/2027/1",
+        serde_json::json!({ "einspeisemenge_kwh": "500" }),
+    )
+    .await;
+    assert!(status.is_success(), "{status} {body}");
+    let (status, nummer, positions): (String, Option<String>, serde_json::Value) = sqlx::query_as(
+        "SELECT status, gutschrift_nummer, positions_json FROM settlement_receipts
+          WHERE tr_id = 'P-BESTAND' AND billing_year = 2027 AND billing_month = 1",
     )
     .fetch_one(&pool)
     .await
     .unwrap();
+    assert_eq!(status, "calculated");
+    assert!(nummer.is_some(), "the payment carries its Gutschrift");
     assert!(
         positions.to_string().contains("§53c EEG 2023"),
-        "the reduction names the EEG 2023: {positions}"
-    );
-
-    let mut eeg2027 = test_config();
-    eeg2027.beihilfevorbehalt.genehmigungen =
-        vec![genehmigung(eeg_billing::Beihilferegelung::Eeg2027)];
-    let anlage = einsd::pg::fetch_anlage(&pool, TENANT, "P-E27")
-        .await
-        .unwrap()
-        .unwrap();
-    let r = einsd::settle::settle_plant(&pool, &eeg2027, &http, &anlage, 2027, 1, req())
-        .await
-        .expect("an EEG 2027 approval opens the gate");
-    assert_eq!(
-        r.status, "fassung_nicht_tabelliert",
-        "an EEG 2027 approval is not read as an EEG 2023 extension"
+        "{positions}"
     );
 }
 
-/// `[policy] beihilfe_politik = "halten"`: a January-2027 payment no approval
-/// covers is settled and held — the receipt is `gehalten`, carries the policy
-/// triple, has no Gutschrift number, and no payout CloudEvent is enqueued.
-/// Recording an approval releases it: the sweep finds the held period
-/// unsettled, and the re-settle pays with its Gutschrift and its event.
+async fn settle_january(
+    pool: &PgPool,
+    cfg: &einsd::config::EinsdConfig,
+    tr_id: &str,
+) -> einsd::pg::SettleResult {
+    let anlage = einsd::pg::fetch_anlage(pool, TENANT, tr_id)
+        .await
+        .unwrap()
+        .unwrap();
+    einsd::settle::settle_plant(
+        pool,
+        cfg,
+        &reqwest::Client::new(),
+        &anlage,
+        2027,
+        1,
+        einsd::settle::SettleRequest {
+            einspeisemenge_kwh: Some(rust_decimal::Decimal::from(500)),
+            epex_avg_ct_kwh: Some(rust_decimal::Decimal::from(6)),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("the month settles")
+}
+
+/// A provisional Jahresmarktwert Solar for 2027.
+async fn marktwert_2027(pool: &PgPool) {
+    sqlx::query(
+        "INSERT INTO marktwert_preise
+            (billing_year, art, erzeugungsart, avg_ct_kwh, vorlaeufig)
+         VALUES (2027, 'JAHRESMARKTWERT', 'SOLAR', 4.5, true)",
+    )
+    .execute(pool)
+    .await
+    .expect("seed Jahresmarktwert");
+}
+
+/// § 100 Abs. 7 EEG 2023 pays only a plant with a tariff claim on 31.12.2020.
+/// The register refuses `POST_EEG_SPOT` without that fact, so no month can be
+/// settled on an assumption.
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
-async fn the_halten_policy_holds_a_payment_until_an_approval_releases_it() {
+async fn the_payment_after_support_needs_the_claim_of_2020() {
+    let (pool, _pg) = test_pool().await;
+    seed_plant(&pool, "P-OFFEN", TENANT, "", "").await;
+    let setze = |anspruch: Option<bool>| {
+        sqlx::query(
+            "UPDATE eeg_anlagen SET settlement_model = 'POST_EEG_SPOT',
+                    verguetungsanspruch_ende_2020 = $1",
+        )
+        .bind(anspruch)
+        .execute(&pool)
+    };
+    for anspruch in [None, Some(false)] {
+        assert!(setze(anspruch).await.is_err(), "{anspruch:?}");
+    }
+    setze(Some(true))
+        .await
+        .expect("a recorded claim is accepted");
+}
+
+/// The payment after the support is founded the day the support ends. One that
+/// ends on 31.12.2026 founds its claim under the EEG 2027: January 2027 is
+/// computed and held — no Gutschrift, no payout event — until an approval is
+/// recorded, and the release pays it exactly once. A plant whose support ended
+/// a year earlier is paid as before.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn a_claim_founded_in_2027_is_held_until_its_approval_releases_it() {
     let (pool, _pg) = test_pool().await;
     mako_service::outbox::ensure_schema(&pool)
         .await
         .expect("outbox schema");
-    seed_plant(&pool, "P-HALT", TENANT, "", "").await;
-    let http = reqwest::Client::new();
-    let req = || einsd::settle::SettleRequest {
-        einspeisemenge_kwh: Some(rust_decimal::Decimal::from(500)),
-        ..Default::default()
-    };
-    let outbox = |pool: PgPool| async move {
-        sqlx::query_scalar::<_, i64>(
-            "SELECT count(*) FROM event_outbox WHERE envelope->>'subject' = 'P-HALT'",
+    marktwert_2027(&pool).await;
+    for (tr_id, ab, ende) in [
+        (
+            "P-NEU",
+            time::macros::date!(2006 - 06 - 01),
+            time::macros::date!(2026 - 12 - 31),
+        ),
+        (
+            "P-ALT",
+            time::macros::date!(2005 - 06 - 01),
+            time::macros::date!(2025 - 12 - 31),
+        ),
+    ] {
+        seed_plant(&pool, tr_id, TENANT, "", "").await;
+        sqlx::query(
+            "UPDATE eeg_anlagen SET settlement_model = 'POST_EEG_SPOT', eeg_gesetz = 2004,
+                    inbetriebnahme = $3, foerderendedatum = $2,
+                    verguetungsanspruch_ende_2020 = true
+              WHERE tr_id = $1",
         )
-        .fetch_one(&pool)
-        .await
-        .unwrap()
-    };
-
-    let mut halten = test_config();
-    halten.erp_webhook_url = Some("http://127.0.0.1:1/erp".to_owned());
-    halten.policy.beihilfe_politik =
-        mako_service::policy::Policy::explicit(einsd::config::BeihilfePolitik::Halten);
-    let anlage = einsd::pg::fetch_anlage(&pool, TENANT, "P-HALT")
-        .await
-        .unwrap()
-        .unwrap();
-    let r = einsd::settle::settle_plant(&pool, &halten, &http, &anlage, 2027, 1, req())
-        .await
-        .expect("the halten policy settles without paying");
-    assert_eq!(r.status, "gehalten");
-    assert!(
-        r.gutschrift_nummer.is_none(),
-        "a held payment has no Gutschrift"
-    );
-    let triple = r.policy.as_ref().expect("the receipt names the policy");
-    assert_eq!(triple.key, "beihilfe_politik");
-    assert_eq!(triple.value, "halten");
-    let (status, nummer, policy): (String, Option<String>, serde_json::Value) = sqlx::query_as(
-        "SELECT status, gutschrift_nummer, policy_json FROM settlement_receipts
-          WHERE tr_id = 'P-HALT' AND billing_year = 2027 AND billing_month = 1",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(status, "gehalten");
-    assert!(nummer.is_none());
-    assert_eq!(policy["value"], "halten", "{policy}");
-    assert_eq!(
-        outbox(pool.clone()).await,
-        0,
-        "no payout event for a held payment"
-    );
-
-    let unsettled = einsd::pg::list_unsettled(&pool, TENANT, 2027, 1)
+        .bind(tr_id)
+        .bind(ende)
+        .bind(ab)
+        .execute(&pool)
         .await
         .unwrap();
-    assert!(
-        unsettled.iter().any(|a| a.tr_id == "P-HALT"),
-        "the sweep retries a held period"
-    );
+    }
+    let http = reqwest::Client::new();
+    let mut cfg = test_config();
+    cfg.erp_webhook_url = Some("http://127.0.0.1:1/erp".to_owned());
+    let alt = settle_january(&pool, &cfg, "P-ALT").await;
+    assert_eq!(alt.status, "calculated");
+    // 500 kWh × (4.5 − 0.601 published for 2027) ct.
+    assert_eq!(alt.settlement_eur, Some(rust_decimal::dec!(19.495)));
+    let neu = settle_january(&pool, &cfg, "P-NEU").await;
+    assert_eq!(neu.status, "gehalten");
+    assert!(neu.settlement_eur.is_some(), "the held amount is stated");
+    assert!(neu.gutschrift_nummer.is_none());
+    assert_eq!(payout_events(&pool, "P-NEU").await, 0);
 
-    let mut released = halten;
-    released.beihilfevorbehalt.genehmigungen = vec![eeg_billing::Beihilfegenehmigung {
-        regelung: eeg_billing::Beihilferegelung::Eeg2027,
-        eingang: time::macros::date!(2027 - 02 - 10),
-        gilt_ab: time::macros::date!(2027 - 01 - 01),
-        gilt_bis: None,
-        bundesanzeiger: "BAnz AT (Fixture)".to_owned(),
-    }];
-    let r = einsd::settle::settle_plant(&pool, &released, &http, &anlage, 2027, 1, req())
+    // Without an approval the release leaves it held.
+    einsd::settle::freigeben(&pool, &cfg, &http).await;
+    assert_eq!(payout_events(&pool, "P-NEU").await, 0);
+
+    cfg.beihilfevorbehalt.genehmigungen = vec![eeg2027_genehmigung()];
+    let frei = settle_january(&pool, &cfg, "P-NEU").await;
+    assert_eq!(frei.status, "calculated");
+    assert!(frei.gutschrift_nummer.is_some());
+    assert_eq!(payout_events(&pool, "P-NEU").await, 1);
+    einsd::settle::freigeben(&pool, &cfg, &http).await;
+    assert_eq!(payout_events(&pool, "P-NEU").await, 1, "paid once");
+}
+
+/// § 100 Abs. 1 EEG 2027 keeps a plant with an award from a 2026 Gebotstermin
+/// on the EEG 2023 however late it is commissioned. A 2027 plant without one is
+/// held, its amount open because the EEG 2027 is not tabled.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn a_2026_award_commissioned_in_2027_is_paid_and_a_new_plant_is_held() {
+    let (pool, _pg) = test_pool().await;
+    for tr_id in ["P-ZUSCHLAG", "P-2027"] {
+        seed_plant(&pool, tr_id, TENANT, "", "").await;
+    }
+    sqlx::query("UPDATE eeg_anlagen SET inbetriebnahme = '2027-01-01'")
+        .execute(&pool)
         .await
-        .expect("an approval releases the held payment");
-    assert_eq!(r.status, "calculated");
-    assert!(r.gutschrift_nummer.is_some());
-    assert!(
-        r.policy.is_none(),
-        "a covered payment branches on no policy"
-    );
-    assert_eq!(
-        outbox(pool.clone()).await,
-        1,
-        "the released payment is paid out"
-    );
+        .unwrap();
+    sqlx::query("UPDATE eeg_anlagen SET gebotstermin = '2026-12-01' WHERE tr_id = 'P-ZUSCHLAG'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    for (tr_id, status, betrag) in [
+        ("P-ZUSCHLAG", "calculated", true),
+        ("P-2027", "gehalten", false),
+    ] {
+        let r = settle_january(&pool, &test_config(), tr_id).await;
+        assert_eq!(r.status, status, "{tr_id}");
+        assert_eq!(r.settlement_eur.is_some(), betrag, "{tr_id}");
+        assert_eq!(r.gutschrift_nummer.is_some(), betrag, "{tr_id}");
+    }
 }
 
 /// MiSpeL Tz. 9 b) (BNetzA, Az. 618-25-02): the Pauschaloption applies „frühestens

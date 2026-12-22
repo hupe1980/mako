@@ -31,14 +31,6 @@ fn datum(s: &str) -> Option<Date> {
         .ok()
 }
 
-/// The process an event is about: `data.process_id` where an emitter states
-/// one, else the CloudEvent `subject`, where makod names it.
-fn process_id(ce: &Value) -> Option<&str> {
-    ce.get("data")
-        .and_then(|d| text(d, "process_id"))
-        .or_else(|| text(ce, "subject"))
-}
-
 /// Route one inbound CloudEvent to the market facts it may carry.
 pub(super) async fn apply(
     ctx: &Ctx,
@@ -59,14 +51,14 @@ pub(super) async fn apply(
         }
         mako_events::mako::PROCESS_COMPLETED => {
             if pid == Some(55_013) && text(data, "eog_art") == Some("ERSATZVERSORGUNG") {
-                ersatzversorgung(ctx, tx, data).await?;
+                ersatzversorgung(ctx, tx, ce).await?;
             }
-            if let Some(pid) = process_id(ce) {
+            if let Some(pid) = events::process_reference(ce) {
                 kuendigung_antwort(ctx, tx, pid, ce).await?;
             }
             Ok(())
         }
-        mako_events::mako::ANTWORTFRIST_ABGELAUFEN => match process_id(ce) {
+        mako_events::mako::ANTWORTFRIST_ABGELAUFEN => match events::process_reference(ce) {
             Some(pid) => kuendigung_frist_abgelaufen(ctx, tx, pid).await,
             None => Ok(()),
         },
@@ -235,16 +227,26 @@ fn komponentenbezug(k: &pg::VertragskomponenteRow) -> events::Komponentenbezug {
 /// Keyed on (tenant, MaLo, Zuordnungsbeginn): a redelivery opens nothing
 /// (SR-091). It ends three months after it begins at the latest (§ 38 Abs. 4
 /// Satz 1 EnWG) and needs no Anmeldung — the Netzbetreiber assigned it.
-async fn ersatzversorgung(ctx: &Ctx, tx: &mut sqlx::PgConnection, data: &Value) -> ApiResult<()> {
+async fn ersatzversorgung(ctx: &Ctx, tx: &mut sqlx::PgConnection, ce: &Value) -> ApiResult<()> {
+    let data = &ce["data"];
     if text(data, "new_supplier") != Some(ctx.cfg.lf_mp_id.as_str()) {
         return Ok(());
     }
-    let (Some(malo_id), Some(beginn)) = (
-        text(data, "malo_id"),
-        text(data, "process_date").and_then(datum),
-    ) else {
-        return Ok(());
-    };
+    // A 55013 carries the assignment itself. An explicit refusal contradicts it.
+    if (data.get("accepted").is_some() || data.get("outcome").is_some())
+        && !events::parse_mako_outcome(ce).is_some_and(|o| o.confirmed)
+    {
+        return Err(super::inbound::invalid_answer());
+    }
+    let malo_id = text(data, "malo_id")
+        .filter(|s| s.parse::<rubo4e::identifiers::MaloId>().is_ok())
+        .ok_or_else(super::inbound::invalid_answer)?;
+    let beginn = text(data, "process_date")
+        .and_then(datum)
+        .ok_or_else(super::inbound::invalid_answer)?;
+    let haushaltskunde = data["haushaltskunde"]
+        .as_bool()
+        .ok_or_else(super::inbound::invalid_answer)?;
     let Some(produkt) = ctx.cfg.ersatzversorgung_produkt.as_deref() else {
         tracing::warn!(
             malo_id,
@@ -267,10 +269,6 @@ async fn ersatzversorgung(ctx: &Ctx, tx: &mut sqlx::PgConnection, data: &Value) 
         return Ok(());
     }
 
-    let haushaltskunde = data
-        .get("haushaltskunde")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
     let gp = data.get("kunde_name").and_then(geschaeftspartner);
     let customer_id: Uuid = sqlx::query_scalar(
         "INSERT INTO kunden (tenant, kundentyp, haushaltskunde, geschaeftspartner)
@@ -413,12 +411,16 @@ async fn kuendigung_antwort(
     process_id: &str,
     ce: &Value,
 ) -> ApiResult<()> {
-    let Some(k) = wartende_komponente(tx, ctx.tenant(), process_id).await? else {
+    let Some((k, sector, supplier)) = wartende_komponente(tx, ctx.tenant(), process_id).await?
+    else {
         return Ok(());
     };
-    let Some(outcome) = events::parse_mako_outcome(ce) else {
-        return Ok(());
-    };
+    let outcome = super::inbound::checked_answer(
+        ce,
+        &sector,
+        &supplier,
+        super::inbound::AnswerKind::Kuendigung,
+    )?;
     let klasse = match (
         outcome.antwort_codeliste.as_deref(),
         outcome.antwortcode.as_deref(),
@@ -426,6 +428,11 @@ async fn kuendigung_antwort(
         (Some(liste), Some(code)) => kv::klasse(liste, code),
         _ => None,
     };
+    if klasse.is_some_and(|k| {
+        matches!(k, Klasse::Zustimmung | Klasse::ZustimmungMitTerminaenderung) != outcome.confirmed
+    }) {
+        return Err(super::inbound::invalid_answer());
+    }
     // A confirmation without a readable code is still a confirmation; a
     // refusal mako cannot read is held, never guessed into a class.
     let klasse = klasse.or(outcome.confirmed.then_some(Klasse::Zustimmung));
@@ -510,7 +517,7 @@ async fn kuendigung_frist_abgelaufen(
     tx: &mut sqlx::PgConnection,
     process_id: &str,
 ) -> ApiResult<()> {
-    let Some(k) = wartende_komponente(tx, ctx.tenant(), process_id).await? else {
+    let Some((k, _, _)) = wartende_komponente(tx, ctx.tenant(), process_id).await? else {
         return Ok(());
     };
     sqlx::query(
@@ -536,11 +543,11 @@ async fn wartende_komponente(
     tx: &mut sqlx::PgConnection,
     tenant: &str,
     process_id: &str,
-) -> ApiResult<Option<Wartend>> {
-    let row: Option<(Uuid, String, Date, Option<Value>)> = sqlx::query_as(
-        "SELECT id, vorversorger_mp_id, kuendigung_zum, kuendigung_wartende_anmeldung
+) -> ApiResult<Option<(Wartend, String, String)>> {
+    let row = sqlx::query_as::<_, (Uuid, String, Date, Option<Value>, String, String)>(
+        "SELECT id, vorversorger_mp_id, kuendigung_zum, kuendigung_wartende_anmeldung, sparte, lf_mp_id
            FROM vertragskomponenten
-          WHERE tenant = $1 AND kuendigung_process_id = $2 AND kuendigung_status = $3",
+          WHERE tenant = $1 AND kuendigung_process_id = $2 AND kuendigung_status = $3 FOR UPDATE",
     )
     .bind(tenant)
     .bind(process_id)
@@ -549,11 +556,17 @@ async fn wartende_komponente(
     .await
     .map_err(internal)?;
     Ok(row.map(
-        |(komp_id, vorversorger_mp_id, kuendigung_zum, anmeldung)| Wartend {
-            komp_id,
-            vorversorger_mp_id,
-            kuendigung_zum,
-            anmeldung,
+        |(komp_id, vorversorger_mp_id, kuendigung_zum, anmeldung, sector, supplier)| {
+            (
+                Wartend {
+                    komp_id,
+                    vorversorger_mp_id,
+                    kuendigung_zum,
+                    anmeldung,
+                },
+                sector,
+                supplier,
+            )
         },
     ))
 }

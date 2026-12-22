@@ -1,11 +1,12 @@
 import type { ReactNode } from "react";
 import { Icon, type IconName } from "./Icon";
+import { Rohtext } from "./Rohtext";
 
 /** A content surface. */
 export function Panel({ children, className = "" }: { children: ReactNode; className?: string }) {
   return (
     <section
-      className={`squircle rounded-panel border border-separator bg-surface shadow-[0_1px_2px_rgb(0_0_0/0.04)] ${className}`}
+      className={`squircle rounded-panel border border-separator bg-surface shadow-panel ${className}`}
     >
       {children}
     </section>
@@ -36,10 +37,13 @@ export function EmptyState({
 export function Notice({
   tone,
   title,
+  raw,
   children,
 }: {
   tone: "refusal" | "failure" | "info";
   title: string;
+  /** The service's own text as it came: kept under „Details". */
+  raw?: string;
   children?: ReactNode;
 }) {
   const look =
@@ -49,9 +53,17 @@ export function Notice({
         ? "border-done/30 bg-done-fill"
         : "border-separator bg-fill";
   return (
-    <div role="status" className={`squircle rounded-panel border p-4 ${look}`}>
+    <div
+      role={tone === "info" ? "status" : "alert"}
+      className={`squircle rounded-panel border p-4 ${look}`}
+    >
       <p className="m-0 text-body font-semibold text-text">{title}</p>
-      {children && <div className="mt-1 text-body text-text-2">{children}</div>}
+      {children && <div className="mt-1 text-body text-text">{children}</div>}
+      {raw && (
+        <div className="mt-1">
+          <Rohtext text={raw} />
+        </div>
+      )}
     </div>
   );
 }

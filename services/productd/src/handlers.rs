@@ -1129,7 +1129,8 @@ pub async fn delete_energiemix_handler(
 ///
 /// NNE + statutory components are taken from the position-level overrides when
 /// provided.  Statutory defaults apply when the override is `None`:
-/// - Stromsteuer: 2.05 ct/kWh (20,50 EUR/MWh, § 3 StromStG)
+/// - Stromsteuer: the rate of the supply year — 2.05 ct/kWh in 2026 (§ 3
+///   StromStG), 0.1 ct/kWh in 2027 (§ 16 Abs. 2 StromStG)
 /// - Energiesteuer Gas: 0.55 ct/kWh (5,50 EUR/MWh, § 2 Abs. 3 Satz 1 Nr. 4 EnergieStG)
 /// - BEHG Gas: derived from the nEHS certificate price for the quotation's
 ///   Stichtag. Certificates have been auctioned since 2026 (§ 10 Abs. 1 BEHG),
@@ -1634,7 +1635,7 @@ pub fn compute_cost_breakdown(
         }
         energiesteuer + behg
     } else if sparte_upper.contains("STROM") {
-        // § 3 StromStG, from the one dated series.
+        // The Stromsteuer of the supply year.
         steuer(
             "Stromsteuer",
             pos.stromsteuer_ct_per_kwh,
@@ -1863,14 +1864,6 @@ pub fn pricing_context_fuer(
     PricingContext {
         behg_gas_ct_per_kwh: behg_gas_fuer_stichtag(stichtag, punkt),
         co2kostaufg_preis: energy_billing::co2kostaufg_preis_eur_per_t(jahr).ok_or_else(|| {
-            if let Ok(rate) = abgaben::carbon_price_for_cost_sharing(jahr)
-                && rate.reservation.is_some()
-            {
-                return format!(
-                    "Vorläufiger Auktionsdurchschnitt für {jahr}: {} EUR/t ({}). Die Veröffentlichung des Umweltbundesamts nach § 4 Abs. 2 CO2KostAufG steht aus.",
-                    rate.value, rate.source.url
-                );
-            }
             format!(
                 "für {jahr} ist kein maßgeblicher Preis nach § 4 Abs. 1 CO2KostAufG erfasst — ab \
                  2027 der vom Umweltbundesamt nach § 4 Abs. 2 veröffentlichte Durchschnittspreis"

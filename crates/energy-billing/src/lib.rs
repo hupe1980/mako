@@ -49,7 +49,7 @@
 //! | `WAERMEPUMPE` | `ControllableLoadProvider` (§14a) | §14a EnWG |
 //! | `WALLBOX` | `ControllableLoadProvider` (§14a) | §14a EnWG |
 //! | `GAS` | `GasProvider` | §41 EnWG |
-//! | `WAERME` | `HeatProvider` | §41 EnWG; AVBFernwärmeV §24; CO2KostAufG §3; §14 WPG |
+//! | `WAERME` | `HeatProvider` | §41 EnWG; AVBFernwärmeV §24; FFVAV §5; CO2KostAufG §3 |
 //! | `WASSER` | `WaterProvider` | AVBWasserV; §12 Abs. 2 Nr. 1 UStG (7 %); gesplittete Abwassergebühr |
 //! | `SOLAR` | `SolarProvider` | §42a Abs. 4 EnWG (Mieterstrom-Preisdeckel) / §42b EnWG (GGV) |
 //! | `EEG` | `EegProvider` (configured supplier rate) | §§20–21 EEG 2023 |
@@ -72,6 +72,8 @@ pub mod engine;
 pub mod error;
 pub mod invoice;
 pub mod position;
+/// Preisgleitklausel: a work price tied to weighted index ratios.
+pub mod price_clause;
 pub mod provider;
 pub mod providers;
 pub mod quantities;
@@ -104,6 +106,10 @@ pub use invoice::{
 pub use position::{
     BillingPosition, BillingWarning, PositionCategory, PositionTrace, WarningSeverity,
 };
+pub use price_clause::{
+    AdjustmentDate, ClauseIndex, ClausePrice, IndexValue, PriceClause, PriceClauseError,
+    PriceElement,
+};
 pub use provider::{BillingProvider, MTU_MINUTES, mtu_start};
 pub use quantities::{
     Ablesungsart, Abschlagsplan, AbschlagsplanEntry, Absetzung, AbsetzungsGrund, DayApportionment,
@@ -113,12 +119,12 @@ pub use quantities::{
     ServiceMeterInput, SolarMeterInput, WaermeMeterInput, WasserMeterInput,
 };
 pub use rates::{
-    BEHG_ERSTES_JAHR, ENERGIESTEUER_GAS_SERIE, RateRefusal, RegulatoryRates, ResolvedRate,
-    STROMSTEUER_SERIE, SatzZeile, behg_ct_per_kwh_for_year, behg_ct_per_kwh_from_price,
-    behg_eur_per_t_for_year, behg_rechtsgrundlage_for_year, certificate_price_basis,
-    co2kostaufg_preis_eur_per_t, energiesteuer_gas_for_year, erdgas_emissionsfaktor_kg_per_kwh,
-    missing_certificate_price, mwst_rate_for_gas_waerme_period, mwst_rate_for_period,
-    steuer_stichtage_im_zeitraum, stromsteuer_for_year,
+    BEHG_ERSTES_JAHR, RateRefusal, RegulatoryRates, ResolvedRate, behg_ct_per_kwh_for_year,
+    behg_ct_per_kwh_from_price, behg_eur_per_t_for_year, behg_rechtsgrundlage_for_year,
+    certificate_price_basis, co2kostaufg_preis_eur_per_t, energiesteuer_gas_for_year,
+    erdgas_emissionsfaktor_kg_per_kwh, missing_certificate_price, mwst_rate_for_gas_waerme_period,
+    mwst_rate_for_period, steuer_stichtage_im_zeitraum, stromsteuer_for_year,
+    stromsteuer_rechtsgrundlage,
 };
 pub use rating::{RatedCharge, RatedPeriod};
 pub use steuer::{
@@ -131,8 +137,8 @@ pub use steuer::{
 pub use tariff::{
     AbwasserRegime, BlockTierInput, ControllableLoadProduct, EegProduct, EinspeisungProduct,
     ElectricityProduct, EmobilityProduct, EnergieQuellen, GasProduct, HeatProduct, HemsProduct,
-    IndexedPriceConfig, Product, SeasonalPriceOverride, ServiceProduct, SharingProduct,
-    SolarProduct, SolarSupply, WaterProduct,
+    Product, SeasonalPriceOverride, ServiceProduct, SharingProduct, SolarProduct, SolarSupply,
+    WaterProduct,
 };
 
 // Concrete providers

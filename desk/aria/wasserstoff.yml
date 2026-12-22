@@ -1,0 +1,37 @@
+- main:
+  - 'button "Rolle: Netz. Rolle wechseln"': Netz
+  - button "Suchen oder Befehl ⌘K"
+  - heading "Wasserstoffbilanz" [level=1]
+  - paragraph: Importierte Meldung · ContinuousBalancing 0.9
+  - text: Bilanzdatei öffnen
+  - button "Bilanzdatei öffnen"
+  - term: Bilanzkreis
+  - definition: account-a
+  - term: Cluster
+  - definition: cluster-a
+  - term: Belegnummer
+  - definition: H2-2028-06-13
+  - term: Datenstand
+  - definition: 13.06.2028, 16:21:00 UTC
+  - term: Absender
+  - definition: wm
+  - term: Empfänger
+  - definition: bk
+  - group:
+    - text: Bilanzkreissaldo
+    - region "Bilanzkreissaldo":
+      - table:
+        - rowgroup:
+          - row "Von Bis Menge (kWh) Qualität Einstufung":
+            - columnheader "Von"
+            - columnheader "Bis"
+            - columnheader "Menge (kWh)"
+            - columnheader "Qualität"
+            - columnheader "Einstufung"
+        - rowgroup:
+          - row "13.06.2028, 16:00:00 UTC 13.06.2028, 16:15:00 UTC -0,12345678901234567890123456789 Vorläufig":
+            - cell "13.06.2028, 16:00:00 UTC"
+            - cell "13.06.2028, 16:15:00 UTC"
+            - cell "-0,12345678901234567890123456789"
+            - cell "Vorläufig"
+            - cell

@@ -1,9 +1,14 @@
-// `just desk-axe` checks keyboard navigation and WCAG 2.2 A/AA findings in both themes.
+// `just desk-axe` scans every route and the gallery with axe (WCAG 2.2 A/AA) in
+// light and dark, each at the system's contrast and at "more contrast", then
+// walks the keyboard paths in both appearances. One violation fails it.
 // Reduced motion and focus visibility under the sticky header need explicit browser checks.
 
+import { resolve } from "node:path";
 import AxeBuilder from "@axe-core/playwright";
 import { type Browser, chromium, type Locator, type Page } from "playwright";
+import { createServer } from "vite";
 import { aufnehmen, buehne, KONTEXT, seite, selectGasRehearsal } from "./buehne.ts";
+import { ohneAufnahme, ROUTEN, steht } from "./routen.ts";
 
 /** A line for the reader; every measurement and finding is printed. */
 const sagen = (zeile: string) => process.stdout.write(`${zeile}\n`);
@@ -40,7 +45,8 @@ async function pruefen(page: Page, zustand: string, bereich: string): Promise<vo
   const laufend = await page.evaluate(() =>
     document
       .getAnimations()
-      .filter((a) => a.playState === "running")
+      // One of no duration only waits — a skeleton's 300 ms — and moves nothing.
+      .filter((a) => a.playState === "running" && a.effect?.getTiming().duration !== 0)
       .map((a) => {
         const ziel = (a.effect as KeyframeEffect | null)?.target as Element | null;
         return `${(a as CSSAnimation).animationName ?? a.constructor.name} auf ${ziel?.className ?? "?"}`;
@@ -52,14 +58,13 @@ async function pruefen(page: Page, zustand: string, bereich: string): Promise<vo
     .include(bereich)
     .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
     .analyze();
-  const schwer = ergebnis.violations.filter(
-    (v) => v.impact === "serious" || v.impact === "critical",
-  );
   for (const v of ergebnis.violations) {
-    const wo = v.nodes.map((n) => n.target.join(" ")).join(", ");
+    const wo = v.nodes
+      .map((n) => `${n.target.join(" ")} (${n.any[0]?.message ?? n.html.slice(0, 80)})`)
+      .join(", ");
     sagen(`  ${v.impact ?? "?"} ${v.id}: ${v.help} — ${wo}`);
+    fehler.push(`${zustand}: axe ${v.impact} ${v.id} — ${v.help}`);
   }
-  for (const v of schwer) fehler.push(`${zustand}: axe ${v.impact} ${v.id} — ${v.help}`);
   sagen(
     `${zustand}: ${ergebnis.passes.length} Regeln bestanden, ${ergebnis.violations.length} Befunde, ${laufend.length} laufende Animationen`,
   );
@@ -292,7 +297,7 @@ async function durchgang(browser: Browser, base: string, theme: "light" | "dark"
     await page.keyboard.type("Kundenauftrag liegt vor");
     await tabZu(page, send, "LF, Alternative senden");
     await page.keyboard.press("Enter");
-    const refusal = page.getByRole("status").filter({
+    const refusal = page.getByRole("alert").filter({
       hasText: de ? "Dieser Klärfall ist schon abgeschlossen." : "The service refused the request.",
     });
     await refusal.waitFor();
@@ -549,9 +554,79 @@ async function durchgang(browser: Browser, base: string, theme: "light" | "dark"
   }
 }
 
+const ANSICHTEN = (["light", "dark"] as const).flatMap((colorScheme) =>
+  (["no-preference", "more"] as const).map((contrast) => ({
+    colorScheme,
+    contrast,
+    name: `${colorScheme === "light" ? "hell" : "dunkel"}${contrast === "more" ? ", mehr Kontrast" : ""}`,
+  })),
+);
+
+/** The whole page of every route — sidebar and top bar with it — in all four appearances. */
+async function jedeRoute(browser: Browser, base: string) {
+  for (const pfad of ohneAufnahme())
+    fehler.push(`${pfad}: keine Aufnahme in scripts/routen.ts, also ungeprüft`);
+  for (const r of ROUTEN) {
+    const context = await browser.newContext({ ...KONTEXT, reducedMotion: "reduce" });
+    await aufnehmen(context, r.lauf ?? "beantwortet");
+    const page = await seite(context, r.rolle ?? "netz");
+    try {
+      await page.goto(`${base}${r.pfad}`);
+      await steht(page, r);
+      const titel = await page.locator("h1").count();
+      if (titel !== 1) fehler.push(`/${r.pfad}: ${titel} Überschriften der Ebene 1 statt einer`);
+      // The spacing scale counts in rem: a smaller root shrinks every target.
+      const wurzel = await page.evaluate(() => {
+        const stil = getComputedStyle(document.documentElement);
+        return `${stil.fontSize}, ${stil.scrollbarGutter}`;
+      });
+      if (wurzel !== "16px, auto") fehler.push(`/${r.pfad}: Wurzel ${wurzel} statt 16px, auto`);
+      for (const a of ANSICHTEN) {
+        await page.emulateMedia({ colorScheme: a.colorScheme, contrast: a.contrast });
+        await pruefen(page, `/${r.pfad} (${a.name})`, "body");
+      }
+    } catch (e) {
+      fehler.push(`/${r.pfad}: ${e instanceof Error ? e.message.split("\n")[0] : String(e)}`);
+    }
+    await context.close();
+  }
+}
+
+/** The gallery, from the dev server: a production build never holds it. */
+async function galerie(browser: Browser) {
+  // The build before this left NODE_ENV at production, and the route is DEV's.
+  process.env.NODE_ENV = "development";
+  const server = await createServer({
+    root: resolve(import.meta.dirname, ".."),
+    mode: "fixtures",
+    logLevel: "error",
+    server: { port: 0, strictPort: false, host: "127.0.0.1" },
+  });
+  try {
+    await server.listen();
+    const context = await browser.newContext({ ...KONTEXT, reducedMotion: "reduce" });
+    const page = await seite(context);
+    for (const [name, frage] of [
+      ["hell und dunkel", ""],
+      ["hell und dunkel, mehr Kontrast", "?kontrast=mehr"],
+    ]) {
+      await page.goto(`${server.resolvedUrls?.local[0]}dev/gallery${frage}`);
+      await page.locator("[data-kontrast]").waitFor();
+      await page.waitForLoadState("networkidle");
+      // Not the top bar: the light specimens and the dark ones scroll under it at once.
+      await pruefen(page, `Galerie (${name})`, "[data-kontrast]");
+    }
+    await context.close();
+  } finally {
+    await server.close();
+  }
+}
+
 const stage = await buehne();
 const browser = await chromium.launch();
 try {
+  await jedeRoute(browser, stage.base);
+  await galerie(browser);
   for (const theme of ["light", "dark"] as const) {
     try {
       await durchgang(browser, stage.base, theme);
@@ -569,4 +644,4 @@ if (fehler.length) {
   for (const f of fehler) console.error(`desk-axe: ${f}`);
   process.exit(1);
 }
-sagen("desk-axe: jede Fläche zugänglich, in hell und dunkel, ohne Bewegung");
+sagen("desk-axe: jede Route und die Galerie ohne Befund, in hell, dunkel und mit mehr Kontrast");

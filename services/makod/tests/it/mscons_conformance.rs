@@ -125,8 +125,17 @@ fn energiemenge_und_leistungsmaximum_conforms() {
     assert!(wire.contains("BGM+Z28"), "{wire}");
 }
 
+/// A 13019 carries the Stand at the start and at the end of its Energiemenge
+/// as two `SG10 STS+10` (MSCONS AHB 3.2 Kap. 6.3.7): either pair conforms.
 #[test]
 fn energiemenge_conforms() {
-    let wire = assert_conforms(13019, arbeit_payload(13019, false));
-    assert!(wire.contains("BGM+7"), "{wire}");
+    for [start, ende] in [["Z36", "Z37"], ["Z38", "Z39"]] {
+        let mut payload = arbeit_payload(13019, false);
+        payload["messklassifizierung"] = serde_json::json!([start, ende]);
+        let wire = assert_conforms(13019, payload);
+        assert!(wire.contains("BGM+7"), "{wire}");
+        for code in [start, ende] {
+            assert!(wire.contains(&format!("STS+10+{code}'")), "{code}: {wire}");
+        }
+    }
 }

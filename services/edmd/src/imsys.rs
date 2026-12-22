@@ -24,8 +24,7 @@ pub(crate) async fn receive(
         &headers,
         &body,
     )
-    .map_err(ApiError::from)?
-    .ok_or(ApiError::Unauthorized)?;
+    .map_err(ApiError::from)?;
     mako_service::webhook::decode_event(&state.tenant, &body)?;
     let event = open_as(gwa_events::STATE_CHANGED, &body)
         .map_err(|e| ApiError::bad_request(e.to_string()))?;

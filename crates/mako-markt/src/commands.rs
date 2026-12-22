@@ -741,6 +741,10 @@ pub struct GpkeLieferbeginnAnmelden {
     /// The Kunde des Lieferanten with his Korrespondenzanschrift — or, where
     /// he has none, the Anschrift der Marktlokation (Bedingung `[556]`).
     pub kunde: crate::utilmd_stammdaten::Kunde,
+    /// `CCI+Z65` and the optional products of the Produktpaket; absent, the
+    /// Paket is the Bilanzkreis alone, to be applied in full.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub produktpaket: Option<mako_engine::payload::ProduktpaketVorgabe>,
 }
 
 impl GpkeLieferbeginnAnmelden {

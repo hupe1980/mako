@@ -7,7 +7,7 @@
 //! reproduces the bytes that were sent, and nothing says whether they were
 //! sent. Both are regulated facts:
 //!
-//! * **§ 14 Abs. 1 Satz 2 UStG, § 147 Abs. 1 Nr. 2–3 AO** — the
+//! * **§ 14b Abs. 1 Satz 1 UStG, § 147 Abs. 1 Nr. 4, Abs. 3 AO** — the
 //!   Rechnungsdoppel is kept eight years *in the form in which it was issued*.
 //!   A pinned template hash makes the layout resolvable; it does not make the
 //!   document resolvable, because the data behind it moves.

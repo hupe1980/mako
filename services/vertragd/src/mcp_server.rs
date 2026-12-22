@@ -977,24 +977,11 @@ impl VertragdMcpHandler {
             ),
             PromptMessage::new_text(
                 Role::Assistant,
-                "**GDPR Art. 17 — Recht auf Löschung (Erasure) Workflow**\n\n\
-                 **Step 1 — Verify identity and legal basis**\n\
-                 Confirm the request comes from the data subject or their authorized representative.\n\
-                 Check retention obligations: § 147 Abs. 3 AO — contracts are Handelsbriefe (6 years) resp. Buchungsbelege (8 years); invoices 8 years (§ 14b UStG).\n\n\
-                 **Step 2 — Look up the customer**\n\
-                 Use `list_alle_kunden` or `get_kunde_by_sub` to find the customer_id.\n\
-                 Use `get_kunde_gdpr_export` (via REST) to retrieve all PII fields for the record.\n\n\
-                 **Step 3 — Check active contracts**\n\
-                 Use `get_customer_portfolio` — active contracts must end before erasure.\n\
-                 If AKTIV contracts exist: coordinate Kündigung first (§ 20 Abs. 1 StromGVV / GasGVV notice).\n\n\
-                 **Step 4 — Anonymize PII**\n\
-                 `POST /api/v1/kunden/{id}/anonymize` with the authenticated operator token\n\
-                 This pseudonymizes: geschaeftspartner, person, zahlungsinformation, umsatzsteuer_id, oidc_sub, email.\n\
-                 Contract records are RETAINED (§ 147 AO legal basis, up to 8 years).\n\n\
-                 **Step 5 — Verify the anonymization_log entry**\n\
-                 The immutable `anonymization_log` table records the operator sub, fields anonymized, and timestamp.\n\
-                 This satisfies GDPR Art. 5(2) accountability obligation.\n\n\
-                 **Documentation**: Print the anonymization_log entry as proof for the data subject and DPA.",
+                "Verify the requester and the basis for processing. Inspect GET /api/v1/kunden/{id}/export. \
+                 Check supply, metering and aggregation terms. Resolve open orders separately. \
+                 An authorized operator can submit POST /api/v1/kunden/{id}/anonymize. \
+                 Report the fields actually cleared and any retained_correspondence with its basis and date. \
+                 Check the audit record before confirming completion.",
             ),
         ]
     }

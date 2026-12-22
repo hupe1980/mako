@@ -150,6 +150,25 @@ pub(crate) fn incoming_gas_withdrawal(sender: &str, receiver: &str, transaction:
     )
 }
 
+/// A sender may reuse an IDE in another document or with another recipient.
+pub(crate) fn strom_withdrawal_key(
+    pid: u32,
+    sender: &str,
+    receiver: &str,
+    document: &str,
+    transaction: &str,
+) -> String {
+    serde_json::json!([
+        "strom-withdrawal",
+        pid,
+        sender,
+        receiver,
+        document,
+        transaction
+    ])
+    .to_string()
+}
+
 /// The MSB's 55042 or 44042 transaction named by the NB in SG6 RFF+TN.
 pub(crate) fn msb_order_request(
     pid: u32,
@@ -447,9 +466,13 @@ pub(crate) fn received_order_event(
         use mako_wim::geraeteubernahme_msbn::MsbnEvent;
 
         let order = match serde_json::from_value(event.payload.clone()).ok()? {
-            MsbnEvent::AuftragGesendet { auftrag } => auftrag,
+            MsbnEvent::AuftragGesendet { auftrag, .. } => auftrag,
             MsbnEvent::AntwortErhalten { antwort } => antwort.original,
-            MsbnEvent::AnswerRedelivered => return None,
+            MsbnEvent::AnswerRedelivered
+            | MsbnEvent::AusbauErfasst { .. }
+            | MsbnEvent::AusbauGemeldet { .. }
+            | MsbnEvent::ZaehlerstandGemeldet { .. }
+            | MsbnEvent::FristVersaeumt { .. } => return None,
         };
         return Some(msbn_order(&order));
     }
@@ -731,6 +754,16 @@ pub(crate) fn inspection_key(
 /// QUOTES 15002 is addressed to one LF for one Marktlokation.
 pub(crate) fn billing_offer_key(msb: &str, lf: &str, location: &str, document: &str) -> String {
     serde_json::json!(["wim-15002", msb, lf, location, document]).to_string()
+}
+
+/// Keep the inbound order distinct from the issuing side's ORDRSP lookup.
+pub(crate) fn received_billing_end_key(
+    issuer: &str,
+    respondent: &str,
+    location: &str,
+    document: &str,
+) -> String {
+    serde_json::json!(["received-17006", issuer, respondent, location, document]).to_string()
 }
 
 /// ORDRSP AHB 1.1b ch. 4.14 pp. 57–59 restates the 17006 document, execution day and respondent’s tree.

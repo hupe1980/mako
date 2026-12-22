@@ -1199,10 +1199,10 @@ async fn a_relay_outage_delays_the_mahnung_and_never_loses_it() {
     assert_eq!(pushes.len(), 1, "delivered once");
     let (headers, body) = &pushes[0];
     assert_eq!(
-        mako_service::webhook::verify_request(Some(SECRET.as_bytes()), headers, body),
-        Ok(Some(mako_service::webhook::WebhookId(docs::delivery_key(
-            id
-        )))),
+        mako_service::webhook::verify_request(Some(SECRET.as_bytes()), headers, body)
+            .unwrap()
+            .as_str(),
+        docs::delivery_key(id),
         "signed under the delivery, so a retry is the same message"
     );
     assert_eq!(

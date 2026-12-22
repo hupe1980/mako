@@ -798,7 +798,8 @@ pub(crate) async fn resolve_legs(
     Ok(split_on_rate_boundaries(cfg, legs))
 }
 
-/// Split legs further wherever a statutory rate boundary falls inside one.
+/// Split legs further wherever a statutory rate boundary, or an adjustment of
+/// the product's own price clause, falls inside one.
 ///
 /// A period that crosses a VAT or levy Stichtag has no single correct rate: the
 /// gas period crossing 31.03.2024 is 7 % before and 19 % after, and billing it
@@ -821,7 +822,9 @@ pub(crate) fn split_on_rate_boundaries(
             out.push(leg);
             continue;
         }
-        let stichtage = cfg.steuer_stichtage(leg.tariff.category_str(), leg.from, leg.to);
+        let mut stichtage = cfg.steuer_stichtage(leg.tariff.category_str(), leg.from, leg.to);
+        stichtage.extend(leg.tariff.price_adjustments_inside(leg.from, leg.to));
+        stichtage.sort_unstable();
         if stichtage.is_empty() {
             out.push(leg);
             continue;
@@ -1529,6 +1532,46 @@ mod leg_summary_tests {
             }],
         );
         assert_eq!(out.len(), 1, "one CO₂ rate governs the whole heat year");
+    }
+
+    /// A gas price clause that adjusts inside the period has two prices: each
+    /// part is billed at its own, from its own reading. Heat stays whole, and
+    /// the engine refuses it with the date: § 24 Abs. 3 AVBFernwärmeV asks for a
+    /// seasonal apportionment that days do not give.
+    #[test]
+    fn a_price_clause_adjustment_splits_gas_and_not_heat() {
+        let clause = serde_json::json!({
+            "base_price_ct_per_kwh": "8", "base_date": "2025-01-01",
+            "fixed_share": "0.5", "price_decimals": 2, "index_lag_months": 0,
+            "adjustment_dates": [{"month": 5, "day": 1}],
+            "indices": [{"name": "TTF", "weight": "0.5", "base_value": "30"}],
+        });
+        let legs = |category: &str, key: &str| {
+            let tariff: Product = serde_json::from_value(serde_json::json!({
+                "category": category, "product_code": "P-KLAUSEL", key: clause,
+            }))
+            .expect("a product with a clause");
+            super::split_on_rate_boundaries(
+                &cfg(),
+                vec![TariffLeg {
+                    tariff,
+                    from: date!(2026 - 04 - 01),
+                    to: date!(2026 - 06 - 30),
+                    meter: None,
+                }],
+            )
+            .into_iter()
+            .map(|l| (l.from, l.to))
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            legs("GAS", "gas_indexed_price"),
+            [
+                (date!(2026 - 04 - 01), date!(2026 - 04 - 30)),
+                (date!(2026 - 05 - 01), date!(2026 - 06 - 30)),
+            ]
+        );
+        assert_eq!(legs("WAERME", "waerme_indexed_price").len(), 1);
     }
 
     #[test]

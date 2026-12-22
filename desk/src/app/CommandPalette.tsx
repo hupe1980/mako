@@ -33,6 +33,7 @@ import { FristUhr } from "../design/FristUhr";
 import { Icon, type IconName } from "../design/Icon";
 import { Kbd } from "../design/Kbd";
 import { Notice } from "../design/Panel";
+import { Skeleton } from "../design/Skeleton";
 import { useT } from "../i18n";
 import type { QuelleId } from "../inbox/model";
 import { useQuellen, useVorschlaege } from "../inbox/quellen";
@@ -98,7 +99,7 @@ export function keyKind(key: string): string {
 }
 
 const ITEM =
-  "flex cursor-default items-center gap-3 rounded-[8px] px-3 py-2 text-body text-text outline-none data-[focused]:bg-accent data-[focused]:text-on-accent";
+  "flex cursor-default items-center gap-3 rounded-item px-3 py-2 text-body text-text outline-none data-[focused]:bg-accent data-[focused]:text-text-on-accent";
 
 /**
  * ⌘K: every view and every action, by name. Typing a business key offers to
@@ -276,7 +277,7 @@ export function CommandPalette({
       isDismissable
       // Past the search, Esc goes back a step; the panels handle it.
       isKeyboardDismissDisabled={stufe.art !== "suche"}
-      className="fixed inset-0 z-50 bg-black/20 data-[entering]:animate-in"
+      className="fixed schleier inset-0 z-50 bg-scrim"
     >
       <Modal className="mx-auto mt-[14vh] w-[min(600px,calc(100vw-32px))] outline-none">
         <Dialog
@@ -348,7 +349,7 @@ export function CommandPalette({
                         className={ITEM}
                       >
                         {c.monogram ? (
-                          <span className="flex size-6 items-center justify-center rounded-full bg-[color-mix(in_srgb,currentColor_14%,transparent)] text-caption font-semibold">
+                          <span className="flex size-6 items-center justify-center rounded-full bg-current/15 text-caption font-semibold">
                             {c.monogram}
                           </span>
                         ) : (
@@ -374,7 +375,7 @@ function Kopf({ g, zusatz }: { g: Gefunden; zusatz?: string }) {
   const t = useT();
   return (
     <div className="flex items-start gap-3 border-b border-separator px-4 py-3">
-      <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full bg-[color-mix(in_srgb,var(--accent)_14%,transparent)] text-accent">
+      <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full bg-accent-fill text-accent">
         <Icon name="check" size={16} />
       </span>
       <span className="min-w-0 flex-1">
@@ -382,7 +383,7 @@ function Kopf({ g, zusatz }: { g: Gefunden; zusatz?: string }) {
           {ART[g.ding.art]}
           {zusatz && <> · {zusatz}</>}
         </span>
-        <span className={`block truncate text-body text-text`}>{g.titel}</span>
+        <span className="block truncate text-body text-text">{g.titel}</span>
         <span className="block truncate text-body text-text-2">{g.grund}</span>
       </span>
       {g.frist && (
@@ -518,7 +519,7 @@ export function AktionPanel({
               aria-disabled={grund ? true : undefined}
               onClick={() => !grund && onWaehlen(a)}
               onMouseMove={() => setMarkiert(i)}
-              className={`flex cursor-default items-center gap-3 rounded-[8px] px-3 py-2 text-body aria-disabled:opacity-60 ${i === markiert ? "bg-fill-strong" : ""} ${a.destruktiv ? "text-critical" : "text-text"}`}
+              className={`flex cursor-default items-center gap-3 rounded-item px-3 py-2 text-body aria-disabled:opacity-60 ${i === markiert ? "bg-fill-strong" : ""} ${a.destruktiv ? "text-critical" : "text-text"}`}
             >
               <span className="min-w-0 flex-1">
                 <span className="block">{a.verb}</span>
@@ -544,8 +545,7 @@ export function AktionPanel({
   );
 }
 
-const FELD =
-  "focus-ring h-9 rounded-control border border-separator bg-surface px-3 text-body text-text outline-none";
+const FELD = "h-9 rounded-control border border-separator bg-surface px-3 text-body text-text";
 const MARKIERT = "border-ai-border bg-ai-fill";
 
 /**
@@ -662,7 +662,7 @@ export function AktionForm({
             }}
             isDisabled={Boolean(verweigert)}
             data-vorschlag={codeMarke}
-            className={`flex flex-col gap-1.5 rounded-[10px] border p-2 ${codeMarke ? MARKIERT : "border-transparent"}`}
+            className={`flex flex-col gap-1.5 rounded-control border p-2 ${codeMarke ? MARKIERT : "border-transparent"}`}
           >
             <Label className="flex items-center gap-1.5 text-caption text-text-2">
               {codeMarke && <Icon name="sparkle" size={11} className="text-ai" />}
@@ -672,7 +672,7 @@ export function AktionForm({
               <Radio
                 key={c.code}
                 value={c.code}
-                className="focus-ring flex cursor-default items-start gap-3 rounded-[10px] border border-separator bg-surface px-3 py-2 data-[hovered]:bg-fill data-[selected]:border-accent"
+                className="flex cursor-default items-start gap-3 rounded-control border border-separator bg-surface px-3 py-2 data-[hovered]:bg-fill data-[selected]:border-accent"
               >
                 <span className="text-body font-semibold text-text">{c.code}</span>
                 <span className="text-body text-text-2">{c.bedeutung}</span>
@@ -727,7 +727,7 @@ export function AktionForm({
           />
         )}
         {probe.data && (
-          <Suspense fallback={<div className="skeleton h-24" />}>
+          <Suspense fallback={<Skeleton className="h-24" />}>
             <FreigabeVorschau probe={probe.data} />
           </Suspense>
         )}

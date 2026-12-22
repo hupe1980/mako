@@ -1,0 +1,39 @@
+// The stack's design is `src/design/stack.css`, the Desk's additions are
+// `src/design/tokens.css`; a component names a token and writes no value of
+// its own. A raw colour, duration, type size or radius there escapes the dark
+// appearance, "more contrast" and reduced motion. An `aria-label` is a word a
+// person hears, so it comes from src/i18n/ in both languages like any other.
+//
+// Groups are `(?:…)`: Biome drops the whole plugin on a capturing one.
+language js
+
+or {
+  JsxString(),
+  JsStringLiteralExpression(),
+  JsTemplateChunkElement(),
+  JsxAttribute()
+} as $s where {
+  $filename <: r".*/src/.*\.tsx$",
+  $filename <: not r".*\.test\.tsx$",
+  or {
+    and {
+      $s <: r"(?s)aria-(?:label|description|roledescription|valuetext|placeholder)=(?:[\"']|\{\s*[\"'`]).*",
+      register_diagnostic(span=$s, message="No written-out aria text: a name a screen reader speaks comes from src/i18n/, in both languages.")
+    },
+    and {
+      $s <: not JsxAttribute(),
+      $s <: r"(?s).*(?:#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\b|(?:^|[^a-zA-Z-])(?:rgba?|hsla?|hwb|oklch|oklab|lab|lch|color|color-mix|light-dark)\().*",
+      register_diagnostic(span=$s, message="No raw colour in a component: name a token of design/stack.css or design/tokens.css.")
+    },
+    and {
+      $s <: not JsxAttribute(),
+      $s <: r"(?s).*(?:\b(?:duration|delay)-(?:\d|\[)|\[[^\]]*\d(?:ms|s)(?:_[^\]]*)?\]|^[\"'`]?\d*\.?\d+m?s[\"'`]?$).*",
+      register_diagnostic(span=$s, message="No raw duration in a component: --dur-fade and --dur-move follow reduced motion, a number does not.")
+    },
+    and {
+      $s <: not JsxAttribute(),
+      $s <: r"(?s).*(?:\btext-(?:xs|sm|base|lg|xl|\dxl)\b|\btext-\[\d|\brounded(?:-[a-z]{1,2})?-(?:\[|xs\b|sm\b|md\b|lg\b|xl\b|\dxl\b)|^[\"'`]?\d+(?:px|rem|em)[\"'`]?$).*",
+      register_diagnostic(span=$s, message="Off the ramp: the type steps are text-large-title to text-caption, the radii rounded-panel, -control, -item, -mark.")
+    }
+  }
+}

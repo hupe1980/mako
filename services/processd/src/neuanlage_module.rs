@@ -376,10 +376,7 @@ struct NeuanlagePayload {
 impl NeuanlagePayload {
     fn parse(event: &serde_json::Value) -> Option<Self> {
         let data = &event["data"];
-        let pid = event
-            .get("makopid")
-            .and_then(serde_json::Value::as_u64)
-            .or_else(|| data.get("pid")?.as_u64())? as u32;
+        let pid = mako_service::webhook::event_pid(event).ok()??;
         if !NEUANLAGE_PIDS.contains(&pid) {
             return None;
         }

@@ -10,7 +10,7 @@
     "license": {
       "name": "MIT OR Apache-2.0"
     },
-    "version": "0.58.0"
+    "version": "0.59.0"
   },
   "paths": {
     "/admin/malo/stats": {
@@ -458,7 +458,7 @@
             "description": "No active process for the referenced business key"
           },
           "409": {
-            "description": "duplicate_process (adopt the returned process_id) or invalid_state"
+            "description": "duplicate_process (one live process), ambiguous_process (multiple matches), or invalid_state"
           },
           "412": {
             "description": "The incumbent notice awaits a verified confirmation receipt"
@@ -1751,6 +1751,12 @@
           "code": {
             "type": "string"
           },
+          "open_orders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OrderReference"
+            }
+          },
           "open_references": {
             "type": "array",
             "items": {
@@ -1831,6 +1837,33 @@
           "parse_error",
           "dispatch_failed"
         ]
+      },
+      "OrderReference": {
+        "type": "object",
+        "description": "The address of an ORDERS the recipient can answer.",
+        "required": [
+          "sender_mp_id",
+          "receiver_mp_id",
+          "document",
+          "orders_pid"
+        ],
+        "properties": {
+          "document": {
+            "type": "string"
+          },
+          "orders_pid": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "receiver_mp_id": {
+            "type": "string"
+          },
+          "sender_mp_id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       },
       "PartnerResponse": {
         "allOf": [

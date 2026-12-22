@@ -952,17 +952,22 @@ async fn apply_follow_up(conn: &mut sqlx::PgConnection, delivered: &Delivered) -
         return Ok(());
     };
     let reply = delivered.reply.as_ref();
+    let process_id = || {
+        reply
+            .and_then(|body| body.get("process_id"))
+            .and_then(serde_json::Value::as_str)
+            .filter(|id| !id.is_empty() && *id == id.trim())
+            .context("processd acknowledgement requires a nonblank process_id")
+    };
     match TaskKind::from_db(&delivered.ce_type) {
         // The Anmeldung reached `processd`: the component is `ANGEMELDET`.
         Some(TaskKind::Lieferbeginn) => {
-            let process_id = reply
-                .and_then(|b| b.get("process_id"))
-                .and_then(serde_json::Value::as_str);
+            let process_id = process_id()?;
             crate::pg::update_komponente_status(
                 &mut *conn,
                 komp_id,
                 "ANGEMELDET",
-                process_id,
+                Some(process_id),
                 None,
                 None,
                 None,
@@ -973,9 +978,7 @@ async fn apply_follow_up(conn: &mut sqlx::PgConnection, delivered: &Delivered) -
         // The Kündigung reached `processd`: its process is what the old
         // supplier's answer is matched by.
         Some(TaskKind::KuendigungVorversorger) => {
-            let process_id = reply
-                .and_then(|b| b.get("process_id"))
-                .and_then(serde_json::Value::as_str);
+            let process_id = process_id()?;
             sqlx::query(
                 "UPDATE vertragskomponenten
                     SET kuendigung_process_id = $2, updated_at = now()

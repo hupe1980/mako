@@ -28,7 +28,7 @@ export function SourceChip({ quelle }: { quelle: Quelle }) {
     <DialogTrigger>
       <Button
         aria-label={t.quelle.knopf(short(quelle))}
-        className="focus-ring inline-flex min-h-5 max-w-full items-center gap-1 rounded-[10px] border border-separator px-2 py-px text-left text-caption text-text-2 data-[hovered]:bg-fill data-[hovered]:text-text"
+        className="inline-flex min-h-5 max-w-full items-center gap-1 rounded-control border border-separator px-2 py-px text-left text-caption text-text-2 data-[hovered]:bg-fill data-[hovered]:text-text"
       >
         <Icon name="doc" size={12} className="shrink-0" />
         <span className="min-w-0">{short(quelle)}</span>

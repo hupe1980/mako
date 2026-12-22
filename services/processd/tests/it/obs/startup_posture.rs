@@ -2,13 +2,9 @@
 //! model open, and says so.
 //!
 //! Two doors lead to the read model and neither is visible in the type system.
-//! Without `[oidc]` the verifier starts disabled and every request arrives with
-//! synthetic `dev-admin` claims carrying every Marktrolle, after which every
-//! Cedar check passes. Without the inbound webhook secret,
-//! `webhook::verify_request` is handed `None` and verifies nothing, so
-//! `POST /webhook` accepts any body at all.
+//! OIDC authenticates operators. Without an inbound signing key the webhook refuses every delivery.
 //!
-//! Both are configuration absences, so only a startup check can see them.
+//! Startup identifies missing credentials before the service receives traffic.
 
 use processd::config::Config;
 

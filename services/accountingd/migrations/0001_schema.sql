@@ -29,7 +29,7 @@
 --   account_audit_log    — §238 HGB master-data change trail
 --   booking_drafts       — every ledger booking, committed with its business change
 --
--- Regulatory: §40 EnWG (Abschlag), §238 HGB (Buchführungspflicht 10y),
+-- Regulatory: §40 EnWG (Abschlag), §238 HGB (Buchführungspflicht), § 257 Abs. 1 Nr. 1, Abs. 4 HGB (books: 10 years),
 --             §288 BGB (Verzugszinsen), GDPR Art. 15/17/20, SEPA Regulation 260/2012.
 --
 -- No pgcrypto: the IBAN lookup hash is computed in the application (keyed BLAKE3).
@@ -187,7 +187,7 @@ COMMENT ON TABLE accounts IS
     '(MaLo, own MP-ID — the Lieferant''s or the Netzbetreiber''s — tenant). '
     'balance_ct is a ledger-derived read cache, NOT the system of record — the '
     'authoritative balance is the signed net of this customer''s Kontokorrent in '
-    'the doubleentry ledger. Regulatory: §40 EnWG, §238 HGB (10y retention), GDPR Art. 17.';
+    'the doubleentry ledger. Regulatory: §40 EnWG, GDPR Art. 17.';
 
 COMMENT ON COLUMN accounts.anonymized_at IS
     'Time of removal of customer links, payment details and addresses. Ledger entries remain.';
@@ -376,8 +376,7 @@ CREATE TABLE dunning_cases (
     dokument_id             UUID,
     dokument_issued_at      TIMESTAMPTZ,
     CHECK ((dokument_id IS NULL) = (dokument_issued_at IS NULL)),
-    -- §41g Abs. 1 S. 2 — when the Grundversorger's Abwendungsvereinbarung offer
-    -- went out. Due within one week of a demand made after the Androhung, and at
+    -- §41g Abs. 1 S. 2 EnWG — when the Abwendungsvereinbarung offer went out. Due within one week of a demand made after the Androhung, and at
     -- the latest with the Ankündigung. Recorded separately from acceptance: a
     -- supplier that never offered and one that offered and was refused are
     -- otherwise indistinguishable.
@@ -385,7 +384,10 @@ CREATE TABLE dunning_cases (
     -- Phase 2 and 3 read this: the disconnection announced on `geplantes_sperrdatum`
     -- may only proceed if the announcement is still the current one.
     UNIQUE (tenant, id),
-    CHECK (geplantes_sperrdatum IS NULL OR sperrankuendigung_at IS NOT NULL)
+    CHECK (geplantes_sperrdatum IS NULL OR sperrankuendigung_at IS NOT NULL),
+    -- No announcement, and so no Sperrauftrag, without the offer.
+    CONSTRAINT ankuendigung_mit_angebot
+        CHECK (sperrankuendigung_at IS NULL OR abwendung_angeboten_at IS NOT NULL)
 );
 
 COMMENT ON TABLE dunning_cases IS

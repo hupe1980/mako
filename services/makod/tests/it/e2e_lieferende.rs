@@ -128,6 +128,7 @@ impl<S: ScenarioStore> MockLfn<S> {
                     transaktionsgrund: Some("ZT5".to_owned()),
                     bilanzkreis: Some("11XBK-LF-------9".to_owned()),
                     kundendaten: None,
+                    produktpaket: None,
                 },
                 RunOptions::system(),
             )

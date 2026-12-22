@@ -153,8 +153,10 @@ async fn committed_event_is_delivered_and_signed() {
             Some(b"s3cr3t"),
             &rx.last_headers.lock().unwrap(),
             &body
-        ),
-        Ok(Some(mako_service::webhook::WebhookId(ce.id.clone()))),
+        )
+        .unwrap()
+        .as_str(),
+        ce.id,
         "the delivered request verifies, and its webhook-id is the CloudEvent id"
     );
     assert_eq!(
@@ -622,10 +624,10 @@ async fn a_signed_command_verifies_and_its_follow_up_sees_the_reply() {
     let (headers, body) = captured.lock().unwrap().take().expect("request");
     assert_eq!(headers["authorization"], "Bearer whsec_cmVsYXkta2V5");
     assert_eq!(
-        mako_service::webhook::verify_request(Some(b"relay-key"), &headers, &body),
-        Ok(Some(mako_service::webhook::WebhookId(
-            "de.output.delivery/1".into()
-        )))
+        mako_service::webhook::verify_request(Some(b"relay-key"), &headers, &body)
+            .unwrap()
+            .as_str(),
+        "de.output.delivery/1"
     );
     let (key, reply): (String, String) = sqlx::query_as("SELECT key, reply FROM seen")
         .fetch_one(&pool)
@@ -733,4 +735,104 @@ async fn the_listener_takes_no_connection_from_the_pool() {
         1,
         "the worker drained on the pool's one connection"
     );
+}
+
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn request_trace_survives_commit_and_retry_without_crossing_requests() {
+    use axum::{Router, body::Body, http::Request, routing::post};
+    use tower::ServiceExt as _;
+
+    const TRACE: &str = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01";
+    const ORIGIN: &str = "00-123456789abcdef0123456789abcdef0-123456789abcdef0-00";
+    let (pool, _postgres) = boot().await;
+    let app = mako_service::ServiceBuilder::new()
+        .merge(Router::new().route(
+            "/",
+            post({
+                let pool = pool.clone();
+                move || async move {
+                    let mut tx = pool.begin().await.unwrap();
+                    let event = sample_event();
+                    outbox::enqueue(&mut tx, &event).await.unwrap();
+                    outbox::enqueue_command(&mut tx, &sample_command(&event.id))
+                        .await
+                        .unwrap();
+                    outbox::enqueue_to(
+                        &mut tx,
+                        "relay",
+                        &sample_event().extension("traceparent", ORIGIN),
+                    )
+                    .await
+                    .unwrap();
+                    tx.commit().await.unwrap();
+                    event.id
+                }
+            }),
+        ))
+        .with_trace_layer()
+        .build();
+
+    for values in [vec![TRACE], vec![TRACE, TRACE], vec!["invalid"], vec![]] {
+        let mut req = Request::post("/");
+        for value in &values {
+            req = req.header("traceparent", *value);
+        }
+        let response = app
+            .clone()
+            .oneshot(req.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let id = axum::body::to_bytes(response.into_body(), 100)
+            .await
+            .unwrap();
+        let trace: Option<String> = sqlx::query_scalar(
+            "SELECT envelope->>'traceparent' FROM event_outbox WHERE event_id=$1 AND kind='cloudevent'",
+        )
+        .bind(std::str::from_utf8(&id).unwrap())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(trace.as_deref(), (values == [TRACE]).then_some(TRACE));
+        let (endpoint, command) = spawn_receiver(vec![503, 200]).await;
+        let worker = OutboxWorker::commands(
+            pool.clone(),
+            "makod",
+            endpoint.trim_end_matches("/hook"),
+            None,
+        )
+        .with_config(fast_config());
+        for _ in 0..2 {
+            assert_eq!(worker.flush_once().await.unwrap(), 1);
+            let headers = command.last_headers.lock().unwrap();
+            assert_eq!(
+                headers.get("traceparent").map(|v| v.to_str().unwrap()),
+                trace.as_deref()
+            );
+            let body: serde_json::Value =
+                serde_json::from_slice(&command.last_body.lock().unwrap()).unwrap();
+            assert_eq!(body, sample_command("expected").body);
+        }
+        if trace.is_some() {
+            let (url, rx) = spawn_receiver(vec![503, 200]).await;
+            let worker = OutboxWorker::new(pool.clone(), url, Some("whsec_czNjcjN0".into()))
+                .with_config(fast_config());
+            for _ in 0..2 {
+                worker.flush_once().await.unwrap();
+                assert_eq!(rx.last_headers.lock().unwrap()["traceparent"], TRACE);
+                let body: serde_json::Value =
+                    serde_json::from_slice(&rx.last_body.lock().unwrap()).unwrap();
+                assert_eq!(body["traceparent"], TRACE);
+            }
+            assert_eq!(rx.calls.load(Ordering::SeqCst), 2);
+        }
+    }
+    let origins: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM event_outbox WHERE upstream='relay' AND envelope->>'traceparent'=$1",
+    )
+    .bind(ORIGIN)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(origins, 4);
 }

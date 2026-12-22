@@ -56,7 +56,16 @@ def verify(binary, charges, seller, directory):
     }
     process = subprocess.Popen([binary], env={"PATH": os.defpath, **env})
 
-    def call(method, route, body=None, actor="clerk:anna", xml=False):
+    def call(
+        method,
+        route,
+        body=None,
+        actor="clerk:anna",
+        *,
+        xml=False,
+        if_match=None,
+        tag_only=False,
+    ):
         request = Request(
             f"http://{address}{route}",
             method=method,
@@ -66,8 +75,15 @@ def verify(binary, charges, seller, directory):
             },
             data=json.dumps(body).encode() if body is not None else None,
         )
+        if if_match is not None:
+            request.add_header("If-Match", if_match)
         try:
             with urlopen(request, timeout=5) as response:
+                if tag_only:
+                    tag = response.headers.get("ETag")
+                    if not tag:
+                        raise RuntimeError(f"{route} returned no ETag")
+                    return tag
                 data = response.read()
                 return ElementTree.fromstring(data) if xml else json.loads(data)
         except HTTPError as error:
@@ -145,6 +161,7 @@ def verify(binary, charges, seller, directory):
             "PUT",
             prefix + "/payout-account",
             {"iban": iban, "name": "Solar Muster GmbH"},
+            if_match=call("GET", prefix + "/settings", tag_only=True),
         )
         call(
             "POST",

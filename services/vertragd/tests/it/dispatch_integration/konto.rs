@@ -620,3 +620,131 @@ async fn public_sites_bind_the_exact_account_and_resume_only_its_uncommissioned_
     crate::capture_sales_events(&pool).await;
     server.abort();
 }
+
+/// konto learns who a customer's bills go to from
+/// `account-holder@1`, sent per bound account with `Idempotency-Key` equal to
+/// `client_reference`, and again only when the statement's content changes.
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn the_account_holder_is_stated_once_per_change() {
+    let (pool, _db) = test_pool().await;
+    let tenant = "stadtwerk";
+    let customer = make_kunde(&pool, tenant).await;
+    let mut input = vertrag_input("holder");
+    let mut unbound = vertrag_input("holder-unbound").komponenten.remove(0);
+    unbound.malo_id = Some("51238696020".into());
+    input.komponenten.push(unbound);
+    let created = pg::insert_versorgungsvertrag(&pool, customer, tenant, "9900357000004", &input)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE vertragskomponenten SET status='AKTIV' WHERE tenant=$1 AND vertrag_id=$2")
+        .bind(tenant)
+        .bind(created.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let bound = created.komponenten[0].id;
+    let misbound = created.komponenten[1].id;
+    let contract = format!("mako:vertrag/{}", created.vertrags_nr);
+    let binding = |component, contract: &str, account| {
+        json!({"site":{"id":format!("binding-{component}"),"engine":"mako","component":component,
+            "contract":contract,"product":created.id,"account":account,"extensions":{},
+            "active":true,"purpose":"supply"}})
+    };
+    // A binding naming another contract is konto's error; the customer's name
+    // and address must not reach that account.
+    let sites = BTreeMap::from([
+        (bound.to_string(), binding(bound, &contract, "K 100/7")),
+        (
+            misbound.to_string(),
+            binding(misbound, "mako:vertrag/foreign", "foreign"),
+        ),
+    ]);
+
+    let posted = Arc::new(Mutex::new(Vec::<(String, String, Value)>::new()));
+    let sink = Arc::clone(&posted);
+    let api = Router::new()
+        .route(
+            "/v1/sites",
+            get(move |Query(q): Query<BTreeMap<String, String>>| {
+                let found = q.get("component").and_then(|c| sites.get(c).cloned());
+                async move { found.map(Json).ok_or(StatusCode::NOT_FOUND) }
+            }),
+        )
+        .route(
+            "/v1/accounts/{account}/holder",
+            axum::routing::post(
+                move |axum::extract::Path(account): axum::extract::Path<String>,
+                      headers: HeaderMap,
+                      Json(doc): Json<Value>| {
+                    let key = headers["idempotency-key"].to_str().unwrap().to_owned();
+                    sink.lock().unwrap().push((account, key, doc));
+                    async { Json(json!({"use":"now"})) }
+                },
+            ),
+        );
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", socket.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(socket, api).await.unwrap() });
+    let up = Upstream::new(
+        "kontod",
+        &base,
+        Some("producer".to_owned().into()),
+        mako_service::http::default_client(),
+    );
+
+    assert_eq!(
+        konto::holder::reconcile(&pool, tenant, &up).await.unwrap(),
+        1
+    );
+    {
+        let sent = posted.lock().unwrap();
+        assert_eq!(sent.len(), 1, "nothing reaches the misbound account");
+        let (account, key, doc) = &sent[0];
+        assert_eq!(
+            account, "K 100/7",
+            "the account path segment is encoded and decoded"
+        );
+        assert_eq!(key, doc["client_reference"].as_str().unwrap());
+        assert_eq!(doc["holder"], format!("mako:holder/{customer}"));
+        assert_eq!(
+            doc["contracts"],
+            json!([contract]),
+            "only the bound contract is named"
+        );
+        assert_eq!(doc["party"]["family_name"], "Mustermann");
+        assert_eq!(doc["delivery"]["channel"], "post");
+        if let Ok(path) = std::env::var("HOLDER_SAMPLE") {
+            std::fs::write(path, serde_json::to_vec_pretty(doc).unwrap()).unwrap();
+        }
+    }
+
+    assert_eq!(
+        konto::holder::reconcile(&pool, tenant, &up).await.unwrap(),
+        0,
+        "an unchanged statement is not sent again"
+    );
+
+    // An update whose transaction began before the last round read the row
+    // commits with an updated_at older than that round: it is still a change.
+    sqlx::query(
+        "UPDATE kunden SET geschaeftspartner = jsonb_set(geschaeftspartner, '{adresse,ort}', '\"Bonn\"'),
+                updated_at = '2026-01-01T00:00:00Z' WHERE id = $1",
+    )
+    .bind(customer)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        konto::holder::reconcile(&pool, tenant, &up).await.unwrap(),
+        1
+    );
+    let sent = posted.lock().unwrap();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1].2["postal_address"]["city"], "Bonn");
+    assert_ne!(
+        sent[0].1, sent[1].1,
+        "a changed statement carries a new reference"
+    );
+    server.abort();
+}

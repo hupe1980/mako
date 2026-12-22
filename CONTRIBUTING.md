@@ -155,6 +155,7 @@ uncomment the `[target.x86_64-unknown-linux-gnu]` section in
 
 - Pre-1.0 releases allow breaking changes. The SQL schema is
   edited in place.
+- By opening a pull request, you license your contribution under the [Platform Contributor License Agreement](CLA.md).
 - Pull requests compare each committed service and Desk OpenAPI document with the PR base and report cumulative changes since the latest release. For an intentional experimental break, add the `breaking-api` label and describe the change under **Breaking** in the current changelog section. The first production deployment starts the 12-month compatibility window. Breaking HTTP contracts then require a new major version.
 - Docs and comments state current truth — no history, no "used to". A change
   someone running or building on mako would notice gets a line in

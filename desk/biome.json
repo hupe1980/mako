@@ -9,7 +9,9 @@
       "!src/data/api/schema.ts",
       "!src/data/api/stand.ts",
       "!openapi.json",
-      "!aria"
+      "!aria",
+      "!src/design/stack.css",
+      "!src/design/Icon.tsx"
     ]
   },
   "formatter": {
@@ -46,5 +48,5 @@
       "tailwindDirectives": true
     }
   },
-  "plugins": ["./lint/zahlen.grit", "./lint/html.grit"]
+  "plugins": ["./lint/zahlen.grit", "./lint/html.grit", "./lint/gestaltung.grit"]
 }

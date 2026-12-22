@@ -60,12 +60,17 @@ fn inspector_spans_index_the_original_browser_text() {
     let answer = mako_wasm::call(r#"{"op":"sample","name":"utilmd-55001"}"#);
     let sample: serde_json::Value = serde_json::from_str(&answer).unwrap();
     let sample = sample["ok"]["text"].as_str().unwrap();
-    for (repertoire, value) in [("UNOC", "Prüfung"), ("UNOY", "𝄞 Prüfung")] {
+    for (syntax, date, value) in [
+        ("UNOC:3", "261001", "Prüfung"),
+        ("UNOC:4::7", "20261001", "Prüfung"),
+        ("UNOY:4", "20261001", "𝄞 Prüfung"),
+    ] {
         let text = format!(
             "\u{feff}{}",
             sample
-                .replace("UNB+UNOC", &format!("UNB+{repertoire}"))
-                .replace("UNT+", &format!("FTX+AAI+++{value}'UNT+"))
+                .replace("UNB+UNOC:3", &format!("UNB+{syntax}"))
+                .replacen("+261001:", &format!("+{date}:"), 1)
+                .replace("UNT+24+", &format!("FTX+AAI+++{value}'UNT+25+"))
         );
         let request = serde_json::json!({"op": "check", "text": text});
         let result: serde_json::Value =
@@ -73,11 +78,15 @@ fn inspector_spans_index_the_original_browser_text() {
         let segments = result["ok"]["nachrichten"][0]["segmente"]
             .as_array()
             .unwrap();
+        assert!(segments.iter().any(|segment| segment["tag"] == "FTX"));
         let units: Vec<u16> = text.encode_utf16().collect();
         for segment in segments {
             let start = segment["start"].as_u64().unwrap() as usize;
             let end = segment["end"].as_u64().unwrap() as usize;
             let raw = String::from_utf16(&units[start..end]).unwrap();
+            if segment["tag"] == "FTX" {
+                assert!(raw.contains(value), "{raw}");
+            }
             assert!(raw.starts_with(segment["tag"].as_str().unwrap()), "{raw}");
             assert!(raw.ends_with('\''), "{raw}");
         }

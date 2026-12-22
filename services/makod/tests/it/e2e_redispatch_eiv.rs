@@ -50,6 +50,7 @@ use time::macros::datetime;
 const EIV_MP_ID: &str = "9900000000003";
 const ANB_MP_ID: &str = "9900000000010";
 const SR_ID: &str = "C1234567890";
+const BTR_MP_ID: &str = "9900000000027";
 
 fn mp(id: &str) -> AttrVWithScheme<MarketParticipantId> {
     AttrVWithScheme {
@@ -177,6 +178,75 @@ fn reduced_master_data(id: &str) -> String {
         gueltig_ab: now().v,
         meldungsstatus: Meldungsstatus::Deactivation,
         sr_objekte: vec![],
+        existenzende: None,
+        bilanzkreis_ausgleichsfahrplan_anf_nb: None,
+    })
+}
+
+/// Initial Stammdaten of [`SR_ID`] with one TR run by [`BTR_MP_ID`].
+fn stammdaten_mit_sr(id: &str, duldungsfall: bool) -> String {
+    use redispatch_xml::documents::activation::ResourceObjectCodingScheme;
+    use redispatch_xml::documents::stammdaten::*;
+    let party = |id| StammdatenParticipantRef {
+        code: mp(id).v,
+        codierung: Codierung::Nde,
+    };
+    xml(Stammdaten {
+        document_identification: doc_id(id).v,
+        document_type: StammdatenDocType::Reduced,
+        erstellungszeitpunkt: now().v,
+        sender: party(EIV_MP_ID),
+        senderrolle: StammdatenSenderRole::ResourceProvider,
+        empfaenger: party(ANB_MP_ID),
+        empfaengerrolle: StammdatenReceiverRole::DataProvider,
+        ref_dokument_id: None,
+        original_sender: None,
+        original_dokument_id: None,
+        original_erstellungszeitpunkt: None,
+        gueltig_ab: now().v,
+        meldungsstatus: Meldungsstatus::Creation,
+        sr_objekte: vec![SrObjekt {
+            codierung: ResourceObjectCodingScheme::Nde,
+            code: SR_ID.to_owned(),
+            klarname: None,
+            anschluss_netzbetreiber: NbRef {
+                code: mp(ANB_MP_ID).v,
+                codierung: Codierung::Nde,
+            },
+            anweisender_netzbetreiber: None,
+            betroffene_netzbetreiber: vec![],
+            weitere_betroffene_netzbetreiber: vec![],
+            einsatzverantwortlicher: Some(party(EIV_MP_ID)),
+            energietraeger: None,
+            verguetungsart: None,
+            status_duldungsfall: Some(if duldungsfall {
+                StatusDuldungsfall::Yes
+            } else {
+                StatusDuldungsfall::No
+            }),
+            steuerbarkeit: None,
+            abrufart_aufforderungsfall: None,
+            bilanzierungsmodell: Bilanzierungsmodell::Prognose,
+            individuelle_quote: None,
+            bearbeitungszeit_eiv: None,
+            regelzone: Regelzone::TennetDe,
+            technische_parameter: None,
+            enthaltene_tr: vec![EnthaltenesTr {
+                codierung: ResourceObjectCodingScheme::Nde,
+                code: "D1234567890".to_owned(),
+                ma_str_nr: None,
+                klarname: None,
+                typ: "SEE".to_owned(),
+                code_kraftwerk: None,
+                zuordnung_speicher: vec![],
+                marktlokationen: vec![],
+                eeg_anlagenschluessel: vec![],
+                abrechnungsmodell: Abrechnungsmodell::Pauschal,
+                betreiber_tr: Some(party(BTR_MP_ID)),
+                betrieb: None,
+                technische_parameter: None,
+            }],
+        }],
         existenzende: None,
         bilanzkreis_ausgleichsfahrplan_anf_nb: None,
     })
@@ -810,6 +880,327 @@ async fn mako_as_eiv_against_mako_as_anb() {
         state_of::<eiv::AbrufWorkflow>(&store, tenant_eiv, &aco_key).await,
         eiv::AbrufState::Bestaetigt { .. }
     ));
+}
+
+/// Whether an activation is the EIV's to answer is decided by the SR's
+/// `Status_Duldungsfall` in the EIV's own acknowledged Stammdaten (Stammdaten
+/// AWT 1.4b S. 3): in the Duldungsfall it goes on to the Betreiber der
+/// technischen Ressource (ActivationDocument AWT 1.1f S. 7, Prozessschritt 4)
+/// and no Rückmeldung zur Umsetzbarkeit is owed (S. 35), so no person is asked
+/// and no answer window runs. Stammdaten the DP has not acknowledged decide
+/// nothing, and an activation they cannot decide waits for a person.
+#[tokio::test]
+async fn the_acknowledged_status_duldungsfall_decides_who_handles_an_activation() {
+    use mako_engine::deadline::DeadlineStore as _;
+    let store = Arc::new(SlateDbStore::open_in_memory().await.expect("store"));
+    let tenant_eiv = TenantId::from_tenant(EIV_MP_ID);
+    let eiv_state = command_state(&store, tenant_eiv);
+    let eiv_ingest = EdifactIngestDispatcher::new(
+        Arc::clone(&store),
+        store.as_snapshot_store(),
+        100,
+        tenant_eiv,
+    )
+    .with_eiv_antwortfenster(Some(time::Duration::minutes(10)));
+    let ingest = |xml: String| {
+        let d = eiv_ingest.clone();
+        async move {
+            makod::redispatch_xml_ingest::dispatch_redispatch_xml(
+                &d,
+                xml.as_bytes(),
+                time::OffsetDateTime::now_utc(),
+                None,
+            )
+            .await
+            .expect("ingest")
+        }
+    };
+    let abruf = |mrid: &'static str| {
+        aktivierung(
+            mrid,
+            ActivationDocType::RedispatchActivation,
+            TimeSeriesStatus::Ordered,
+            (ANB_MP_ID, MarketRoleType::DataProvider),
+            (EIV_MP_ID, MarketRoleType::ResourceProvider),
+        )
+    };
+    let empfange = |mrid: &'static str| {
+        let ingest = &ingest;
+        let store = &store;
+        async move {
+            let IngestOutcome::Spawned { process_id, .. } = ingest(abruf(mrid)).await else {
+                panic!("{mrid} opened no process");
+            };
+            let key = eiv::abruf::order_key(ANB_MP_ID, EIV_MP_ID, mrid, 1);
+            let state = state_of::<eiv::AbrufWorkflow>(store, tenant_eiv, &key).await;
+            let fenster = store
+                .as_deadline_store()
+                .for_stream(&mako_engine::ids::StreamId::for_process(
+                    tenant_eiv,
+                    &process_id,
+                ))
+                .await
+                .unwrap()
+                .iter()
+                .any(|d| d.label() == eiv::abruf::ANTWORTFENSTER_LABEL);
+            (state, fenster)
+        }
+    };
+
+    // No Stammdaten: the case is open, a person decides, the window runs.
+    let (state, fenster) = empfange("ACO-OHNE").await;
+    let eiv::AbrufState::EntscheidungOffen(akte) = &state else {
+        panic!("{state:?}")
+    };
+    assert!(
+        matches!(akte.eingang.fall, eiv::AbrufFall::Ungeklaert { .. }),
+        "{akte:?}"
+    );
+    assert!(fenster, "an undecided activation has no answer window");
+
+    // Sent but not acknowledged: still undecided.
+    dispatch_command(
+        &eiv_state,
+        Akteur::System,
+        "redispatch.eiv.stammdaten.senden",
+        &serde_json::json!({ "dokument": stammdaten_mit_sr("STAMM-1", true) }),
+    )
+    .await
+    .expect("the Stammdaten are accepted");
+    let (state, _) = empfange("ACO-GESENDET").await;
+    assert!(
+        matches!(&state, eiv::AbrufState::EntscheidungOffen(a) if matches!(a.eingang.fall, eiv::AbrufFall::Ungeklaert { .. })),
+        "unacknowledged Stammdaten decided the case: {state:?}"
+    );
+
+    // Acknowledged: the Duldungsfall goes to the BTR, with no window.
+    let ack = ingest(quittung(
+        "ACK-STAMM-1",
+        "STAMM-1",
+        AckReceivingDocType::ReducedMasterData,
+        true,
+    ))
+    .await;
+    assert!(matches!(ack, IngestOutcome::Dispatched { .. }), "{ack:?}");
+    let (state, fenster) = empfange("ACO-DULDUNG").await;
+    let eiv::AbrufState::AnBtrWeiterzuleiten(akte) = &state else {
+        panic!("a Duldungsfall was held for a person: {state:?}")
+    };
+    assert_eq!(
+        akte.eingang.fall,
+        eiv::AbrufFall::Duldungsfall {
+            btr: vec![BTR_MP_ID.to_owned()]
+        }
+    );
+    assert!(!fenster, "an answer window runs against a Duldungsfall");
+    let body = serde_json::json!({ "abruf_mrid": "ACO-DULDUNG", "dokument": aktivierung(
+        "ACR-DULDUNG",
+        ActivationDocType::ActivationResponse,
+        TimeSeriesStatus::Available,
+        (EIV_MP_ID, MarketRoleType::ResourceProvider),
+        (ANB_MP_ID, MarketRoleType::DataProvider),
+    ).replace("ACO-1", "ACO-DULDUNG") });
+    assert!(
+        dispatch_command(
+            &eiv_state,
+            Akteur::Person {
+                principal: "disponentin".into()
+            },
+            "redispatch.eiv.abruf.freigeben",
+            &body
+        )
+        .await
+        .is_err(),
+        "a Rückmeldung zur Umsetzbarkeit was released for a Duldungsfall"
+    );
+
+    // Newer acknowledged Stammdaten with A02 make it an Aufforderungsfall.
+    dispatch_command(
+        &eiv_state,
+        Akteur::System,
+        "redispatch.eiv.stammdaten.senden",
+        &serde_json::json!({ "dokument": stammdaten_mit_sr("STAMM-2", false) }),
+    )
+    .await
+    .expect("the change is accepted");
+    ingest(quittung(
+        "ACK-STAMM-2",
+        "STAMM-2",
+        AckReceivingDocType::ReducedMasterData,
+        true,
+    ))
+    .await;
+    let (state, fenster) = empfange("ACO-AUFFORDERUNG").await;
+    assert!(
+        matches!(&state, eiv::AbrufState::EntscheidungOffen(a) if a.eingang.fall == eiv::AbrufFall::Aufforderungsfall),
+        "{state:?}"
+    );
+    assert!(fenster);
+}
+
+/// The activation the EIV forwards in the Duldungsfall is addressed to the
+/// Betreiber der technischen Ressource (`ReceiverRole` `A21`, ActivationDocument
+/// AWT 1.1f S. 7, Prozessschritt 4). No mako workflow serves the BTR, so neither
+/// a Netzbetreiber nor an EIV deployment takes it for its own.
+#[tokio::test]
+async fn an_activation_for_the_btr_opens_no_process_on_either_side() {
+    let store = Arc::new(SlateDbStore::open_in_memory().await.expect("store"));
+    let an_btr = aktivierung(
+        "ACO-BTR",
+        ActivationDocType::RedispatchActivation,
+        TimeSeriesStatus::Ordered,
+        (EIV_MP_ID, MarketRoleType::ResourceProvider),
+        (ANB_MP_ID, MarketRoleType::Producer),
+    );
+    for (tenant, antwortfenster) in [
+        (ANB_MP_ID, None),
+        (EIV_MP_ID, Some(time::Duration::minutes(10))),
+    ] {
+        let tenant = TenantId::from_tenant(tenant);
+        let dispatcher = EdifactIngestDispatcher::new(
+            Arc::clone(&store),
+            store.as_snapshot_store(),
+            100,
+            tenant,
+        )
+        .with_eiv_antwortfenster(antwortfenster);
+        let outcome = makod::redispatch_xml_ingest::dispatch_redispatch_xml(
+            &dispatcher,
+            an_btr.as_bytes(),
+            time::OffsetDateTime::now_utc(),
+            None,
+        )
+        .await
+        .expect("ingest");
+        assert!(
+            matches!(
+                outcome,
+                IngestOutcome::Skipped {
+                    reason: "addressed_to_the_btr_which_no_workflow_serves",
+                    ..
+                }
+            ),
+            "{outcome:?}"
+        );
+    }
+}
+
+/// A `StatusRequest_MarketDocument` from the DP to the EIV.
+fn statusanfrage(
+    mrid: &str,
+    typ: redispatch_xml::documents::status_request::StatusRequestDocType,
+) -> String {
+    use redispatch_xml::documents::status_request::*;
+    use redispatch_xml::types::SimpleContent;
+    let party = |id: &str| SimpleContent {
+        value: id.to_owned(),
+        coding_scheme: CodingScheme::Nde,
+    };
+    xml(StatusRequestMarketDocument {
+        m_rid: doc_id(mrid).v,
+        doc_type: typ,
+        sender_m_rid: party(ANB_MP_ID),
+        sender_market_role: StatusRequestSenderRole::DataProvider,
+        receiver_m_rid: party(EIV_MP_ID),
+        receiver_market_role: StatusRequestReceiverRole::ResourceProvider,
+        created_date_time: now().v,
+        attributes: vec![],
+        mkt_activity_records: vec![],
+    })
+}
+
+/// The documents that only inform the EIV are recorded, not dead-lettered:
+/// the Ergebnisse der Prognosegüteprüfung (`Z12`, ANB → EIV,
+/// PlannedResourceScheduleDocument AWT 1.0f S. 3) and the DP's Kommunikationstest
+/// (`A60`) and Erreichbarkeitsinformation (`Z15`, StatusRequest AWT 1.1 S. 3).
+/// The same `type` from a role the Anwendungstabelle does not name stays
+/// skipped.
+#[tokio::test]
+async fn what_informs_the_eiv_is_recorded() {
+    use redispatch_xml::documents::status_request::StatusRequestDocType;
+    let store = Arc::new(SlateDbStore::open_in_memory().await.expect("store"));
+    let tenant_eiv = TenantId::from_tenant(EIV_MP_ID);
+    let eiv_ingest = EdifactIngestDispatcher::new(
+        Arc::clone(&store),
+        store.as_snapshot_store(),
+        100,
+        tenant_eiv,
+    )
+    .with_eiv_antwortfenster(Some(time::Duration::minutes(10)));
+    let ingest = |xml: String| {
+        let d = eiv_ingest.clone();
+        async move {
+            makod::redispatch_xml_ingest::dispatch_redispatch_xml(
+                &d,
+                xml.as_bytes(),
+                time::OffsetDateTime::now_utc(),
+                None,
+            )
+            .await
+            .expect("ingest")
+        }
+    };
+    // The plan turned round: the ANB (A18) sends the EIV (A27) a Z12.
+    let ergebnis = plan("PGP-1")
+        .replace(r#"<DocumentType v="A14"/>"#, r#"<DocumentType v="Z12"/>"#)
+        .replace(EIV_MP_ID, "SENDER")
+        .replace(ANB_MP_ID, EIV_MP_ID)
+        .replace("SENDER", ANB_MP_ID)
+        .replace(r#"<SenderRole v="A27"/>"#, r#"<SenderRole v="A18"/>"#)
+        .replace(r#"<ReceiverRole v="A39"/>"#, r#"<ReceiverRole v="A27"/>"#);
+    for (wire, art) in [
+        (ergebnis.clone(), eiv::EingangsArt::PrognosegueteErgebnis),
+        (
+            statusanfrage("SR-1", StatusRequestDocType::StatusRequest),
+            eiv::EingangsArt::Kommunikationstest,
+        ),
+        (
+            statusanfrage("SR-2", StatusRequestDocType::Erreichbarkeitsinformation),
+            eiv::EingangsArt::Erreichbarkeit,
+        ),
+    ] {
+        let IngestOutcome::Spawned {
+            workflow_name,
+            process_id,
+        } = ingest(wire.clone()).await
+        else {
+            panic!("{art:?} was not recorded");
+        };
+        assert_eq!(workflow_name, eiv::eingang::WORKFLOW_NAME);
+        let again = ingest(wire).await;
+        assert!(
+            matches!(again, IngestOutcome::Dispatched { process_id: p, .. } if p == process_id),
+            "a repeat opened a second record: {again:?}"
+        );
+        let state = Process::<eiv::EingangWorkflow, Arc<SlateDbStore>>::from_identity(
+            Arc::clone(&store),
+            mako_engine::ids::ProcessIdentity::new(
+                process_id,
+                tenant_eiv,
+                mako_engine::version::WorkflowId::new(eiv::eingang::WORKFLOW_NAME, "FV2026-02-19"),
+            ),
+        )
+        .state()
+        .await
+        .unwrap();
+        assert!(
+            matches!(&state, eiv::EingangState::Empfangen(e) if e.art == art),
+            "{state:?}"
+        );
+    }
+    // A Z12 from the DP is no column of the Anwendungstabelle.
+    let vom_dp = ergebnis.replace(r#"<SenderRole v="A18"/>"#, r#"<SenderRole v="A39"/>"#);
+    let outcome = ingest(vom_dp.replace("PGP-1", "PGP-2")).await;
+    assert!(
+        matches!(
+            outcome,
+            IngestOutcome::Skipped {
+                reason: "no_eiv_workflow_for_this_document",
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
 }
 
 #[tokio::test]

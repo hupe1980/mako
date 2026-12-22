@@ -58,9 +58,9 @@ function Auswahl({
                 to="/prozess"
                 search={{ key: businessKey, p: p.process_id }}
                 {...(current ? { "aria-current": "page" as const } : {})}
-                className={`focus-ring inline-flex h-8 items-center gap-2 rounded-full border px-3 text-body no-underline ${
+                className={`inline-flex h-8 items-center gap-2 rounded-full border px-3 text-body no-underline ${
                   current
-                    ? "border-accent bg-[color-mix(in_srgb,var(--accent)_10%,transparent)] text-text"
+                    ? "border-accent bg-accent-fill text-text"
                     : "border-separator text-text hover:bg-fill"
                 }`}
               >
@@ -150,9 +150,11 @@ function Failure({
     );
   }
   return (
-    <Notice tone="failure" title={k.unerwartet}>
-      {error instanceof Error ? error.message : String(error)}
-    </Notice>
+    <Notice
+      tone="failure"
+      title={k.unerwartet}
+      raw={error instanceof Error ? error.message : String(error)}
+    />
   );
 }
 

@@ -14,6 +14,7 @@
 //! | 21009 / 21010 | 6.2 Status des Gesamtvorgangs (MSBN → NB) | `Z10` MSB-Wechsel | `Z13` gescheitert · `Z14` erfolgreich | `SG14 LOC+172`; on 21010 `SG15 DTM+293` the takeover instant |
 //! | 21011 / 21012 | 6.2 (NB → MSBN / MSBA / LF) | `Z10` | `Z13` · `Z14` | `SG15 RFF+ACW` / `RFF+ADY` the report answered; on 21011 the `E_0232` / `E_2003` code under `S_0057` / `G_0055`; on 21012 `DTM+293` |
 //! | 21013 | 6.2 (NB → MSBN / MSBA / LF, WiM Teil 1 Kap. 2.3.2 Nr. 16–18) | `Z10` | `Z13` | `SG14 LOC+172`, DE 9013 `E17` with no Codeliste |
+//! | 21036 | 6.5 Zeitpunkt des Geräteausbaus (MSBN → MSBA, WiM Teil 1 Kap. 3.1.2 Nr. 6) | `Z26` | `Z35` | `SG14 LOC+172`, `SG15 DTM+293` the removal instant to the minute |
 //! | 21042 | 6.10 Umsetzungsstatus (UC 4.4, MSB → ESA) | `Z21` Bestellung | `105` beendet | `SG15 RFF+AGI` Beantragungsnummer, `SG15 DTM+93` Vertragsende |
 //! | 21047 | 7.7 Bearbeitungsstandsmeldung (GPKE, S. 61–63) | `Z43` Veränderungsstatus der Daten | `Z47` Änderung · `Z48` keine Änderung der Daten | `BGM+Z33`, the EBD code in DE 9013/1131, `SG15 RFF+ACW` the answered UTILMD's `IDE` DE 7402, and beside `A99` under `Z48` the `SG25 GID`/`FTX+ACB` |
 //!
@@ -65,6 +66,7 @@ pub(super) fn render_iftsta(
         21_030 => ("Z19", Some("Z30")),                   // Ersteinbau iMS / zugestimmt
         21_031 => ("Z19", Some("Z31")),                   // Ersteinbau iMS / widersprochen
         21_033 => ("Z20", Some("Z32")),                   // Ablehnung der Anfrage
+        21_036 => ("Z26", Some("Z35")),                   // Geräteausbau — Kap. 6.5
         21_042 => ("Z21", Some("105")),                   // Bestellung / beendet — UC 4.4
         // Veränderungsstatus der Daten — `Z47` / `Z48` is the answer itself,
         // so the producer states it and nothing defaults it.
@@ -178,6 +180,15 @@ pub(super) fn render_iftsta(
         };
         let beginn = text(&p.zuordnungsbeginn).ok_or_else(|| missing("zuordnungsbeginn"))?;
         builder = builder.fertigstellung(prozessdatum_303(mt, "zuordnungsbeginn", beginn, sparte)?);
+    }
+    // `SG15 DTM+293` — on 21036 the instant the old devices were removed,
+    // to the minute, not a day boundary; `SG14 LOC+172` is Muss.
+    if pid == 21_036 {
+        let removed = p
+            .ausbauzeitpunkt
+            .ok_or_else(|| missing("ausbauzeitpunkt (SG15 DTM+293)"))?;
+        text(&p.melo).ok_or_else(|| missing("melo (SG14 LOC+172)"))?;
+        builder = builder.fertigstellung(super::ccyymmddhhmm(removed));
     }
     // `SG14 LOC+172` — Muss on the Ersteinbau Anwendungsfälle and 21013, the only
     // thing that says which Messlokation is being rebuilt. `172` is IFTSTA's

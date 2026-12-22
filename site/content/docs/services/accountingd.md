@@ -456,9 +456,16 @@ warning); `makod_url` without `makod_api_key` is a startup error. Without
 `erp_webhook_url` the notice phases pause, because the ERP renders and sends the
 letters, and nothing progresses to a Sperrauftrag (a warning every cycle).
 
-The § 41g Abs. 3–6 Sozialhilfeträger flow is the ERP's, off the emitted events;
-the Abwendungsvereinbarung terms (zinsfrei, 6–18 months, 12–24 above 300 EUR)
-ride on `de.mako.accounting.abwendung.angeboten`.
+**The Abwendungsvereinbarung offer (§ 41g Abs. 1 S. 2).** A customer who asks for
+it after the Androhung gets it within a week: `POST …/abwendung/angebot` records
+it and emits `de.mako.accounting.abwendung.angeboten`. Otherwise the Ankündigung
+carries it, in the field `abwendungsvereinbarung` (zinsfrei, 6–18 months, 12–24
+above 300 EUR), so the letter must print those terms. The database holds no
+announcement without a recorded offer, and no Sperrauftrag goes out without an
+announcement. The duty binds the Grundversorger; accountingd holds no contract
+kind and offers it to every household it announces a disconnection to.
+
+The § 41g Abs. 3–6 Sozialhilfeträger flow is the ERP's, off the emitted events.
 
 ### Mahnsperren
 

@@ -32,7 +32,7 @@ evidence at that site. A draft, duplicate, unsupported correction or mismatch
 returns `false`. Send the full set in one request (8 MiB maximum). Vertragd
 holds larger sets for local review. A match conveys no authority to disconnect.
 
-To check the billing handoff offline, run `just check-konto-bills ../konto` with a Konto clone containing v0.12.2. The check verifies that concurrent signed retries leave each correction in its original booking position. The synthetic bills cover the household total, the preceding invoice for a correction, a separate fee statement and reverse charge. Add `--postgres` to run the signed retries and correction suite in a disposable PostgreSQL 17 container.
+Run `just check-konto-bills ../konto` with a clone containing Konto v0.15.0. Two simultaneous deliveries of the same signed correction must produce one application and one replay. Different content under the same reference must fail. Add `--postgres` to check PostgreSQL 17, site-specific suspensions and a feed-in payout in disposable databases.
 
 For a sharing credit, `GET /api/v1/billing/charges/{reference}/evidence` returns the issued rating document under its SHA-256 digest. The quarter-hour quantities sum to the signed KWH quantity. This read requires `read-billing`. After konto accepts the charge, set `BILLINGD_READ_TOKEN` and `KONTO_PRODUCER_TOKEN` and run the following command. The sender follows the selected charge back to its original and delivers each full trace in booking order. A Storno has a zero trace. Retries are safe.
 
@@ -141,8 +141,8 @@ Energiesteuer rate.
 | `STROM` | Grundpreis (ct/day), Arbeitspreis (ct/kWh), Leistungspreis (RLM, ct/kW/month); NNE Grund-/Arbeits-/Leistungspreis and Konzessionsabgabe from marktd; § 14a modules; Stromsteuer; MwSt. Eintarif, Zweitarif, Mehrtarif, § 41a dynamic |
 | `WAERMEPUMPE` · `WALLBOX` | As `STROM` — its fields under `strom` — plus the § 14a positions |
 | `GAS` | Brennwertkorrektur (`kWh_Hs = m³ × Hs × Z`), Grund-/Arbeitspreis, Gasnetzentgelt, Konzessionsabgabe, Bilanzierungsumlage, Energiesteuer, BEHG CO₂, MwSt |
-| `WAERME` | Grundpreis (EUR/month), Leistungspreis (EUR/kW/month), Arbeitspreis (ct/kWh_th), CO₂ cost line |
-| `WASSER` | Trinkwasser 7 %, gesplittete Abwassergebühr, Absetzungen |
+| `WAERME` | Grundpreis (EUR/month), Leistungspreis (EUR/kW/month or /year), Arbeitspreis (ct/kWh_th) fixed or by [price clause](@/docs/reference/heat-and-water.md#the-price-clause), CO₂ cost line |
+| `WASSER` | Trinkwasser 7 %, gesplittete Abwassergebühr, Absetzungen; see [Heat and water](@/docs/reference/heat-and-water.md#water-and-wastewater) |
 | `SOLAR` | Mieterstrom / GGV supply price, contractual GGV-Preisvorteil, § 42a Abs. 4 cap |
 | `EEG` | LF-side feed-in Gutschrift (Vergütung, Marktprämie) |
 | `EINSPEISUNG` | Direktvermarktung: Marktwert − Vermarktungsgebühr |
@@ -273,27 +273,37 @@ Umsatzsteuer (19 %)`.
 
 A delivery year without a recorded § 4 price is refused **`RATE_REFUSED`**
 (`satz` `CO2KostAufG`), and so is a period running into a year with another
-§ 4 price (split at 31.12.); a 2027 Gas or Fernwärme invoice with an
-Emissionsfaktor is refused until the UBA's 2027 figure is recorded. productd's
+§ 4 price (split at 31.12.). The 2027 price is the 65 EUR/t the Umweltbundesamt
+published; a 2028 Gas or Fernwärme invoice with an Emissionsfaktor is refused
+until that year's figure is recorded. productd's
 quotation shows the § 4 figure too, and quotes a year without one with a
 `co2kostaufg_hinweis` instead of refusing.
 
 ### Statutory rates by year
 
-| Tax | Rate | Series |
+| Tax | Rate | Supply years |
 |---|---|---|
-| Stromsteuer, § 3 StromStG | 2,05 ct/kWh (20,50 EUR/MWh) | 2003–2027 |
-| Energiesteuer Erdgas, § 2 Abs. 3 Satz 1 Nr. 4 EnergieStG | 0,55 ct/kWh_Hs (5,50 EUR/MWh) | 2006–2027 |
+| Stromsteuer | 2,05 ct/kWh (§ 3 StromStG) | 2021–2026 |
+| Stromsteuer | 0,1 ct/kWh (§ 16 Abs. 2 StromStG) | 2027 only |
+| Stromsteuer, Fahrstrom | 1,142 ct/kWh (§ 9 Abs. 2); 0,1 ct/kWh in 2027 (§ 16 Abs. 3) | 2021–2027 |
+| Stromsteuer, Landstrom | 0,05 ct/kWh (§ 9 Abs. 3 StromStG) | 2021–2027 |
+| Energiesteuer Erdgas | 0,55 ct/kWh_Hs (§ 2 Abs. 3 Satz 1 Nr. 4 EnergieStG) | 2021–2027 |
 
-`STROMSTEUER_SERIE` and `ENERGIESTEUER_GAS_SERIE` end at the last year the
-statute was read for — each row names the provision and the reading date
-(2026-10-05, no announced change for 2027).
+The rates come from the [`abgaben`](https://hupe1980.github.io/abgaben/) crate,
+which names each source and the day it was read.
 
-**A 2028 period is refused** (`RATE_REFUSED`, naming the tax and year) by the
+> [!WARNING]
+> The Bundestag and the Bundesrat have passed the 2027 Stromsteuer
+> (Haushaltsbegleitgesetz 2027, BR-Drucksache 688/26). Check that it is in the
+> Bundesgesetzblatt before you issue the first bill for 2027.
+
+**A bill across 31.12.2026 is split.** billingd bills the days of 2026 at
+2,05 ct/kWh and those of 2027 at 0,1 ct/kWh, each line with its own provision.
+
+**A 2028 period is refused** (`RATE_REFUSED`, naming the tax and the year) by the
 provider that bills that tax; a Strom invoice is never refused for a gas rate.
-Nothing stands in: not the last row, not a default. Extend the series after
-re-reading the statute, or add a dated `[rates]` row with its source. A product
-override still wins.
+No other year's rate stands in. Add a dated `[rates]` row with its source, or
+update mako. A product override still wins.
 
 Heating gas has been 0,55 ct/kWh_Hs throughout — the 2022
 Energiesteuersenkungsgesetz and the time-limited Fassungen of § 68 EnergieStG
@@ -378,7 +388,7 @@ bill).
 | `waerme_co2_kosten_ct_per_kwh` → CO₂ line + § 3 Abs. 1 statement | CO2KostAufG § 3 |
 | `settlement_form` → Endrechnung (BT-113 paid) or Restrechnung | § 14 Abs. 5 Satz 2 UStG; BMF 15.10.2024 Rn. 48 |
 | `en16931_blocked` → paper or refusal | EN 16931 BR-O-11 ff.; § 27 Abs. 38 UStG |
-| Statutory `Info` disclosures → BT-22 notes | CO2KostAufG § 3 · § 53a EnergieStG · § 40 Abs. 2 Nr. 6 EnWG · § 14 WPG |
+| Statutory `Info` disclosures → BT-22 notes | CO2KostAufG § 3 · § 53a EnergieStG · § 40 Abs. 2 Nr. 6 EnWG · § 5 Abs. 1 Nr. 2 a) FFVAV · § 24 Abs. 4 AVBFernwärmeV |
 | `ablesungsart` beside the readings | § 40 Abs. 2 Nr. 6 EnWG |
 | `ZWEITARIF_OHNE_HT_NT_AUFTEILUNG` / `HT_NT_SUMME_WEICHT_AB` refused | § 41 EnWG |
 | `preisgarantie_bis` disclosed | § 41 Abs. 1 Nr. 4 EnWG |
@@ -394,6 +404,11 @@ with no way to price energy — a renamed `preistyp` maps to `None` silently and
 would bill only the Grundpreis and taxes. An operator who charges nothing states
 `0.0`. `KEIN_TRINKWASSERPREIS` does the same for water priced only on the
 Abwasser side.
+
+A product whose [price clause](@/docs/reference/heat-and-water.md#the-price-clause)
+yields no price is refused under the clause's own code, such as `INDEXWERT_FEHLT`,
+also where it carries a fixed Arbeitspreis. billingd splits a Strom or Gas period
+at the clause's adjustment dates and reads each part's consumption.
 
 ### A public-law Gebühr is a Bescheid, beside the invoice {#gebuehrenbescheid}
 
@@ -810,7 +825,7 @@ nothing.
 
 `POST …/{id}/versenden` issues the invoice: outputd's
 `POST /api/v1/documents/issue/INVOICE` renders inside the call that stores the bytes
-(§ 147 Abs. 1 Nr. 2–3 AO, eight years) and queues them on the customer's
+(§ 14b Abs. 1 UStG, § 147 Abs. 1 Nr. 4, Abs. 3 AO: eight years) and queues them on the customer's
 channels. Idempotent on the Rechnungsnummer; a held draft is `409`. A
 Gebührenbescheid record is issued the same way through
 `POST /api/v1/documents/issue/GEBUEHRENBESCHEID`, on the channels its invoice

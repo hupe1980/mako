@@ -10,12 +10,12 @@ the service by keeping that contract. `mako-conformance` checks it.
 
 ## Run a replacement trial
 
-Use an isolated test deployment. The kit seeds records and registers a temporary webhook endpoint. Supply a test principal that the service admits, a second authenticated principal that the service refuses on the suite’s refusal pair, the inbound signing secret and a callback reachable by the test service. Choose a target build label that you can tie to the deployment.
+Use an isolated test deployment. The kit seeds records and registers a temporary webhook endpoint. Supply a test principal that the service admits, a second authenticated principal that the service refuses on the suite’s refusal pair, the deployment tenant, the marktd signing secret and a callback reachable by the test service. Choose a target build label that you can tie to the deployment.
 
 ```sh
 just conformance vertragd https://contracts.test.example \
   --token "$OPERATOR" --refused-token "$REFUSED" \
-  --inbound-secret "$INBOUND" --listen 0.0.0.0:9198 \
+  --tenant "$TENANT" --inbound-secret "$INBOUND" --listen 0.0.0.0:9198 \
   --callback https://kit.test.example/ \
   --acceptance --target-build contracts-rc1 --report evidence.json
 ```
@@ -38,7 +38,7 @@ The human summary names the verdict and first actionable blocker. The JSON file 
 | Runner | Checks |
 |---|---|
 | `rest` | every operation that documents a `401` refuses a call without a token with an `ApiError`; every parameterless `GET` answers a documented status with a body valid against the document; the refused principal gets `403` |
-| `events` | Registers a callback and verifies its signed test event names that endpoint. Checks each replayed event’s Standard Webhooks signature, CloudEvents 1.0 envelope, declared type, exact `dataschema` URI and payload. Sends a signed inbound event twice and checks that the route refuses an unsigned event. |
+| `events` | Registers a callback and verifies its signed test event names that endpoint. Checks each replayed event’s Standard Webhooks signature, CloudEvents 1.0 envelope, declared type, exact `dataschema` URI and payload. Checks that the receiver rejects missing classifications, wrong publishers and unsigned events, then verifies signed redelivery. |
 | `mcp` | a call without a token is refused; `tools/list` names exactly the snapshot's tools; the tool twin of the refused route refuses the same principal |
 
 For local diagnosis, omit the acceptance and evidence options. `--only rest|events|mcp` selects one runner. The diagnostic output shows every held, broken or skipped probe. It returns 0 when there are no broken observations, including a run with skipped checks.

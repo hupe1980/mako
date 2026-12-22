@@ -90,6 +90,18 @@ pub fn an_eiv_adressiert(receiver_role: &str) -> bool {
     receiver_role == rollen::EIV
 }
 
+/// Whether a document whose `ReceiverRole` is `receiver_role` is addressed to
+/// the Betreiber der technischen Ressource.
+///
+/// mako has no BTR workflow, so such a document is neither the Netzbetreiber's
+/// nor the EIV's: the activation the EIV forwards in the Duldungsfall names
+/// `A21` (`ActivationDocument` AWT 1.1f S. 7, Prozessschritt 4) and would
+/// otherwise open a Netzbetreiber activation for a plant it does not steer.
+#[must_use]
+pub fn an_btr_adressiert(receiver_role: &str) -> bool {
+    receiver_role == rollen::BTR
+}
+
 // ── Sendings ──────────────────────────────────────────────────────────────────
 
 /// One Übertragungsdatei the EIV sent.
@@ -107,6 +119,130 @@ pub struct Sendung {
     pub gesendet_at: String,
     /// Digest of the parsed market document.
     pub digest: String,
+    /// For a `Stammdaten` sending, what it states about each SR; empty for
+    /// every other document.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ressourcen: Vec<SrStammdatum>,
+}
+
+/// What the EIV's own `Stammdaten` state about one steuerbare Ressource — the
+/// facts an activation addressed to the EIV is handled by.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SrStammdatum {
+    /// The SR-ID (`SR_Objekt/@Code`), which an activation names as
+    /// `ResourceObject`.
+    pub sr_id: String,
+    /// `Status_Duldungsfall`: `A01` „YES" is `Some(true)`, `A02` „NO" is
+    /// `Some(false)` (Stammdaten FB 1.4b, `IndicatorType`); `None` when the
+    /// document does not state it.
+    pub duldungsfall: Option<bool>,
+    /// The `Betreiber_TR` of each of its TR, without repeats — the parties an
+    /// activation in the Duldungsfall goes to (`ActivationDocument` AWT 1.1f
+    /// S. 7, Prozessschritt 4, `ReceiverRole` `A21`).
+    pub btr: Vec<String>,
+    /// `Gueltig_ab` of the document (RFC 3339, UTC).
+    pub gueltig_ab: String,
+}
+
+/// How an activation addressed to the EIV is handled.
+///
+/// The `ActivationDocument` does not say: its header is the same in both cases
+/// (`ActivationDocument` AWT 1.1f S. 3 and S. 7). The SR's `Status_Duldungsfall`
+/// does (Stammdaten AWT 1.4b S. 3, column EIV → DP), so [`abruf_fall`] reads it
+/// from the EIV's own acknowledged `Stammdaten`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "fall", rename_all = "snake_case")]
+pub enum AbrufFall {
+    /// The EIV steers the resource and answers with a Rückmeldung zur
+    /// Umsetzbarkeit, which a person releases (AWT 1.1f S. 35).
+    Aufforderungsfall,
+    /// The Netzbetreiber steers; the EIV forwards the activation to each
+    /// Betreiber der technischen Ressource (AWT 1.1f S. 7, Prozessschritt 4)
+    /// and owes no Rückmeldung — AWT 1.1f defines one for the
+    /// Aufforderungsfall only (S. 35).
+    Duldungsfall {
+        /// The BTRs to forward to.
+        btr: Vec<String>,
+    },
+    /// The EIV's Stammdaten do not decide it; a person does, as in the
+    /// Aufforderungsfall, which is the case that owes an answer.
+    Ungeklaert {
+        /// Why not.
+        grund: String,
+    },
+}
+
+/// Decide [`AbrufFall`] for an activation of `ressourcen` beginning at
+/// `beginn`, from the EIV's acknowledged `Stammdaten` sendings.
+///
+/// Per SR the sending in force is the one with the latest `Gueltig_ab` not
+/// after `beginn` (the later sending of two with the same `Gueltig_ab`). Every
+/// SR must be in the Duldungsfall with at least one BTR for the activation to
+/// be one; every SR must state `A02` for it to be an Aufforderungsfall.
+/// Anything else is [`AbrufFall::Ungeklaert`], naming the SR.
+#[must_use]
+pub fn abruf_fall(
+    ressourcen: &[String],
+    beginn: time::OffsetDateTime,
+    bestaetigte_stammdaten: &[Sendung],
+) -> AbrufFall {
+    use time::format_description::well_known::Rfc3339;
+    let ungeklaert = |grund: String| AbrufFall::Ungeklaert { grund };
+    if ressourcen.is_empty() {
+        return ungeklaert("the activation names no ResourceObject".into());
+    }
+    let mut btr = Vec::new();
+    let mut faelle = Vec::new();
+    for sr in ressourcen {
+        let in_kraft = bestaetigte_stammdaten
+            .iter()
+            .flat_map(|s| s.ressourcen.iter().map(move |r| (s, r)))
+            .filter(|(_, r)| &r.sr_id == sr)
+            .filter_map(|(s, r)| {
+                let ab = time::OffsetDateTime::parse(&r.gueltig_ab, &Rfc3339).ok()?;
+                // RFC 3339 strings with fractions of different length do not
+                // sort as text, so the sendings are ordered by instant.
+                let gesendet = time::OffsetDateTime::parse(&s.gesendet_at, &Rfc3339).ok()?;
+                (ab <= beginn).then_some((ab, gesendet, r))
+            })
+            .max_by_key(|(ab, gesendet, _)| (*ab, *gesendet));
+        let Some((_, _, stamm)) = in_kraft else {
+            return ungeklaert(format!(
+                "no acknowledged Stammdaten of the EIV for SR {sr} are in force at the activation's start"
+            ));
+        };
+        match stamm.duldungsfall {
+            None => {
+                return ungeklaert(format!(
+                    "the Stammdaten of SR {sr} state no Status_Duldungsfall"
+                ));
+            }
+            Some(true) if stamm.btr.is_empty() => {
+                return ungeklaert(format!(
+                    "SR {sr} is in the Duldungsfall, but its Stammdaten name no Betreiber_TR"
+                ));
+            }
+            Some(true) => btr.extend(stamm.btr.iter().cloned()),
+            Some(false) => {}
+        }
+        faelle.push(stamm.duldungsfall == Some(true));
+    }
+    match (faelle.iter().all(|d| *d), faelle.iter().any(|d| *d)) {
+        (true, _) => {
+            btr.sort();
+            btr.dedup();
+            AbrufFall::Duldungsfall { btr }
+        }
+        (false, false) => AbrufFall::Aufforderungsfall,
+        (false, true) => ungeklaert("the activation's SRs differ in Status_Duldungsfall".into()),
+    }
+}
+
+/// The correlation key a Stammdaten sending registers per SR, under which an
+/// activation naming that SR finds the Stammdaten that decide its case.
+#[must_use]
+pub fn sr_stammdaten_key(sr_id: &str) -> String {
+    format!("redispatch-eiv-sr:{sr_id}")
 }
 
 /// One `Reason` of an `AcknowledgementDocument`.
@@ -683,6 +819,8 @@ pub struct AbrufEingang {
     pub zeitraum: String,
     /// When it arrived (RFC 3339, UTC).
     pub eingegangen_at: String,
+    /// The case, decided at receipt by [`abruf_fall`].
+    pub fall: AbrufFall,
 }
 
 /// A person's release of the Rückmeldung zur Umsetzbarkeit.
@@ -716,6 +854,11 @@ pub enum AbrufState {
     New,
     /// Received; waiting for a person's decision.
     EntscheidungOffen(AbrufAkte),
+    /// Received in the Duldungsfall: the Netzbetreiber steers, nobody decides,
+    /// and no Rückmeldung is owed. The activation goes to the BTRs its
+    /// [`AbrufFall::Duldungsfall`] names (`ActivationDocument` AWT 1.1f S. 7,
+    /// Prozessschritt 4) over the operator's channel.
+    AnBtrWeiterzuleiten(AbrufAkte),
     /// Released and sent; the DP's acknowledgement is outstanding.
     Freigegeben(AbrufAkte),
     /// The DP acknowledged the Rückmeldung (`A01`).
@@ -750,6 +893,7 @@ impl AbrufState {
         match self {
             Self::New => "New",
             Self::EntscheidungOffen(_) => "EntscheidungOffen",
+            Self::AnBtrWeiterzuleiten(_) => "AnBtrWeiterzuleiten",
             Self::Freigegeben(_) => "Freigegeben",
             Self::Bestaetigt { .. } => "Bestaetigt",
             Self::Klaerfall { .. } => "Klaerfall",
@@ -772,6 +916,7 @@ impl AbrufState {
         match self.offen() {
             Self::New | Self::FristAbgelaufen { .. } => None,
             Self::EntscheidungOffen(a)
+            | Self::AnBtrWeiterzuleiten(a)
             | Self::Freigegeben(a)
             | Self::Bestaetigt { akte: a, .. }
             | Self::Klaerfall { akte: a, .. } => Some(a),
@@ -883,10 +1028,17 @@ fn abruf_apply(state: AbrufState, event: &AbrufEvent) -> AbrufState {
     };
     match event {
         AbrufEvent::AbrufEmpfangen(eingang) => match state {
-            AbrufState::New => AbrufState::EntscheidungOffen(AbrufAkte {
-                eingang: eingang.clone(),
-                freigabe: None,
-            }),
+            AbrufState::New => {
+                let akte = AbrufAkte {
+                    eingang: eingang.clone(),
+                    freigabe: None,
+                };
+                if matches!(eingang.fall, AbrufFall::Duldungsfall { .. }) {
+                    AbrufState::AnBtrWeiterzuleiten(akte)
+                } else {
+                    AbrufState::EntscheidungOffen(akte)
+                }
+            }
             other => other,
         },
         AbrufEvent::RueckmeldungGesendet(freigabe) => match state {
@@ -955,6 +1107,7 @@ fn rueckmeldung_sendung(akte: &AbrufAkte, freigabe: &Freigabe) -> Sendung {
         sender: akte.eingang.empfaenger.clone(),
         empfaenger: akte.eingang.sender.clone(),
         gesendet_at: freigabe.freigegeben_at.clone(),
+        ressourcen: vec![],
     }
 }
 
@@ -1061,6 +1214,11 @@ fn abruf_handle(
             {
                 Ok(vec![].into())
             }
+            AbrufState::AnBtrWeiterzuleiten(_) => Err(WorkflowError::rejected(
+                "an activation in the Duldungsfall owes no Rückmeldung zur Umsetzbarkeit \
+                 (ActivationDocument AWT 1.1f S. 35 defines it for the Aufforderungsfall only); \
+                 it goes to the Betreiber der technischen Ressource",
+            )),
             other => Err(WorkflowError::rejected(format!(
                 "a Rückmeldung is released only while the decision is open, not in {}",
                 other.label()
@@ -1145,6 +1303,175 @@ impl Workflow for AbrufWorkflow {
     }
 }
 
+// ── Information addressed to the EIV ─────────────────────────────────────────
+
+/// Documents addressed to the EIV that inform it: it records them and owes no
+/// business answer.
+pub mod eingang {
+    /// Stable workflow name.
+    pub const WORKFLOW_NAME: &str = "redispatch-eiv-eingang";
+
+    /// Address of one received document revision; a `StatusRequest` has no
+    /// version.
+    #[must_use]
+    pub fn key(
+        sender: &str,
+        receiver: &str,
+        document: &str,
+        typ: &str,
+        version: Option<u16>,
+    ) -> String {
+        format!(
+            "redispatch-eiv-eingang:{}",
+            serde_json::json!([sender, receiver, document, typ, version])
+        )
+    }
+}
+
+/// What a document addressed to the EIV tells it, by the Anwendungstabelle
+/// column it belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EingangsArt {
+    /// `PlannedResourceScheduleDocument` `Z12`, „Übermittlung der Ergebnisse der
+    /// Prognosegüteprüfung", ANB (`A18`) → EIV (`PlannedResourceScheduleDocument`
+    /// AWT 1.0f S. 3, SD-Prozessschritt 3).
+    PrognosegueteErgebnis,
+    /// `StatusRequest_MarketDocument` `A60`, Kommunikationstest, DP (`A39`) →
+    /// EIV (`StatusRequest` AWT 1.1 S. 3). It asks for an `AcknowledgementDocument`
+    /// (`RequestedReturnDocumentType` `A17`, FB 1.1 S. 4) and for nothing else.
+    Kommunikationstest,
+    /// `StatusRequest_MarketDocument` `Z15`, „Informationsmeldung über die
+    /// Änderung der Erreichbarkeit", DP (`A39`) → EIV (`StatusRequest` AWT 1.1
+    /// S. 3; FB 1.1 S. 3 „Erreichbarkeitsinformation").
+    Erreichbarkeit,
+}
+
+impl EingangsArt {
+    /// The column a document addressed to the EIV belongs to: its document
+    /// (`PlannedResourceScheduleDocument`, `StatusRequest_MarketDocument`),
+    /// its `type` and its `SenderRole`. `None` for any other combination —
+    /// no Anwendungstabelle has the EIV receive it.
+    #[must_use]
+    pub fn von(dokument: &str, typ: &str, sender_role: &str) -> Option<Self> {
+        match (dokument, typ, sender_role) {
+            ("PlannedResourceScheduleDocument", "Z12", rollen::NETZBETREIBER) => {
+                Some(Self::PrognosegueteErgebnis)
+            }
+            ("StatusRequest_MarketDocument", "A60", rollen::DATA_PROVIDER) => {
+                Some(Self::Kommunikationstest)
+            }
+            ("StatusRequest_MarketDocument", "Z15", rollen::DATA_PROVIDER) => {
+                Some(Self::Erreichbarkeit)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// A received document that informs the EIV.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Eingang {
+    /// Which column of its Anwendungstabelle.
+    pub art: EingangsArt,
+    /// Its identification (`DocumentIdentification` / `mRID`).
+    pub mrid: String,
+    /// Its sender's MP-ID.
+    pub sender: String,
+    /// The EIV's MP-ID.
+    pub empfaenger: String,
+    /// Digest of the parsed market document.
+    pub digest: String,
+    /// When it was received (RFC 3339, UTC).
+    pub eingegangen_at: String,
+}
+
+/// State of a received document.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EingangState {
+    /// Nothing received yet.
+    #[default]
+    New,
+    /// Received and recorded.
+    Empfangen(Eingang),
+}
+
+/// Event of a received document.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data")]
+pub enum EingangEvent {
+    /// It arrived.
+    Empfangen(Eingang),
+}
+
+impl EventPayload for EingangEvent {
+    fn event_type(&self) -> &'static str {
+        "EivEingangEmpfangen"
+    }
+
+    fn verlauf(&self) -> Option<Verlauf> {
+        let Self::Empfangen(e) = self;
+        Some(Verlauf {
+            richtung: Richtung::Eingang,
+            pid: None,
+            message_ref: Some(e.mrid.clone()),
+        })
+    }
+}
+
+/// Command of a received document.
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
+pub enum EingangCommand {
+    /// The document arrived.
+    Empfangen(Eingang),
+}
+
+impl CommandPayload for EingangCommand {}
+
+/// The EIV's record of a document that informs it — the Ergebnisse der
+/// Prognosegüteprüfung and the DP's `StatusRequest`s. It runs no window: the one
+/// thing the EIV owes in return is its `AcknowledgementDocument`, which makod
+/// does not generate.
+pub struct EingangWorkflow;
+
+impl EingangWorkflow {
+    /// The name this workflow's processes are spawned and resumed under.
+    pub const WORKFLOW_NAME: &'static str = eingang::WORKFLOW_NAME;
+}
+
+impl Workflow for EingangWorkflow {
+    type State = EingangState;
+    type Event = EingangEvent;
+    type Command = EingangCommand;
+
+    fn apply(state: Self::State, event: &Self::Event) -> Self::State {
+        match (state, event) {
+            (EingangState::New, EingangEvent::Empfangen(e)) => EingangState::Empfangen(e.clone()),
+            (other, _) => other,
+        }
+    }
+
+    fn handle(
+        state: &Self::State,
+        command: Self::Command,
+    ) -> Result<WorkflowOutput<Self::Event>, WorkflowError> {
+        let EingangCommand::Empfangen(eingang) = command;
+        match state {
+            EingangState::New if eingang.mrid.trim().is_empty() => Err(WorkflowError::rejected(
+                "a document without its identification cannot be recorded",
+            )),
+            EingangState::New => Ok(vec![EingangEvent::Empfangen(eingang)].into()),
+            // A repeat of the same file is the same document.
+            EingangState::Empfangen(e) if e.digest == eingang.digest => Ok(vec![].into()),
+            EingangState::Empfangen(e) => Err(WorkflowError::rejected(format!(
+                "document {:?} was received before with different content",
+                e.mrid
+            ))),
+        }
+    }
+}
+
 /// Every EIV workflow name, in [`crate::EivModule`]'s registration order.
 pub const WORKFLOW_NAMES: &[&str] = &[
     planungsdaten::WORKFLOW_NAME,
@@ -1152,6 +1479,7 @@ pub const WORKFLOW_NAMES: &[&str] = &[
     stammdaten::WORKFLOW_NAME,
     kostenblatt::WORKFLOW_NAME,
     abruf::WORKFLOW_NAME,
+    eingang::WORKFLOW_NAME,
 ];
 
 #[cfg(test)]
@@ -1166,6 +1494,7 @@ mod tests {
             sender: "9900000000003".into(),
             empfaenger: "9900000000010".into(),
             gesendet_at: "2026-11-21T10:00:00Z".into(),
+            ressourcen: vec![],
         }
     }
 
@@ -1326,6 +1655,7 @@ mod tests {
             ressourcen: vec!["C1234567890".into()],
             zeitraum: "2026-11-21T10:00Z/2026-11-21T11:00Z".into(),
             eingegangen_at: "2026-11-21T09:30:00Z".into(),
+            fall: AbrufFall::Aufforderungsfall,
         }
     }
 
@@ -1418,5 +1748,233 @@ mod tests {
         for other in ["A18", "A39", "A21", "A08", "Z01", ""] {
             assert!(!an_eiv_adressiert(other), "{other}");
         }
+    }
+
+    // ── Aufforderungsfall or Duldungsfall ──────────────────────────────────
+
+    fn stamm(sr: &str, duldungsfall: Option<bool>, btr: &[&str], ab: &str, at: &str) -> Sendung {
+        Sendung {
+            mrid: format!("SD-{sr}-{at}"),
+            dokumenttyp: "Z02".into(),
+            sender: "9900000000003".into(),
+            empfaenger: "9900000000010".into(),
+            gesendet_at: at.into(),
+            digest: at.into(),
+            ressourcen: vec![SrStammdatum {
+                sr_id: sr.into(),
+                duldungsfall,
+                btr: btr.iter().map(|b| (*b).to_owned()).collect(),
+                gueltig_ab: ab.into(),
+            }],
+        }
+    }
+
+    const BEGINN: time::OffsetDateTime = time::macros::datetime!(2026-12-10 10:00 UTC);
+
+    /// The SR's `Status_Duldungsfall` decides the case; the Stammdaten in force
+    /// at the activation's start are the latest valid by then, not the latest
+    /// sent (Stammdaten AWT 1.4b S. 3; `ActivationDocument` AWT 1.1f S. 3, 7).
+    #[test]
+    fn the_status_duldungsfall_in_force_decides_the_case() {
+        let sr = vec!["C1234567890".to_owned()];
+        let ab = "2026-12-01T23:00:00Z";
+        assert_eq!(
+            abruf_fall(
+                &sr,
+                BEGINN,
+                &[stamm(
+                    "C1234567890",
+                    Some(true),
+                    &["4045399000022"],
+                    ab,
+                    "2026-11-30T08:00:00Z"
+                )]
+            ),
+            AbrufFall::Duldungsfall {
+                btr: vec!["4045399000022".into()]
+            }
+        );
+        assert_eq!(
+            abruf_fall(
+                &sr,
+                BEGINN,
+                &[stamm(
+                    "C1234567890",
+                    Some(false),
+                    &[],
+                    ab,
+                    "2026-11-30T08:00:00Z"
+                )]
+            ),
+            AbrufFall::Aufforderungsfall
+        );
+        // A change valid only after the activation began does not apply yet.
+        let spaeter = [
+            stamm("C1234567890", Some(false), &[], ab, "2026-11-30T08:00:00Z"),
+            stamm(
+                "C1234567890",
+                Some(true),
+                &["4045399000022"],
+                "2026-12-31T23:00:00Z",
+                "2026-12-05T08:00:00Z",
+            ),
+        ];
+        assert_eq!(
+            abruf_fall(&sr, BEGINN, &spaeter),
+            AbrufFall::Aufforderungsfall
+        );
+        // Of two valid from the same day, the later sending holds.
+        let berichtigt = [
+            stamm("C1234567890", Some(false), &[], ab, "2026-11-30T08:00:00Z"),
+            stamm(
+                "C1234567890",
+                Some(true),
+                &["4045399000022"],
+                ab,
+                "2026-12-02T08:00:00Z",
+            ),
+        ];
+        assert!(matches!(
+            abruf_fall(&sr, BEGINN, &berichtigt),
+            AbrufFall::Duldungsfall { .. }
+        ));
+    }
+
+    /// Whatever the Stammdaten leave open is a person's decision, never a
+    /// guessed Duldungsfall: a guess would leave an Aufforderungsfall
+    /// unanswered.
+    #[test]
+    fn what_the_stammdaten_leave_open_is_ungeklaert() {
+        let ab = "2026-12-01T23:00:00Z";
+        let at = "2026-11-30T08:00:00Z";
+        let zwei = vec!["C1234567890".to_owned(), "C1234567891".to_owned()];
+        for (ressourcen, stammdaten, wort) in [
+            (
+                vec!["C1234567890".to_owned()],
+                vec![],
+                "no acknowledged Stammdaten",
+            ),
+            (
+                vec!["C1234567890".to_owned()],
+                vec![stamm("C1234567890", None, &[], ab, at)],
+                "no Status_Duldungsfall",
+            ),
+            (
+                vec!["C1234567890".to_owned()],
+                vec![stamm("C1234567890", Some(true), &[], ab, at)],
+                "no Betreiber_TR",
+            ),
+            (
+                zwei.clone(),
+                vec![
+                    stamm("C1234567890", Some(true), &["4045399000022"], ab, at),
+                    stamm("C1234567891", Some(false), &[], ab, at),
+                ],
+                "differ",
+            ),
+            (
+                zwei,
+                vec![stamm("C1234567890", Some(true), &["4045399000022"], ab, at)],
+                "C1234567891",
+            ),
+            (vec![], vec![], "no ResourceObject"),
+        ] {
+            match abruf_fall(&ressourcen, BEGINN, &stammdaten) {
+                AbrufFall::Ungeklaert { grund } => assert!(grund.contains(wort), "{wort}: {grund}"),
+                other => panic!("{wort}: {other:?}"),
+            }
+        }
+    }
+
+    /// In the Duldungsfall nobody decides and nothing is released: the
+    /// activation waits for the forward to its BTRs.
+    /// Only the three columns that have the EIV receive an informing document
+    /// are one (`PlannedResourceScheduleDocument` AWT 1.0f S. 3; `StatusRequest`
+    /// AWT 1.1 S. 3); the same `type` from another role is not.
+    #[test]
+    fn an_informing_document_is_known_by_its_column() {
+        let prs = "PlannedResourceScheduleDocument";
+        let sr = "StatusRequest_MarketDocument";
+        assert_eq!(
+            EingangsArt::von(prs, "Z12", rollen::NETZBETREIBER),
+            Some(EingangsArt::PrognosegueteErgebnis)
+        );
+        assert_eq!(
+            EingangsArt::von(sr, "A60", rollen::DATA_PROVIDER),
+            Some(EingangsArt::Kommunikationstest)
+        );
+        assert_eq!(
+            EingangsArt::von(sr, "Z15", rollen::DATA_PROVIDER),
+            Some(EingangsArt::Erreichbarkeit)
+        );
+        for (dokument, typ, rolle) in [
+            (prs, "Z12", rollen::DATA_PROVIDER),
+            (prs, "A14", rollen::NETZBETREIBER),
+            (prs, "Z11", rollen::DATA_PROVIDER),
+            (sr, "A60", rollen::NETZBETREIBER),
+            ("ActivationDocument", "Z12", rollen::NETZBETREIBER),
+        ] {
+            assert_eq!(
+                EingangsArt::von(dokument, typ, rolle),
+                None,
+                "{typ} from {rolle}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_informing_document_is_recorded_once() {
+        let eingang = Eingang {
+            art: EingangsArt::PrognosegueteErgebnis,
+            mrid: "PGP-1".into(),
+            sender: "9900000000010".into(),
+            empfaenger: "9900000000003".into(),
+            digest: "a".into(),
+            eingegangen_at: "2026-12-10T10:00:00Z".into(),
+        };
+        let out = EingangWorkflow::handle(
+            &EingangState::New,
+            EingangCommand::Empfangen(eingang.clone()),
+        )
+        .unwrap();
+        let state = out
+            .events
+            .iter()
+            .fold(EingangState::New, EingangWorkflow::apply);
+        assert_eq!(state, EingangState::Empfangen(eingang.clone()));
+        assert!(
+            EingangWorkflow::handle(&state, EingangCommand::Empfangen(eingang.clone()))
+                .unwrap()
+                .events
+                .is_empty()
+        );
+        let anders = Eingang {
+            digest: "b".into(),
+            ..eingang
+        };
+        assert!(EingangWorkflow::handle(&state, EingangCommand::Empfangen(anders)).is_err());
+    }
+
+    #[test]
+    fn a_duldungsfall_is_forwarded_not_decided() {
+        let mut e = eingang();
+        e.fall = AbrufFall::Duldungsfall {
+            btr: vec!["4045399000022".into()],
+        };
+        let (state, _) = run::<AbrufWorkflow>(AbrufState::New, AbrufCommand::Empfangen(e));
+        assert_eq!(state.label(), "AnBtrWeiterzuleiten");
+        let refused =
+            AbrufWorkflow::handle(&state, AbrufCommand::Freigeben(freigabe("Erika Muster")))
+                .expect_err("no Rückmeldung in the Duldungsfall");
+        assert!(refused.to_string().contains("Duldungsfall"), "{refused}");
+        assert!(!abruf::window_open(abruf::ANTWORTFENSTER_LABEL, &state));
+        let (offen, _) = run::<AbrufWorkflow>(
+            AbrufState::New,
+            AbrufCommand::Empfangen(AbrufEingang {
+                fall: AbrufFall::Ungeklaert { grund: "x".into() },
+                ..eingang()
+            }),
+        );
+        assert_eq!(offen.label(), "EntscheidungOffen");
     }
 }

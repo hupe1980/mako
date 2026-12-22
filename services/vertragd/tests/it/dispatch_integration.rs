@@ -2302,6 +2302,34 @@ async fn erasure_waits_for_the_contract_to_end_and_survives_several_logins() {
             "basis":"request","erased_at":event["time"]
         })
     );
+    let private = serde_json::json!({"notizen": "late update"});
+    let patch = serde_json::from_value(private.clone()).unwrap();
+    assert!(
+        !pg::update_kunde(&pool, kunde, tenant, &patch)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !pg::upsert_person(&pool, kunde, tenant, private.clone())
+            .await
+            .unwrap()
+    );
+    assert!(
+        !pg::upsert_zahlungsinformation(&pool, kunde, tenant, &private)
+            .await
+            .unwrap()
+    );
+    let framework = pg::insert_rahmenvertrag(&pool, kunde, tenant, &framework_input())
+        .await
+        .unwrap_err();
+    let supply =
+        pg::insert_versorgungsvertrag(&pool, kunde, tenant, tenant, &vertrag_input("late"))
+            .await
+            .unwrap_err();
+    for error in [framework, supply] {
+        assert!(error.is::<pg::vertraege::ContractOwnerConflict>());
+    }
+    // A direct import bypasses the service. A repeat erasure must still clean it.
     sqlx::query("UPDATE kunden SET notizen='new private note' WHERE id=$1")
         .bind(kunde)
         .execute(&pool)
@@ -3278,6 +3306,10 @@ type Calls = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
 /// and answers the way the real service does — `start-supply` and
 /// `reading-orders` with a JSON body, `PUT /accounts/…` with `204` and none.
 async fn peers() -> (String, Calls) {
+    peers_with_ack(serde_json::json!({ "process_id": "P-1" })).await
+}
+
+async fn peers_with_ack(ack: serde_json::Value) -> (String, Calls) {
     use axum::{
         Json,
         http::StatusCode,
@@ -3299,7 +3331,7 @@ async fn peers() -> (String, Calls) {
             "/api/v1/start-supply",
             post(move || async move {
                 a();
-                Json(serde_json::json!({ "process_id": "P-1" }))
+                Json(ack)
             }),
         )
         .route(
@@ -3435,6 +3467,45 @@ async fn a_failed_follow_up_does_not_repeat_a_delivered_call() {
     .await
     .unwrap();
     assert!(noted >= 1, "the failed follow-up is recorded on the task");
+}
+
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn a_delivered_anmeldung_requires_a_process_reference_without_resending() {
+    let (pool, _pg) = test_pool().await;
+    let tenant = "missing-ack";
+    let lf = "9800000000032";
+    let kunde = make_kunde(&pool, tenant).await;
+    let created = pg::insert_versorgungsvertrag(&pool, kunde, tenant, lf, &vertrag_input("ACK"))
+        .await
+        .unwrap();
+    let (peer, calls) = peers_with_ack(serde_json::json!({"process_id":" "})).await;
+    let mut worker = worker_against(tenant, &peer);
+    worker.lf_mp_id = lf.into();
+    drain(&pool, &worker).await;
+    drain(&pool, &worker).await;
+    assert_eq!(
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|c| *c == "start-supply")
+            .count(),
+        1
+    );
+    let status: (String, Option<String>) = sqlx::query_as(
+        "SELECT status, mako_process_id FROM vertragskomponenten WHERE vertrag_id=$1",
+    )
+    .bind(created.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(status, ("ANGELEGT".into(), None));
+    assert_eq!(owed(&pool, tenant, "LIEFERBEGINN").await, 0);
+    let error: String = sqlx::query_scalar(
+        "SELECT last_error FROM event_outbox WHERE starts_with(event_id, $1 || '/') AND ce_type='LIEFERBEGINN'"
+    ).bind(tenant).fetch_one(&pool).await.unwrap();
+    assert!(error.contains("process_id"));
 }
 
 /// A `204` from `accountingd` is a success.
@@ -4100,4 +4171,136 @@ async fn contract_ownership_binds_frameworks_and_erp_retries() {
         .await
         .unwrap()
     );
+}
+
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn erasure_respects_metering_terms_aggregators_and_community_ownership() {
+    use pg::gdpr::ErasureOutcome;
+    use time::macros::date;
+
+    let (pool, _pg) = test_pool().await;
+    let tenant = "stadtwerk";
+    let owner = make_kunde(&pool, tenant).await;
+    let next = make_kunde(&pool, tenant).await;
+    let other = make_kunde(&pool, "foreign").await;
+    let start = date!(2022 - 01 - 01);
+    let change = date!(2023 - 01 - 01);
+    let meter = async |customer_id, vertragsbeginn, beendet_am| {
+        pg::upsert_messstellenvertrag(
+            &pool,
+            tenant,
+            "DE0000000001234567890000000000001",
+            "9900357000004",
+            &pg::UpsertMessstellenvertragInput {
+                customer_id: Some(customer_id),
+                vertragsbeginn,
+                beendet_am,
+                kuendigungsfrist_monate: 1,
+                kuendigung_zum: None,
+                kuendigung_eingang: None,
+                frueher_moeglich: None,
+            },
+        )
+        .await
+        .unwrap()
+    };
+    let aggregate = async |customer_id, end| {
+        let mut input = agg_input("0.12", start, end);
+        input.customer_id = Some(customer_id);
+        pg::upsert_aggregatorvertrag(&pool, tenant, "C1234567890123456789012345678901", &input)
+            .await
+            .unwrap()
+    };
+    let erase = async || {
+        pg::anonymize_kunde(&pool, owner, tenant, "dpo", None, false)
+            .await
+            .unwrap()
+    };
+    let export = async |id| pg::gdpr_export(&pool, id, tenant).await.unwrap().unwrap();
+    assert!(meter(other, start, None).await.is_none());
+    let first = meter(owner, start, None).await.unwrap();
+    assert!(meter(next, start, None).await.is_none());
+    let agg = aggregate(owner, None).await.unwrap();
+    assert!(aggregate(next, None).await.is_none());
+    assert!(
+        pg::upsert_ggv_betreiber(&pool, tenant, "community", owner)
+            .await
+            .unwrap()
+    );
+    assert!(
+        pg::upsert_ggv_betreiber(&pool, "foreign", "community", other)
+            .await
+            .unwrap()
+    );
+    let snapshot = export(owner).await;
+    assert_eq!(snapshot.ggv_ids, ["community"]);
+    assert_eq!(snapshot.messstellenvertraege[0].id, first);
+    assert_eq!(snapshot.aggregatorvertraege[0].id, agg);
+    assert!(
+        matches!(erase().await, ErasureOutcome::Refused { laufende_vertraege, .. } if laufende_vertraege.len()==2)
+    );
+    assert_eq!(meter(owner, start, Some(change)).await, Some(first));
+    let successor = meter(next, change, None).await.unwrap();
+    assert!(
+        matches!(erase().await, ErasureOutcome::Refused { laufende_vertraege, .. } if laufende_vertraege.len()==1)
+    );
+    assert_eq!(aggregate(owner, Some(change)).await, Some(agg));
+    for _ in 0..2 {
+        assert!(matches!(erase().await, ErasureOutcome::Anonymized { .. }));
+    }
+    let snapshot = export(owner).await;
+    assert!(snapshot.ggv_ids.is_empty());
+    assert!(snapshot.messstellenvertraege.is_empty());
+    assert!(snapshot.aggregatorvertraege.is_empty());
+    assert!(meter(next, start, Some(change)).await.is_none());
+    assert!(
+        meter(owner, date!(2020 - 01 - 01), Some(start))
+            .await
+            .is_none()
+    );
+    assert!(aggregate(owner, Some(change)).await.is_none());
+    assert!(
+        !pg::upsert_ggv_betreiber(&pool, tenant, "community", owner)
+            .await
+            .unwrap()
+    );
+    assert_eq!(export(next).await.messstellenvertraege[0].id, successor);
+    assert_eq!(
+        pg::gdpr_export(&pool, other, "foreign")
+            .await
+            .unwrap()
+            .unwrap()
+            .ggv_ids,
+        ["community"]
+    );
+}
+
+/// A Preisgarantie override is justified by its log row, so the row cannot be
+/// rewritten or removed once written: the database refuses both.
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn the_preisgarantie_override_log_is_append_only() {
+    let (pool, _db) = test_pool().await;
+    sqlx::query(
+        "INSERT INTO preisgarantie_override_log
+           (tenant, vertrag_id, komp_id, preisgarantie_bis, wirksamkeit,
+            old_product_code, new_product_code, operator_identity)
+         VALUES ('stadtwerk', gen_random_uuid(), gen_random_uuid(), '2027-12-31',
+                 '2027-01-01', 'FIX-24', 'FIX-12', 'operator')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    for statement in [
+        "UPDATE preisgarantie_override_log SET operator_identity = 'other'",
+        "DELETE FROM preisgarantie_override_log",
+    ] {
+        let error = sqlx::query(statement).execute(&pool).await.unwrap_err();
+        assert_eq!(
+            error.as_database_error().unwrap().code().as_deref(),
+            Some("23001"),
+            "{statement}"
+        );
+    }
 }

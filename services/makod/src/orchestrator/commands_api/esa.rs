@@ -461,12 +461,21 @@ pub(super) async fn dispatch_esa_werteanfrage(
     Ok(DispatchOutcome::Spawned { process_id })
 }
 
+/// A misspelled Messprodukt must never widen a stop to every subscription.
+fn subscription_location(
+    payload: &serde_json::Value,
+    terms: &[&str],
+) -> Result<String, DispatchError> {
+    validate_location_fields(payload, terms)?;
+    extract_esa_location(payload)
+}
+
 /// `esa.bestellung.beauftragen` — originate ORDERS 17007 (UC 4.1 Nr. 3).
 pub(super) async fn dispatch_esa_bestellung(
     state: &CommandsApiState,
     payload: &serde_json::Value,
 ) -> Result<DispatchOutcome, DispatchError> {
-    let location = extract_esa_location(payload)?;
+    let location = subscription_location(payload, &["msb_mp_id"])?;
     use mako_wim::esa_wertebestellung::{EsaWertebestellungWorkflow, WORKFLOW_NAME};
     let business_key = esa_process_key(payload, &location)?;
     let _guard = esa_order_lock(state, &location).await;
@@ -484,14 +493,6 @@ pub(super) async fn dispatch_esa_bestellung(
     let offer = current
         .data()
         .ok_or_else(|| DispatchError::InvalidPayload("missing ESA request".into()))?;
-    if payload
-        .get("msb_mp_id")
-        .is_some_and(|id| id.as_str() != Some(offer.msb.as_str()))
-    {
-        return Err(DispatchError::InvalidPayload(
-            "msb_mp_id does not match the request".into(),
-        ));
-    }
     esa_outbound_consent_gate(
         state,
         offer.esa.as_str(),
@@ -530,8 +531,9 @@ pub(super) async fn dispatch_esa_stornierung(
     state: &CommandsApiState,
     payload: &serde_json::Value,
 ) -> Result<DispatchOutcome, DispatchError> {
-    let location = extract_esa_location(payload)?;
+    let location = subscription_location(payload, &["msb_mp_id"])?;
     let process_key = esa_process_key(payload, &location)?;
+    let _guard = esa_order_lock(state, &location).await;
     let message_ref =
         crate::edifact_renderer::msg_ref_from_uuid(&format!("ESAST{}", uuid::Uuid::new_v4()));
     // ÜT of the outbound ORDCHG — pinned once so the 2-WT answer window the pure
@@ -567,20 +569,22 @@ pub(super) async fn dispatch_esa_stornierung(
     .await
 }
 
-/// `wim.wertebestellung.liefern` — the MSB delivers Typ-2 values to the ESA as
-/// outbound MSCONS 13027 (UC 4.2 / §60 Abs. 1 MsbG delivery duty).
-///
-/// Resumes the MSB-side Wertebestellung process for the MaLo and runs
-/// `LiefereWerte`. The workflow refuses the command unless the process holds a
-/// confirmed Bestellung (`lieferung_erlaubt`) — so an MSB can neither accept an
-/// order it cannot fulfil nor deliver without one. `ProcessNotFound` here means
-/// there is no active subscription for the MaLo.
+/// Deliver Typ-2 values only for the addressed, confirmed ORDERS document.
 pub(super) async fn dispatch_wim_wertebestellung_liefern(
     state: &CommandsApiState,
     payload: &serde_json::Value,
 ) -> Result<DispatchOutcome, DispatchError> {
-    let location = extract_esa_location(payload)?;
-    let process_key = esa_process_key(payload, &location)?;
+    validate_target_fields(payload, &["reads"])?;
+    let (identity, current, document) = esa_answer_target(state, payload).await?;
+    if current
+        .data()
+        .and_then(|data| data.bestellung_ref.as_deref())
+        != Some(document.as_str())
+    {
+        return Err(DispatchError::InvalidPayload(
+            "request_document does not identify this Bestellung".into(),
+        ));
+    }
     let reads = payload
         .get("reads")
         .cloned()
@@ -590,10 +594,10 @@ pub(super) async fn dispatch_wim_wertebestellung_liefern(
             "reads must be a non-empty array of interval values".to_owned(),
         ));
     }
-    dispatch_to_process::<mako_wim::wertebestellung::WimWertebestellungWorkflow, _>(
+    dispatch_to_identity::<mako_wim::wertebestellung::WimWertebestellungWorkflow, _>(
         state,
-        &process_key,
-        mako_wim::wertebestellung::WORKFLOW_NAME,
+        identity,
+        &[],
         move || mako_wim::wertebestellung::WertebestellungCommand::LiefereWerte {
             message_ref: MessageRef::new(format!("ESA-WERTE-{}", uuid::Uuid::new_v4())),
             reads,
@@ -637,20 +641,43 @@ fn validate_decision_fields(
     payload: &serde_json::Value,
     terms: &[&str],
 ) -> Result<(), DispatchError> {
+    if payload.get("reason").is_some_and(|v| !v.is_string())
+        || payload.get("auto_stp").is_some_and(|v| !v.is_boolean())
+    {
+        return Err(DispatchError::InvalidPayload(
+            "invalid ESA decision metadata".into(),
+        ));
+    }
+    let mut allowed = terms.to_vec();
+    allowed.extend(["auto_stp", "reason"]);
+    validate_target_fields(payload, &allowed)
+}
+
+fn validate_target_fields(
+    payload: &serde_json::Value,
+    terms: &[&str],
+) -> Result<(), DispatchError> {
+    let mut allowed = terms.to_vec();
+    allowed.extend(["process_id", "request_document"]);
+    validate_location_fields(payload, &allowed)
+}
+
+fn validate_location_fields(
+    payload: &serde_json::Value,
+    terms: &[&str],
+) -> Result<(), DispatchError> {
     let invalid = |msg: &str| DispatchError::InvalidPayload(msg.to_owned());
     let fields = payload
         .as_object()
         .ok_or_else(|| invalid("expected an ESA decision"))?;
     let mut location = false;
-    for (key, value) in fields {
+    for key in fields.keys() {
         match key.as_str() {
-            "process_id" | "request_document" | "esa_mp_id" | "messprodukt" => {}
+            "esa_mp_id" | "messprodukt" => {}
             "malo_id" | "melo_id" | "lokations_id" if !location => location = true,
             "malo_id" | "melo_id" | "lokations_id" => {
                 return Err(invalid("supply only one ESA location"));
             }
-            "auto_stp" if value.is_boolean() => {}
-            "reason" if value.is_string() => {}
             field if terms.contains(&field) => {}
             _ => {
                 return Err(invalid(&format!(
@@ -913,7 +940,11 @@ async fn esa_answer_target(
     );
     let current = process.state().await?;
     if !current.data().is_some_and(|d| {
-        d.esa.as_str() == esa && d.msb.as_str() == msb && d.lokations_id == location
+        d.esa.as_str() == esa
+            && d.msb.as_str() == msb
+            && d.lokations_id == location
+            && (key == location
+                || key == mako_wim::esa::business_key(&location, &d.gegenstand.messprodukt))
     }) {
         return Err(DispatchError::InvalidPayload(
             "ESA decision does not address the participants and location of this process".into(),
@@ -1007,7 +1038,28 @@ pub(super) async fn dispatch_esa_abbestellung(
     state: &CommandsApiState,
     payload: &serde_json::Value,
 ) -> Result<DispatchOutcome, DispatchError> {
-    let location = extract_esa_location(payload)?;
+    let location = subscription_location(
+        payload,
+        &[
+            "grund",
+            "einwilligung_id",
+            "beendigung_zum",
+            "ausfuehrungsdatum",
+        ],
+    )?;
+    if payload
+        .get("grund")
+        .is_some_and(|v| v.as_str().is_none_or(|s| s.trim().is_empty()))
+    {
+        return Err(DispatchError::InvalidPayload(
+            "grund must be a non-empty string".into(),
+        ));
+    }
+    if payload.get("beendigung_zum").is_some() && payload.get("ausfuehrungsdatum").is_some() {
+        return Err(DispatchError::InvalidPayload(
+            "supply only one stop date".into(),
+        ));
+    }
     let grund = payload
         .get("grund")
         .and_then(|v| v.as_str())
@@ -1139,10 +1191,22 @@ async fn esa_subscriptions(
         );
         let current = process.state().await?;
         if current.occupies_business_key()
-            && current
-                .data()
-                .is_some_and(|data| data.esa.as_str() == esa && data.lokations_id == location)
+            && current.data().is_some_and(|data| {
+                data.esa.as_str() == esa
+                    && data.lokations_id == location
+                    && (key == location
+                        || key
+                            == mako_wim::esa::business_key(location, &data.gegenstand.messprodukt))
+            })
         {
+            if payload
+                .get("msb_mp_id")
+                .is_some_and(|id| id.as_str() != current.data().map(|d| d.msb.as_str()))
+            {
+                return Err(DispatchError::InvalidPayload(
+                    "msb_mp_id does not match the request".into(),
+                ));
+            }
             subscriptions.push((identity, current));
         }
     }

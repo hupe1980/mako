@@ -36,23 +36,8 @@ fn sanitize_release_code(s: &str) -> std::borrow::Cow<'_, str> {
 
 // ── Character repertoire ─────────────────────────────────────────────────────
 
-/// Decode an interchange from the character repertoire its own `UNB` declares.
-///
-/// **BDEW `MaKo` interchanges are `UNOC:3`, which is ISO 8859-1 — not UTF-8.** In
-/// `UNOC` the `ü` of "Prüfidentifikator" is the single byte `0xFC`, so a
-/// conformant German interchange handed straight to a UTF-8 parser is rejected
-/// as invalid text. Party names, addresses and `FTX` free text carry umlauts
-/// routinely, so this is the common case rather than an edge one.
-///
-/// [`edifact::decode_interchange`] reads the repertoire out of `UNB` S001
-/// DE 0001 and transcodes. It returns [`Cow::Borrowed`] when the payload is
-/// already ASCII or `UNOY` (UTF-8), so the zero-copy path is untouched for the
-/// interchanges this does not affect — which is most of them.
-///
-/// `UNOX` and `KECA` are refused by `edifact` rather than mis-decoded; that
-/// surfaces here as an ordinary parse error.
-///
-/// [`Cow::Borrowed`]: std::borrow::Cow::Borrowed
+/// Decode UNB S001 before tokenization. UNOC:3 uses Latin-1, while an
+/// explicit encoding in DE 0133 can select UTF-8 for the same repertoire.
 fn decode_repertoire(input: &[u8]) -> Result<std::borrow::Cow<'_, [u8]>, Error> {
     edifact::decode_interchange(input).map_err(Error::Parse)
 }
@@ -448,20 +433,7 @@ pub(crate) fn parse_interchange_buffered_impl(
         .collect::<Result<_, _>>()
         .map_err(Error::Parse)?;
 
-    // Parse UNB header eagerly so callers can route before deserialising messages.
-    let header = parse_interchange_header_from_segments(&segments)?;
-
-    let unz_ref = segments
-        .iter()
-        .rfind(|s| s.tag == "UNZ")
-        .and_then(|unz| unz.element_str(1))
-        .map(str::to_owned);
-    let declared_count = segments
-        .iter()
-        .rfind(|s| s.tag == "UNZ")
-        .and_then(|unz| unz.element_str(0))
-        .and_then(|s| s.parse::<usize>().ok())
-        .unwrap_or(0);
+    let (header, _) = validated_header(&segments)?;
 
     let msg_iter = MessageWindows::new(segments.into_iter().map(
         Ok::<_, edifact::EdifactError>
@@ -474,10 +446,6 @@ pub(crate) fn parse_interchange_buffered_impl(
         registry,
         limit: config.max_messages_per_interchange,
         index: 0,
-        actual_count: 0,
-        declared_count,
-        unz_ref,
-        unz_checked: false,
         done: false,
         reference_date: config.reference_date,
         decimal_mark,
@@ -737,9 +705,7 @@ impl Parser {
 ///
 /// Returned by [`Parser::parse_interchange_buffered`].
 ///
-/// After all messages are yielded, the iterator emits one final `Err` item if
-/// the UNZ control reference or message count is mismatched; after that it
-/// returns `None` permanently.
+/// The envelope is valid before the first message is yielded.
 pub struct InterchangeIter {
     #[expect(
         clippy::type_complexity,
@@ -756,10 +722,6 @@ pub struct InterchangeIter {
     registry: std::sync::Arc<crate::registry::ReleaseRegistry>,
     limit: Option<usize>,
     index: usize,
-    actual_count: usize,
-    declared_count: usize,
-    unz_ref: Option<String>,
-    unz_checked: bool,
     done: bool,
     reference_date: Option<time::Date>,
     decimal_mark: char,
@@ -777,7 +739,6 @@ impl Iterator for InterchangeIter {
         if let Some(window_result) = self.inner.next() {
             let index = self.index;
             self.index += 1;
-            self.actual_count += 1;
 
             // Check per-interchange message limit.
             if let Some(lim) = self.limit
@@ -812,47 +773,30 @@ impl Iterator for InterchangeIter {
             Some(result)
         } else {
             // All message windows exhausted — check UNZ.
-            if self.unz_checked {
-                self.done = true;
-                return None;
-            }
-            self.unz_checked = true;
-            // Validate UNZ control reference.
-            if let Some(ref uref) = self.unz_ref
-                && !uref.is_empty()
-                && uref.as_str() != self.header.control_ref.as_ref()
-            {
-                self.done = true;
-                return Some(Err(Error::InterchangeRefMismatch {
-                    unb_ref: self.header.control_ref.to_string(),
-                    unz_ref: uref.clone(),
-                }));
-            }
-            // Validate UNZ message count.
-            if self.declared_count != 0 && self.declared_count != self.actual_count {
-                self.done = true;
-                return Some(Err(Error::InterchangeCountMismatch {
-                    declared: self.declared_count,
-                    actual: self.actual_count,
-                }));
-            }
             self.done = true;
             None
         }
     }
 }
 
-/// Extract the [`InterchangeHeader`][crate::interchange::InterchangeHeader] from
-/// the UNB segment in a segment list.
-fn parse_interchange_header_from_segments(
+/// Validate both levels before splitting the interchange into message windows.
+fn validated_header(
     segments: &[OwnedSegment],
-) -> Result<crate::interchange::InterchangeHeader, Error> {
-    use edifact::SegmentSliceExt as _;
-    let unb = segments
-        .first_tag("UNB")
-        .ok_or(Error::MissingSegment("UNB"))?;
-    Ok(crate::interchange::InterchangeHeader::from_edifact_header(
-        edifact::InterchangeHeader::parse(unb)?,
+) -> Result<(crate::interchange::InterchangeHeader, usize), Error> {
+    let envelope = edifact::validate_envelope(segments)?;
+    // UTF-8 can carry characters outside the declared repertoire. Check the
+    // envelope before splitting it away from the values it governs.
+    let report = edifact::ValidationContext::builder()
+        .with_charset_validation()
+        .build()
+        .validate(segments);
+    if let Some(issue) = report.errors().first() {
+        return Err(Error::Repertoire(Box::new(issue.clone())));
+    }
+    let count = envelope.message_count();
+    Ok((
+        crate::interchange::InterchangeHeader::from_edifact_header(envelope.interchange.header),
+        count,
     ))
 }
 
@@ -912,7 +856,7 @@ fn parse_interchange_full_from_segments_with_registry(
     registry: std::sync::Arc<crate::registry::ReleaseRegistry>,
 ) -> Result<crate::interchange::ParsedInterchange, Error> {
     use crate::interchange::{MessageEnvelope, ParsedInterchange};
-    let header = parse_interchange_header_from_segments(&segments)?;
+    let (header, declared_message_count) = validated_header(&segments)?;
     #[cfg(feature = "tracing")]
     let _span = tracing::debug_span!(
         "parse_interchange", sender = %header.sender_id, receiver = %header.receiver_id,
@@ -920,19 +864,8 @@ fn parse_interchange_full_from_segments_with_registry(
     )
     .entered();
 
-    // ── Parse UNZ ─────────────────────────────────────────────────────────────
-    let unz_seg = segments.iter().rfind(|s| s.tag == "UNZ");
-    let (trailer_ref, declared_message_count) = match unz_seg {
-        Some(unz_seg) => {
-            let count: usize = unz_seg
-                .element_str(0)
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0);
-            let tref = unz_seg.element_str(1).unwrap_or("").to_owned();
-            (tref.into_boxed_str(), count)
-        }
-        None => ("".into(), 0),
-    };
+    // Envelope validation establishes equality of the UNB and UNZ references.
+    let trailer_ref = header.control_ref.clone();
 
     // ── Dispatch all messages using MessageWindows ────────────────────────
     let msg_iter =
@@ -963,22 +896,6 @@ fn parse_interchange_full_from_segments_with_registry(
             &envelope.message,
             index,
         )?;
-    }
-
-    // validate UNZ control reference matches UNB control reference.
-    if !trailer_ref.is_empty() && trailer_ref.as_ref() != header.control_ref.as_ref() {
-        return Err(Error::InterchangeRefMismatch {
-            unb_ref: header.control_ref.to_string(),
-            unz_ref: trailer_ref.to_string(),
-        });
-    }
-
-    // validate UNZ message count matches actual message count.
-    if declared_message_count != 0 && declared_message_count != messages.len() {
-        return Err(Error::InterchangeCountMismatch {
-            declared: declared_message_count,
-            actual: messages.len(),
-        });
     }
 
     Ok(ParsedInterchange {

@@ -273,7 +273,9 @@ pub(crate) struct SuspensionAnnounced {
     pub zustellung: String,
     pub grund: String,
     pub voraussichtliche_kosten_ct: ExpectedCosts,
-    pub abwendungsvereinbarung_angebot_faellig: bool,
+    /// § 41g Abs. 1 S. 2 EnWG: the letter carries the offer of an
+    /// Abwendungsvereinbarung on these terms.
+    pub abwendungsvereinbarung: InstallmentTerms,
 }
 
 impl EventPayload for SuspensionAnnounced {
@@ -319,6 +321,23 @@ pub(crate) struct InstallmentTerms {
     pub min_laufzeit_monate: u8,
     pub max_laufzeit_monate: u8,
     pub weiterversorgung: bool,
+}
+
+impl InstallmentTerms {
+    /// § 41g Abs. 1 S. 7–9 EnWG: 6–18 months in general, 12–24 above 300 EUR.
+    pub(crate) const fn for_arrears(amount_due_ct: i64) -> Self {
+        let (min, max) = if amount_due_ct > 30_000 {
+            (12, 24)
+        } else {
+            (6, 18)
+        };
+        Self {
+            zinsfrei: true,
+            min_laufzeit_monate: min,
+            max_laufzeit_monate: max,
+            weiterversorgung: true,
+        }
+    }
 }
 
 #[derive(Serialize, JsonSchema)]

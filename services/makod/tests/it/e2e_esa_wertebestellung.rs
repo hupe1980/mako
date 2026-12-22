@@ -853,6 +853,22 @@ async fn esa_ordrsp_answer_correlates_by_order_reference_not_malo() {
     //    Stornierung carries NO LOC — it references the original Bestellung in
     //    RFF+ON, and must resume the *same* MSB subscription process (39002 is
     //    consolidated onto the wertebestellung lifecycle, not a standalone flow).
+    for bad in [
+        serde_json::json!({"malo_id": MALO_ID, "msb_mp_id": ESA_MP_ID}),
+        serde_json::json!({"malo_id": MALO_ID, "messproduckt": "9991000003056"}),
+        serde_json::json!({"malo_id": MALO_ID, "lokations_id": MALO_ID}),
+    ] {
+        assert!(matches!(
+            dispatch_command(
+                &esa,
+                mako_engine::envelope::Akteur::System,
+                "esa.stornierung.beauftragen",
+                &bad
+            )
+            .await,
+            Err(DispatchError::InvalidPayload(_))
+        ));
+    }
     dispatch_command(
         &esa,
         mako_engine::envelope::Akteur::System,
@@ -1358,6 +1374,24 @@ async fn only_the_confirmed_addressed_order_receives_its_readings_once() {
     )
     .await;
     relay_pending(&store, &registry, &esa_dispatcher, &msb_dispatcher).await;
+    let mut delivery = address.clone();
+    delivery["reads"] = serde_json::json!([{"dtm_from":"2026-06-01T00:00:00+00:00",
+        "dtm_to":"2026-06-01T00:15:00+00:00","quantity_kwh":"0.250","obis_code":"1-1:1.29.0"}]);
+    let send = async |body: &serde_json::Value| {
+        dispatch_command(&msb, Akteur::System, "wim.wertebestellung.liefern", body).await
+    };
+    for (field, value) in [
+        ("process_id", uuid::Uuid::new_v4().to_string()),
+        ("esa_mp_id", MSB_MP_ID.into()),
+        ("request_document", "another-order".into()),
+        ("messprodukt", "9991000000432".into()),
+        ("lokations_id", MALO_ID.into()),
+        ("extra", "ignored".into()),
+    ] {
+        let mut wrong = delivery.clone();
+        wrong[field] = value.into();
+        assert!(send(&wrong).await.is_err(), "{field}");
+    }
     let reference = format!("RFF+AGI:{order}'");
     assert!(wire.contains(&reference), "{wire}");
     for (index, bad) in [
@@ -1408,6 +1442,19 @@ async fn only_the_confirmed_addressed_order_receives_its_readings_once() {
     assert_eq!(delivered.len(), 1);
     assert_eq!(delivered[0].process_id, process_id);
     assert_eq!(delivered[0].payload["reads"].as_array().unwrap().len(), 2);
+
+    // The MSB's outbound document is distinct from the ESA's receipt on this shared store.
+    send(&delivery).await.unwrap();
+    let pending = store.pending_now(100).await.unwrap();
+    let outgoing: Vec<_> = pending
+        .iter()
+        .filter(|m| m.payload["pid"] == 13027 && m.process_id != process_id)
+        .collect();
+    assert_eq!(outgoing.len(), 1);
+    assert_eq!(
+        serde_json::json!(outgoing[0].process_id),
+        address["process_id"]
+    );
 }
 
 /// A location-wide withdrawal stops each product once, including orders awaiting confirmation.
@@ -1479,14 +1526,35 @@ async fn a_widerruf_stops_every_subscription_at_the_location() {
         relay_pending(&store, &registry, &dispatcher_esa, &dispatcher_msb).await;
 
         if abonnement == "Z03" {
-            let refuse = |payload| {
+            let refuse = async |payload: &serde_json::Value| {
                 dispatch_command(
                     &esa,
                     mako_engine::envelope::Akteur::System,
                     "esa.abbestellung.beauftragen",
                     payload,
                 )
+                .await
             };
+            for patch in [
+                serde_json::json!({"messproduckt":messprodukt}),
+                serde_json::json!({"lokations_id":MALO_ID}),
+                serde_json::json!({"request_document":"another-order"}),
+                serde_json::json!({"grund":null}),
+                serde_json::json!({"beendigung_zum":"2027-01-01","ausfuehrungsdatum":"2027-02-01"}),
+            ] {
+                let mut invalid = withdrawal.clone();
+                invalid
+                    .as_object_mut()
+                    .unwrap()
+                    .extend(patch.as_object().unwrap().clone());
+                assert!(
+                    matches!(
+                        refuse(&invalid).await,
+                        Err(DispatchError::InvalidPayload(_))
+                    ),
+                    "{invalid}"
+                );
+            }
             let malformed = serde_json::json!({"malo_id": MALO_ID, "messprodukt": false});
             assert!(matches!(
                 refuse(&malformed).await,

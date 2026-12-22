@@ -381,8 +381,8 @@ boundary.
 | **Billing unit** | Gas is converted with the Brennwert before storage, so the stored `unit` is the Sparte's billing unit (`kWh`); water stays `m³`; heat is `kWh_th`. The unit reaches BO4E `Mengeneinheit` and the Iceberg Parquet |
 | **Interval precision** | Meter readings, corrections and audit records use whole microseconds. Finer fractions are truncated. A span whose endpoints then coincide is refused. |
 | **Constraints** | The 8-value `QualityFlag` vocabulary is a `CHECK` on every quality column; every interval/period table enforces `dtm_to > dtm_from`, and a read whose end is not after its start is refused at the store boundary |
-| **Version resolution** | A stated MSCONS version (≥ 14 digits) decides which delivery wins; without one, arrival milliseconds (13 digits), so a stated version always outranks it. Values edmd authors (corrections, Ersatzwerte) are appended above the version in force |
-| **Displacement audit** | An overwritten interval leaves an immutable § 60 Abs. 6 MsbG audit row spanning `[dtm_from, dtm_to)` |
+| **Version resolution** | A stated MSCONS version (≥ 14 digits) decides which delivery wins; without one, arrival milliseconds (13 digits), so a stated version always outranks it. Corrections and replacements advance the current version. An Ersatzwert for an empty slot starts at version 1 |
+| **Displacement audit** | Hot deliveries commit with their audit, confirmation and cache changes. A late market delivery below the watermark is published to the cold tier first, and its audit row, § 60 Abs. 1 MsbG confirmation and cache change follow in a second transaction. If that transaction fails, edmd answers 503 `store_busy`, and the resend completes them once: `late_delivery_effects` records which readings' effects committed. |
 | **Billing cache** | `store_reads` drops any cached `meter_billing_periods` row the new readings fall inside |
 
 Validation **annotates and never rejects**: findings land in `quality_warnings`
@@ -418,10 +418,12 @@ defaulted to zero.
 | `de.mako.markt.malo.updated` | — | Re-read the MaLo's Bundesland at `marktd` into `malo_bundesland` |
 | anything else | — | 204 (ignored) |
 
-A GPKE order's `auftraggeber_rolle` is the `marktrole` marktd sets on the
-completion — the role whose process completed: `NB` for the NB's own
-(the 55005 it confirmed, the 55007 it sent), `LF` for the Lieferant's. A
-completion naming neither orders no reading.
+Use the signed `urn:mako:marktd:tenant:{tenant}` source. The PID in
+`data.pid` must agree with any `makopid`. A GPKE reading requires both
+`accepted: true` and `outcome: "accepted"`, a process UUID in `subject`,
+`marktrole` (`NB` or `LF`), `data.malo_id` and `data.process_date`.
+Retrying the same order returns 204. Reusing the process for a different
+location, role, occasion or date returns 409.
 
 An INSRPT orders no reading: the Störungsbehebung in der Messlokation (WiM
 Teil 2 Kap. 1.1, S. 5) leaves the Zählerstand as read and has the MSB transmit
@@ -545,7 +547,7 @@ Content-Type: application/json
 |---|---|
 | `session_id` | **Required** — `devEUI:fCnt` (LoRaWAN) or the telegram access number (OMS/M-Bus) |
 | `device_id`, `transport` | Recorded on the session row; `device_id` is **not** the `sender_mp_id` (that is a BDEW Codenummer keying the version scope) |
-| Payload | Must be decoded upstream — edmd does not decode wM-Bus/OMS frames (vendor payloads and keys are proprietary). `raw_payload` is kept verbatim for re-derivation |
+| Payload | Decoded upstream: edmd holds no meter keys, so it never sees a wM-Bus/OMS frame in the clear. [`mbus decode`](https://crates.io/crates/mbus-kit) decodes OMS over LoRaWAN (TR06) from ChirpStack or TTN uplinks. `raw_payload` is kept verbatim for re-derivation |
 | Units | `STROM` kWh · `GAS` m³ or kWh · `WAERME` kWh · `WASSER` m³; gas in m³ requires positive `brennwert_kwh_per_m3` and `zustandszahl`; preconverted kWh needs neither. Scaled units (`Wh`…`GWh`, `GJ`, `MJ`, `m3`, `cbm`, `l`) are rescaled exactly; the response reports `unit_submitted`, `unit_stored`, `converted` |
 | Negative values | Rejected — direction belongs in the OBIS code |
 | Outliers (`SPIKE`, `CAPACITY`) | Stored as `PRELIMINARY` (MSCONS Z84), not discarded |
@@ -684,7 +686,7 @@ store — for an SLP point that is the whole billing path. An order names its
 `AUSGEFUEHRT` only once its Zählerstand is filed: a refused or failed reading
 write answers the error and leaves the order open.
 
-### Substitute values (§ 60 Abs. 1 MsbG)
+### Substitute values (§ 60 Abs. 1 MsbG) {#substitute-values}
 
 `POST /api/v1/meter-reads/{malo_id}/substitute` validates the register over the
 gap window and fills every slot an **error** finding covers — a `GAP`, and a
@@ -693,7 +695,11 @@ with `metering::vee::substitute`. A slot that already holds a **billable** value
 (every quality except `FAULTY`/`UNKNOWN`) is never overwritten and comes back in
 `skipped_measured`.
 
-The method follows the gap, not the request (MeteringCode 2006 A8.2.2):
+For Strom quarter-hours, set `fnn` to `true` and omit `bundesland` to use
+the VDE FNN calculation with the BDEW calendar. Each generated slot reports
+its MVE ID in `procedure`. For example, interpolation returns `MVE008`.
+
+The default uses MeteringCode 2006 A8.2.2.
 
 | Gap | Method | `STS+Z32` |
 |---|---|---|
@@ -710,7 +716,7 @@ A slot no rule can fill is **refused**, never invented, and listed in
 | `gap_from`, `gap_to` | RFC 3339; `gap_to` not in the future — an Ersatzwert stands in for a value that should already have arrived |
 | `obis_code` | The register filled; default the point's dominant energy register. Name it on a multi-register point — an unlabelled reading is the total register |
 | `reason` | **Required**: one of the 28 `STS+Z40` Gründe der Ersatzwertbildung of MSCONS MIG 2.5, by name (`NO_ACCESS`, `METERING_EQUIPMENT_FAULT`, `COMMUNICATION_FAILURE`, …) or code (`Z74`, `Z81`, `Z75`, …); otherwise `422` listing them |
-| `bundesland` | `BE`, `NW`, `DE-BY`, …; its statutory holidays decide the day class. Absent, the Land cached for the MaLo in `malo_bundesland`; with neither, `422` `BUNDESLAND_UNBEKANNT` |
+| `bundesland` | MeteringCode only. The Land (`BE`, `NW`, `DE-BY`, …) determines the day class. Absent, the Land cached for the MaLo in `malo_bundesland`; with neither, `422` `BUNDESLAND_UNBEKANNT` |
 | `sparte` | Taken from the register's stored reads; the request's `STROM` · `GAS` · `WAERME` · `WASSER` is read only when there are none, and with neither the request is `422` |
 | `prior_days` | The reference window, default 7 — it has to hold three days of the gap's class |
 | `hold` | Gas only (`Z93` is coded for gas alone); refused for any other Sparte |
@@ -719,10 +725,14 @@ A slot no rule can fill is **refused**, never invented, and listed in
 The response reports per interval the `method`, its `code`, the `reason`, the
 `reference_count` and any `original`, plus `methods_applied`, the `resolution`
 and the `obis_code` used. Generated values run the same validation pass with
-the batch's Sparte preset, and the substitute and its § 147 Abs. 1 AO / § 146
-Abs. 4 AO audit row commit in one transaction; `substitute_value_log.method`
-holds the method that ran and `substitute_value_log.bundesland` the Land whose
-holidays decided the day class.
+the batch's Sparte preset. Filter on `source_kind = 'AUTO_SUBSTITUTE'` to
+find the method, reason and optional procedure in `source_detail`. The audit records the
+original value and Bundesland in `substitute_value_log`.
+
+Edmd fills gaps and replaces faulty readings in one conditional batch.
+If a measurement arrives or a predecessor changes, the batch fails.
+Read the window again before retrying. Split a window that crosses the
+archive watermark at the boundary returned in the 422 response.
 
 **The Bundesland of a MaLo.** edmd holds no address. `marktd` derives the Land
 from the PLZ of the MaLo's `lokationsadresse` (`GET
@@ -743,9 +753,17 @@ its Satz 2 lets the MSB do it outside the gateway meanwhile, for gas permanently
 version in the configured tenant under the original reading's `sender_mp_id`, keyed on
 `(tenant, malo_id, dtm_from, obis_code_norm)` — so only the named register
 changes — and advances `allocation_version` to `CORRECTION`. edmd checks the
-original span, quantity and quality before writing. MeterStore commits the values
-before edmd commits the audit rows. If the latter commit fails, check the current
-values and correction history before retrying. Read the history with
+original span, quantity and quality and refuses a concurrent change to that
+version. PostgreSQL commits the correction, audit row, confirmation and cache
+invalidation together. For archived corrections and Ersatzwerte, Meterstore
+records a durable intent before publishing to Iceberg. Maintenance recovers
+pending SQL effects after an interrupted commit.
+
+For safe retries, provide a unique `correction_id` UUID per record. Repeating
+the identical request returns its receipt even after another correction
+supersedes it. Reusing an ID with different data is refused. Omit the ID
+to let edmd generate one.
+Read the history with
 `GET /api/v1/corrections/{malo_id}` or the MCP tool `get_correction_history`.
 
 ### § 60 Abs. 1 MsbG confirmation loop {#confirmation-loop}
@@ -1095,8 +1113,10 @@ duckdb -c "SELECT SUM(quantity_kwh), quality FROM read_ipc_stream('reads.arrows'
 `meter_reads` is a meterstore table; meterstore owns the Iceberg format,
 partitioning, layout, overlap exclusion and version resolution. edmd's
 `TableConfig` sets the daily partition and archival steps, the settlement lag and
-the `tenant` identity column, and edmd starts meterstore's maintenance loop,
-which advances the watermark. The hot tier is reclaimed by tiering, not
+the `tenant` identity column. One catalogue maintenance loop advances the
+three watermarks. Check `tables[]` in `GET /api/v1/archive/status` for lag
+and partition health. Investigate any nonzero `invariant_violations` before
+using the affected table for settlement. The hot tier is reclaimed by tiering, not
 `DELETE`. At startup edmd provisions and validates each table against its declared schema.
 Provision fresh tier tables for this pre-release schema. An existing table with
 a different quantity scale requires recreation before it can accept readings.
@@ -1127,13 +1147,10 @@ maintenance_interval_secs = 3600   # without cycles the cold tier never fills
 ddl_lock_timeout_secs = 3     # 0 = wait indefinitely
 ```
 
-With `[archive]` off, edmd runs hot-only on an in-memory warehouse. The
-Iceberg catalog lives in edmd's database and outlives the process, so at start
-edmd drops the catalog entries that point into a memory warehouse — they name
-files the last run took with it — and restarts against its own database. An
-enabled `[archive]` on an empty or `memory://` `storage_uri` is refused at
-startup: archival would move settled intervals out of PostgreSQL into the
-process, and a restart would lose them.
+With `[archive]` off, Edmd uses PostgreSQL alone. The Iceberg catalogue
+endpoint is absent and `watermark_lag_seconds` is null. To archive settled
+readings, enable the section and set a persistent `storage_uri`. Empty and
+`memory://` locations are refused.
 
 `ddl_lock_timeout_secs` bounds how long meterstore's DDL (partition detach on
 archival, partition creation on append) waits for its lock; a timed-out cycle
@@ -1143,7 +1160,7 @@ reproduce a past settlement.
 
 | Endpoint | Description |
 |---|---|
-| `GET /api/v1/archive/status` | Rows per tier, watermark position |
+| `GET /api/v1/archive/status` | Per-table watermarks, lag, hot partitions, invariant violations and health |
 | `GET /api/v1/archive/olap/{malo_id}?from=&to=` | MMM aggregation over the resolved relation: `total_kwh`, `read_count`, bounds |
 | `GET /api/v1/archive/portfolio?from=&to=&limit=N` | Top-N measuring points by **projected** Bezug; `truncated` when the scan cap was hit |
 | `GET /api/v1/archive/timeseries/{malo_id}?from=&to=` | One row per interval; bounded by the read window |
@@ -1439,13 +1456,15 @@ failure no ingest-triggered check can see.
 | `SILENT` | Newest interval ended more than `silent_after_hours` (36) ago |
 | `UNDER_COVERED` | Billable coverage below `min_coverage_pct` over `coverage_window_days` |
 
-Coverage is a duration ratio over billable qualities. A point that has never
-delivered is not reported (that is `marktd`'s question).
+Coverage counts billable slots against the register’s expected grid, including
+clock changes and gas-day boundaries. The best covered register determines
+the point’s percentage. The preceding window identifies channels that have
+fallen silent. A point with no delivery in either window stays out of the scan.
 
 An open incident is resolved only when the sweep **sees the point delivering**:
 returned by the scan, no longer a finding, and with a newest interval later than
 the one the incident recorded. The scan is bounded to the window, so a point it
-does not return — one that has been dark longer than `coverage_window_days` — is
+does not return — one that has been dark beyond both windows — is
 not taken for one that resumed, and an empty scan resolves nothing. A failed
 scan or reconcile is an error (the REST sweep answers `500`), never an empty
 report. The Typ-2 sweep follows the same rule per (Meldepunkt, subscription,
@@ -1601,17 +1620,10 @@ collection year) is discharged by the same mechanism.
 Send only `reason` and use a valid MaLo-ID. The audit trail takes the operator
 from the authenticated subject. Supplying `authorized_by` returns HTTP 422.
 
-`DELETE /api/v1/gdpr/erasure/{malo_id}` runs in two steps, edmd's first:
-
-1. In one transaction on edmd's pool: records the request in `gdpr_deletions`
-   (idempotent on `malo_id + tenant`) and rewrites or deletes edmd's own
-   MaLo-keyed rows (table below).
-2. After that commit, destroys every subject mapping of the tenant-qualified
-   MaLo in meterstore's own transaction (`SubjectRegistry::erase_all`) —
-   intervals, ZSG readings and ESA Typ-2 values at once.
-
-A failure after step 1 answers `500` with the request recorded and the mapping
-intact; every step is idempotent, so re-running the request completes it.
+`DELETE /api/v1/gdpr/erasure/{malo_id}` commits the request receipt,
+the changes below and removal of every subject mapping for that tenant
+and MaLo in one PostgreSQL transaction. A failure rolls back the entire
+request, including the suppression record.
 
 | Treatment | Tables |
 |---|---|

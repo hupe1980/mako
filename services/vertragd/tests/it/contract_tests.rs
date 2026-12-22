@@ -29,10 +29,10 @@ fn ce(ce_type: &str, data: serde_json::Value) -> serde_json::Value {
 #[test]
 fn a_confirmation_carries_the_process_and_the_confirmed_malo() {
     let outcome = parse_mako_outcome(&ce(
-        "de.mako.engine.process.bestaetigt",
-        serde_json::json!({ "process_id": "P-1", "malo_id": "51238696012" }),
+        mako_events::mako::PROCESS_COMPLETED,
+        serde_json::json!({ "process_id": "P-1", "accepted":true, "malo_id": "51238696012" }),
     ))
-    .expect("a .bestaetigt event is an outcome");
+    .expect("explicit confirmation");
     assert!(outcome.confirmed);
     assert_eq!(outcome.process_id.as_deref(), Some("P-1"));
     assert_eq!(outcome.malo_id.as_deref(), Some("51238696012"));
@@ -43,29 +43,33 @@ fn a_confirmation_carries_the_process_and_the_confirmed_malo() {
 }
 
 #[test]
-fn every_confirmation_spelling_is_recognised() {
-    for t in [
-        "de.mako.engine.process.bestaetigt",
-        "de.mako.lieferbeginn.confirmed",
-        "de.mako.engine.process.completed",
+fn unrelated_completions_cannot_settle_a_contract() {
+    for kind in [
+        mako_events::vpp::DISPATCH_CONFIRMED,
+        "de.mako.messwert.reading.order.completed",
+        "de.mako.accounting.eeg.payout.rejected",
     ] {
-        let outcome = parse_mako_outcome(&ce(t, serde_json::json!({ "process_id": "P" })))
-            .unwrap_or_else(|| panic!("{t} must parse"));
-        assert!(outcome.confirmed, "{t} is a confirmation");
+        assert!(
+            parse_mako_outcome(&ce(
+                kind,
+                serde_json::json!({"process_id":"P", "accepted":true})
+            ))
+            .is_none()
+        );
     }
 }
 
 #[test]
 fn a_rejection_keeps_the_erc_code_the_customer_is_told() {
     let outcome = parse_mako_outcome(&ce(
-        "de.mako.engine.process.abgelehnt",
+        mako_events::mako::APERAK_REJECTED,
         serde_json::json!({
             "process_id": "P-2",
             "erc_code": "A02",
             "reason": "MaLo nicht im Netzgebiet",
         }),
     ))
-    .expect("a .abgelehnt event is an outcome");
+    .expect("explicit APERAK rejection");
     assert!(!outcome.confirmed);
     assert_eq!(outcome.erc_code.as_deref(), Some("A02"));
     assert_eq!(outcome.reason.as_deref(), Some("MaLo nicht im Netzgebiet"));
@@ -127,16 +131,20 @@ fn the_outcome_string_decides_without_an_accepted_flag() {
     assert!(!rejected.confirmed);
 }
 
-/// A verdict-free terminal event still reads off the suffix, so the event types
-/// that carry no payload verdict keep working.
 #[test]
-fn a_payload_without_a_verdict_falls_back_to_the_suffix() {
-    let outcome = parse_mako_outcome(&ce(
-        "de.mako.engine.process.completed",
-        serde_json::json!({ "process_id": "P-6" }),
-    ))
-    .expect("an outcome");
-    assert!(outcome.confirmed);
+fn incomplete_or_contradictory_answers_leave_the_decision_open() {
+    for data in [
+        serde_json::json!({}),
+        serde_json::json!({"outcome":"cancelled"}),
+        serde_json::json!({"accepted":true,"outcome":"rejected"}),
+        serde_json::json!({"accepted":false,"outcome":"accepted"}),
+        serde_json::json!({"accepted":"true"}),
+        serde_json::json!({"accepted":null, "outcome":"accepted"}),
+    ] {
+        let mut event = ce(mako_events::mako::PROCESS_COMPLETED, data);
+        event["subject"] = "P".into();
+        assert!(parse_mako_outcome(&event).is_none(), "{event}");
+    }
 }
 
 /// An `accepted` key on a type this service does not classify is somebody

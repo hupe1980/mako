@@ -211,13 +211,12 @@ impl Default for EegGesetz {
 
 /// The last commissioning day a tabled EEG Fassung governs: **31 December 2026**.
 ///
-/// A plant keeps the EEG in force at its commissioning. Its successor, the
-/// EEG 2027 (BT-Drs. 21/7867), is not verkündet, so no Fassung is tabled for a
-/// plant commissioned later: [`EegGesetz::from_inbetriebnahme_year`] answers
-/// `None`, and [`crate::calculate_settlement`] refuses its settlement as
-/// [`crate::SettlementStatus::FassungNichtTabelliert`] rather than computing it
-/// on EEG 2023 arithmetic. A plant commissioned on or before this day keeps its
-/// own Fassung in every later period.
+/// A plant keeps the EEG in force at its commissioning. The EEG 2027
+/// (BT-Drs. 21/9691) is not tabled, so [`EegGesetz::from_inbetriebnahme_year`]
+/// answers `None` for a later year, and [`crate::calculate_settlement`] refuses
+/// the settlement as [`crate::SettlementStatus::FassungNichtTabelliert`] — unless
+/// an award from an earlier Gebotstermin keeps the plant on the EEG 2023
+/// ([`Anspruch`]).
 pub const LETZTE_TABELLIERTE_INBETRIEBNAHME: time::Date = time::macros::date!(2026 - 12 - 31);
 
 // ── § 101 Abs. 1 EEG 2023 — § 100 Abs. 47 under the Genehmigungsvorbehalt ────
@@ -467,180 +466,98 @@ pub fn sect44b_quote_anwendbar(
     biogas && leistung_kw > rust_decimal::Decimal::ONE_HUNDRED && !ausgenommen
 }
 
-// ── Beihilfevorbehalt for every Teil-3 payment from 01.01.2027 ───────────────
+// ── § 104 Abs. 1 EEG 2027 — claims held until the state-aid approval ─────────
 
-/// The last supply day the European Commission's state-aid approval of the
-/// EEG 2023 covers: **31 December 2026**.
-///
-/// Commission decision C(2022) 9900 final of 21.12.2022, State Aid SA.102084
-/// (2022/N) — Germany – EEG 2023, recital (211), p. 56: „The notified
-/// measures apply between 1 January 2023 and 31 December 2026 (four years)."
-/// BT-Drs. 21/7867, Begründung zu § 104 EEG 2027 (S. 248 of the Vorabfassung):
-/// „Der Genehmigungsvorbehalt ist weit gestaltet, weil die
-/// Beihilfegenehmigung für das EEG 2023 bis zum 31. Dezember 2026 befristet
-/// ist. Es sind also auch solche beihilferelevanten Bestimmungen unter
-/// Beihilfevorbehalt zu stellen, die durch das EEG 2027 nicht angepasst
-/// werden." § 104 Abs. 1 of the Entwurf lets the Bestimmungen des Teils 3
-/// „erst nach der beihilferechtlichen Genehmigung durch die Europäische
-/// Kommission und nur nach Maßgabe dieser Genehmigung" be applied; Abs. 2 has
-/// the BMWE announce it in the Bundesanzeiger.
-pub const EEG2023_BEIHILFEGENEHMIGUNG_BIS: time::Date = time::macros::date!(2026 - 12 - 31);
+/// The first day a claim founded on it arises under the EEG 2027.
+const EEG2027_AB: time::Date = time::macros::date!(2027 - 01 - 01);
 
-/// The scheme a recorded state-aid decision approves — which statute governs
-/// the supply periods it covers.
+/// First supply day of the EEG 2023.
+const EEG2023_AB: time::Date = time::macros::date!(2023 - 01 - 01);
+
+/// What an EEG payment claim rests on.
 ///
-/// The two are never interchangeable: each selects a different EEG Fassung for
-/// the same period, so a record names its scheme rather than describing it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
-pub enum Beihilferegelung {
-    /// A further, short-term approval of the EEG 2023 (SA.102084) beyond
-    /// [`EEG2023_BEIHILFEGENEHMIGUNG_BIS`]: the periods it covers settle under
-    /// the EEG 2023. No such decision has been given; that the Commission may
-    /// grant one at Germany's request is an expert's reading (Stiftung
-    /// Umweltenergierecht at the Bundestag hearing on the EEG 2027 of
-    /// 05.10.2026), not a published act. It is therefore always limited: a
-    /// record without `gilt_bis` is refused.
-    Eeg2023Verlaengerung,
-    /// The approval of the EEG 2027 under its § 104 (BT-Drs. 21/7867). It
-    /// opens the periods it covers under the EEG 2027, a Fassung not yet
-    /// tabled, so a reduction of the anzulegender Wert in them is refused.
-    Eeg2027,
+/// § 100 Abs. 1 EEG 2027 (BT-Drs. 21/9691 S. 129) keeps the EEG in the version
+/// of 31.12.2026 for a plant commissioned before 01.01.2027 **or** whose
+/// anzulegender Wert a tender with an earlier Gebotstermin set; the earlier of
+/// the two dates therefore decides.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Anspruch {
+    /// The plant's commissioning day.
+    pub inbetriebnahme: Option<time::Date>,
+    /// The Gebotstermin of the award the anzulegender Wert comes from.
+    pub gebotstermin: Option<time::Date>,
+    /// Last day of the support, set only for the payment that follows it: that
+    /// claim arises the day after, whatever the plant's age.
+    pub foerderende: Option<time::Date>,
 }
 
-/// A recorded state-aid approval of the Commission that opens Teil-3 payments
-/// for the supply periods it covers.
+impl Anspruch {
+    /// The day the claim is founded on; `None` where nothing recorded says.
+    #[must_use]
+    pub fn begruendet_am(&self) -> Option<time::Date> {
+        if let Some(ende) = self.foerderende {
+            return ende.next_day();
+        }
+        match (self.inbetriebnahme, self.gebotstermin) {
+            (Some(i), Some(g)) => Some(i.min(g)),
+            (i, _) => i,
+        }
+    }
+
+    /// Whether the claim for the supply period starting `periodenbeginn` is
+    /// one the EEG 2027 founds. A period before 2027 cannot be; an unknown
+    /// founding day in a later one counts as one, because a claim is not paid
+    /// on the strength of not knowing what it rests on.
+    #[must_use]
+    pub fn nach_eeg2027(&self, periodenbeginn: time::Date) -> bool {
+        periodenbeginn >= EEG2027_AB && self.begruendet_am().is_none_or(|d| d >= EEG2027_AB)
+    }
+}
+
+/// The recorded state-aid approval of the EEG 2027.
 ///
-/// A decision „nach Maßgabe" of conditions is still one record; whether a
-/// given rule lies inside its conditions is read off the notice by the
-/// operator, not inferred here.
+/// § 104 Abs. 1 (BT-Drs. 21/9691 S. 135) lets the reserved provisions be
+/// applied „erst nach der beihilferechtlichen Genehmigung durch die
+/// Europäische Kommission und nur nach Maßgabe dieser Genehmigung"; Abs. 2 has
+/// it announced in the Bundesanzeiger. Whether a rule lies inside the
+/// approval's conditions is read off that notice by the operator.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(try_from = "BeihilfegenehmigungEintrag"))]
 pub struct Beihilfegenehmigung {
-    /// The scheme the decision approves.
-    pub regelung: Beihilferegelung,
-    /// When the decision reached the Bundesregierung — the date the
-    /// Begründung zu § 104 Abs. 2 calls „zeitlich relevant".
+    /// When the decision reached the Bundesregierung.
     pub eingang: time::Date,
     /// First supply day the decision covers.
     pub gilt_ab: time::Date,
-    /// Last supply day the decision covers. Required for an
-    /// [`Beihilferegelung::Eeg2023Verlaengerung`].
+    /// Last supply day the decision covers; `None` for an open end.
     pub gilt_bis: Option<time::Date>,
-    /// The Bundesanzeiger notice (§ 104 Abs. 2 EEG 2027 for an EEG 2027
-    /// approval); for an extension, the notice or, where none is published,
-    /// the Commission decision (SA number, „C(…) final").
+    /// The Bundesanzeiger notice (§ 104 Abs. 2 EEG 2027).
     pub bundesanzeiger: String,
 }
 
-/// A recorded approval the gate cannot read.
+/// A recorded approval that ends before it starts.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum BeihilfegenehmigungUngueltig {
-    /// An extension of the EEG 2023 approval names no last day.
-    #[error(
-        "eine Verlängerung der EEG-2023-Genehmigung ab {gilt_ab} nennt kein gilt_bis — \
-         sie ist befristet und deckt ohne ihr Ende keinen Zeitraum"
-    )]
-    VerlaengerungOhneEnde {
-        /// The record's first supply day.
-        gilt_ab: time::Date,
-    },
-    /// The last day lies before the first.
-    #[error("Genehmigung gilt_bis {gilt_bis} liegt vor gilt_ab {gilt_ab}")]
-    EndeVorBeginn {
-        /// The record's first supply day.
-        gilt_ab: time::Date,
-        /// The record's last supply day.
-        gilt_bis: time::Date,
-    },
-    /// An EEG 2023 extension and an EEG 2027 approval cover the same day: the
-    /// two select different statutes for it.
-    #[error(
-        "eine Verlängerung der EEG-2023-Genehmigung und eine EEG-2027-Genehmigung decken \
-         beide den {tag} — jede bestimmt eine andere Fassung für den Zeitraum"
-    )]
-    Widerspruch {
-        /// The first day both cover.
-        tag: time::Date,
-    },
+#[error("Genehmigung gilt_bis {gilt_bis} liegt vor gilt_ab {gilt_ab}")]
+pub struct BeihilfegenehmigungUngueltig {
+    /// The record's first supply day.
+    pub gilt_ab: time::Date,
+    /// The record's last supply day.
+    pub gilt_bis: time::Date,
 }
 
 impl Beihilfegenehmigung {
-    /// Refuse a record that cannot be read.
-    ///
-    /// # Errors
-    ///
-    /// [`BeihilfegenehmigungUngueltig::VerlaengerungOhneEnde`] for an extension
-    /// without `gilt_bis`, [`BeihilfegenehmigungUngueltig::EndeVorBeginn`] for
-    /// `gilt_bis` before `gilt_ab`.
-    pub fn pruefen(&self) -> Result<(), BeihilfegenehmigungUngueltig> {
-        match (self.regelung, self.gilt_bis) {
-            (Beihilferegelung::Eeg2023Verlaengerung, None) => {
-                Err(BeihilfegenehmigungUngueltig::VerlaengerungOhneEnde {
-                    gilt_ab: self.gilt_ab,
-                })
-            }
-            (_, Some(bis)) if bis < self.gilt_ab => {
-                Err(BeihilfegenehmigungUngueltig::EndeVorBeginn {
-                    gilt_ab: self.gilt_ab,
-                    gilt_bis: bis,
-                })
-            }
-            (Beihilferegelung::Eeg2023Verlaengerung | Beihilferegelung::Eeg2027, _) => Ok(()),
-        }
-    }
-
-    /// Whether the record covers the supply day `d`. An extension without its
-    /// end covers nothing ([`Self::pruefen`] refuses it).
+    /// Whether the record covers the supply day `d`.
     #[must_use]
     pub fn deckt(&self, d: time::Date) -> bool {
-        let bis = match self.regelung {
-            Beihilferegelung::Eeg2023Verlaengerung => match self.gilt_bis {
-                Some(bis) => Some(bis),
-                None => return false,
-            },
-            Beihilferegelung::Eeg2027 => self.gilt_bis,
-        };
-        self.gilt_ab <= d && bis.is_none_or(|bis| d <= bis)
+        self.gilt_ab <= d && self.gilt_bis.is_none_or(|bis| d <= bis)
     }
 }
 
-/// Refuse a list of records that cannot be read together: each record must
-/// pass [`Beihilfegenehmigung::pruefen`], and no day may be covered by an
-/// extension of the EEG 2023 approval and an EEG 2027 approval at once.
-///
-/// # Errors
-///
-/// The first [`BeihilfegenehmigungUngueltig`] found.
-pub fn genehmigungen_pruefen(
-    genehmigungen: &[Beihilfegenehmigung],
-) -> Result<(), BeihilfegenehmigungUngueltig> {
-    for g in genehmigungen {
-        g.pruefen()?;
-    }
-    for (i, a) in genehmigungen.iter().enumerate() {
-        for b in &genehmigungen[i + 1..] {
-            if a.regelung == b.regelung {
-                continue;
-            }
-            let tag = a.gilt_ab.max(b.gilt_ab);
-            if a.deckt(tag) && b.deckt(tag) {
-                return Err(BeihilfegenehmigungUngueltig::Widerspruch { tag });
-            }
-        }
-    }
-    Ok(())
-}
-
-/// The serialized form of a [`Beihilfegenehmigung`], checked by
-/// [`Beihilfegenehmigung::pruefen`] on the way in.
+/// The serialized form of a [`Beihilfegenehmigung`], checked on the way in.
 #[cfg(feature = "serde")]
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BeihilfegenehmigungEintrag {
-    regelung: Beihilferegelung,
     eingang: time::Date,
     gilt_ab: time::Date,
     #[serde(default)]
@@ -653,76 +570,62 @@ impl TryFrom<BeihilfegenehmigungEintrag> for Beihilfegenehmigung {
     type Error = BeihilfegenehmigungUngueltig;
 
     fn try_from(e: BeihilfegenehmigungEintrag) -> Result<Self, Self::Error> {
-        let g = Self {
-            regelung: e.regelung,
+        if let Some(gilt_bis) = e.gilt_bis.filter(|bis| *bis < e.gilt_ab) {
+            return Err(BeihilfegenehmigungUngueltig {
+                gilt_ab: e.gilt_ab,
+                gilt_bis,
+            });
+        }
+        Ok(Self {
             eingang: e.eingang,
             gilt_ab: e.gilt_ab,
             gilt_bis: e.gilt_bis,
             bundesanzeiger: e.bundesanzeiger,
-        };
-        g.pruefen()?;
-        Ok(g)
+        })
     }
 }
 
-/// Whether a Teil-3 payment for a supply period may be applied.
+/// Whether a payment may be made before the Commission has decided.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Beihilfevorbehalt<'a> {
-    /// The period lies inside the EEG 2023 approval.
-    Eeg2023Genehmigt,
-    /// A recorded short-term extension of the EEG 2023 approval covers the
-    /// period: it settles under the EEG 2023.
-    Eeg2023Verlaengert(&'a Beihilfegenehmigung),
-    /// A recorded EEG 2027 approval covers the period.
-    Eeg2027Genehmigt(&'a Beihilfegenehmigung),
-    /// No approval covers the period — or the period is unknown, or records
-    /// of both schemes claim it.
+    /// The claim is not founded under the EEG 2027: § 104 Abs. 1 leaves it alone.
+    Frei,
+    /// Founded under the EEG 2027, and a recorded approval covers the period.
+    Genehmigt(&'a Beihilfegenehmigung),
+    /// Founded under the EEG 2027 without a recorded approval for the period.
     Offen,
 }
 
 impl Beihilfevorbehalt<'_> {
-    /// `true` unless the payment is under the open reservation.
+    /// `true` unless the payment is held.
     #[must_use]
-    pub const fn anwendbar(&self) -> bool {
-        match self {
-            Self::Eeg2023Genehmigt | Self::Eeg2023Verlaengert(_) | Self::Eeg2027Genehmigt(_) => {
-                true
-            }
-            Self::Offen => false,
-        }
+    pub const fn zahlbar(&self) -> bool {
+        !matches!(self, Self::Offen)
     }
 }
 
-/// The Beihilfevorbehalt for the supply period starting `periodenbeginn`.
+/// The reservation of § 104 Abs. 1 EEG 2027 for one claim and supply period.
 ///
-/// Keyed on the supply period, like [`sect51b_im_zeitraum`]: a Gutschrift issued
-/// in 2027 for December 2026 settles a supply the EEG 2023 approval covers. An
-/// unknown period is [`Beihilfevorbehalt::Offen`] — a payment under a
-/// reservation is not made on the strength of not knowing when the supply
-/// happened. So is a period an extension and an EEG 2027 approval both claim,
-/// which [`genehmigungen_pruefen`] refuses on the way in.
+/// It holds the listed provisions only „soweit sie Strom aus Anlagen betreffen,
+/// für den nach diesem Gesetz nach dem 31. Dezember 2026 ein Anspruch
+/// begründet wird" (BT-Drs. 21/9691 S. 135). A plant already supported keeps
+/// being paid in 2027 without any approval. An unknown period is held.
 #[must_use]
-pub fn beihilfevorbehalt(
+pub fn beihilfevorbehalt<'a>(
+    anspruch: &Anspruch,
     periodenbeginn: Option<time::Date>,
-    genehmigungen: &[Beihilfegenehmigung],
-) -> Beihilfevorbehalt<'_> {
+    genehmigungen: &'a [Beihilfegenehmigung],
+) -> Beihilfevorbehalt<'a> {
     let Some(d) = periodenbeginn else {
         return Beihilfevorbehalt::Offen;
     };
-    if d <= EEG2023_BEIHILFEGENEHMIGUNG_BIS {
-        return Beihilfevorbehalt::Eeg2023Genehmigt;
+    if !anspruch.nach_eeg2027(d) {
+        return Beihilfevorbehalt::Frei;
     }
-    let mut deckend = genehmigungen.iter().filter(|g| g.deckt(d));
-    let Some(g) = deckend.next() else {
-        return Beihilfevorbehalt::Offen;
-    };
-    if deckend.any(|h| h.regelung != g.regelung) {
-        return Beihilfevorbehalt::Offen;
-    }
-    match g.regelung {
-        Beihilferegelung::Eeg2023Verlaengerung => Beihilfevorbehalt::Eeg2023Verlaengert(g),
-        Beihilferegelung::Eeg2027 => Beihilfevorbehalt::Eeg2027Genehmigt(g),
-    }
+    genehmigungen
+        .iter()
+        .find(|g| g.deckt(d))
+        .map_or(Beihilfevorbehalt::Offen, Beihilfevorbehalt::Genehmigt)
 }
 
 // ── The Fassung of a payment period ──────────────────────────────────────────
@@ -738,39 +641,19 @@ pub fn beihilfevorbehalt(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Fassung {
-    /// EEG 2023, in force from 01.01.2023; tabled to the last day its state-aid
-    /// approval covers, [`EEG2023_BEIHILFEGENEHMIGUNG_BIS`], or a recorded
-    /// extension of it.
+    /// EEG 2023: every period from 01.01.2023 of a claim founded before 2027
+    /// (§ 100 Abs. 1 EEG 2027).
     Eeg2023,
 }
 
-/// First supply day of the EEG 2023.
-const EEG2023_AB: time::Date = time::macros::date!(2023 - 01 - 01);
-
 impl Fassung {
-    /// The Fassung governing the payment period starting `periodenbeginn`
-    /// under the recorded `genehmigungen`, or `None` where none is tabled.
-    ///
-    /// The EEG 2023 governs from 01.01.2023 to the end of its approval,
-    /// [`EEG2023_BEIHILFEGENEHMIGUNG_BIS`], and beyond it to the end of a
-    /// recorded extension ([`Beihilfevorbehalt::Eeg2023Verlaengert`]). A period
-    /// an EEG 2027 approval opens has no tabled Fassung, nor has one the
-    /// reservation leaves open.
+    /// The Fassung governing the payment period starting `periodenbeginn` of
+    /// `anspruch`, or `None` where none is tabled: before 2023, and for a claim
+    /// the EEG 2027 founds.
     #[must_use]
-    pub fn fuer_periode(
-        periodenbeginn: Option<time::Date>,
-        genehmigungen: &[Beihilfegenehmigung],
-    ) -> Option<Self> {
+    pub fn fuer_periode(anspruch: &Anspruch, periodenbeginn: Option<time::Date>) -> Option<Self> {
         let d = periodenbeginn?;
-        if d < EEG2023_AB {
-            return None;
-        }
-        match beihilfevorbehalt(Some(d), genehmigungen) {
-            Beihilfevorbehalt::Eeg2023Genehmigt | Beihilfevorbehalt::Eeg2023Verlaengert(_) => {
-                Some(Self::Eeg2023)
-            }
-            Beihilfevorbehalt::Eeg2027Genehmigt(_) | Beihilfevorbehalt::Offen => None,
-        }
+        (d >= EEG2023_AB && !anspruch.nach_eeg2027(d)).then_some(Self::Eeg2023)
     }
 
     /// The suffix a § is cited with in this Fassung — `"EEG 2023"`.
@@ -787,9 +670,10 @@ mod beihilfe_tests {
     use super::*;
     use time::macros::date;
 
+    const JANUAR: Option<time::Date> = Some(date!(2027 - 01 - 01));
+
     fn genehmigung() -> Beihilfegenehmigung {
         Beihilfegenehmigung {
-            regelung: Beihilferegelung::Eeg2027,
             eingang: date!(2027 - 02 - 10),
             gilt_ab: date!(2027 - 01 - 01),
             gilt_bis: None,
@@ -797,139 +681,89 @@ mod beihilfe_tests {
         }
     }
 
-    fn verlaengerung() -> Beihilfegenehmigung {
-        Beihilfegenehmigung {
-            regelung: Beihilferegelung::Eeg2023Verlaengerung,
-            eingang: date!(2026 - 12 - 18),
-            gilt_bis: Some(date!(2027 - 06 - 30)),
-            ..genehmigung()
+    fn anlage(inbetriebnahme: time::Date) -> Anspruch {
+        Anspruch {
+            inbetriebnahme: Some(inbetriebnahme),
+            ..Anspruch::default()
         }
     }
 
-    /// December 2026 is inside the EEG 2023 approval; January 2027 is not, and
-    /// stays under the reservation until an approval is recorded.
+    /// § 104 Abs. 1 reserves claims founded after 31.12.2026. A plant already
+    /// running must be paid in January 2027 without any approval.
     #[test]
-    fn january_2027_is_reserved_until_an_approval_is_recorded() {
+    fn an_existing_plant_is_paid_across_the_turn_of_the_year() {
+        let bestand = anlage(date!(2026 - 12 - 31));
         assert_eq!(
-            beihilfevorbehalt(Some(date!(2026 - 12 - 01)), &[]),
-            Beihilfevorbehalt::Eeg2023Genehmigt
+            beihilfevorbehalt(&bestand, JANUAR, &[]),
+            Beihilfevorbehalt::Frei
         );
         assert_eq!(
-            beihilfevorbehalt(Some(date!(2027 - 01 - 01)), &[]),
-            Beihilfevorbehalt::Offen
+            Fassung::fuer_periode(&bestand, JANUAR),
+            Some(Fassung::Eeg2023)
         );
-        let g = [genehmigung()];
-        assert_eq!(
-            beihilfevorbehalt(Some(date!(2027 - 01 - 01)), &g),
-            Beihilfevorbehalt::Eeg2027Genehmigt(&g[0])
-        );
-        assert_eq!(beihilfevorbehalt(None, &g), Beihilfevorbehalt::Offen);
     }
 
-    /// A limited approval does not cover a period after it.
     #[test]
-    fn a_limited_approval_ends_where_it_says() {
+    fn a_new_plant_is_held_until_an_approval_covers_the_period() {
+        let neu = anlage(date!(2027 - 01 - 01));
+        assert!(!beihilfevorbehalt(&neu, JANUAR, &[]).zahlbar());
         let g = [Beihilfegenehmigung {
             gilt_bis: Some(date!(2027 - 06 - 30)),
             ..genehmigung()
         }];
-        assert!(beihilfevorbehalt(Some(date!(2027 - 06 - 01)), &g).anwendbar());
-        assert!(!beihilfevorbehalt(Some(date!(2027 - 07 - 01)), &g).anwendbar());
+        assert_eq!(
+            beihilfevorbehalt(&neu, JANUAR, &g),
+            Beihilfevorbehalt::Genehmigt(&g[0])
+        );
+        assert!(!beihilfevorbehalt(&neu, Some(date!(2027 - 07 - 01)), &g).zahlbar());
+        assert!(!beihilfevorbehalt(&neu, None, &g).zahlbar());
+        // The approval opens the payment; it does not table the EEG 2027.
+        assert_eq!(Fassung::fuer_periode(&neu, JANUAR), None);
     }
 
-    /// An extension of the EEG 2023 approval is its own state and ends where
-    /// it says; an EEG 2027 approval is never read as one.
+    /// § 100 Abs. 1: an award from a Gebotstermin before 2027 keeps the plant
+    /// on the EEG 2023, however late it is commissioned.
     #[test]
-    fn an_extension_is_its_own_state() {
-        let v = [verlaengerung()];
-        assert_eq!(
-            beihilfevorbehalt(Some(date!(2027 - 01 - 01)), &v),
-            Beihilfevorbehalt::Eeg2023Verlaengert(&v[0])
-        );
-        assert_eq!(
-            beihilfevorbehalt(Some(date!(2027 - 07 - 01)), &v),
-            Beihilfevorbehalt::Offen
-        );
-        let g = [genehmigung()];
-        assert!(!matches!(
-            beihilfevorbehalt(Some(date!(2027 - 01 - 01)), &g),
-            Beihilfevorbehalt::Eeg2023Verlaengert(_)
-        ));
-    }
-
-    /// An extension without its end covers nothing and is refused; a period
-    /// both schemes claim stays open, and the list is refused.
-    #[test]
-    fn an_unreadable_record_opens_nothing() {
-        let ohne_ende = Beihilfegenehmigung {
-            gilt_bis: None,
-            ..verlaengerung()
+    fn a_2026_award_commissioned_later_stays_under_the_eeg_2023() {
+        let a = Anspruch {
+            gebotstermin: Some(date!(2026 - 12 - 01)),
+            ..anlage(date!(2028 - 03 - 01))
         };
         assert_eq!(
-            ohne_ende.pruefen(),
-            Err(BeihilfegenehmigungUngueltig::VerlaengerungOhneEnde {
-                gilt_ab: date!(2027 - 01 - 01)
-            })
-        );
-        assert_eq!(
-            beihilfevorbehalt(Some(date!(2027 - 01 - 01)), &[ohne_ende]),
-            Beihilfevorbehalt::Offen
-        );
-
-        let beide = [verlaengerung(), genehmigung()];
-        assert_eq!(
-            genehmigungen_pruefen(&beide),
-            Err(BeihilfegenehmigungUngueltig::Widerspruch {
-                tag: date!(2027 - 01 - 01)
-            })
-        );
-        assert_eq!(
-            beihilfevorbehalt(Some(date!(2027 - 03 - 01)), &beide),
-            Beihilfevorbehalt::Offen
-        );
-
-        // An EEG 2027 approval taking over after the extension is no conflict.
-        let nacheinander = [
-            verlaengerung(),
-            Beihilfegenehmigung {
-                gilt_ab: date!(2027 - 07 - 01),
-                ..genehmigung()
-            },
-        ];
-        assert_eq!(genehmigungen_pruefen(&nacheinander), Ok(()));
-        assert_eq!(
-            Fassung::fuer_periode(Some(date!(2027 - 06 - 01)), &nacheinander),
+            Fassung::fuer_periode(&a, Some(date!(2028 - 04 - 01))),
             Some(Fassung::Eeg2023)
         );
-        assert_eq!(
-            Fassung::fuer_periode(Some(date!(2027 - 07 - 01)), &nacheinander),
-            None
-        );
+        let neu = Anspruch {
+            gebotstermin: Some(date!(2027 - 02 - 01)),
+            ..anlage(date!(2028 - 03 - 01))
+        };
+        assert!(!beihilfevorbehalt(&neu, Some(date!(2028 - 04 - 01)), &[]).zahlbar());
     }
 
-    /// The Fassung follows the payment period, not the plant.
+    /// The payment after the support is its own claim: it arises on the day
+    /// after the support ends, so 31.12.2026 is the first end that founds it
+    /// under the EEG 2027.
     #[test]
-    fn the_fassung_follows_the_payment_period() {
+    fn the_payment_after_support_is_founded_when_the_support_ends() {
+        let ende = |foerderende| Anspruch {
+            foerderende: Some(foerderende),
+            ..anlage(date!(2006 - 05 - 01))
+        };
+        assert!(beihilfevorbehalt(&ende(date!(2025 - 12 - 31)), JANUAR, &[]).zahlbar());
+        assert!(!beihilfevorbehalt(&ende(date!(2026 - 12 - 31)), JANUAR, &[]).zahlbar());
+    }
+
+    /// Before 2027 nothing can be founded under the EEG 2027; from 2027 an
+    /// unrecorded founding day is held rather than assumed old.
+    #[test]
+    fn an_unknown_founding_day_is_held_from_2027_only() {
+        let unbekannt = Anspruch::default();
+        assert!(beihilfevorbehalt(&unbekannt, Some(date!(2026 - 12 - 01)), &[]).zahlbar());
+        assert!(!beihilfevorbehalt(&unbekannt, JANUAR, &[]).zahlbar());
         assert_eq!(
-            Fassung::fuer_periode(Some(date!(2026 - 12 - 01)), &[]),
-            Some(Fassung::Eeg2023)
-        );
-        assert_eq!(
-            Fassung::fuer_periode(Some(date!(2027 - 01 - 01)), &[]),
+            Fassung::fuer_periode(&unbekannt, Some(date!(2022 - 12 - 01))),
             None
         );
-        assert_eq!(
-            Fassung::fuer_periode(Some(date!(2022 - 12 - 01)), &[]),
-            None
-        );
-        assert_eq!(Fassung::fuer_periode(None, &[]), None);
-        assert_eq!(
-            Fassung::fuer_periode(Some(date!(2027 - 01 - 01)), &[verlaengerung()]),
-            Some(Fassung::Eeg2023)
-        );
-        assert_eq!(
-            Fassung::fuer_periode(Some(date!(2027 - 01 - 01)), &[genehmigung()]),
-            None
-        );
+        assert_eq!(Fassung::fuer_periode(&unbekannt, None), None);
     }
 }

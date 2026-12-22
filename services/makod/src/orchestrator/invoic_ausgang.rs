@@ -884,13 +884,15 @@ impl<'p> Seeder<'p> {
         // The interchange goes out in UNOC (ISO 8859-1, Allgemeine
         // Festlegungen 6.1d, UNB DE0001); a character outside it is refused
         // here, to the caller, rather than at dispatch after the process began.
-        edifact::Charset::UnoC.encode(&nachricht).map_err(|e| {
-            InvoicAusgangError::Invalid(vec![Befund {
-                nr: None,
-                regel: None,
-                text: format!("the message cannot go out in UNOC: {e}"),
-            }])
-        })?;
+        edifact::Encoding::from(edifact::Charset::UnoC)
+            .encode(&nachricht)
+            .map_err(|e| {
+                InvoicAusgangError::Invalid(vec![Befund {
+                    nr: None,
+                    regel: None,
+                    text: format!("the message cannot go out in UNOC: {e}"),
+                }])
+            })?;
         Ok(AusgehendeInvoic { nachricht })
     }
 }

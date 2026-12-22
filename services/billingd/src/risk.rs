@@ -363,12 +363,6 @@ pub fn assess(
             "BEHG_JAHRESGRENZE_IM_ZEITRAUM" => (80, "BEHG_JAHRESGRENZE_IM_ZEITRAUM"),
             "SECT40C_DEADLINE_EXCEEDED" => (10, "SECT40C_DEADLINE_EXCEEDED"),
             "PREISGARANTIE_ENDET" => (5, "PREISGARANTIE_ENDET"),
-            // The index for a Preisgleitklausel has not arrived, and a static
-            // price carried the invoice instead. Not blocking — the engine
-            // already refuses the case where *nothing* can price the commodity
-            // — but the customer is being billed a figure their contract does
-            // not name, which is squarely an analyst's call.
-            "INDEXWERT_FEHLT" => (40, "INDEXWERT_FEHLT"),
             // A § 40 Abs. 2 Nr. 6 Pflichtangabe is missing from the page. Not a
             // money defect, so a light weight — but an operator shipping every
             // invoice without it will see it accumulate.

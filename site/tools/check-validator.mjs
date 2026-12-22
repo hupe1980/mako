@@ -128,18 +128,26 @@ async function exercise(browser, lang, colorScheme) {
     await page.getByRole("heading", { name: ui.refusals.umschlag_ungueltig, exact: true }).waitFor();
     await editor.fill(price);
     await page.locator(".ps-verdict.is-ok").waitFor();
-    const unknown = sample.replace(/(UTILMD:D:[^:]+:UN:)[^']+/, "$1UNKNOWN");
+    const unknown = sample.replace(/(UTILMD:D:[^:]+:UN:)[^']+/, "$1S9.9");
     assert.notEqual(unknown, sample);
     await editor.fill(unknown);
     await page.getByText(ui.available_formats.split("{formats}")[0], { exact: false }).waitFor();
     assert.match(await page.locator(".ps-finding").first().textContent(), /S2\.2/);
     await page.locator(".ps-verdict.is-bad").waitFor();
-    const privateText = sample.replace("UNB+UNOC", "UNB+UNOY").replace("UNT+", "FTX+AAI+++" + marker + "'UNT+");
+    const privateText = sample
+      .replace("UNB+UNOC:3", "UNB+UNOY:4")
+      .replace(/\+(\d{6}:\d{4})\+/, "+20$1+")
+      .replace(/UNT\+(\d+)\+/, (_, n) => "FTX+AAI+++" + marker + "'UNT+" + (Number(n) + 1) + "+");
     assert.notEqual(privateText, sample);
+    const explicitUtf8 = privateText.replace("UNOY:4", "UNOC:4::7").replace(marker, "Prüfung");
+    await editor.fill(explicitUtf8.replace("Prüfung", "€"));
+    await page.getByRole("heading", { name: ui.refusals.zeichenrepertoire_ungueltig, exact: true }).waitFor();
+    await editor.fill(explicitUtf8);
+    await page.locator(".ps-raw").filter({ hasText: "Prüfung" }).waitFor();
     await editor.fill(privateText);
     await page.locator(".ps-raw").filter({ hasText: marker }).waitFor();
     assert.equal(await page.locator(".ps-raw b").count(), 0);
-    assert.equal(await page.locator(".ps-raw").last().textContent(), sample.match(/UNT\+[^']+'/)[0]);
+    assert.equal(await page.locator(".ps-raw").last().textContent(), privateText.match(/UNT\+[^']+'/)[0]);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320, lang + " result overflows");
     assert.equal(page.url(), url);
     await share.focus();

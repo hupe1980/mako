@@ -892,14 +892,39 @@ impl EdifactIngestDispatcher {
             "gpke-stornierung" => match pid {
                 55022..=55024 => {
                     let cmd = adapters::gpke_stornierung_registry().dispatch(raw, &fv)?;
-                    let malo_id = extract_malo_from_msg(msg);
+                    let address =
+                        adapters::message_parties(msg).zip(adapters::document_number(msg));
+                    let transaction = match msg {
+                        AnyMessage::Utilmd(u) => match u.transactions() {
+                            [tx] => tx.vorgangsnummer(),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    let Some((((sender, receiver), document), transaction)) =
+                        address.zip(transaction).filter(|((_, d), tx)| {
+                            d.trim() == *d && !tx.is_empty() && tx.trim() == *tx
+                        })
+                    else {
+                        return Ok(IngestOutcome::Skipped {
+                            workflow_name: "gpke-stornierung",
+                            reason: "invalid_withdrawal_reference",
+                        });
+                    };
+                    let key = crate::orchestrator::market_reference::strom_withdrawal_key(
+                        pid,
+                        sender,
+                        receiver,
+                        document,
+                        transaction,
+                    );
                     // No published window for the UTILMD Stornierung — the
                     // fallback is an operating convention, not a citation.
                     let received = received_at;
                     let process_due_at = antwort_due_at(pid, received);
-                    self.spawn_or_resume_guarded::<GpkeStornierungWorkflow>(
+                    self.spawn_or_resume_keyed::<GpkeStornierungWorkflow>(
                         inbound,
-                        malo_id.as_str(),
+                        &key,
                         "gpke-stornierung",
                         cmd,
                         &fv,
@@ -907,7 +932,8 @@ impl EdifactIngestDispatcher {
                             mako_gpke::STORNIERUNG_GPKE_ANTWORT_WINDOW_LABEL,
                             process_due_at,
                         )],
-                        mako_engine::workflow::OccupiesBusinessKey::occupies_business_key,
+                        &[],
+                        Some(occupied_by_own_reference),
                     )
                     .await
                 }
@@ -1894,11 +1920,8 @@ impl EdifactIngestDispatcher {
                 }
             }
             // ── GPKE Teil 3 Konfigurationsänderung ────────────────────────────
-            // Receiving side: an ORDERS opens the recipient's process under the
-            // sender and its BGM DE 1004 (`konfiguration_aenderung::auftrag_key`),
-            // which the answer's SG1 RFF+ON echoes, indexed under the Lokation
-            // too; a 17120 opens the NB's 1-WT window (GPKE Teil 3 Kap. 1.3.2.2
-            // Nr. 2). Requesting side: the ORDRSP / IFTSTA answers resume.
+            // The PID distinguishes orders sharing parties and a document number.
+            // Keep the broader document index for answer selection.
             "gpke-konfiguration-aenderung"
                 if mako_gpke::konfiguration_aenderung::ist_auftrag(pid) =>
             {
@@ -1935,12 +1958,15 @@ impl EdifactIngestDispatcher {
                     auftrag.lokation = Some(location);
                     auftrag.backend_values = backend_values;
                 }
+                let name = mako_gpke::KONFIGURATION_AENDERUNG_WORKFLOW_NAME;
+                let receipt = match self.market_document_receipt(msg, name).await? {
+                    Ok(receipt) => receipt,
+                    Err(outcome) => return Ok(outcome),
+                };
                 let key = mako_gpke::konfiguration_aenderung::auftrag_key(sender, receiver, number);
-                let lokation = auftrag.lokation.clone().unwrap_or_default();
-                let extra: Vec<&str> = [lokation.as_str()]
-                    .into_iter()
-                    .filter(|l| !l.is_empty())
-                    .collect();
+                let mut extra = vec![key.as_str(), receipt.contents.as_str()];
+                let location = auftrag.lokation.clone();
+                extra.extend(location.as_deref().filter(|l| !l.is_empty()));
                 let frist: Vec<(&'static str, time::OffsetDateTime)> =
                     mako_gpke::konfiguration_aenderung::eingang_antwortfrist(pid, received_at)
                         .map(|due| {
@@ -1953,8 +1979,8 @@ impl EdifactIngestDispatcher {
                         .collect();
                 self.spawn_or_resume_keyed::<GpkeKonfigurationAenderungWorkflow>(
                     inbound,
-                    &key,
-                    "gpke-konfiguration-aenderung",
+                    &receipt.address,
+                    name,
                     cmd,
                     &fv,
                     &frist,

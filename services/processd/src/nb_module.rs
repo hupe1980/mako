@@ -226,10 +226,7 @@ impl AnmeldungPayload {
     /// Parse from the `data` field of a `de.mako.engine.process.initiated` CloudEvent.
     pub fn parse(event: &serde_json::Value) -> Option<Self> {
         let data = &event["data"];
-        let pid = event
-            .get("makopid")
-            .and_then(|v| v.as_u64())
-            .or_else(|| data.get("pid")?.as_u64())? as u32;
+        let pid = mako_service::webhook::event_pid(event).ok()??;
 
         if !ANMELDUNG_PIDS.contains(&pid) {
             return None;
@@ -1915,10 +1912,7 @@ impl AbmeldungPayload {
     #[must_use]
     pub fn parse(event: &serde_json::Value) -> Option<Self> {
         let data = &event["data"];
-        let pid = event
-            .get("makopid")
-            .and_then(|v| v.as_u64())
-            .or_else(|| data.get("pid")?.as_u64())? as u32;
+        let pid = mako_service::webhook::event_pid(event).ok()??;
         if !ABMELDUNG_PIDS.contains(&pid) {
             return None;
         }

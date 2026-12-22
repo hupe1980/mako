@@ -2127,7 +2127,7 @@
           "dunning"
         ],
         "summary": "`POST /api/v1/dunning/{id}/abwendung/angebot` — § 41g Abs. 1 S. 2 EnWG.",
-        "description": "Records that the Grundversorger's **offer** went out, and emits\n`de.mako.accounting.abwendung.angeboten` with the interest-free instalment terms.\n\nOwed within **one week** of the customer demanding it after the Androhung, and\nno later than the Ankündigung. Recorded separately from acceptance because it\nis the only evidence the obligation was met — a supplier that never offered\nand one that offered and was refused are otherwise indistinguishable.\n\nThe instalment period follows § 41g Abs. 1 S. 7–9: **6 to 18 months** in\ngeneral, and **12 to 24 months** once the arrears exceed 300 EUR.",
+        "description": "Records that the Grundversorger's **offer** went out, and emits\n`de.mako.accounting.abwendung.angeboten` with the interest-free instalment terms.\n\nOwed within **one week** of the customer demanding it after the Androhung. The\nAnkündigung carries the offer in every other case. Recorded separately from acceptance because it\nis the only evidence the obligation was met — a supplier that never offered\nand one that offered and was refused are otherwise indistinguishable.\n\nThe instalment period follows § 41g Abs. 1 S. 7–9: **6 to 18 months** in\ngeneral, and **12 to 24 months** once the arrears exceed 300 EUR.",
         "operationId": "accountingd.abwendung_angebot",
         "parameters": [
           {
@@ -6621,7 +6621,7 @@
           "documents"
         ],
         "summary": "`POST /api/v1/billing/{id}/versenden` — issue this invoice, or this\nGebührenbescheid, as a document and queue it for delivery.",
-        "description": "`GET /{id}/pdf` renders on demand, which answers neither question a supplier\nis actually asked:\n\n* **reproduce what was issued** — § 14 Abs. 1 Satz 2 UStG and\n  § 147 Abs. 1 Nr. 2–3 AO keep the Rechnungsdoppel for eight years in the\n  form in which it was issued, and a re-render follows today's template;\n* **did the customer receive it** — § 40c Abs. 2 EnWG puts the invoice in\n  the customer's hands within three or six weeks of the period end.\n\nThis stores the rendered bytes in `outputd` and queues them on the\nrecipient's channels, idempotent on the Rechnungsnummer. A **draft** the\nrisk gate is holding is refused: it has no booked receivable, so sending it\nwould demand money the ledger does not record as owed.",
+        "description": "`GET /{id}/pdf` renders on demand, which answers neither question a supplier\nis actually asked:\n\n* **reproduce what was issued** — § 14b Abs. 1 Satz 1 UStG and\n  § 147 Abs. 1 Nr. 4, Abs. 3 Satz 1 AO keep the Rechnungsdoppel for eight\n  years in the form in which it was issued, and a re-render follows today's\n  template;\n* **did the customer receive it** — § 40c Abs. 2 EnWG puts the invoice in\n  the customer's hands within three or six weeks of the period end.\n\nThis stores the rendered bytes in `outputd` and queues them on the\nrecipient's channels, idempotent on the Rechnungsnummer. A **draft** the\nrisk gate is holding is refused: it has no booked receivable, so sending it\nwould demand money the ledger does not record as owed.",
         "operationId": "billingd.post_invoice_versenden",
         "parameters": [
           {
@@ -7875,15 +7875,16 @@
         "tags": [
           "archive"
         ],
-        "summary": "`GET /api/v1/archive/status`",
-        "description": "Returns archive statistics and the 20 most recent batches.",
+        "summary": "Report the watermark, partition counts and tier health of each table.",
         "operationId": "edmd.get_archive_status",
         "responses": {
           "200": {
-            "description": "OK",
+            "description": "Catalogue status",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/edmd.ArchiveStatus"
+                }
               }
             }
           },
@@ -8402,7 +8403,7 @@
           "messwerte"
         ],
         "summary": "`POST /api/v1/corrections/{malo_id}`",
-        "description": "Submit one or more retroactive corrections to stored meter intervals.\n\n## § 147 Abs. 1 AO / § 146 Abs. 4 AO (GoBD) compliance\n\nEvery correction creates an immutable `meter_read_corrections` row that\npreserves the original value, corrected value, reason, and operator identity,\nso an auditor can reconstruct the billing basis at any point in time. Billed\ndata is a Buchungsbeleg (§ 147 Abs. 3 AO / GoBD: 8 years); § 60 Abs. 6 MsbG\nseparately caps *personal* Messwert storage (delete or anonymize at latest\nthree years after the end of the collection year) — the correction trail\nitself carries no personal data beyond the MaLo reference.\n\n## Request body\n\n```json\n{\n  \"corrections\": [\n    {\n      \"malo_id\": \"51238696012\",\n      \"dtm_from\": \"2026-06-01T00:00:00Z\",\n      \"dtm_to\": \"2026-06-01T00:15:00Z\",\n      \"original_kwh\": \"2.500\",\n      \"original_quality\": \"MEASURED\",\n      \"corrected_kwh\": \"2.420\",\n      \"corrected_quality\": \"CORRECTED\",\n      \"reason\": \"Ablese-Korrekturbericht MSB 2026-07-01: Zählerfehlstand Q2/2026\",\n      \"source\": \"OPERATOR\",\n      \"corrected_by\": \"dispatcher@netzbetreiber.de\"\n    }\n  ]\n}\n```\n\n## Response\n\n```json\n{\n  \"corrected_count\": 1,\n  \"correction_ids\": [\"<uuid of the correction record>\"]\n}\n```",
+        "description": "Submit one or more retroactive corrections to stored meter intervals.\n\nSupply a distinct `correction_id` UUID per interval. Retry with the identical\nrecord to recover its receipt even after a later correction. Omit the ID\nfor a server-generated UUID.\n\n## Request body\n\n```json\n{\n  \"corrections\": [\n    {\n      \"malo_id\": \"51238696012\",\n      \"dtm_from\": \"2026-06-01T00:00:00Z\",\n      \"dtm_to\": \"2026-06-01T00:15:00Z\",\n      \"original_kwh\": \"2.500\",\n      \"original_quality\": \"MEASURED\",\n      \"corrected_kwh\": \"2.420\",\n      \"corrected_quality\": \"CORRECTED\",\n      \"reason\": \"Ablese-Korrekturbericht MSB 2026-07-01: Zählerfehlstand Q2/2026\",\n      \"source\": \"OPERATOR\",\n      \"corrected_by\": \"dispatcher@netzbetreiber.de\"\n    }\n  ]\n}\n```\n\n## Response\n\n```json\n{\n  \"corrected_count\": 1,\n  \"correction_ids\": [\"<uuid of the correction record>\"]\n}\n```",
         "operationId": "edmd.post_corrections",
         "parameters": [
           {
@@ -8465,6 +8466,16 @@
           },
           "422": {
             "description": "Refused on its content",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/edmd.ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Storage busy; send the same delivery again",
             "content": {
               "application/json": {
                 "schema": {
@@ -8777,7 +8788,7 @@
           {
             "name": "as_of",
             "in": "query",
-            "description": "Bitemporal point-in-time query (RFC 3339).\n\nWhen set, the query returns the meter reads **as they were stored at this timestamp**,\nnot the current (potentially corrected) values. Enables § 147 Abs. 1 AO / § 146 Abs. 4 AO (GoBD) point-in-time\nbilling reconstruction: \"what did we know at invoice date 2026-07-01T00:00:00Z?\".\n\nImplementation: queries `meter_read_corrections` to find the state before any\ncorrections applied after `as_of`. When `None`, returns current (latest) values.",
+            "description": "RFC 3339 cutoff for meterstore's `as_known_at` view. Omit for current values.",
             "required": false,
             "schema": {
               "type": "string"
@@ -8903,6 +8914,16 @@
           },
           "500": {
             "description": "Internal error, with an `error_id` the log carries",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/edmd.ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Storage busy; send the same delivery again",
             "content": {
               "application/json": {
                 "schema": {
@@ -9484,7 +9505,7 @@
           {
             "name": "as_of",
             "in": "query",
-            "description": "Bitemporal point-in-time query (RFC 3339).\n\nWhen set, the query returns the meter reads **as they were stored at this timestamp**,\nnot the current (potentially corrected) values. Enables § 147 Abs. 1 AO / § 146 Abs. 4 AO (GoBD) point-in-time\nbilling reconstruction: \"what did we know at invoice date 2026-07-01T00:00:00Z?\".\n\nImplementation: queries `meter_read_corrections` to find the state before any\ncorrections applied after `as_of`. When `None`, returns current (latest) values.",
+            "description": "RFC 3339 cutoff for meterstore's `as_known_at` view. Omit for current values.",
             "required": false,
             "schema": {
               "type": "string"
@@ -9735,6 +9756,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Storage busy; send the same delivery again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/edmd.ApiError"
+                }
+              }
+            }
           }
         }
       }
@@ -9841,6 +9872,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Storage busy; send the same delivery again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/edmd.ApiError"
+                }
+              }
+            }
           }
         }
       }
@@ -9924,6 +9965,16 @@
           },
           "422": {
             "description": "Refused on its content",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/edmd.ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Storage busy; send the same delivery again",
             "content": {
               "application/json": {
                 "schema": {
@@ -10037,6 +10088,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Storage busy; send the same delivery again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/edmd.ApiError"
+                }
+              }
+            }
           }
         }
       }
@@ -10046,8 +10107,8 @@
         "tags": [
           "ingest"
         ],
-        "summary": "`POST /api/v1/meter-reads/{malo_id}/substitute`",
-        "description": "Generate and store § 60 Abs. 1 MsbG substitute values for a gap interval.\n\nThis endpoint:\n1. Validates the requested gap window.\n2. Reads the register the gap belongs to, with reference data either side.\n3. Validates it over the gap window and fills every slot an error finding\n   covers with `metering::vee::substitute::substitute`.\n4. Stores the generated intervals as `AUTO_SUBSTITUTE` source.\n5. Records each substitution in `substitute_value_log` for § 147 Abs. 1 AO / § 146 Abs. 4 AO (GoBD) audit.\n6. Returns the generated intervals with their methods, codes and references,\n   and every span that was refused.\n\n**Cedar action**: `write-meter-reads`",
+        "summary": "Fill a register’s missing or rejected intervals.",
+        "description": "MeteringCode uses the supplied or cached Bundesland. For Strom quarter-hours,\nset `fnn` and omit `bundesland` to use the BDEW calendar and return MVE IDs.\nBillable readings are preserved. Requires `write-timeseries`.",
         "operationId": "edmd.post_substitute_values",
         "parameters": [
           {
@@ -10061,17 +10122,26 @@
           }
         ],
         "requestBody": {
-          "description": "A `SubstituteRequest`",
           "content": {
             "application/json": {
-              "schema": {}
+              "schema": {
+                "$ref": "#/components/schemas/edmd.SubstituteRequest"
+              }
             }
           },
           "required": true
         },
         "responses": {
           "200": {
-            "description": "OK",
+            "description": "No intervals written",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "201": {
+            "description": "Substitute intervals stored",
             "content": {
               "application/json": {
                 "schema": {}
@@ -10110,6 +10180,16 @@
           },
           "422": {
             "description": "Refused on its content",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/edmd.ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Storage busy; send the same delivery again",
             "content": {
               "application/json": {
                 "schema": {
@@ -11026,6 +11106,16 @@
           },
           "500": {
             "description": "Internal error, with an `error_id` the log carries",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/edmd.ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Storage busy; send the same delivery again",
             "content": {
               "application/json": {
                 "schema": {
@@ -13299,6 +13389,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Storage busy; send the same delivery again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/edmd.ApiError"
+                }
+              }
+            }
           }
         }
       }
@@ -13340,7 +13440,7 @@
           {
             "name": "as_of",
             "in": "query",
-            "description": "Bitemporal point-in-time query (RFC 3339).\n\nWhen set, the query returns the meter reads **as they were stored at this timestamp**,\nnot the current (potentially corrected) values. Enables § 147 Abs. 1 AO / § 146 Abs. 4 AO (GoBD) point-in-time\nbilling reconstruction: \"what did we know at invoice date 2026-07-01T00:00:00Z?\".\n\nImplementation: queries `meter_read_corrections` to find the state before any\ncorrections applied after `as_of`. When `None`, returns current (latest) values.",
+            "description": "RFC 3339 cutoff for meterstore's `as_known_at` view. Omit for current values.",
             "required": false,
             "schema": {
               "type": "string"
@@ -17853,7 +17953,7 @@
             "description": "No active process for the referenced business key"
           },
           "409": {
-            "description": "duplicate_process (adopt the returned process_id) or invalid_state"
+            "description": "duplicate_process (one live process), ambiguous_process (multiple matches), or invalid_state"
           },
           "412": {
             "description": "The incumbent notice awaits a verified confirmation receipt"
@@ -28367,6 +28467,66 @@
         }
       }
     },
+    "/svc/netzbilanzd/api/v1/redispatch/aufwendungsersatz/compute": {
+      "post": {
+        "tags": [
+          "redispatch"
+        ],
+        "summary": "`POST /api/v1/redispatch/aufwendungsersatz/compute`",
+        "description": "Stateless. A positive `betrag_eur` is owed to the Anlagenbetreiber, a\nnegative one to the VNB.\n\n# Errors\n\n`422` outside the Festlegung's scope or period, and for a missing price.",
+        "operationId": "netzbilanzd.post_aufwendungsersatz",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/netzbilanzd.AufwendungsersatzRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The payment and its quarter hours",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "400": {
+            "description": "Too many quarter hours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/netzbilanzd.ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cedar refused the action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/netzbilanzd.ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The settlement is refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/netzbilanzd.ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/svc/netzbilanzd/api/v1/redispatch/ausfallarbeit/compare": {
       "post": {
         "tags": [
@@ -28662,6 +28822,68 @@
           },
           "422": {
             "description": "Input refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/netzbilanzd.ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/svc/netzbilanzd/api/v1/redispatch/kostenanerkennung/{year}/compute": {
+      "post": {
+        "tags": [
+          "redispatch"
+        ],
+        "summary": "`POST /api/v1/redispatch/kostenanerkennung/{year}/compute`",
+        "description": "# Errors\n\n`422` when a quarter of the year is not recorded, or outside 2027–2031.",
+        "operationId": "netzbilanzd.post_kostenanerkennung",
+        "parameters": [
+          {
+            "name": "year",
+            "in": "path",
+            "description": "Calendar year, 2027 to 2031",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/netzbilanzd.KostenanerkennungRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Tolerance, Selbstbehalt and recognised cost",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "403": {
+            "description": "Cedar refused the action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/netzbilanzd.ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A quarter is missing",
             "content": {
               "application/json": {
                 "schema": {
@@ -29066,6 +29288,190 @@
           },
           "422": {
             "description": "The inputs are refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/netzbilanzd.ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/svc/netzbilanzd/api/v1/redispatch/vorab-information": {
+      "get": {
+        "tags": [
+          "redispatch"
+        ],
+        "summary": "`GET /api/v1/redispatch/vorab-information`",
+        "description": "Every version of every quarter, newest quarter first: the published values\nand their corrections with their dates.\n\n# Errors\n\n`403` when Cedar refuses the read.",
+        "operationId": "netzbilanzd.list_quartale",
+        "responses": {
+          "200": {
+            "description": "The recorded versions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/netzbilanzd.QuartalVersion"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cedar refused the action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/netzbilanzd.ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/svc/netzbilanzd/api/v1/redispatch/vorab-information/{year}/{quarter}": {
+      "get": {
+        "tags": [
+          "redispatch"
+        ],
+        "summary": "`GET /api/v1/redispatch/vorab-information/{year}/{quarter}`",
+        "description": "The quarter's versions, each with its adjustments: the proof the\nRegulierungsbehörde may ask for.\n\n# Errors\n\n`404` when nothing is recorded for the quarter.",
+        "operationId": "netzbilanzd.get_quartal",
+        "parameters": [
+          {
+            "name": "year",
+            "in": "path",
+            "description": "Calendar year",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "quarter",
+            "in": "path",
+            "description": "Quarter, 1 to 4",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The versions with their adjustments",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/netzbilanzd.QuartalNachweis"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cedar refused the action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/netzbilanzd.ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Nothing recorded for the quarter",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/netzbilanzd.ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "redispatch"
+        ],
+        "summary": "`PUT /api/v1/redispatch/vorab-information/{year}/{quarter}`",
+        "description": "Forms and records the quarter's figures. Different adjustments make a new\nversion; the same ones return the recorded version.\n\n# Errors\n\n`422` before the quarter has ended and for refused adjustments.",
+        "operationId": "netzbilanzd.put_quartal",
+        "parameters": [
+          {
+            "name": "year",
+            "in": "path",
+            "description": "Calendar year, 2027 to 2031",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "quarter",
+            "in": "path",
+            "description": "Quarter, 1 to 4",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/netzbilanzd.QuartalRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The recorded version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/netzbilanzd.QuartalVersion"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Too many adjustments",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/netzbilanzd.ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cedar refused the action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/netzbilanzd.ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The figures are refused",
             "content": {
               "application/json": {
                 "schema": {
@@ -37262,7 +37668,7 @@
         "tags": [
           "inbound"
         ],
-        "summary": "`POST /api/v1/events` — inbound CloudEvents from `makod` / `processd`.",
+        "summary": "`POST /api/v1/events` — inbound CloudEvents forwarded by `marktd`.",
         "description": "A confirmation moves the component into supply and, in the same\ntransaction, enqueues everything that follows from it: the GPKE\nBeginnablesung, the tariff assignment `billingd` prices from, the billing\naccount, and — once every commodity is in supply — `de.mako.vertrag.aktiv`. None\nof that is a detached task any more, so a restart mid-confirmation costs a\nretry rather than a lost obligation.",
         "operationId": "vertragd.cloud_event",
         "requestBody": {
@@ -41207,7 +41613,7 @@
         "summary": "Accept a signed productd quotation and create its framework and site contracts atomically.\nRedelivery of the same source and event ID returns 200.",
         "operationId": "vertragd.angebot",
         "requestBody": {
-          "description": "A CloudEvent, signed with the `inbound_secret` (Standard Webhooks)",
+          "description": "A CloudEvent, signed with the `angebot_secret` (Standard Webhooks)",
           "content": {
             "application/json": {
               "schema": {}
@@ -45142,6 +45548,69 @@
         },
         "additionalProperties": true
       },
+      "edmd.ArchiveStatus": {
+        "type": "object",
+        "required": [
+          "cold_tier_enabled",
+          "backend",
+          "tables"
+        ],
+        "properties": {
+          "backend": {
+            "type": "string"
+          },
+          "cold_tier_enabled": {
+            "type": "boolean"
+          },
+          "tables": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/edmd.ArchiveTable"
+            }
+          }
+        }
+      },
+      "edmd.ArchiveTable": {
+        "type": "object",
+        "required": [
+          "table",
+          "watermark",
+          "hot_partitions",
+          "partitions_ahead",
+          "invariant_violations",
+          "healthy"
+        ],
+        "properties": {
+          "healthy": {
+            "type": "boolean"
+          },
+          "hot_partitions": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "invariant_violations": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "partitions_ahead": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "table": {
+            "type": "string"
+          },
+          "watermark": {
+            "type": "string"
+          },
+          "watermark_lag_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
       "edmd.Delivery": {
         "type": "object",
         "description": "One event to one endpoint.",
@@ -46192,6 +46661,79 @@
           }
         }
       },
+      "edmd.SubstituteRequest": {
+        "type": "object",
+        "description": "Request body for `POST /api/v1/meter-reads/{malo_id}/substitute`.\n\nThe selected calculation chooses a method for each gap.",
+        "required": [
+          "gap_from",
+          "gap_to",
+          "reason"
+        ],
+        "properties": {
+          "bundesland": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The Bundesland whose statutory holidays decide the day class\n(`BE`, `NW`, `DE-BY`, …).\n\nA holiday is compared with Sundays, and holidays differ by Land.\nAbsent, the Land cached for the MaLo from `marktd` (`malo_bundesland`);\nwith neither the request is refused — guessing one would compare a\nBavarian Fronleichnam with ordinary Thursdays."
+          },
+          "confirmed_outage": {
+            "type": "boolean",
+            "description": "The whole gap window is a confirmed supply interruption, filled with\nzeros (MeteringCode 2006 A7.1.2.2). Only for an outage that was\nestablished, never for a gap nobody explained."
+          },
+          "fnn": {
+            "type": "boolean",
+            "description": "Use the VDE FNN chain for Strom quarter-hours with the BDEW calendar.\nOmit `bundesland` in this mode. Defaults to MeteringCode."
+          },
+          "gap_from": {
+            "type": "string",
+            "description": "Gap start (UTC, RFC3339)."
+          },
+          "gap_to": {
+            "type": "string",
+            "description": "Gap end (UTC, RFC3339). Not in the future: a substitute stands in for a\nvalue that should already have arrived."
+          },
+          "hold": {
+            "type": "boolean",
+            "description": "Fill gaps longer than two hours with the last measured value (`Z93`)\ninstead of the Vergleichswert. Gas only — the MIG codes `Z93` for gas\nalone — and refused for any other Sparte."
+          },
+          "obis_code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "OBIS register the gap belongs to.\n\nOmit it and the measuring point's **dominant energy register** — the one\ncarrying the most intervals in the window — is substituted, and the\nErsatzwert is filed under that register. It is worth naming explicitly on\na multi-register point: the reference data, the occupied-slot guard and\nthe interpolation brackets are all read from the one register the value\nis written to, and \"dominant\" is a guess about which one the caller meant."
+          },
+          "operator_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Operator ID for audit trail."
+          },
+          "prior_days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "How far back to read reference data, in days (default: 7).\n\nThe Vergleichswert averages the same slot on the previous **three** days\nof the gap's day class (Werktag, Samstag, Sonn-/Feiertag), so the window\nhas to reach back far enough to hold three of them — a week holds three\nWerktage, but only one Saturday. It also supplies the measured values an\ninterpolation is bracketed by.",
+            "minimum": 0
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why a substitute is required — **required**.\n\nOne of the 28 `STS+Z40` Gründe der Ersatzwertbildung (MSCONS MIG 2.5),\nby name (`NO_ACCESS`) or by market code (`Z74`). The list is closed and\ncarries no catch-all, so an unstated reason cannot be defaulted: it would\nput an invented one into a § 147 Abs. 1 AO audit trail and onto the\n`STS+Z40` of the MSCONS that later carries the value."
+          },
+          "sparte": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`STROM` · `GAS` · `WAERME` · `WASSER`. Determines the `unit` the\nsubstitute is stored in — a substituted water gap is m³, not kWh. Read\nonly when the register has no stored read to take it from; with\nneither, the request is refused."
+          }
+        },
+        "additionalProperties": false
+      },
       "edmd.Tag": {
         "type": "object",
         "description": "One day of the ribbon.",
@@ -46856,6 +47398,13 @@
             ],
             "format": "date-time"
           },
+          "verguetungsanspruch_ende_2020": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "§ 100 Abs. 7 EEG 2023 — a claim to the Einspeisevergütung on 31.12.2020."
+          },
           "verguetungsform": {
             "type": "string"
           },
@@ -47437,7 +47986,7 @@
               "null"
             ],
             "format": "decimal",
-            "description": "Override EPEX monthly average ct/kWh (only for DIREKTVERMARKTUNG /\nPOST_EEG_SPOT).  When absent, the value stored in `epex_monthly_prices`\nis used automatically."
+            "description": "Override EPEX monthly average ct/kWh (only for DIREKTVERMARKTUNG on the\nMonatsmarktwert).  When absent, the value stored in `epex_monthly_prices`\nis used automatically."
           },
           "kwh_during_negative_epex": {
             "type": [
@@ -47623,7 +48172,7 @@
           "befreiung_ct_kwh": {
             "type": "string",
             "format": "decimal",
-            "description": "The exemption granted, in ct/kWh. Capped at the §3 StromStG full rate of\n2,05 ct/kWh — an exemption cannot exceed the tax it exempts from."
+            "description": "The exemption granted, in ct/kWh. Capped at the §3 StromStG full rate of\n2,05 ct/kWh, and in each month at that year's rate (0,1 ct/kWh in 2027):\nan exemption cannot exceed the tax it exempts from."
           },
           "effective_from": {
             "type": "string"
@@ -49295,6 +49844,12 @@
           "code": {
             "type": "string"
           },
+          "open_orders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/makod.OrderReference"
+            }
+          },
           "open_references": {
             "type": "array",
             "items": {
@@ -49375,6 +49930,33 @@
           "parse_error",
           "dispatch_failed"
         ]
+      },
+      "makod.OrderReference": {
+        "type": "object",
+        "description": "The address of an ORDERS the recipient can answer.",
+        "required": [
+          "sender_mp_id",
+          "receiver_mp_id",
+          "document",
+          "orders_pid"
+        ],
+        "properties": {
+          "document": {
+            "type": "string"
+          },
+          "orders_pid": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "receiver_mp_id": {
+            "type": "string"
+          },
+          "sender_mp_id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       },
       "makod.PartnerResponse": {
         "allOf": [
@@ -52723,6 +53305,28 @@
         },
         "additionalProperties": true
       },
+      "netzbilanzd.AufwendungsersatzRequest": {
+        "type": "object",
+        "description": "The quarter hours of one plant to settle.",
+        "required": [
+          "anwendungsbereich",
+          "viertelstunden"
+        ],
+        "properties": {
+          "anwendungsbereich": {
+            "type": "object",
+            "description": "`am_verteilernetz`, `bilanzieller_ausgleich_durch_vnb`,\n`vermarktung_durch_uenb`, `nur_bahnstromnetz`: the facts of Tenorziffer 1."
+          },
+          "viertelstunden": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "`beginn`, `ausfallarbeit_kwh`, `intraday` (`index`, `eur_mwh`) and\n`rebap_eur_mwh` per quarter hour."
+          }
+        },
+        "additionalProperties": false
+      },
       "netzbilanzd.Balance": {
         "type": "object",
         "description": "BALANCING v0.9 data with quantities retained as decimal text.",
@@ -53197,6 +53801,20 @@
           "document": {
             "type": "string",
             "description": "Original JSON text preserves exact numeric quantities across the browser boundary."
+          }
+        },
+        "additionalProperties": false
+      },
+      "netzbilanzd.KostenanerkennungRequest": {
+        "type": "object",
+        "description": "What the year paid.",
+        "required": [
+          "aufwendungsersatz_eur"
+        ],
+        "properties": {
+          "aufwendungsersatz_eur": {
+            "type": "string",
+            "description": "The Aufwendungsersatz paid for the year in EUR, signed."
           }
         },
         "additionalProperties": false
@@ -53721,6 +54339,99 @@
           }
         },
         "additionalProperties": false
+      },
+      "netzbilanzd.QuartalNachweis": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/netzbilanzd.QuartalVersion",
+            "description": "The figures."
+          },
+          {
+            "type": "object",
+            "required": [
+              "anpassungen"
+            ],
+            "properties": {
+              "anpassungen": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                },
+                "description": "The adjustments the figures were formed from."
+              }
+            }
+          }
+        ],
+        "description": "A version with the adjustments that prove it."
+      },
+      "netzbilanzd.QuartalRequest": {
+        "type": "object",
+        "description": "The adjustments of a quarter, and those adjoining it.",
+        "required": [
+          "anpassungen"
+        ],
+        "properties": {
+          "anpassungen": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "`tr_id`, `von`, `bis`, `ausfallarbeit_kwh`,\n`vom_vorgelagerten_nb_angefordert` and `vorab_informationen` (when each\nnotice reached the operator) per adjustment."
+          }
+        },
+        "additionalProperties": false
+      },
+      "netzbilanzd.QuartalVersion": {
+        "type": "object",
+        "description": "One recorded version of a quarter's figures.",
+        "required": [
+          "jahr",
+          "quartal",
+          "version",
+          "erfasst_am",
+          "ausfallarbeit_mwh",
+          "rechtzeitig_mwh",
+          "veroeffentlichungspflichtig",
+          "veroeffentlichung_bis"
+        ],
+        "properties": {
+          "ausfallarbeit_mwh": {
+            "type": "string",
+            "description": "Ausfallarbeit of the VNB's own measures in MWh."
+          },
+          "erfasst_am": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the version was recorded."
+          },
+          "jahr": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Calendar year."
+          },
+          "quartal": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Quarter, 1–4."
+          },
+          "rechtzeitig_mwh": {
+            "type": "string",
+            "description": "Of that, with a timely Vorab-Information."
+          },
+          "veroeffentlichung_bis": {
+            "type": "string",
+            "description": "The last day to publish them (YYYY-MM-DD)."
+          },
+          "veroeffentlichungspflichtig": {
+            "type": "boolean",
+            "description": "10 GWh or more: the figures must be published."
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1 for the first figures, counted up by each correction."
+          }
+        }
       },
       "netzbilanzd.Receipt": {
         "type": "object",

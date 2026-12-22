@@ -71,10 +71,7 @@ pub struct NetzbilanzConfig {
     /// retention of the event feed, and the loopback admission of `just dev`.
     #[serde(default)]
     pub subscriptions: mako_service::subscriptions::SubscriptionsConfig,
-    /// HMAC-SHA256 secret for verifying INBOUND REMADV CloudEvents on
-    /// `POST /webhooks/remadv`. When unset the endpoint accepts unsigned bodies
-    /// (dev mode); set it in production so a forged REMADV cannot mark a
-    /// Bilanzkreis INVOIC paid/disputed.
+    /// Standard Webhooks key for REMADV. Omit to refuse all deliveries.
     #[serde(default)]
     pub inbound_secret: Option<String>,
     /// The Netzbetreiber's Zahlungsziel: how many Werktage after the
@@ -129,9 +126,7 @@ impl NetzbilanzConfig {
     pub fn check_auth_posture(&self) -> anyhow::Result<()> {
         if self.allow_insecure_no_auth {
             tracing::warn!(
-                "netzbilanzd: allow_insecure_no_auth is set — invoice dispatch, Storno, \
-                 mark-paid, the § 147 AO audit export and the Kostenblatt submission are \
-                 served to any caller, and the REMADV webhook accepts unsigned bodies"
+                "netzbilanzd: local startup permits dev claims. Webhooks still require signatures."
             );
             return Ok(());
         }
@@ -157,12 +152,7 @@ impl NetzbilanzConfig {
             );
         }
         if self.inbound_secret.is_none() {
-            fehlt.push(
-                "inbound_secret — without it POST /api/v1/webhooks/remadv accepts any \
-                 unsigned body, and a forged REMADV marks an invoice paid or disputes one \
-                 that was not"
-                    .to_owned(),
-            );
+            fehlt.push("Set inbound_secret to receive signed REMADV deliveries.".to_owned());
         }
         if self.erp_webhook_url.is_some() && self.erp_webhook_secret.is_none() {
             fehlt.push(

@@ -5,6 +5,7 @@
 //! | [`evaluate`] | 55001, 55077, 44001 | `E_0622` / `E_3005` „Prüfen, ob Anmeldung direkt ablehnbar" |
 //! | [`evaluate_abmeldung`] | 55004, 44004 | `E_0607` / `E_3019` „Abmeldung prüfen" |
 //! | [`evaluate_neuanlage`] | 55600, 55601 | `E_0608` „Anmeldung einer Zuordnung" |
+//! | [`produktpaket::waehle_produktpaket`] | 55001, 55077, 55600, 55601 | none — the Produktpaket walk of UTILMD AHB Strom 2.2 Kap. 5.3 |
 //!
 //! They are separate functions because the trees have separate Codelisten:
 //! `A02` is „Marktlokation nimmt nicht an der Marktkommunikation teil" in
@@ -40,6 +41,7 @@ pub mod anmeldung;
 pub mod config;
 pub mod lieferbeginn;
 pub mod neuanlage;
+pub mod produktpaket;
 pub mod types;
 
 /// The Entscheidungsbaum each NB walk answers from, per Sparte.

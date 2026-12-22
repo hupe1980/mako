@@ -8,7 +8,7 @@
   "schema_version": 2,
   "source": {
     "file": "REQOTE_MIG_1.3c.pdf",
-    "pdftotext": "26.10.0",
+    "pdftotext": "26.12.0",
     "sha256": "6447176dbec93c80a750de98c81cd0d6168c345119c39d8054ad85d66279c631",
     "title": "REQOTE MIG 1.3c"
   },

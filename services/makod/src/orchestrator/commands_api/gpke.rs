@@ -474,6 +474,19 @@ async fn dispatch_addressed_anmeldung(
         None
     };
     let malo_id = extract_malo_id(payload)?;
+    // `CCI+Z65` and the optional products the LF asks for; the renderer
+    // holds them to the Codeliste der Konfigurationen 1.4 Kap. 6.1.
+    let produktpaket = payload
+        .get("produktpaket")
+        .cloned()
+        .map(mako_service::json_from_value::<mako_engine::payload::ProduktpaketVorgabe>)
+        .transpose()
+        .map_err(|e| {
+            DispatchError::InvalidPayload(format!(
+                "produktpaket: {{umsetzung: vollumfaenglich|in_teilen, eigenschaften, \
+                 prognose_max_kwh, prognose_min_kwh, prognose_kwh}} — {e}"
+            ))
+        })?;
 
     let process_date = payload
         .get(process_date_key)
@@ -585,6 +598,7 @@ async fn dispatch_addressed_anmeldung(
         tranchengroesse: payload.get("tranchengroesse").cloned(),
         // `SG8 SEQ+Z01`, `SEQ+Z75` and the `SG12` Kunde — Muss on 55001.
         kundendaten,
+        produktpaket: produktpaket.map(Box::new),
     };
 
     // Every Anfrage is rendered and held against its profile before anything
@@ -595,7 +609,7 @@ async fn dispatch_addressed_anmeldung(
             &mako_gpke::lf_anmeldung::LfAnmeldungState::New,
             domain_cmd.clone(),
         )
-        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+        .map_err(|e| DispatchError::Engine(e.into()))?;
         super::eog_stammdaten::refuse_what_the_gate_refuses(
             state,
             &latest_format_version(),
@@ -1551,7 +1565,7 @@ pub(super) async fn dispatch_neuanlage_antwort(
                 tranche: tranche.clone(),
             };
             let out = mako_gpke::GpkeNeuanlageWorkflow::handle(current, cmd.clone())
-                .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+                .map_err(|e| DispatchError::Engine(e.into()))?;
             super::eog_stammdaten::refuse_what_the_gate_refuses(state, fv, &out.outbox)?;
             Ok(cmd)
         },
@@ -1660,7 +1674,7 @@ pub(super) async fn dispatch_lf_neuanlage(
             &mako_gpke::lf_anmeldung::LfAnmeldungState::New,
             domain_cmd.clone(),
         )
-        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+        .map_err(|e| DispatchError::Engine(e.into()))?;
         super::eog_stammdaten::refuse_what_the_gate_refuses(state, &format_version, &out.outbox)?;
     }
 
@@ -1967,7 +1981,7 @@ pub(super) async fn dispatch_abrechnungsdaten_bearbeitungsstand(
         move |current, fv| {
             use mako_engine::workflow::Workflow as _;
             let out = mako_gpke::GpkeAbrechnungsdatenWorkflow::handle(current, cmd.clone())
-                .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+                .map_err(|e| DispatchError::Engine(e.into()))?;
             super::eog_stammdaten::refuse_what_the_gate_refuses(state, fv, &out.outbox)?;
             Ok(cmd)
         },
@@ -2370,7 +2384,7 @@ pub(super) async fn dispatch_gpke_sperrung_lf_beauftragen(
         &Default::default(),
         domain_cmd.clone(),
     )
-    .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+    .map_err(|e| DispatchError::Engine(e.into()))?;
     super::eog_stammdaten::refuse_what_the_gate_refuses(
         state,
         &workflow_id.format_version,
@@ -2568,7 +2582,7 @@ pub(super) async fn dispatch_gpke_sperrung_lf_stornieren(
     let cmd = SperrungLfCommand::SendStornierung { message_ref };
     let output =
         <GpkeSperrungLfWorkflow as mako_engine::workflow::Workflow>::handle(&current, cmd.clone())
-            .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+            .map_err(|e| DispatchError::Engine(e.into()))?;
     super::eog_stammdaten::refuse_what_the_gate_refuses(
         state,
         &identity.workflow_id.format_version,
@@ -2677,7 +2691,7 @@ pub(super) async fn dispatch_gpke_eog_anmelden(
     {
         use mako_engine::workflow::Workflow as _;
         let out = GpkeEogWorkflow::handle(&mako_gpke::EogState::New, domain_cmd.clone())
-            .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+            .map_err(|e| DispatchError::Engine(e.into()))?;
         super::eog_stammdaten::refuse_what_the_gate_refuses(state, &version, &out.outbox)?;
     }
 
@@ -2896,7 +2910,7 @@ pub(super) async fn dispatch_gpke_eog_antwort(
                 stammdaten: marktlokation.stammdaten,
             };
             let out = mako_gpke::GpkeEogWorkflow::handle(current, cmd.clone())
-                .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+                .map_err(|e| DispatchError::Engine(e.into()))?;
             super::eog_stammdaten::refuse_what_the_gate_refuses(state, fv, &out.outbox)?;
             Ok(cmd)
         },
@@ -2971,7 +2985,7 @@ pub(super) fn cmd_gpke_zuordnung_aufheben<'a>(
                 |current, fv| {
                     let cmd = SupplierChangeCommand::SendAufhebungen;
                     let output = GpkeSupplierChangeWorkflow::handle(current, cmd.clone())
-                        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+                        .map_err(|e| DispatchError::Engine(e.into()))?;
                     super::eog_stammdaten::refuse_what_the_gate_refuses(s, fv, &output.outbox)?;
                     Ok(cmd)
                 },
@@ -3172,7 +3186,7 @@ async fn dispatch_gpke_zuordnungsmeldung(
                 }
                 let cmd = mako_gpke::BeendigungZuordnungCommand::SendeMeldung(Box::new(domain_cmd));
                 let out = GpkeBeendigungZuordnungWorkflow::handle(current, cmd.clone())
-                    .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+                    .map_err(|e| DispatchError::Engine(e.into()))?;
                 super::eog_stammdaten::refuse_what_the_gate_refuses(state, fv, &out.outbox)?;
                 Ok(cmd)
             },
@@ -3442,7 +3456,7 @@ async fn dispatch_gpke_nb_lieferende_ankuendigen(
     {
         let new = mako_gpke::NbLieferendeState::New;
         let out = mako_gpke::GpkeNbLieferendeWorkflow::handle(&new, domain_cmd.clone())
-            .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+            .map_err(|e| DispatchError::Engine(e.into()))?;
         let angekuendigt = out
             .events
             .iter()

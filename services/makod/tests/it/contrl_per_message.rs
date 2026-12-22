@@ -294,6 +294,33 @@ async fn a_released_terminator_in_the_reference_does_not_change_the_unt_count() 
 /// of it is dispatched, and the sender is owed the per-message CONTRL.
 #[tokio::test]
 async fn the_rest_door_rejects_the_whole_file_and_owes_the_contrl() {
+    let payload = rest_rejection(interchange(55001, OWN_STROM, "500")).await;
+    assert_eq!(payload["messages"][0]["identity"]["message_ref"], "2");
+}
+
+#[tokio::test]
+async fn readable_members_do_not_authorize_an_invalid_trailer() {
+    let member = message(55001, OWN_STROM, "1");
+    let good =
+        format!("UNB+UNOC:3+{COUNTERPARTY}:500+{OWN_STROM}:500+261001:0700+IC9'{member}UNZ+1+IC9'");
+    for (trailer, code) in [("UNZ+0+IC9", "29"), ("UNZ+1+OTHER", "28")] {
+        let wire = good.replace("UNZ+1+IC9", trailer);
+        assert!(parse(&wire).iter().all(Result::is_ok));
+        let payload = rest_rejection(wire).await;
+        assert_eq!(payload["syntax_error"], code, "{payload}");
+    }
+    let (body, _) = good.rsplit_once("UNT+").unwrap();
+    let wire = format!("{body}UNT+2+1'UNZ+1+IC9'");
+    let Syntaxpruefung::Nachrichten(errors) = syntaxpruefung(wire.as_bytes(), &parse(&wire)) else {
+        panic!("UNT belongs to its message");
+    };
+    assert_eq!(errors[0].location.service_segment(), Some("UNT"));
+    assert_eq!(errors[0].location.error().code(), "29");
+    let payload = rest_rejection(wire).await;
+    assert_eq!(payload["messages"][0]["identity"]["message_ref"], "1");
+}
+
+async fn rest_rejection(wire: String) -> serde_json::Value {
     use tower::ServiceExt as _;
 
     let store = SlateDbStore::open_in_memory().await.expect("store");
@@ -330,7 +357,7 @@ async fn the_rest_door_rejects_the_whole_file_and_owes_the_contrl() {
         .oneshot(
             axum::http::Request::post("/edifact")
                 .header("content-type", "application/edifact")
-                .body(axum::body::Body::from(interchange(55001, OWN_STROM, "500")))
+                .body(axum::body::Body::from(wire))
                 .expect("request"),
         )
         .await
@@ -359,8 +386,6 @@ async fn the_rest_door_rejects_the_whole_file_and_owes_the_contrl() {
     let contrl = queued
         .first()
         .unwrap_or_else(|| panic!("the CONTRL is owed: {}", String::from_utf8_lossy(&body)));
-    assert_eq!(
-        contrl.payload["messages"][0]["identity"]["message_ref"],
-        "2"
-    );
+    assert_eq!(queued.len(), 1);
+    contrl.payload.clone()
 }

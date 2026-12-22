@@ -340,7 +340,11 @@ fn release_replay(day: &serde_json::Value) -> serde_json::Value {
         "day":day,"at":"2026-03-28T09:00:00Z","identical":true,
         "digest_recorded":"a".repeat(64),"digest_recomputed":"a".repeat(64),
         "routes_recorded":"70b43be1597ad31ff832a2609364ddfe2f58a3df38ec09ea7650483e35c521cc",
-        "routes_current_match":false,"intraday":[{"auction":"ida1","identical":true}]
+        "seq":12,"differences":[],"routes_current_match":false,
+        "intraday":[
+            {"auction":"ida1","seq":13,"digest_recorded":"b".repeat(64),"identical":true,"problem":null},
+            {"auction":"ida3","seq":16,"digest_recorded":"c".repeat(64),"identical":true,"problem":null}
+        ]
     })
 }
 
@@ -433,7 +437,15 @@ fn frozen_nomination_covers_the_berlin_day_and_rejects_drift_before_output() {
                 ("/digest_recomputed", "b".repeat(64).into()),
                 ("/digest_recorded", "b".repeat(64).into()),
                 ("/identical", false.into()),
+                ("/differences", serde_json::json!(["rules changed"])),
                 ("/intraday/0/identical", false.into()),
+                ("/intraday/0/problem", "withdrawn".into()),
+                ("/intraday/0/digest_recorded", "A".repeat(64).into()),
+                ("/intraday/0/digest_recorded", "a".repeat(63).into()),
+                ("/intraday/0/auction", "ida4".into()),
+                ("/intraday/1/auction", "ida1".into()),
+                ("/intraday/0/seq", 12.into()),
+                ("/intraday/1/seq", 13.into()),
             ] {
                 let mut replay = release_replay(&input["day"]);
                 *replay.pointer_mut(path).unwrap() = value;

@@ -68,7 +68,8 @@ impl ServiceBuilder {
         Self {
             router: self
                 .router
-                .layer(TraceLayer::new_for_http().make_span_with(route_span)),
+                .layer(TraceLayer::new_for_http().make_span_with(route_span))
+                .layer(axum::middleware::from_fn(scope_traceparent)),
         }
     }
 
@@ -245,6 +246,18 @@ pub(crate) fn method_label(method: &axum::http::Method) -> &'static str {
         Method::PATCH => "PATCH",
         _ => "_OTHER",
     }
+}
+
+tokio::task_local! {
+    pub(crate) static TRACEPARENT: Option<String>;
+}
+
+async fn scope_traceparent(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let parent = crate::webhook::request_traceparent(req.headers()).map(str::to_owned);
+    TRACEPARENT.scope(parent, next.run(req)).await
 }
 
 /// The DEBUG `request` span of one request: its method, the route template

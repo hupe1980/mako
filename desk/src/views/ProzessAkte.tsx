@@ -19,6 +19,7 @@ import { Icon } from "../design/Icon";
 import { Angabe, AngabenListe } from "../design/ListDetail";
 import { Panel } from "../design/Panel";
 import { SourceChip } from "../design/SourceChip";
+import { Status, type StatusTon } from "../design/Status";
 import { formatInstant } from "../format/date";
 import { useT } from "../i18n";
 import { useVorschlaege } from "../inbox/quellen";
@@ -30,20 +31,18 @@ import { SwitchBriefing } from "./SwitchBriefing";
 import { useHistorie, Verlauf } from "./Verlauf";
 
 /** processd's state, in its status colour: done, refused, or still in progress. */
-const TON: Record<string, string> = {
-  completed: "bg-done-fill text-done",
-  rejected: "bg-critical-fill text-critical",
-  failed: "bg-critical-fill text-critical",
-  antwortfrist_abgelaufen: "bg-critical-fill text-critical",
+const TON: Record<string, StatusTon> = {
+  completed: "done",
+  rejected: "critical",
+  failed: "critical",
+  antwortfrist_abgelaufen: "critical",
 };
 
 function Zustand({ state }: { state: string }) {
   return (
-    <span
-      className={`ml-3 inline-flex h-6 items-center rounded-full px-2.5 align-middle text-body font-semibold ${TON[state] ?? "bg-info-fill text-info"}`}
-    >
+    <Status gross ton={TON[state] ?? "info"} className="ml-3">
       {zustand(state)}
-    </span>
+    </Status>
   );
 }
 
@@ -66,7 +65,7 @@ function Schrittleiste({ liste }: { liste: Schritt[] }) {
               s.stand === "erledigt"
                 ? "bg-done-fill text-done"
                 : s.stand === "jetzt"
-                  ? "bg-accent ring-4 ring-[color-mix(in_srgb,var(--accent)_18%,transparent)]"
+                  ? "bg-accent ring-4 ring-accent-fill"
                   : "border border-separator"
             }`}
           >
@@ -122,7 +121,7 @@ function StandRegler({
           aria-hidden="true"
           className="absolute top-1/2 h-1 w-full -translate-y-1/2 rounded-full bg-fill-strong"
         />
-        <SliderThumb className="focus-ring top-1/2 size-4 rounded-full border border-separator bg-surface-raised shadow-popover data-[dragging]:bg-accent" />
+        <SliderThumb className="top-1/2 size-4 rounded-full border border-separator bg-surface-raised shadow-popover data-[dragging]:bg-accent" />
       </SliderTrack>
     </Slider>
   );
@@ -277,7 +276,7 @@ function DocumentDecision({ f, wartend }: { f: Freigabe; wartend: Answer | undef
     <>
       <section
         aria-labelledby={id}
-        className="squircle flex flex-wrap items-center gap-4 rounded-panel border border-[color-mix(in_srgb,var(--accent)_30%,transparent)] bg-[color-mix(in_srgb,var(--accent)_7%,var(--surface))] px-6 py-4"
+        className="squircle flex flex-wrap items-center gap-4 rounded-panel border border-accent/30 bg-accent-fill px-6 py-4"
       >
         <div className="min-w-0 flex-1">
           <h2 id={id} className="m-0 text-headline">
@@ -407,7 +406,7 @@ export function ProzessAkte({
               <Link
                 to="/prozess"
                 search={{}}
-                className="focus-ring rounded-[4px] text-accent underline underline-offset-2"
+                className="rounded-mark text-accent underline underline-offset-2"
               >
                 {k.titel}
               </Link>
@@ -436,7 +435,7 @@ export function ProzessAkte({
                       <Link
                         to="/lokation/$id"
                         params={{ id: p.malo_id }}
-                        className="focus-ring rounded-[4px] text-accent underline underline-offset-2"
+                        className="rounded-mark text-accent underline underline-offset-2"
                       >
                         {f}
                       </Link>
@@ -444,7 +443,7 @@ export function ProzessAkte({
                       <Link
                         to="/gegenpartei/$mpId/$rolle"
                         params={{ mpId: akte.mp_id, rolle: akte.rolle }}
-                        className="focus-ring rounded-[4px] text-accent underline underline-offset-2"
+                        className="rounded-mark text-accent underline underline-offset-2"
                       >
                         {f}
                       </Link>
@@ -503,7 +502,7 @@ export function ProzessAkte({
               <Link
                 to="/klaerfall/$id"
                 params={{ id: fall.data.id }}
-                className="focus-ring rounded-[4px] text-body text-accent underline underline-offset-2"
+                className="rounded-mark text-body text-accent underline underline-offset-2"
               >
                 {t.klaerfall.zustellbelege.fallOeffnen}
               </Link>

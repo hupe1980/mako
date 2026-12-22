@@ -95,6 +95,10 @@ pub enum Error {
     #[error("EDIFACT parse error: {0}")]
     Parse(#[from] edifact::EdifactError),
 
+    /// A decoded value lies outside the repertoire declared in UNB.
+    #[error("EDIFACT character repertoire: {0}")]
+    Repertoire(Box<edifact::ValidationIssue>),
+
     /// Writing an EDIFACT structure failed (envelope or segment serialization).
     ///
     /// Distinct from [`Parse`](Self::Parse): the input was accepted, but the
@@ -205,6 +209,13 @@ pub enum Error {
         report: EdiEnergyReport,
     },
 
+    /// A Produktpaket the Codeliste der Konfigurationen does not admit.
+    #[error("{reason}")]
+    Produktpaket {
+        /// Which product, and which rule it breaks.
+        reason: String,
+    },
+
     /// A wrapped I/O error (e.g. from reader-based parsing).
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
@@ -216,31 +227,6 @@ pub enum Error {
     /// never produces this error.
     #[error("profile configuration error: {0}")]
     Profile(#[from] ProfileError),
-
-    /// The UNZ message count does not match the number of UNH…UNT pairs found
-    /// in the interchange.
-    ///
-    /// Indicates a truncated, padded, or tampered interchange.
-    #[error(
-        "interchange UNZ count mismatch: UNZ declared {declared} message(s) but {actual} were found"
-    )]
-    InterchangeCountMismatch {
-        /// Count declared in the UNZ segment.
-        declared: usize,
-        /// Count of UNH…UNT message windows actually found.
-        actual: usize,
-    },
-
-    /// The interchange control reference in UNZ does not match the one in UNB.
-    ///
-    /// Per EDIFACT syntax, UNZ DE 0036 must equal UNB DE 0020.
-    #[error("interchange control reference mismatch: UNB has {unb_ref:?} but UNZ has {unz_ref:?}")]
-    InterchangeRefMismatch {
-        /// Control reference from the UNB segment.
-        unb_ref: String,
-        /// Control reference from the UNZ segment.
-        unz_ref: String,
-    },
 
     /// A message's `NAD` party MP-ID disagrees with the interchange envelope.
     ///
@@ -307,7 +293,9 @@ impl miette::Diagnostic for Error {
     fn code<'a>(&'a self) -> Option<Box<dyn std::fmt::Display + 'a>> {
         let code = match self {
             Error::Parse(_) => "edi-energy::parse",
+            Error::Repertoire(_) => "edi-energy::repertoire",
             Error::Serialize(_) => "edi-energy::serialize",
+            Error::Produktpaket { .. } => "edi-energy::produktpaket",
             Error::FeatureNotEnabled { .. } => "edi-energy::feature-not-enabled",
             Error::UnknownMessageType { .. } => "edi-energy::unknown-message-type",
             Error::MissingSegment(_) => "edi-energy::missing-segment",
@@ -324,8 +312,6 @@ impl miette::Diagnostic for Error {
             Error::Validation { .. } => "edi-energy::validation",
             Error::Io(_) => "edi-energy::io",
             Error::Profile(_) => "edi-energy::profile-config",
-            Error::InterchangeCountMismatch { .. } => "edi-energy::interchange-count-mismatch",
-            Error::InterchangeRefMismatch { .. } => "edi-energy::interchange-ref-mismatch",
             Error::InterchangePartyMismatch { .. } => "edi-energy::interchange-party-mismatch",
             Error::TooManyMessages { .. } => "edi-energy::too-many-messages",
             Error::DtmNotAnInstant { .. } => "edi-energy::dtm-not-an-instant",

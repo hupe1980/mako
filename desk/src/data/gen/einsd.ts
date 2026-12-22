@@ -189,6 +189,10 @@ export interface EinsdTools {
       imesys_rollout_datum: BusinessDate | null;
       pilot_wind_basis: string | null;
       sect51_optin_erklaert_am: BusinessDate | null;
+      /**
+       * § 100 Abs. 7 EEG 2023 — a claim to the Einspeisevergütung on 31.12.2020.
+       */
+      verguetungsanspruch_ende_2020: boolean | null;
       veraeusserungsform_notification_sent_at: Instant | null;
       /**
        * When the 180-day Förderende alert was emitted; NULL until it is.
@@ -417,6 +421,10 @@ export interface AnlageRow {
   imesys_rollout_datum: BusinessDate | null;
   pilot_wind_basis: string | null;
   sect51_optin_erklaert_am: BusinessDate | null;
+  /**
+   * § 100 Abs. 7 EEG 2023 — a claim to the Einspeisevergütung on 31.12.2020.
+   */
+  verguetungsanspruch_ende_2020: boolean | null;
   veraeusserungsform_notification_sent_at: Instant | null;
   /**
    * When the 180-day Förderende alert was emitted; NULL until it is.
@@ -492,4 +500,4 @@ export interface SettlementReceipt {
 export const einsdUntyped = ["check_einspeiseverguetung_anspruch","check_sect44b_quota","get_aw_reduktionen","get_compliance_status","get_epex_monthly_price","get_marktwert","get_policy","get_settlement_state_history","import_epex_monthly_price","import_marktwert","list_plants","lookup_statutory_rate","lookup_verguetungssatz","trigger_settle"] as const;
 
 /** Each typed tool's fingerprint (src/data/oberflaeche.ts): what the drift banner compares. */
-export const einsdOberflaeche: Record<string, string> = {"explain_settlement":"4e152fa6","get_plant":"59258017","list_expiring":"8aaa1be8","list_plants_without_mastr":"1cb26065","list_settlements":"e7651cdf","list_unsettled_plants":"91478614"};
+export const einsdOberflaeche: Record<string, string> = {"explain_settlement":"4e152fa6","get_plant":"32f83b95","list_expiring":"3f47611a","list_plants_without_mastr":"1cb26065","list_settlements":"e7651cdf","list_unsettled_plants":"c3e9d47c"};

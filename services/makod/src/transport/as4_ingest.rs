@@ -524,7 +524,7 @@ impl BdewAs4IngestHandler {
         let header = self.ingest.platform.parse_interchange_header(edifact)?;
         let recipient_mp_id = header.receiver_id.as_ref();
         let msg_id = first.message_id();
-        let results: Vec<_> = self.ingest.platform.parse_interchange(edifact).collect();
+
         use crate::transport::message_evidence::MarketExchange;
         use mako_engine::{event_store::EventStore as _, registry::ProcessRegistry as _};
         let store = &self.evidence.store;
@@ -537,25 +537,34 @@ impl BdewAs4IngestHandler {
             time: received_at,
             sent: false,
         };
-        if results.iter().any(Result::is_err) {
-            for (index, member) in results.iter().enumerate() {
-                if let Ok(msg) = member {
-                    exchange.record(store, tenant, index, msg, None).await?;
+        let messages = match self.ingest.platform.parse_interchange_full(edifact) {
+            Ok(file) => file
+                .messages
+                .into_iter()
+                .map(|member| member.message)
+                .collect::<Vec<_>>(),
+            Err(error) => {
+                tracing::warn!(%error, "AS4 interchange rejected");
+                // Streaming recovers evidence for readable members, never dispatch authority.
+                let results: Vec<_> = self.ingest.platform.parse_interchange(edifact).collect();
+                for (index, member) in results.iter().enumerate() {
+                    if let Ok(msg) = member {
+                        exchange.record(store, tenant, index, msg, None).await?;
+                    }
                 }
+                crate::edifact_api::reject_broken_interchange(
+                    self.ingest.as_ref(),
+                    self.contrl_ack.as_deref(),
+                    edifact,
+                    &results,
+                    msg_id,
+                    received_at,
+                    &receipt,
+                )
+                .await?;
+                return Ok(());
             }
-            crate::edifact_api::reject_broken_interchange(
-                self.ingest.as_ref(),
-                self.contrl_ack.as_deref(),
-                edifact,
-                &results,
-                msg_id,
-                received_at,
-                &receipt,
-            )
-            .await?;
-            return Ok(());
-        }
-        let messages: Vec<_> = results.into_iter().collect::<Result<_, _>>()?;
+        };
         if let Some(service) = self.contrl_ack.as_deref() {
             let refs: Vec<_> = messages.iter().collect();
             service
@@ -1275,158 +1284,72 @@ impl BdewAs4IngestHandler {
             return Ok(());
         }
 
-        // ── EDIFACT dispatch ──────────────────────────────────────────
-        // Collect parsed messages so they can be passed to ContrlAckService
-        // after the dispatch loop (CONTRL AHB 1.0 Kap. 2.3.1 Gas obligation).
-        // The recipient MP-ID (UNB DE0010) drives Sparte detection and the
-        // CONTRL sender MP-ID.
-        let (interchange_ref, recipient_mp_id): (String, String) =
-            if let Ok(pi) = self.ingest.platform.parse_interchange_full(edifact) {
-                (
-                    pi.header.control_ref.to_string(),
-                    pi.header.receiver_id.to_string(),
-                )
-            } else {
-                (msg_id.clone(), String::new())
-            };
-        // ── Syntax check of the whole Übertragungsdatei first ─────────
-        //
-        // CONTRL AHB 1.0 Kap. 1.3: one CONTRL per Übertragungsdatei, which
-        // „entweder … bestätigt oder die gesamte Übertragungsdatei
-        // zurückgewiesen" — and Kap. 1.2: on a syntax error „alle in der
-        // Übertragungsdatei enthaltenen Geschäftsvorfälle [werden] vom
-        // Empfänger nicht verarbeitet". So the file is parsed in full before
-        // any message is dispatched, and a file with a broken message beside
-        // readable ones dispatches none of them.
-        let results: Vec<Result<edi_energy::AnyMessage, edi_energy::Error>> = self
-            .ingest
-            .platform
-            .parse_interchange(std::io::Cursor::new(edifact))
-            .collect();
-        let broken = results.iter().filter(|r| r.is_err()).count();
-        if broken > 0 && broken < results.len() {
-            // The AS4 handoff succeeds. Its signed receipt anchors the one CONTRL for the file.
-            *routed = true;
-            return Ok(());
-        }
-        let mut accepted = 0usize;
-        let mut rejected = 0usize;
-        // `UCI` DE 0085 of the Syntaxfehlermeldung, if one is owed. The
-        // segment carries one code, so it is the first fault that names
-        // the file (§5.3.3 reports at the lowest level that can express
-        // a fault, and an interchange-level UCI has no lower level here).
-        let mut first_syntax_error = crate::contrl_ack::SyntaxFehler::UngueltigerWert;
-        let mut saw_syntax_error = false;
-        for result in results {
-            match result {
-                Err(e) => {
-                    rejected += 1;
-                    if !saw_syntax_error {
-                        first_syntax_error = crate::contrl_ack::SyntaxFehler::from_parse_error(&e);
-                        saw_syntax_error = true;
-                    }
-                    // Deliberately *not* counted as a validation failure.
-                    // `makod_validation_failed_total` carries a message type
-                    // and a release, and a message that did not parse has
-                    // neither. Counting it under fixed labels such as
-                    // `("edifact", "parse_error")` would make the metric
-                    // report a message type that does not exist and bury
-                    // the AHB failures it is for. The dead letter below is
-                    // the record, and it alerts as
-                    // `makod_dead_letter_recorded_total{reason="processing_error"}`.
-                    //
-                    // § 147 AO / GoBD: a message that fails to parse inside an
-                    // otherwise-accepted interchange must leave a durable
-                    // trace — the AS4 receipt confirms receipt of the whole
-                    // interchange, so a metric + log alone would make the
-                    // failed message vanish from the audit trail.
-                    {
-                        use mako_engine::dead_letter::{AuditContext, DeadLetterReason};
-                        self.ingest
-                            .dl_sink
-                            .reject(&DeadLetterReason::ProcessingError {
-                                message: format!("EDIFACT parse error: {e}"),
-                                context: AuditContext::now()
-                                    .with_message_type("UNPARSEABLE")
-                                    .with_message_ref(msg_id.as_str()),
-                            })
-                            .await?;
-                    }
-                    tracing::warn!(
-                        as4_message_id = %msg_id,
-                        error          = %e,
-                        "AS4 ingest: EDIFACT parse error — dead-lettered",
-                    );
+        let file = match self.ingest.platform.parse_interchange_full(edifact) {
+            Ok(file) => file,
+            Err(error) => {
+                let mut results: Vec<_> = self.ingest.platform.parse_interchange(edifact).collect();
+                // A readable member needs receipt-bound rejection evidence. Without
+                // a trusted UNB there is no authenticated interchange to receipt.
+                if unb.is_some() && results.iter().any(Result::is_ok) {
+                    *routed = true;
+                    return Ok(());
                 }
-                Ok(msg) => {
-                    let message_type = msg.try_message_type().map(|t| t.to_string());
-                    let pid = crate::edifact_api::routing_pid(&msg);
-                    let workflow = pid
-                        .and_then(|p| self.ingest.resolve_workflow(p.as_u32(), &recipient_mp_id))
-                        .map(str::to_owned);
-
-                    // Same classifier as the REST door — the two used
-                    // to decide independently, and a PID-less non-CONTRL
-                    // message was `NoPid` (accepted, unrecorded) here
-                    // and `MissingPid` (dead-lettered) there.
-                    let status = MessageStatus::classify(&msg, pid, workflow.as_deref());
-
-                    tracing::info!(
-                        as4_message_id = %msg_id,
-                        message_type   = ?message_type,
-                        pid            = pid.map(|p| p.as_u32()),
-                        workflow       = ?workflow,
-                        status         = ?status,
-                        "AS4 ingest: EDIFACT message dispatched",
-                    );
-
-                    *routed |= status.is_unroutable()
-                        || (workflow.is_some() && self.ingest.dispatcher.is_some());
-                    accepted += 1;
+                if results.is_empty() || unb.is_none() {
+                    results = vec![Err(error)];
                 }
+                let mut first = None;
+                for e in results.into_iter().filter_map(Result::err) {
+                    first.get_or_insert_with(|| {
+                        crate::contrl_ack::SyntaxFehler::from_parse_error(&e)
+                    });
+                    use mako_engine::dead_letter::{AuditContext, DeadLetterReason};
+                    self.ingest
+                        .dl_sink
+                        .reject(&DeadLetterReason::ProcessingError {
+                            message: format!("EDIFACT parse error: {e}"),
+                            context: AuditContext::now()
+                                .with_message_type("UNPARSEABLE")
+                                .with_message_ref(msg_id.as_str()),
+                        })
+                        .await?;
+                }
+                if let (Some(service), Some(header), Some(code)) =
+                    (self.contrl_ack.as_deref(), unb.as_ref(), first)
+                    && let Err(e) = service
+                        .emit_syntax_error(edifact, header, code, observed_at, &refusal_key())
+                        .await
+                {
+                    use mako_engine::dead_letter::{AuditContext, DeadLetterReason};
+                    self.ingest
+                        .dl_sink
+                        .reject(&DeadLetterReason::ProcessingError {
+                            message: format!("contrl_syntaxfehler_failed: {e}"),
+                            context: AuditContext::from_interchange(
+                                &header.sender_id,
+                                &header.receiver_id,
+                                &header.control_ref,
+                            )
+                            .with_message_type("CONTRL"),
+                        })
+                        .await?;
+                }
+                return Err(Reject::permanent(
+                    "AS4 payload contained no valid EDIFACT messages",
+                ));
             }
-        }
-
-        if accepted == 0 && rejected > 0 {
-            // Not one message in the Übertragungsdatei could be read, so
-            // the file is not processed further — which is exactly what
-            // a Syntaxfehlermeldung states (CONTRL AHB 1.0 Kap. 2.3.2 /
-            // Kap. 2.4.2). It is owed in **both** Sparten: Kap. 2.4 uses the
-            // CONTRL in Strom for nothing else. The `UNB` parsed, or
-            // `interchange_ref` would be the AS4 message id — Kap. 2.2.2.1
-            // makes a CONTRL impossible in that case and the dead letter
-            // above is the record instead.
-            if let Some(contrl_svc) = self.contrl_ack.as_deref()
-                && let Some(header) = unb.as_ref()
-                && let Err(e) = contrl_svc
-                    .emit_syntax_error(
-                        edifact,
-                        header,
-                        first_syntax_error,
-                        observed_at,
-                        &refusal_key(),
-                    )
-                    .await
-            {
-                use mako_engine::dead_letter::{AuditContext, DeadLetterReason};
+        };
+        *routed |= self.contrl_ack.is_some() && !file.messages.is_empty();
+        for member in &file.messages {
+            let msg = &member.message;
+            let pid = crate::edifact_api::routing_pid(msg);
+            let workflow = pid.and_then(|pid| {
                 self.ingest
-                    .dl_sink
-                    .reject(&DeadLetterReason::ProcessingError {
-                        message: format!("contrl_syntaxfehler_failed: {e}"),
-                        context: AuditContext::now()
-                            .with_message_type("CONTRL")
-                            .with_receiver_eic(recipient_mp_id.as_str())
-                            .with_message_ref(interchange_ref.as_str()),
-                    })
-                    .await?;
-            }
-            return Err(Reject::permanent(
-                "AS4 payload contained no valid EDIFACT messages",
-            ));
+                    .resolve_workflow(pid.as_u32(), &file.header.receiver_id)
+            });
+            let status = MessageStatus::classify(msg, pid, workflow);
+            *routed |=
+                status.is_unroutable() || (workflow.is_some() && self.ingest.dispatcher.is_some());
         }
-
-        // ── Gas CONTRL Empfangsbestätigung ────────────────────────────
-        *routed |= self.contrl_ack.is_some() && accepted > 0;
         // ── Synchronous receipt (BDEW AS4-Profil Kap. 2.2.4) ──────────────
         Ok(())
     }

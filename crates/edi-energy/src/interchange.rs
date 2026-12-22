@@ -32,14 +32,27 @@ pub struct InterchangeHeader {
     pub control_ref: Box<str>,
     /// EDIFACT syntax identifier from UNB S001 (DE 0001 — e.g. `"UNOC"`).
     pub syntax_id: Box<str>,
-    /// EDIFACT syntax version number from UNB S001 (DE 0002 — e.g. `3`).
-    pub syntax_version: u8,
+    /// Syntax version from UNB S001 DE 0002, serialized as its wire code.
+    #[cfg_attr(feature = "serde", serde(serialize_with = "serialize_syntax_version"))]
+    pub syntax_version: edifact::SyntaxVersion,
     /// Test indicator from UNB DE 0035.
     ///
     /// `true` when DE 0035 is `"1"`. Per Allgemeine Festlegungen V6.1d Kap. 3,
     /// interchanges with the test flag **must not** be processed as production
     /// messages. Reject at the ingest boundary and record a dead-letter entry.
     pub test_indicator: bool,
+}
+
+#[cfg(feature = "serde")]
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes fields by reference to serialize_with"
+)]
+fn serialize_syntax_version<S: serde::Serializer>(
+    version: &edifact::SyntaxVersion,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(version.code())
 }
 
 impl InterchangeHeader {
@@ -75,7 +88,7 @@ impl InterchangeHeader {
             transmission_datetime,
             control_ref: h.control_ref.into_boxed_str(),
             syntax_id: h.charset.to_string().into_boxed_str(),
-            syntax_version: h.syntax_version.number(),
+            syntax_version: h.syntax_version,
             test_indicator: h.test_indicator,
         }
     }

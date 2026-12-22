@@ -60,7 +60,7 @@ function Zeile({ h, onAusblenden }: { h: Hinweis; onAusblenden: (() => void) | u
               <Link
                 key={a.wert}
                 href={`/prozess?key=${a.wert}`}
-                className="focus-ring inline-flex h-6 items-center gap-1 rounded-full border border-separator bg-surface px-2 text-caption text-text no-underline data-[hovered]:bg-fill"
+                className="inline-flex h-6 items-center gap-1 rounded-full border border-separator bg-surface px-2 text-caption text-text no-underline data-[hovered]:bg-fill"
               >
                 {eintrag(k.anker, a.art)} <span>{a.wert}</span>
               </Link>
@@ -76,7 +76,7 @@ function Zeile({ h, onAusblenden }: { h: Hinweis; onAusblenden: (() => void) | u
           {onAusblenden && h.skill && (
             <AriaButton
               onPress={onAusblenden}
-              className="focus-ring ml-auto h-6 rounded-full px-2 text-caption text-text-2 data-[hovered]:bg-fill data-[hovered]:text-text"
+              className="ml-auto h-6 rounded-full px-2 text-caption text-text-2 data-[hovered]:bg-fill data-[hovered]:text-text"
             >
               {k.ausblenden(h.titel ?? h.skill)}
             </AriaButton>
@@ -128,7 +128,7 @@ export function Hinweise({ nurFuer }: { nurFuer?: string[] }) {
         <AriaButton
           onPress={() => setOffen(!offen)}
           aria-expanded={offen}
-          className="focus-ring flex items-center gap-1.5 rounded-[6px] py-1 text-headline text-text data-[hovered]:text-text-2"
+          className="flex items-center gap-1.5 rounded-item py-1 text-headline text-text data-[hovered]:text-text-2"
         >
           <Icon name="sparkle" size={13} className="text-ai" />
           {k.count(sichtbar.length, formatCount(sichtbar.length))}
@@ -153,7 +153,7 @@ export function Hinweise({ nurFuer }: { nurFuer?: string[] }) {
           {versteckt > 0 && (
             <AriaButton
               onPress={() => setAlle(!alle)}
-              className="focus-ring mt-1 mb-1 rounded-full text-caption text-text-2 data-[hovered]:text-text"
+              className="mt-1 mb-1 rounded-full text-caption text-text-2 data-[hovered]:text-text"
             >
               {alle ? k.wiederVerbergen : k.ausgeblendet(formatCount(versteckt))}
             </AriaButton>
@@ -164,7 +164,7 @@ export function Hinweise({ nurFuer }: { nurFuer?: string[] }) {
                 <AriaButton
                   key={s}
                   onPress={() => setAusgeblendet(s, false)}
-                  className="focus-ring rounded-full border border-separator px-2 data-[hovered]:bg-fill"
+                  className="rounded-full border border-separator px-2 data-[hovered]:bg-fill"
                 >
                   {k.einblenden(titelVon.get(s) ?? k.faehigkeit)}
                 </AriaButton>

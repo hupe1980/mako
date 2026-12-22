@@ -394,39 +394,40 @@ fn s50_flexibilitaetspraemie_biomasse() {
 // Post-EEG Spot (§21 post-Förderung)
 // ═══════════════════════════════════════════════════════════════════════════
 
-/// Post-EEG: 20-year-old 5 kWp plant feeds at EPEX spot.
-/// June EPEX avg: 6.1 ct/kWh. 420 kWh → 25.62 EUR.
+/// A roof from 2005, supported until 31.12.2025, is paid the Jahresmarktwert
+/// less the 0.228 ct/kWh published for 2026 — after its Förderendedatum.
 #[test]
-fn post_eeg_spot_positive_epex() {
+fn an_ausgefoerderte_anlage_is_paid_after_its_foerderende() {
+    let anlage = eeg_billing::AusgefoerderteAnlage {
+        inbetriebnahme: date!(2005 - 06 - 01),
+        leistung_kw: d("5"),
+        erzeugungsart: eeg_billing::ErzeugungsArt::SolarAufdach,
+        verguetungsanspruch_ende_2020: Some(true),
+        imesys_seit: None,
+    };
+    let weitergabe = anlage.weitergabe(date!(2026 - 03 - 01), d("4.5")).ok();
     let out = calculate_settlement(&SettleInput {
-        scheme: SettlementScheme::PostEeg { price_floor: None },
-        einspeisemenge_kwh: Some(d("420")),
-        marktwert_ct_kwh: Some(d("6.1")),
+        scheme: SettlementScheme::PostEeg { weitergabe },
+        einspeisemenge_kwh: Some(d("1000")),
+        billing_date: Some(date!(2026 - 03 - 01)),
+        foerderendedatum: Some(date!(2025 - 12 - 31)),
         ..SettleInput::default()
     });
     assert_eq!(out.status, SettlementStatus::Calculated);
-    assert_eq!(out.settlement_eur, Some(d("25.62")));
+    assert_eq!(out.settlement_eur, Some(d("42.72")));
+    assert!(out.positions[0].legal_basis.contains("23b"));
 }
 
-/// Post-EEG with NEGATIVE EPEX → negative settlement (plant owes money).
-/// §21 post-Förderung: no price floor. Plant bears full market risk.
-/// EPEX avg = -0.5 ct/kWh. 1000 kWh → -5.00 EUR.
+/// Without a Jahresmarktwert the period has no price; it is not worth zero.
 #[test]
-fn post_eeg_spot_negative_epex_plant_pays() {
+fn an_ausgefoerderte_anlage_without_a_marktwert_has_no_price() {
     let out = calculate_settlement(&SettleInput {
-        scheme: SettlementScheme::PostEeg { price_floor: None },
+        scheme: SettlementScheme::PostEeg { weitergabe: None },
         einspeisemenge_kwh: Some(d("1000")),
-        marktwert_ct_kwh: Some(d("-0.5")),
         ..SettleInput::default()
     });
-    assert_eq!(out.status, SettlementStatus::Calculated);
-    // Negative settlement: plant owes EUR 5 to the NB
-    assert_eq!(out.settlement_eur, Some(d("-5.00")));
-    let eur = out.settlement_eur.unwrap();
-    assert!(
-        eur < Decimal::ZERO,
-        "negative EPEX must produce negative settlement"
-    );
+    assert_eq!(out.status, SettlementStatus::PriceMissing);
+    assert_eq!(out.settlement_eur, None);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -1345,33 +1346,6 @@ fn positions_of_a_total_sanction_sum_to_the_settled_amount() {
     );
 }
 
-/// POST_EEG_SPOT negative: position eur is negative, and the line carries the
-/// direction in its quantity at a non-negative price (EN 16931 BR-27).
-#[test]
-fn positions_post_eeg_negative_eur_credit_line_item() {
-    use eeg_billing::bridge::settlement_to_lines;
-
-    let out = calculate_settlement(&SettleInput {
-        scheme: SettlementScheme::PostEeg { price_floor: None },
-        einspeisemenge_kwh: Some(d("1000")),
-        marktwert_ct_kwh: Some(d("-0.5")),
-        ..SettleInput::default()
-    });
-    assert_eq!(out.positions.len(), 1);
-    let p = &out.positions[0];
-    assert!(
-        p.eur < rust_decimal::Decimal::ZERO,
-        "negative EPEX → negative EUR position"
-    );
-    assert_eq!(p.eur, d("-5.00")); // 1000 × (-0.5) / 100
-
-    let items = settlement_to_lines(&out);
-    assert_eq!(items.len(), 1);
-    assert_eq!(items[0].exact_net().unwrap().value(), d("-5.00"));
-    assert_eq!(items[0].quantity().value(), d("-1000"));
-    assert_eq!(items[0].price().price().value(), d("0.005"));
-}
-
 /// Positions sum invariant: settlement_eur always equals sum(positions[*].eur).
 #[test]
 fn positions_sum_equals_settlement_eur_invariant() {
@@ -1582,7 +1556,6 @@ fn s51_eeg2021_4h_threshold() {
         ..SettleInput::default()
     });
     // 500 kW is AT the threshold — EEG 2021: < 500 kW exempt; ≥500 kW not
-    // The kw_grenze returns Some(500) for Eeg2021, meaning ≥500 kW triggers §51
     assert_eq!(
         out.eligible_kwh,
         Some(d("95000")),
@@ -3669,40 +3642,6 @@ fn settlement_type_reversal_carries_original_id() {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
-// Post-EEG — configurable negative price floor
-// ══════════════════════════════════════════════════════════════════════════════
-
-/// Post-EEG with zero floor: plant not exposed to negative EPEX (contract protection).
-#[test]
-fn post_eeg_negative_epex_with_zero_floor() {
-    let out = calculate_settlement(&SettleInput {
-        scheme: SettlementScheme::PostEeg {
-            price_floor: Some(d("0")),
-        },
-        einspeisemenge_kwh: Some(d("1000")),
-        marktwert_ct_kwh: Some(d("-2.0")), // negative EPEX
-        ..SettleInput::default()
-    });
-    assert_eq!(out.status, SettlementStatus::Calculated);
-    // Floor applied: 0 ct × 1000 kWh / 100 = 0 EUR (not negative)
-    assert_eq!(out.settlement_eur, Some(d("0")));
-}
-
-/// Post-EEG without floor (default): plant pays for negative EPEX.
-#[test]
-fn post_eeg_negative_epex_no_floor_plant_pays() {
-    let out = calculate_settlement(&SettleInput {
-        scheme: SettlementScheme::PostEeg { price_floor: None },
-        einspeisemenge_kwh: Some(d("1000")),
-        marktwert_ct_kwh: Some(d("-2.0")),
-        ..SettleInput::default()
-    });
-    assert_eq!(out.status, SettlementStatus::Calculated);
-    // -2.0 ct × 1000 kWh / 100 = -20 EUR (plant owes NB)
-    assert_eq!(out.settlement_eur, Some(d("-20.00")));
-}
-
-// ══════════════════════════════════════════════════════════════════════════════
 // Repowering — scope distinctions
 // ══════════════════════════════════════════════════════════════════════════════
 
@@ -3980,42 +3919,6 @@ fn sect51b_does_not_reach_periods_before_its_state_aid_approval() {
     // A period the approval falls inside is refused, not settled either way.
     let geteilt = settle(Some(date!(2025 - 09 - 01)));
     assert_eq!(geteilt.status, SettlementStatus::GenehmigungImZeitraum);
-}
-
-// ── §23b — Post-EEG 10 ct/kWh cap boundary ────────────────────────────────────
-
-#[test]
-fn post_eeg_exactly_10ct_is_not_capped() {
-    // At exactly 10 ct/kWh: no cap applied (condition is strictly > 10)
-    let out = calculate_settlement(&SettleInput {
-        scheme: SettlementScheme::PostEeg { price_floor: None },
-        einspeisemenge_kwh: Some(d("1000")),
-        marktwert_ct_kwh: Some(d("10.00")),
-        ..SettleInput::default()
-    });
-    // 1000 × 10.00 / 100 = 100.00 EUR — no cap annotation
-    assert_eq!(out.settlement_eur, Some(d("100.00000")));
-    assert!(
-        !out.positions[0].description.contains("Deckel"),
-        "10 ct exactly should NOT trigger cap annotation"
-    );
-}
-
-#[test]
-fn post_eeg_above_10ct_is_capped_at_10ct() {
-    // At 15 ct/kWh: capped to 10 ct/kWh
-    let out = calculate_settlement(&SettleInput {
-        scheme: SettlementScheme::PostEeg { price_floor: None },
-        einspeisemenge_kwh: Some(d("1000")),
-        marktwert_ct_kwh: Some(d("15.00")),
-        ..SettleInput::default()
-    });
-    // 1000 × 10.00 / 100 = 100.00 EUR
-    assert_eq!(out.settlement_eur, Some(d("100.00000")));
-    assert!(
-        out.positions[0].description.contains("Deckel"),
-        "15 ct should trigger §23b cap annotation"
-    );
 }
 
 // ── §24 multi-block with mixed EEG versions ───────────────────────────────────
@@ -4361,47 +4264,51 @@ fn foerderendedatum_jan1_plant_ends_20_years_later() {
 // EegGesetz — Bestandsschutz boundary tests
 // ═══════════════════════════════════════════════════════════════════════════
 
+/// The capacity from which § 51 reaches the plant; `None` when it never does.
+fn sect51_grenze(ibn: time::Date, art: Option<eeg_billing::ErzeugungsArt>) -> Option<Decimal> {
+    let regime = eeg_billing::NegativpreisRegime::fuer_inbetriebnahme(ibn);
+    let befreit = |kw| regime.ist_befreit(Some(kw), art, false, None);
+    ["100", "400", "500", "3000"]
+        .map(d)
+        .into_iter()
+        .find(|&kw| befreit(kw - d("0.1")) && !befreit(kw))
+}
+
 /// §100 Abs. 1 Satz 4 EEG 2017 boundary:
 /// Plants commissioned 2015-12-31 (last day before 2016-01-01) are EXEMPT from §51.
 /// Plants commissioned 2016-01-01 ARE subject to §51 EEG 2017 (6h threshold).
 #[test]
 fn eeg_gesetz_bestandsschutz_boundary_2015_to_2016() {
-    use eeg_billing::{ErzeugungsArt, NegativpreisRegime as R};
+    use eeg_billing::ErzeugungsArt;
     use rust_decimal::dec;
     use time::macros::date;
 
     // Pre-2016: §51 never applies (§100 Abs. 1 Satz 4 EEG 2017).
     assert_eq!(
-        R::fuer_inbetriebnahme(date!(2015 - 12 - 31)).kw_grenze(None),
+        sect51_grenze(date!(2015 - 12 - 31), None),
         None,
         "EEG 2012 plants exempt from §51 per §100 Abs. 1 Satz 4"
     );
 
     // §51 Abs. 3 Nr. 2 EEG 2017: 500 kW for non-wind.
     assert_eq!(
-        R::fuer_inbetriebnahme(date!(2016 - 01 - 01)).kw_grenze(Some(ErzeugungsArt::SolarAufdach)),
+        sect51_grenze(date!(2016 - 01 - 01), Some(ErzeugungsArt::SolarAufdach)),
         Some(dec!(500))
     );
     // §51 Abs. 3 Nr. 1 EEG 2017: 3 MW for wind.
     assert_eq!(
-        R::fuer_inbetriebnahme(date!(2016 - 01 - 01)).kw_grenze(Some(ErzeugungsArt::WindOnshore)),
+        sect51_grenze(date!(2016 - 01 - 01), Some(ErzeugungsArt::WindOnshore)),
         Some(dec!(3000))
     );
     // EEG 2021 dropped the wind carve-out.
     assert_eq!(
-        R::fuer_inbetriebnahme(date!(2021 - 06 - 01)).kw_grenze(Some(ErzeugungsArt::WindOnshore)),
+        sect51_grenze(date!(2021 - 06 - 01), Some(ErzeugungsArt::WindOnshore)),
         Some(dec!(500))
     );
     // EEG 2023 as enacted: 400 kW — not the 100 kW of the current Fassung.
-    assert_eq!(
-        R::fuer_inbetriebnahme(date!(2024 - 06 - 01)).kw_grenze(None),
-        Some(dec!(400))
-    );
+    assert_eq!(sect51_grenze(date!(2024 - 06 - 01), None), Some(dec!(400)));
     // From the Solarspitzengesetz: 100 kW, transitional until iMSys.
-    assert_eq!(
-        R::fuer_inbetriebnahme(date!(2025 - 06 - 01)).kw_grenze(None),
-        Some(dec!(100))
-    );
+    assert_eq!(sect51_grenze(date!(2025 - 06 - 01), None), Some(dec!(100)));
 }
 
 /// EEG 2023 §51 applies to ALL sizes once iMSys is installed.
@@ -5355,86 +5262,57 @@ fn the_kwk_zuschlag_is_blended_across_the_leistungsanteile() {
     assert_eq!(zuschlag_ct_kwh(&nicht_eingespeist), Some(dec!(1.6375)));
 }
 
-/// A reduction of the anzulegender Wert is read from the Fassung of the
-/// payment period. A period with no tabled Fassung — January 2027, outside
-/// the EEG 2023 — is refused rather than reduced under a § the period may not
-/// carry.
+/// § 100 Abs. 1 EEG 2027 (BT-Drs. 21/9691 S. 129) keeps an existing plant on
+/// the EEG 2023, so a reduction in January 2027 is read from it. Without a
+/// recorded commissioning day nothing says which statute the reduction comes
+/// from, and the period is refused.
 #[test]
-fn a_reduction_in_a_period_with_no_tabled_fassung_is_refused() {
-    let input = |jahr: i32| SettleInput {
+fn a_reduction_from_2027_needs_a_claim_founded_before_it() {
+    let input = |inbetriebnahme| SettleInput {
         scheme: SettlementScheme::FeedInTariff {
             verguetungssatz_ct: d("8.11"),
         },
         einspeisemenge_kwh: Some(d("1000")),
-        billing_date: Some(time::Date::from_calendar_date(jahr, time::Month::January, 1).unwrap()),
+        inbetriebnahme,
+        billing_date: Some(date!(2027 - 01 - 01)),
         aw_reductions: AwReductionContext {
             regionalnachweis_ausgestellt: true,
             ..AwReductionContext::default()
         },
         ..SettleInput::default()
     };
-    let out = calculate_settlement(&input(2026));
+    let out = calculate_settlement(&input(Some(date!(2024 - 05 - 01))));
     assert_eq!(out.status, SettlementStatus::Calculated);
+    // (8,11 − 0,1) ct × 1 000 kWh.
+    assert_eq!(out.settlement_eur, Some(d("80.10")));
     assert!(
         out.positions
             .iter()
             .any(|p| p.legal_basis == "§53b EEG 2023")
     );
 
-    let out = calculate_settlement(&input(2027));
+    let out = calculate_settlement(&input(None));
     assert_eq!(out.status, SettlementStatus::FassungNichtTabelliert);
     assert_eq!(out.settlement_eur, None);
 }
 
-/// A recorded short-term extension of the EEG 2023 approval keeps the periods
-/// it covers on the EEG 2023: January 2027 is open and a § 53c reduction is
-/// labelled „EEG 2023". An EEG 2027 Genehmigung covering the same month is
-/// never read as that extension — it opens the period under a Fassung not yet
-/// tabled, so the reduction is refused rather than read from the EEG 2023.
+/// The Stromsteuer of 2028 is unread, so the cap on a § 53c reduction is
+/// unknown and the period is refused rather than reduced by the full record.
 #[test]
-fn an_eeg_2023_extension_keeps_january_2027_on_the_eeg_2023() {
-    let genehmigung = |regelung| eeg_billing::Beihilfegenehmigung {
-        regelung,
-        eingang: date!(2026 - 12 - 18),
-        gilt_ab: date!(2027 - 01 - 01),
-        gilt_bis: Some(date!(2027 - 06 - 30)),
-        bundesanzeiger: "BAnz AT (Fixture)".to_owned(),
-    };
-    let input = |monat: time::Date, regelung| SettleInput {
+fn a_stromsteuer_reduction_needs_the_rate_of_its_year() {
+    let out = calculate_settlement(&SettleInput {
         scheme: SettlementScheme::FeedInTariff {
             verguetungssatz_ct: d("8.11"),
         },
         einspeisemenge_kwh: Some(d("1000")),
-        billing_date: Some(monat),
+        inbetriebnahme: Some(date!(2024 - 05 - 01)),
+        billing_date: Some(date!(2028 - 01 - 01)),
         aw_reductions: AwReductionContext {
             stromsteuerbefreiung_ct_kwh: Some(d("2.05")),
             ..AwReductionContext::default()
         },
-        beihilfegenehmigungen: vec![genehmigung(regelung)],
         ..SettleInput::default()
-    };
-    let verlaengerung = eeg_billing::Beihilferegelung::Eeg2023Verlaengerung;
-
-    let out = calculate_settlement(&input(date!(2027 - 01 - 01), verlaengerung));
-    assert_eq!(out.status, SettlementStatus::Calculated);
-    assert!(
-        out.positions
-            .iter()
-            .any(|p| p.legal_basis == "§53c EEG 2023"),
-        "{:?}",
-        out.positions
-    );
-    // (8,11 − 2,05) ct × 1 000 kWh = 60,60 EUR.
-    assert_eq!(out.settlement_eur, Some(d("60.60")));
-
-    // The extension ends where it says.
-    let out = calculate_settlement(&input(date!(2027 - 07 - 01), verlaengerung));
-    assert_eq!(out.status, SettlementStatus::FassungNichtTabelliert);
-
-    let out = calculate_settlement(&input(
-        date!(2027 - 01 - 01),
-        eeg_billing::Beihilferegelung::Eeg2027,
-    ));
+    });
     assert_eq!(out.status, SettlementStatus::FassungNichtTabelliert);
     assert_eq!(out.settlement_eur, None);
 }
@@ -5474,9 +5352,9 @@ fn an_opted_in_plant_without_approval_gets_no_uplift_and_keeps_its_rule() {
 
 // ── A plant commissioned from 2027 has no tabled EEG Fassung ─────────────────
 
-/// The EEG 2027 (BT-Drs. 21/7867) is not verkündet, so no Fassung governs a
-/// plant commissioned from 01.01.2027 — not even under a recorded Genehmigung.
-/// Its settlement is refused rather than computed on EEG 2023 arithmetic.
+/// The EEG 2027 (BT-Drs. 21/9691) is not tabled, so a plant commissioned from
+/// 01.01.2027 is refused rather than computed on EEG 2023 arithmetic — unless
+/// its award comes from an earlier Gebotstermin (§ 100 Abs. 1).
 #[test]
 fn a_2027_commissioned_plant_is_refused_until_its_fassung_is_tabled() {
     let out = calculate_settlement(&SettleInput {
@@ -5498,6 +5376,23 @@ fn a_2027_commissioned_plant_is_refused_until_its_fassung_is_tabled() {
         "{}",
         out.positions[0].description
     );
+
+    // The same plant with an award from a 2026 Gebotstermin stays on the EEG 2023.
+    let bezuschlagt = calculate_settlement(&SettleInput {
+        scheme: SettlementScheme::MarketPremium {
+            direktverm_aw_ct: d("6.2"),
+            wind_korrekturfaktor: None,
+            wind_standort: None,
+        },
+        einspeisemenge_kwh: Some(d("100000")),
+        marktwert_ct_kwh: Some(d("4.8")),
+        inbetriebnahme: Some(date!(2027 - 02 - 01)),
+        gebotstermin: Some(date!(2026 - 12 - 01)),
+        billing_date: Some(date!(2027 - 03 - 01)),
+        ..SettleInput::default()
+    });
+    assert_eq!(bezuschlagt.status, SettlementStatus::Calculated);
+    assert_eq!(bezuschlagt.settlement_eur, Some(d("1400.00")));
 
     // A 2023 plant's 2027 period stays under its own Fassung.
     let bestand = calculate_settlement(&SettleInput {

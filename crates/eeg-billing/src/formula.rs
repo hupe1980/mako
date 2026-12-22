@@ -896,12 +896,11 @@ fn calculate_settlement_inner(input: &SettleInput, regime: NegativpreisRegime) -
     use crate::model::SanktionAlt;
 
     // ── The plant's vintage must be a tabled Fassung ─────────────────────────
-    // A plant keeps the EEG in force at its commissioning. For a commissioning
-    // after the last tabled one (the EEG 2027, BT-Drs. 21/7867, is not
-    // verkündet) no Fassung exists to compute under, so nothing is settled —
-    // even under a recorded Genehmigung. A KWKG Zuschlag is outside Teil 3.
-    if let Some(ibn) = juengste_inbetriebnahme(input)
-        && ibn > crate::version::LETZTE_TABELLIERTE_INBETRIEBNAHME
+    // A plant keeps the EEG in force at its commissioning, or at an earlier
+    // Gebotstermin (§ 100 Abs. 1 EEG 2027). For a claim founded after the last
+    // tabled Fassung nothing is settled — even under a recorded Genehmigung. A
+    // KWKG Zuschlag is outside Teil 3.
+    if let Some(ibn) = nicht_tabellierte_inbetriebnahme(input)
         && !matches!(
             input.scheme,
             crate::scheme::SettlementScheme::KwkSurcharge { .. }
@@ -913,8 +912,8 @@ fn calculate_settlement_inner(input: &SettleInput, regime: NegativpreisRegime) -
             positions: vec![crate::model::SettlePosition {
                 description: format!(
                     "Inbetriebnahme {ibn}: für eine nach dem {} in Betrieb genommene Anlage \
-                     ist keine EEG-Fassung tabelliert (EEG 2027, BT-Drs. 21/7867, nicht \
-                     verkündet) — nicht nach EEG 2023 abgerechnet",
+                     ohne früheren Gebotstermin ist keine EEG-Fassung tabelliert (EEG 2027, \
+                     BT-Drs. 21/9691) — nicht nach EEG 2023 abgerechnet",
                     crate::version::LETZTE_TABELLIERTE_INBETRIEBNAHME
                 ),
                 legal_basis: "EEG-Fassung der Inbetriebnahme".to_owned(),
@@ -935,18 +934,31 @@ fn calculate_settlement_inner(input: &SettleInput, regime: NegativpreisRegime) -
     // ── The Fassung a reduction is read from ─────────────────────────────────
     // §§ 53b–54 cut the anzulegender Wert under the Fassung of the payment
     // period. Where none is tabled, the same § number may carry another rule
-    // (the EEG 2027 Entwurf renumbers § 53c as § 53b), so nothing is settled.
-    if !input.aw_reductions.is_empty()
-        && crate::version::Fassung::fuer_periode(input.billing_date, &input.beihilfegenehmigungen)
+    // (the EEG 2027 renumbers § 53c as § 53b), so nothing is settled. Nor is it
+    // where § 53c applies and the year's Stromsteuer, its cap, is unknown.
+    let grund = if input.aw_reductions.is_empty() {
+        None
+    } else if crate::version::Fassung::fuer_periode(&anspruch(input), input.billing_date).is_none()
+    {
+        Some("ist keine EEG-Fassung tabelliert")
+    } else if input.aw_reductions.stromsteuerbefreiung_ct_kwh.is_some()
+        && input
+            .billing_date
+            .and_then(|d| crate::aw_reductions::stromsteuer_for_year(d.year()))
             .is_none()
     {
+        Some("ist kein Stromsteuersatz gelesen, der die Verringerung nach § 53c begrenzt")
+    } else {
+        None
+    };
+    if let Some(grund) = grund {
         return SettleOutput {
             settlement_eur: None,
             eligible_kwh: input.einspeisemenge_kwh,
             positions: vec![crate::model::SettlePosition {
                 description: format!(
-                    "Keine EEG-Fassung für den Abrechnungszeitraum ab {} tabelliert — \
-                     die Verringerung des anzulegenden Werts hat keine Rechtsgrundlage",
+                    "Für den Abrechnungszeitraum ab {} {grund} — die Verringerung des \
+                     anzulegenden Werts ist nicht bestimmbar",
                     input
                         .billing_date
                         .map_or_else(|| "unbekannt".to_owned(), |d| d.to_string())
@@ -1032,7 +1044,6 @@ fn calculate_settlement_inner(input: &SettleInput, regime: NegativpreisRegime) -
         }
         Some(SanktionAlt::VerguetungAufMarktwert) => {
             // §52 Abs. 2 EEG ≤2021: verringert sich auf den Monatsmarktwert (EPEX).
-            // Same formula as PostEegSpot but within Förderdauer.
             let Some(epex_ct) = input.marktwert_ct_kwh else {
                 return SettleOutput {
                     settlement_eur: None,
@@ -1061,7 +1072,6 @@ fn calculate_settlement_inner(input: &SettleInput, regime: NegativpreisRegime) -
                     faelligkeitsdatum: None,
                 };
             };
-            // No §23b cap here (only for PostEegSpot ausgeförderte Anlagen).
             let positions = vec![pos(
                 "Einspeisevergütung §52 Abs. 2 EEG (auf Marktwert verringert)",
                 "§52 Abs. 2 EEG",
@@ -1123,15 +1133,25 @@ fn calculate_settlement_inner(input: &SettleInput, regime: NegativpreisRegime) -
     settle_normal_body(input, regime)
 }
 
-/// The latest commissioning date on the input — the plant's, or the youngest
-/// § 24 capacity block's.
-fn juengste_inbetriebnahme(input: &SettleInput) -> Option<time::Date> {
-    input
-        .capacity_blocks
-        .iter()
-        .map(|b| b.inbetriebnahme)
-        .chain(input.inbetriebnahme)
-        .max()
+/// What the plant's claim rests on.
+fn anspruch(input: &SettleInput) -> crate::version::Anspruch {
+    crate::version::Anspruch {
+        inbetriebnahme: input.inbetriebnahme,
+        gebotstermin: input.gebotstermin,
+        foerderende: None,
+    }
+}
+
+/// The commissioning day no tabled Fassung governs, if the plant has one. A
+/// further capacity block is its own plant and does not share the award's
+/// Gebotstermin, so only the primary block is judged by it.
+fn nicht_tabellierte_inbetriebnahme(input: &SettleInput) -> Option<time::Date> {
+    let letzte = crate::version::LETZTE_TABELLIERTE_INBETRIEBNAHME;
+    let bloecke = input.capacity_blocks.iter().map(|b| b.inbetriebnahme);
+    let anlage = input
+        .inbetriebnahme
+        .filter(|_| anspruch(input).begruendet_am().is_some_and(|d| d > letzte));
+    bloecke.chain(anlage).filter(|d| *d > letzte).max()
 }
 
 /// Apply §§53b–54 to an anzulegender Wert, using the input's context.
@@ -1159,8 +1179,9 @@ fn apply_aw_cuts(
     // tabled Fassung before any formula runs, so this branch is reached with
     // a Fassung. Without one the AW would have no statute to be read from,
     // and nothing is paid on it.
-    let Some(fassung) =
-        crate::version::Fassung::fuer_periode(input.billing_date, &input.beihilfegenehmigungen)
+    let Some((fassung, jahr)) =
+        crate::version::Fassung::fuer_periode(&anspruch(input), input.billing_date)
+            .zip(input.billing_date.map(time::Date::year))
     else {
         return (Decimal::ZERO, Vec::new());
     };
@@ -1170,6 +1191,7 @@ fn apply_aw_cuts(
         &input.tariff_source,
         input.erzeugungsart.unwrap_or_default(),
         fassung,
+        jahr,
     )
 }
 
@@ -1271,7 +1293,9 @@ fn settle_normal_body(input: &SettleInput, regime: NegativpreisRegime) -> Settle
     // ── Automatic FoerderungBeendet detection ────────────────────────────────
     // Only applies for single-block plants. Multi-block plants handle per-block
     // expiry inside calculate_with_capacity_blocks().
+    // `PostEeg` is the claim that starts there.
     if input.capacity_blocks.is_empty()
+        && !matches!(input.scheme, SettlementScheme::PostEeg { .. })
         && let (Some(billing), Some(fed)) = (input.billing_date, input.foerderendedatum)
         && billing > fed
     {
@@ -1684,63 +1708,30 @@ fn settle_normal_body(input: &SettleInput, regime: NegativpreisRegime) -> Settle
             }
         }
 
-        // ── Post-EEG Spot (§21 post-Förderung + §23b cap) ─────────────────────
-        // Negative EPEX → negative EUR (plant pays). No floor.
-        // §23b EEG 2023: Jahresmarktwert capped at 10 ct/kWh for ausgeförderte Anlagen.
-        SettlementScheme::PostEeg { price_floor } => {
-            let Some(epex_ct) = input.marktwert_ct_kwh else {
-                return SettleOutput {
-                    settlement_eur: None,
-                    eligible_kwh: None,
-                    positions: vec![],
-                    status: SettlementStatus::PriceMissing,
-                    pflichtzahlung_eur: None,
-                    pflichtzahlung_faelligkeitsdatum: None,
-                    verlaengerungsanspruch_qh: 0,
-                    dezentrale_einspeisung_anspruch_verloren: false,
-                    billing_days_fraction_applied: None,
-                    faelligkeitsdatum: None,
-                };
-            };
-            // §23b EEG 2023: "ab dem Kalenderjahr 2023 höchstens jedoch 10 Cent pro kWh"
-            // The cap only applies when EPEX is POSITIVE (the plant gets at most 10 ct).
-            //
-            // Negative EPEX: whether the plant pays depends on the post-EEG marketing
-            // contract — NOT a statutory rule. Use post_eeg_price_floor to configure:
-            //   None            = full market exposure (default, EPEX used as-is)
-            //   Some(ZERO)      = floor at 0 (no obligation for negative periods)
-            //   Some(custom)    = contract-defined floor
-            let epex_floored = if let Some(floor) = *price_floor {
-                epex_ct.max(floor)
-            } else {
-                epex_ct
-            };
-            let effective_ct = if epex_floored > dec!(10) {
-                dec!(10)
-            } else {
-                epex_floored
-            };
-            let was_capped = epex_floored > dec!(10);
-            let desc = if was_capped {
-                format!(
-                    "Einspeiseverg\u{00fc}tung Post-EEG Spot \
-                    (\u{00a7}23b Jahresmarktwert-Deckel: EPEX {:.2}\u{202f}ct \u{2192} 10\u{202f}ct)",
-                    epex_ct
-                )
-            } else {
-                "Einspeiseverg\u{00fc}tung Post-EEG Spot (\u{00a7}21 EEG, nach F\u{00f6}rderungsende)".to_owned()
-            };
-            let positions = vec![pos(
-                desc,
-                "\u{00a7}21 EEG (post-F\u{00f6}rderung)",
-                kwh,
-                effective_ct,
-            )];
+        // ── § 23b EEG 2023 — ausgeförderte Anlage ─────────────────────────────
+        SettlementScheme::PostEeg { weitergabe } => {
+            let positions: Vec<_> = weitergabe
+                .iter()
+                .map(|w| {
+                    pos(
+                        "Einspeiseverg\u{00fc}tung nach F\u{00f6}rderende (Jahresmarktwert, \
+                         h\u{00f6}chstens 10 ct/kWh, abz\u{00fc}glich Abzugsbetrag)",
+                        &w.rechtsgrundlage,
+                        kwh,
+                        w.satz_ct,
+                    )
+                })
+                .collect();
+            let bepreist = weitergabe.is_some();
             SettleOutput {
-                settlement_eur: total(&positions),
-                eligible_kwh: Some(kwh),
+                settlement_eur: bepreist.then(|| total(&positions)).flatten(),
+                eligible_kwh: bepreist.then_some(kwh),
                 positions,
-                status: SettlementStatus::Calculated,
+                status: if bepreist {
+                    SettlementStatus::Calculated
+                } else {
+                    SettlementStatus::PriceMissing
+                },
                 pflichtzahlung_eur: None,
                 pflichtzahlung_faelligkeitsdatum: None,
                 verlaengerungsanspruch_qh: 0,
@@ -1987,7 +1978,7 @@ mod refusal_tests {
     #[test]
     fn einspeisemanagement_ohne_satz_verweigert() {
         for scheme in [
-            SettlementScheme::PostEeg { price_floor: None },
+            SettlementScheme::PostEeg { weitergabe: None },
             SettlementScheme::SonstigeDirektvermarktung,
         ] {
             let out = crate::calculate_settlement(&SettleInput {

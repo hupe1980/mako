@@ -23,6 +23,7 @@ import { Icon } from "../design/Icon";
 import { Angabe, AngabenListe } from "../design/ListDetail";
 import { Page } from "../design/Page";
 import { Notice, Panel } from "../design/Panel";
+import { Status } from "../design/Status";
 import type { Instant } from "../format/brands";
 import { formatCount } from "../format/count";
 import { berlinMitternacht, formatInstant, heuteBerlin, tageVerschoben } from "../format/date";
@@ -45,9 +46,8 @@ function Fehler({ error, dienst }: { error: unknown; dienst: ZustellDienst }) {
           ? nichtErreichbar(dienst)
           : (satz ?? t.zustellungen.abgelehnt)
       }
-    >
-      {error instanceof Error ? error.message : String(error)}
-    </Notice>
+      raw={error instanceof Error ? error.message : String(error)}
+    />
   );
 }
 
@@ -57,7 +57,7 @@ function Geheimnis({ wert }: { wert: string }) {
   const k = t.zustellungen;
   const [kopiert, setKopiert] = useState(false);
   return (
-    <div className="flex flex-col gap-2 rounded-panel border border-soon/30 bg-soon-fill p-4">
+    <div className="flex flex-col gap-2 rounded-panel border border-info/30 bg-info-fill p-4">
       <p className="m-0 text-body font-semibold">{k.einmal}</p>
       <div className="flex flex-wrap items-center gap-3">
         <code className="min-w-0 flex-1 font-mono text-callout break-all">{wert}</code>
@@ -157,7 +157,7 @@ function Lieferungen({ dienst, e }: { dienst: ZustellDienst; e: Endpunkt }) {
               {formatInstant(z.created_at as Instant)}
             </span>
             <details className="col-span-full row-start-1 min-w-0 md:col-span-1 md:col-start-2">
-              <summary className="focus-ring cursor-pointer rounded-[6px] font-mono text-callout break-all text-accent">
+              <summary className="cursor-pointer rounded-item font-mono text-callout break-all text-accent">
                 {z.event_type}
               </summary>
               <div className="py-2">
@@ -171,24 +171,24 @@ function Lieferungen({ dienst, e }: { dienst: ZustellDienst; e: Endpunkt }) {
                 </AngabenListe>
               </div>
             </details>
-            <span
-              className={`rounded-full px-2 text-caption font-semibold ${
+            <Status
+              ton={
                 z.status === "delivered"
-                  ? "bg-done-fill text-done"
+                  ? "done"
                   : z.status === "dead_lettered"
-                    ? "bg-critical-fill text-critical"
-                    : "bg-info-fill text-info"
-              }`}
+                    ? "critical"
+                    : "info"
+              }
             >
               {eintrag(k.status, z.status)}
               {typeof z.last_status === "number" && ` · ${z.last_status}`}
-            </span>
+            </Status>
             <span className="text-caption text-text-2 tabular-nums">
               {typeof z.latency_ms === "number" ? k.ms(formatCount(z.latency_ms)) : ""}
             </span>
             <AriaButton
               onPress={() => void versuch(() => erneutSenden(dienst, z.id))}
-              className="focus-ring rounded-[6px] px-2 text-caption text-accent underline underline-offset-2"
+              className="rounded-item px-2 text-caption text-accent underline underline-offset-2"
             >
               {k.erneut}
             </AriaButton>
@@ -235,7 +235,7 @@ export function ZustellungenView() {
               navigate({ search: { dienst: d } });
             }}
             {...(d === dienst ? { "aria-current": "page" as const } : {})}
-            className={`focus-ring h-8 rounded-full border px-3 text-body ${d === dienst ? "border-accent bg-[color-mix(in_srgb,var(--accent)_10%,transparent)]" : "border-separator data-[hovered]:bg-fill"}`}
+            className={`h-8 rounded-full border px-3 text-body ${d === dienst ? "border-accent bg-accent-fill" : "border-separator data-[hovered]:bg-fill"}`}
           >
             {DIENST[d]}
           </AriaButton>
@@ -260,7 +260,7 @@ export function ZustellungenView() {
                 <AriaButton
                   onPress={() => setOffen(offen === e.id ? null : e.id)}
                   aria-expanded={offen === e.id}
-                  className="focus-ring flex w-full flex-wrap items-baseline gap-3 px-6 py-3 text-left data-[hovered]:bg-fill"
+                  className="flex w-full flex-wrap items-baseline gap-3 px-6 py-3 text-left data-[hovered]:bg-fill"
                 >
                   <span className="text-headline">{e.name}</span>
                   <span className="min-w-0 flex-1 truncate font-mono text-callout text-text-2">
@@ -301,7 +301,7 @@ export function ZustellungenView() {
         >
           <TextField value={name} onChange={setName} isRequired className="flex flex-col gap-1">
             <Label className="text-caption text-text-2">{k.name}</Label>
-            <Input className="focus-ring h-8 rounded-control border border-separator bg-surface px-3 text-body" />
+            <Input className="h-8 rounded-control border border-separator bg-surface px-3 text-body" />
           </TextField>
           <TextField
             value={url}
@@ -310,7 +310,7 @@ export function ZustellungenView() {
             className="flex min-w-64 flex-1 flex-col gap-1"
           >
             <Label className="text-caption text-text-2">{k.url}</Label>
-            <Input className="focus-ring h-8 rounded-control border border-separator bg-surface px-3 font-mono text-callout" />
+            <Input className="h-8 rounded-control border border-separator bg-surface px-3 font-mono text-callout" />
           </TextField>
           <Button type="submit" variant="primary" isDisabled={!name.trim() || !url.trim()}>
             {k.anlegenKnopf}

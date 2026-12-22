@@ -165,6 +165,7 @@ pub struct ZsgPushRequest {
         (status = 409, description = "Session ID already bound to another request", body = mako_service::ApiError),
         (status = 422, description = "Refused on its content", body = mako_service::ApiError),
         (status = 500, description = "Internal error, with an `error_id` the log carries", body = mako_service::ApiError),
+        (status = 503, description = "Storage busy; send the same delivery again", body = mako_service::ApiError),
     )
 )]
 pub async fn post_zaehlerstandsgang(
@@ -369,6 +370,7 @@ pub async fn post_zaehlerstandsgang(
             tenant: tenant.clone(),
             source: ingestion_source,
             sender_mp_id: req.sender_mp_id.clone(),
+            mscons_pid: None,
             push_session: Some(session_id.clone()),
             ablesung_herkunft: None,
         })

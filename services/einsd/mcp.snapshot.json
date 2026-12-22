@@ -450,6 +450,7 @@
         "imesys_rollout_datum",
         "pilot_wind_basis",
         "sect51_optin_erklaert_am",
+        "verguetungsanspruch_ende_2020",
         "veraeusserungsform_notification_sent_at",
         "foerderung_alert_sent_at",
         "created_at",
@@ -864,6 +865,13 @@
             "null"
           ],
           "format": "date"
+        },
+        "verguetungsanspruch_ende_2020": {
+          "description": "§ 100 Abs. 7 EEG 2023 — a claim to the Einspeisevergütung on 31.12.2020.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "veraeusserungsform_notification_sent_at": {
           "type": [
@@ -1514,6 +1522,13 @@
               ],
               "format": "date"
             },
+            "verguetungsanspruch_ende_2020": {
+              "description": "§ 100 Abs. 7 EEG 2023 — a claim to the Einspeisevergütung on 31.12.2020.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
             "veraeusserungsform_notification_sent_at": {
               "type": [
                 "string",
@@ -1608,6 +1623,7 @@
             "imesys_rollout_datum",
             "pilot_wind_basis",
             "sect51_optin_erklaert_am",
+            "verguetungsanspruch_ende_2020",
             "veraeusserungsform_notification_sent_at",
             "foerderung_alert_sent_at",
             "created_at",
@@ -2431,6 +2447,13 @@
               ],
               "format": "date"
             },
+            "verguetungsanspruch_ende_2020": {
+              "description": "§ 100 Abs. 7 EEG 2023 — a claim to the Einspeisevergütung on 31.12.2020.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
             "veraeusserungsform_notification_sent_at": {
               "type": [
                 "string",
@@ -2525,6 +2548,7 @@
             "imesys_rollout_datum",
             "pilot_wind_basis",
             "sect51_optin_erklaert_am",
+            "verguetungsanspruch_ende_2020",
             "veraeusserungsform_notification_sent_at",
             "foerderung_alert_sent_at",
             "created_at",

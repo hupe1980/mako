@@ -10,7 +10,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.58.0"
+    "version": "0.59.0"
   },
   "paths": {
     "/api/v1/billing": {
@@ -1378,7 +1378,7 @@
           "documents"
         ],
         "summary": "`POST /api/v1/billing/{id}/versenden` — issue this invoice, or this\nGebührenbescheid, as a document and queue it for delivery.",
-        "description": "`GET /{id}/pdf` renders on demand, which answers neither question a supplier\nis actually asked:\n\n* **reproduce what was issued** — § 14 Abs. 1 Satz 2 UStG and\n  § 147 Abs. 1 Nr. 2–3 AO keep the Rechnungsdoppel for eight years in the\n  form in which it was issued, and a re-render follows today's template;\n* **did the customer receive it** — § 40c Abs. 2 EnWG puts the invoice in\n  the customer's hands within three or six weeks of the period end.\n\nThis stores the rendered bytes in `outputd` and queues them on the\nrecipient's channels, idempotent on the Rechnungsnummer. A **draft** the\nrisk gate is holding is refused: it has no booked receivable, so sending it\nwould demand money the ledger does not record as owed.",
+        "description": "`GET /{id}/pdf` renders on demand, which answers neither question a supplier\nis actually asked:\n\n* **reproduce what was issued** — § 14b Abs. 1 Satz 1 UStG and\n  § 147 Abs. 1 Nr. 4, Abs. 3 Satz 1 AO keep the Rechnungsdoppel for eight\n  years in the form in which it was issued, and a re-render follows today's\n  template;\n* **did the customer receive it** — § 40c Abs. 2 EnWG puts the invoice in\n  the customer's hands within three or six weeks of the period end.\n\nThis stores the rendered bytes in `outputd` and queues them on the\nrecipient's channels, idempotent on the Rechnungsnummer. A **draft** the\nrisk gate is holding is refused: it has no booked receivable, so sending it\nwould demand money the ledger does not record as owed.",
         "operationId": "post_invoice_versenden",
         "parameters": [
           {

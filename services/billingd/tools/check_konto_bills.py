@@ -1,20 +1,20 @@
 """Verify billingd charges and corrections against a pinned Konto checkout."""
 
-from contextlib import contextmanager
 import io
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tarfile
 import tempfile
 import time
+from contextlib import contextmanager
+from pathlib import Path
 
 from deliver_sharing_evidence import evidence_history
 
 BILLINGD = Path(__file__).resolve().parents[1]
-KONTO = "0e9000238a7f77572f2ef104818fa6a431cdbd84"  # v0.12.2
+KONTO = "c23cf38451a6935d4ebc3b9ab08ed14bab0b1412"  # v0.15.0
 # Only the correction reference and the itemised fee change the resulting bills.
 DIGESTS = {
     "correction": "sha256:9c989f8015bfc3b2b13a9a49c74b3aff38340c0f756dd750f939705fba7f1652",
@@ -58,7 +58,7 @@ def postgres():
         ).strip().rsplit(":", 1)[1]
         for _ in range(60):
             if subprocess.run(["docker", "exec", container, "pg_isready", "-q",
-                               "-h", "127.0.0.1", "-U", "postgres"]).returncode == 0:
+                               "-h", "127.0.0.1", "-U", "postgres"], check=False).returncode == 0:
                 yield f"postgres://postgres:fixture@127.0.0.1:{port}/postgres"
                 return
             time.sleep(1)
@@ -94,14 +94,15 @@ def check(repo, with_postgres):
         (tests / "mako_revisions.rs").write_text(suite + "\n" + check)
         env = os.environ.copy()
         env.pop("KONTO_TEST_POSTGRES", None)
-        env.setdefault("CARGO_TARGET_DIR", str(BILLINGD.parents[1] / "target/konto"))
+        target = Path(env.get("CARGO_TARGET_DIR", BILLINGD.parents[1] / "target/konto")).resolve()
+        env["CARGO_TARGET_DIR"] = str(target)
 
         def run(binary, *names, skip=None):
             filters = ["--skip", skip] if skip else ["--exact", *names]
             result = subprocess.run(
                 ["cargo", "test", "--locked", "-p", "kontod", "--test", binary,
                  "--", "--format", "pretty", *filters],
-                cwd=work, env=env, text=True, stdout=subprocess.PIPE,
+                cwd=work, env=env, text=True, stdout=subprocess.PIPE, check=False,
             )
             print(result.stdout, flush=True)
             result.check_returncode()
@@ -112,14 +113,35 @@ def check(repo, with_postgres):
         signed = "signed_mako_revisions_keep_each_position"
         upstream = "the_correction_scenarios_on_postgres"
         run("profiles", "golden::every_golden_bill_reproduces_its_digest")
-        run("corrections", "a_retry_after_a_timeout_is_stored_once", skip=upstream)
+        run("corrections", "a_retry_after_a_timeout_is_stored_once",
+            "a_correction_retried_at_once_is_stored_once",
+            "a_signed_revision_sent_twice_at_once", skip=upstream)
         run("mako_revisions", "readings_revised_again_and_again", signed,
             "mako_reprices_the_revised_quantity")
+        sites = "the_site_scenarios_on_postgres"
+        run("sites", "the_engine_traces_each_claim_to_its_own_charges",
+            "one_of_two_sites_is_suspended_and_completed", skip=sites)
         if with_postgres:
             with postgres() as url:
                 env["KONTO_TEST_POSTGRES"] = url
-                run("mako_revisions", signed)
                 run("corrections", upstream)
+                run("sites", sites)
+            with postgres() as url:
+                env["KONTO_TEST_POSTGRES"] = url
+                run("mako_revisions", signed)
+
+            charges = Path(work) / "feed-in-charges.json"
+            subprocess.run(
+                ["cargo", "test", "--locked", "-p", "einsd", "--test", "it", "--",
+                 "--ignored", "--exact",
+                 "settlement_integration::feed_in_rated_charges_preserve_vat_and_never_repeat_a_credit"],
+                cwd=BILLINGD, env={**os.environ, "MAKO_TEST_FEED_IN_CHARGES": str(charges)}, check=True,
+            )
+            subprocess.run(
+                [sys.executable, BILLINGD.parent / "einsd/tests/konto_payout.py",
+                 target / "debug/kontod", charges, Path(work) / "deploy/demo/compose.yaml"],
+                check=True,
+            )
 
 
 if __name__ == "__main__":

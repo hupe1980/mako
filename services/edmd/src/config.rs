@@ -58,15 +58,13 @@ use serde::Deserialize;
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ArchiveConfig {
-    /// Enable the cold tier. When `false`, meterstore runs hot-only against an
-    /// in-memory warehouse. Default: `false`.
+    /// Enable Iceberg archival. Defaults to PostgreSQL alone.
     #[serde(default)]
     pub enabled: bool,
     /// Warehouse root URI meterstore writes Iceberg data files under. The scheme
     /// selects the object-store backend:
     ///
     /// - `file://` — local filesystem
-    /// - `memory://` — in-process (dev / hot-only)
     /// - `s3://` (and S3-compatible `minio://` / `r2://`) — credentials below or
     ///   the instance-role chain
     /// - `gs://` — Google Cloud Storage (ADC credentials)

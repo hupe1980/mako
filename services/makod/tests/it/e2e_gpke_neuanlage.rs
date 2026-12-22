@@ -585,10 +585,9 @@ async fn a_55603_restates_the_geschaeftsvorfall_and_names_its_messlokationen() {
     let mut tranche = body.clone();
     tranche["transaktionsgrund_ergaenzung"] = serde_json::json!("ZW2");
     assert!(
-        matches!(
-            door.bestaetigen(tranche).await,
-            Err(makod::commands_api::DispatchError::InvalidPayload(_))
-        ),
+        door.bestaetigen(tranche)
+            .await
+            .is_err_and(|e| e.refused_payload().is_some()),
         "a ZW2 Bestätigung without its Tranche is refused"
     );
     door.bestaetigen(body).await.expect("the 55603 is written");
@@ -806,8 +805,8 @@ async fn a_55601_without_its_column_facts_is_refused() {
         (neue_erzeugende("ZW1"), "ZW0/ZW2"),
         (neue_erzeugende("ZW2"), "Tranchengröße"),
     ] {
-        match lf.anmelden(&body).await {
-            Err(makod::commands_api::DispatchError::InvalidPayload(m)) => {
+        match lf.anmelden(&body).await.map_err(|e| e.refused_payload()) {
+            Err(Some(m)) => {
                 assert!(m.contains(named), "{named}: {m}");
             }
             other => panic!("{body} is refused, got {other:?}"),
@@ -943,8 +942,12 @@ async fn a_zw2_55603_names_its_tranche() {
         "messlokationen": [{ "melo_id": MELO, "msb": msb() }],
         "malo_msb": msb(),
     });
-    match nb.bestaetigen(body.clone()).await {
-        Err(makod::commands_api::DispatchError::InvalidPayload(m)) => {
+    match nb
+        .bestaetigen(body.clone())
+        .await
+        .map_err(|e| e.refused_payload())
+    {
+        Err(Some(m)) => {
             assert!(m.contains("tranche"), "{m}");
         }
         other => panic!("a ZW2 Bestätigung without its Tranche is refused, got {other:?}"),

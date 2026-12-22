@@ -127,21 +127,13 @@ impl BillingProvider for ElectricityProvider {
         // no work price still states one (`0.0`); the missing case is a data
         // defect, and a zero is how an operator says they mean it.
         //
-        // An `indexed_price` counts only when its index value has actually
-        // arrived: `effective_ct_per_kwh()` returns `None` without one, the
-        // provider then adds no Arbeitspreis position, and the invoice looks
-        // exactly like the priceless-product case this guard exists to catch.
-        // Counting the *presence* of the config let a stale index feed produce
-        // a Grundpreis-only B2B invoice with a clean bill of health.
+        // A price clause counts by its presence: whether it yields a price for
+        // this period is `price_clause_warning`'s question.
         let has_any_work_price = self.product.arbeitspreis_ct_per_kwh.is_some()
             || self.product.arbeitspreis_ht_ct_per_kwh.is_some()
             || self.product.arbeitspreis_nt_ct_per_kwh.is_some()
             || self.product.dynamic_epex
-            || self
-                .product
-                .indexed_price
-                .as_ref()
-                .is_some_and(|i| i.effective_ct_per_kwh().is_some())
+            || self.product.indexed_price.is_some()
             || self
                 .product
                 .seasonal_prices
@@ -152,9 +144,11 @@ impl BillingProvider for ElectricityProvider {
                 .block_tiers
                 .as_ref()
                 .is_some_and(|t| !t.is_empty());
-        w.extend(indexwert_warning(
-            self.product.indexed_price.as_ref(),
-            has_any_work_price,
+        w.extend(price_clause_warning(
+            self.product
+                .indexed_price
+                .as_ref()
+                .map(|c| c.price(ctx.period_from(), ctx.period_to())),
         ));
         w.extend(kleinanlage_warning(&self.product.stromsteuer_tarif));
         if !has_any_work_price {
@@ -377,7 +371,18 @@ impl BillingProvider for ElectricityProvider {
         // zero has still delivered electricity, and gating on the total billed
         // them nothing for it.
         if meter.billable_kwh() > Decimal::ZERO {
-            if let Some(tiers) = product.block_tiers.as_ref().filter(|t| !t.is_empty()) {
+            if let Some(clause) = &product.indexed_price {
+                // Ahead of every other work price: the clause is the agreed one,
+                // and no other may stand in for it.
+                positions.extend(clause_positions(
+                    "Arbeitspreis Strom",
+                    kwh,
+                    "kWh",
+                    clause.price(ctx.period_from(), ctx.period_to())?,
+                    "§41 EnWG",
+                    "strom",
+                )?);
+            } else if let Some(tiers) = product.block_tiers.as_ref().filter(|t| !t.is_empty()) {
                 // Graduated pricing through `billing::Tariff::Graduated`: the
                 // ladder is validated on construction and each tier's slice is
                 // exact. Legal basis: §41 EnWG.
@@ -436,31 +441,6 @@ impl BillingProvider for ElectricityProvider {
                         .with_tag(band_tag),
                     );
                 }
-            } else if let Some((effective_ct, idx)) = product
-                .indexed_price
-                .as_ref()
-                .and_then(|idx| idx.effective_ct_per_kwh().map(|ct| (ct, idx)))
-            {
-                // ── Indexed price (B2B, §41 EnWG Sonderkundenvertrag) ─────────
-                // Effective price = base + spread + index_value × factor.
-                // Ahead of the static prices, not behind them: a product that
-                // carries both agreed the indexed one, and resolving to the
-                // static fallback would bill a price the contract does not
-                // contain. When the index has not arrived, `validate_warnings`
-                // has already refused the run (`INDEXWERT_FEHLT`) unless another
-                // price is contracted alongside.
-                positions.push(
-                    arbeitspreis_position(
-                        idx.position_description(),
-                        kwh,
-                        effective_ct,
-                        "kWh",
-                        "§41 EnWG",
-                        &["strom", "indexed"],
-                    )?
-                    .with_tag("strom")
-                    .with_tag("indexed_price"),
-                );
             } else if let Some(ap_ct) = seasonal_arbeitspreis.or(product.arbeitspreis_ct_per_kwh) {
                 // Use seasonal price when available, otherwise base tariff price.
                 let label = if seasonal_arbeitspreis.is_some() {
@@ -572,6 +552,7 @@ impl BillingProvider for ElectricityProvider {
         positions.extend(stromsteuer_positions(
             &product.stromsteuer_tarif,
             kwh,
+            ctx.period.from().year(),
             rates.effective_stromsteuer(product.stromsteuer_ct_per_kwh_override)?,
             &["strom"],
         )?);
@@ -693,7 +674,16 @@ impl ElectricityProvider {
 
         // Arbeitspreis on grid consumption only
         if grid_kwh > Decimal::ZERO {
-            if let Some(ap_ct) = seasonal_arbeitspreis.or(product.arbeitspreis_ct_per_kwh) {
+            if let Some(clause) = &product.indexed_price {
+                positions.extend(clause_positions(
+                    "Arbeitspreis Strom (Netzbezug)",
+                    grid_kwh,
+                    "kWh",
+                    clause.price(ctx.period_from(), ctx.period_to())?,
+                    "§41 EnWG",
+                    "strom",
+                )?);
+            } else if let Some(ap_ct) = seasonal_arbeitspreis.or(product.arbeitspreis_ct_per_kwh) {
                 let label = if seasonal_arbeitspreis.is_some() {
                     "Arbeitspreis Strom Netzbezug (Saisontarif)".to_owned()
                 } else {
@@ -729,7 +719,7 @@ impl ElectricityProvider {
                         grid_kwh,
                         "kWh",
                         st_rate,
-                        "§3 StromStG",
+                        crate::rates::stromsteuer_rechtsgrundlage(ctx.period.from().year()),
                         "stromsteuer",
                     )?
                     .with_tag("strom"),
@@ -1216,11 +1206,7 @@ impl BillingProvider for GasProvider {
         // gas. A `GasProduct` with every work-price field `None` bills the
         // Energiesteuer and the BEHG levy and nothing for the gas itself.
         let has_gas_work_price = self.product.gas_arbeitspreis_ct_per_kwh_hs.is_some()
-            || self
-                .product
-                .gas_indexed_price
-                .as_ref()
-                .is_some_and(|i| i.effective_ct_per_kwh().is_some())
+            || self.product.gas_indexed_price.is_some()
             || self
                 .product
                 .seasonal_prices
@@ -1237,9 +1223,11 @@ impl BillingProvider for GasProvider {
                     .to_owned(),
             });
         }
-        w.extend(indexwert_warning(
-            self.product.gas_indexed_price.as_ref(),
-            has_gas_work_price,
+        w.extend(price_clause_warning(
+            self.product
+                .gas_indexed_price
+                .as_ref()
+                .map(|c| c.price(ctx.period_from(), ctx.period_to())),
         ));
         w.extend(preisgarantie_warning(ctx, self.product.preisgarantie_bis));
 
@@ -1453,31 +1441,18 @@ impl BillingProvider for GasProvider {
 
         // ── Arbeitspreis ───────────────────────────────────────────────────────
         if kwh_hs > Decimal::ZERO {
-            // Resolve effective gas price: gas_indexed_price > seasonal > direct.
-            let active_indexed = product.gas_indexed_price.as_ref();
-            let gas_ap_ct = if let Some(idx) = active_indexed {
-                // Gas indexed price (TTF/NCG-linked, §41 EnWG Sonderkundenvertrag)
-                idx.effective_ct_per_kwh()
-                    .or(seasonal_gas_ap)
-                    .or(product.gas_arbeitspreis_ct_per_kwh_hs)
-            } else {
-                seasonal_gas_ap.or(product.gas_arbeitspreis_ct_per_kwh_hs)
-            };
-            if let Some(ap_ct) = gas_ap_ct {
-                let (label, legal_basis) = if active_indexed.is_some() {
-                    (
-                        active_indexed
-                            .and_then(|idx| {
-                                if idx.index_value.is_some() {
-                                    Some(idx.position_description())
-                                } else {
-                                    None
-                                }
-                            })
-                            .unwrap_or_else(|| "Arbeitspreis Gas".to_owned()),
-                        "§41 EnWG",
-                    )
-                } else if seasonal_gas_ap.is_some() {
+            // Precedence: price clause > seasonal > direct.
+            if let Some(clause) = &product.gas_indexed_price {
+                positions.extend(clause_positions(
+                    "Arbeitspreis Gas",
+                    kwh_hs,
+                    "kWh_Hs",
+                    clause.price(ctx.period_from(), ctx.period_to())?,
+                    "§41 EnWG",
+                    "gas",
+                )?);
+            } else if let Some(ap_ct) = seasonal_gas_ap.or(product.gas_arbeitspreis_ct_per_kwh_hs) {
+                let (label, tag) = if seasonal_gas_ap.is_some() {
                     let season_label = product
                         .seasonal_prices
                         .as_ref()
@@ -1485,20 +1460,14 @@ impl BillingProvider for GasProvider {
                         .and_then(|s| s.label.as_deref())
                         .map(|l| format!("Arbeitspreis Gas ({l})"))
                         .unwrap_or_else(|| "Arbeitspreis Gas (Saisontarif)".to_owned());
-                    (season_label, "§41 EnWG")
+                    (season_label, "seasonal")
                 } else {
-                    ("Arbeitspreis Gas".to_owned(), "§41 EnWG")
+                    ("Arbeitspreis Gas".to_owned(), "gas")
                 };
                 positions.push(
-                    arbeitspreis_position(label, kwh_hs, ap_ct, "kWh_Hs", legal_basis, &["gas"])?
+                    arbeitspreis_position(label, kwh_hs, ap_ct, "kWh_Hs", "§41 EnWG", &["gas"])?
                         .with_tag("gas")
-                        .with_tag(if active_indexed.is_some() {
-                            "indexed_price"
-                        } else if seasonal_gas_ap.is_some() {
-                            "seasonal"
-                        } else {
-                            "gas"
-                        }),
+                        .with_tag(tag),
                 );
             }
 
@@ -1796,11 +1765,7 @@ impl BillingProvider for HeatProvider {
         // Fernwärme product with no Arbeitspreis bills the Grundpreis and the
         // Leistungspreis and nothing for the delivered heat.
         let has_heat_work_price = self.product.waerme_arbeitspreis_ct_per_kwh.is_some()
-            || self
-                .product
-                .waerme_indexed_price
-                .as_ref()
-                .is_some_and(|i| i.effective_ct_per_kwh().is_some());
+            || self.product.waerme_indexed_price.is_some();
         if !has_heat_work_price {
             w.push(BillingWarning {
                 code: "KEIN_ARBEITSPREIS",
@@ -1811,13 +1776,11 @@ impl BillingProvider for HeatProvider {
                     .to_owned(),
             });
         }
-        // AVBFernwärmeV § 24 Abs. 4: the Preisgleitklausel *is* the agreed price.
-        // Falling back to the static Arbeitspreis when the index is missing bills
-        // a figure the contract does not contain, so it is flagged rather than
-        // substituted in silence.
-        w.extend(indexwert_warning(
-            self.product.waerme_indexed_price.as_ref(),
-            self.product.waerme_arbeitspreis_ct_per_kwh.is_some(),
+        w.extend(price_clause_warning(
+            self.product
+                .waerme_indexed_price
+                .as_ref()
+                .map(|c| c.district_heating_price(ctx.period_from(), ctx.period_to())),
         ));
 
         // Fernwärme carried 7 % USt from 01.10.2022 to 31.03.2024 (§28
@@ -1888,30 +1851,29 @@ impl BillingProvider for HeatProvider {
                 .with_tag("waerme"),
             );
         }
-        // AVBFernwärmeV §24 Abs. 4 Preisänderungsklausel: an index-linked
-        // Arbeitspreis resolves the effective ct/kWh and overrides the static one.
-        let (waerme_ap_ct, ap_basis) = match product
-            .waerme_indexed_price
-            .as_ref()
-            .and_then(|idx| idx.effective_ct_per_kwh())
-        {
-            Some(idx_ct) => (Some(idx_ct), "AVBFernwärmeV §24 Abs. 4"),
-            None => (product.waerme_arbeitspreis_ct_per_kwh, "§41 EnWG"),
-        };
-        if let Some(ap_ct) = waerme_ap_ct
-            && meter.kwh_waerme > Decimal::ZERO
-        {
-            positions.push(
-                arbeitspreis_position(
+        if meter.kwh_waerme > Decimal::ZERO {
+            if let Some(clause) = &product.waerme_indexed_price {
+                positions.extend(clause_positions(
                     "Arbeitspreis Fernwärme",
                     meter.kwh_waerme,
-                    ap_ct,
                     "kWh_th",
-                    ap_basis,
-                    &["waerme"],
-                )?
-                .with_tag("waerme"),
-            );
+                    clause.district_heating_price(ctx.period_from(), ctx.period_to())?,
+                    "§ 24 Abs. 4 AVBFernwärmeV",
+                    "waerme",
+                )?);
+            } else if let Some(ap_ct) = product.waerme_arbeitspreis_ct_per_kwh {
+                positions.push(
+                    arbeitspreis_position(
+                        "Arbeitspreis Fernwärme",
+                        meter.kwh_waerme,
+                        ap_ct,
+                        "kWh_th",
+                        "§41 EnWG",
+                        &["waerme"],
+                    )?
+                    .with_tag("waerme"),
+                );
+            }
         }
         // ── CO₂-Kosten (BEHG / CO2KostAufG § 3) ────────────────────────────────
         // A Wärmelieferung carries the CO₂ cost of the fuel burned to produce
@@ -1954,13 +1916,13 @@ impl BillingProvider for HeatProvider {
                 ctx,
             )?);
         }
-        // § 14 WPG — the renewable share of the delivered heat.
+        // The renewable share of the delivered heat, in the supplier's own figure.
         if let Some(pct) = product.waerme_erneuerbar_anteil_pct {
             positions.push(BillingPosition {
                 description: format!(
                     "Anteil erneuerbarer Energien an der Wärmelieferung: {pct}\u{202f}%"
                 ),
-                legal_basis: Some("§ 14 WPG".to_owned()),
+                legal_basis: Some("§ 5 Abs. 1 Nr. 2 a) FFVAV".to_owned()),
                 quantity: pct,
                 unit: "%".to_owned(),
                 unit_price_eur: Decimal::ZERO,
@@ -2352,12 +2314,14 @@ impl SolarProvider {
         lines.extend(stromsteuer_positions(
             &p.stromsteuer_tarif,
             pv,
+            ctx.period.from().year(),
             levy,
             &["solar"],
         )?);
         lines.extend(stromsteuer_positions(
             &crate::steuer::StromsteuerTarif::Regel {},
             grid,
+            ctx.period.from().year(),
             levy,
             &["solar"],
         )?);
@@ -2519,6 +2483,7 @@ impl BillingProvider for SolarProvider {
                 positions.extend(stromsteuer_positions(
                     &product.stromsteuer_tarif,
                     pv_kwh,
+                    ctx.period.from().year(),
                     ctx.regulatory_rates.effective_stromsteuer(None)?,
                     &["solar", "ggv_pv"],
                 )?);
@@ -2527,7 +2492,7 @@ impl BillingProvider for SolarProvider {
             // ── Grid portion ────────────────────────────────────────────────────
             // Billed at the grid remainder rate (arbeitspreis_ct_per_kwh).
             // Falls back to solar_arbeitspreis_ct_per_kwh if not separately configured.
-            // Stromsteuer always applies to grid electricity (§3 StromStG).
+            // Stromsteuer always applies to grid electricity.
             if grid_kwh > Decimal::ZERO {
                 let grid_rate = product
                     .arbeitspreis_ct_per_kwh
@@ -2555,7 +2520,7 @@ impl BillingProvider for SolarProvider {
                             grid_kwh,
                             "kWh",
                             st_rate,
-                            "\u{a7}3 StromStG",
+                            crate::rates::stromsteuer_rechtsgrundlage(ctx.period.from().year()),
                             "stromsteuer",
                         )?
                         .with_tag("strom")
@@ -2642,6 +2607,7 @@ impl BillingProvider for SolarProvider {
         positions.extend(stromsteuer_positions(
             &product.stromsteuer_tarif,
             kwh,
+            ctx.period.from().year(),
             ctx.regulatory_rates.effective_stromsteuer(None)?,
             &["solar"],
         )?);
@@ -3654,6 +3620,7 @@ impl BillingProvider for DynamicElectricityProvider {
             positions.extend(stromsteuer_positions(
                 &product.stromsteuer_tarif,
                 total_kwh,
+                ctx.period.from().year(),
                 rates.effective_stromsteuer(product.stromsteuer_ct_per_kwh_override)?,
                 &["strom"],
             )?);
@@ -4102,32 +4069,46 @@ fn preisgarantie_warning(
     })
 }
 
-/// The `INDEXWERT_FEHLT` warning for an index-linked price whose index value
-/// has not arrived.
-///
-/// `Error` when nothing else can price the commodity — an unresolvable index
-/// otherwise produces an invoice with a standing charge and no work price, the
-/// same silent zero `KEIN_ARBEITSPREIS` exists to refuse. `Warning` when a
-/// static price can carry the invoice, because the operator still contracted an
-/// indexed one and is about to bill a different number.
-fn indexwert_warning(
-    idx: Option<&crate::tariff::IndexedPriceConfig>,
-    has_other_price: bool,
+/// A price clause that yields no price blocks the invoice, whatever other
+/// price the product carries: the contract names only the clause's.
+fn price_clause_warning(
+    price: Option<Result<crate::ClausePrice, crate::PriceClauseError>>,
 ) -> Option<BillingWarning> {
-    let idx = idx.filter(|i| i.index_value.is_none())?;
+    let err = price?.err()?;
     Some(BillingWarning {
-        code: "INDEXWERT_FEHLT",
-        severity: if has_other_price {
-            WarningSeverity::Warning
-        } else {
-            WarningSeverity::Error
-        },
-        message: format!(
-            "der Indexwert für '{}' fehlt — der vertraglich vereinbarte Arbeitspreis \
-             kann nicht bestimmt werden",
-            idx.index_name
-        ),
+        code: err.code(),
+        severity: WarningSeverity::Error,
+        message: err.to_string(),
     })
+}
+
+/// The Arbeitspreis of a price clause, followed by the steps that lead to it.
+fn clause_positions(
+    label: &str,
+    kwh: Decimal,
+    unit: &'static str,
+    price: crate::ClausePrice,
+    legal_basis: &'static str,
+    commodity: &'static str,
+) -> Result<Vec<BillingPosition>, EngineError> {
+    let mut positions = vec![
+        arbeitspreis_position(
+            format!("{label} (Preisgleitklausel)"),
+            kwh,
+            price.ct_per_kwh,
+            unit,
+            legal_basis,
+            &[commodity],
+        )?
+        .with_tag("indexed_price"),
+    ];
+    positions.extend(
+        price
+            .steps
+            .into_iter()
+            .map(|step| info_position(step, legal_basis, &["preisgleitklausel", commodity])),
+    );
+    Ok(positions)
 }
 
 /// The Stichtage inside the billing period, as the refusal names them.
@@ -4187,6 +4168,7 @@ fn kleinanlage_warning(tarif: &crate::steuer::StromsteuerTarif) -> Option<Billin
 fn stromsteuer_positions(
     tarif: &crate::steuer::StromsteuerTarif,
     kwh: Decimal,
+    jahr: i32,
     regelsatz_ct: Decimal,
     extra_tags: &[&'static str],
 ) -> Result<Vec<BillingPosition>, crate::EngineError> {
@@ -4230,14 +4212,15 @@ fn stromsteuer_positions(
             )?,
         }],
         StromsteuerTarif::Ermaessigung { grund } => {
-            // A reduction is still a levy line. Dropping it leaves 1,142
-            // ct/kWh of Fahrstrom tax off every invoice.
+            // A reduction is still a levy line.
+            let (satz_ct, rechtsgrundlage) =
+                grund.satz(jahr).map_err(crate::EngineError::RateRefused)?;
             let mut p = levy_position(
                 grund.label(),
                 kwh,
                 "kWh",
-                grund.rate_ct_per_kwh(),
-                grund.citation(),
+                satz_ct,
+                rechtsgrundlage,
                 "stromsteuer",
             )?;
             for t in extra_tags {
@@ -4254,7 +4237,7 @@ fn stromsteuer_positions(
                 kwh,
                 "kWh",
                 regelsatz_ct,
-                "§ 3 StromStG",
+                crate::rates::stromsteuer_rechtsgrundlage(jahr),
                 "stromsteuer",
             )?;
             for t in extra_tags {

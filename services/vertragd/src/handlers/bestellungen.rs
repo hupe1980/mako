@@ -204,6 +204,14 @@ pub async fn bestellen(
         .execute(&mut *tx)
         .await
         .map_err(internal)?;
+    if let Some(id) = input.kunde.customer_id
+        && store::lock_customer(&mut tx, ctx.tenant(), id)
+            .await
+            .map_err(internal)?
+            .is_none()
+    {
+        return Err(ApiError::unprocessable("Customer unavailable").with_code("kunde_unbekannt"));
+    }
     let nachweis = store::insert_nachweis(
         &mut tx,
         &store::NeuerNachweis {

@@ -62,6 +62,23 @@ pub(crate) fn check_time_interval(interval: &TimeInterval, result: &mut Validati
     }
 }
 
+/// An SR-ID (`C`) or TR-ID (`D`): the XSD's `[CD][A-Z\d]{9}\d`, 11 characters
+/// (Stammdaten XSD 1.4b, `SR_Objekt/@Code`, `Enthaltene_TR/@Code`).
+fn check_objekt_id(wo: &str, prefix: char, code: &str, result: &mut ValidationResult) {
+    let b = code.as_bytes();
+    let ok = b.len() == 11
+        && b[0] == prefix as u8
+        && b[1..10]
+            .iter()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+        && b[10].is_ascii_digit();
+    if !ok {
+        result.errors.push(ValidationError::Structural(format!(
+            "{wo}/@Code {code:?} is not an 11-character {prefix}-ID ({prefix}[A-Z0-9]{{9}}[0-9])"
+        )));
+    }
+}
+
 // ── Top-level dispatcher ──────────────────────────────────────────────────────
 
 /// Run structural checks on any [`Document`] variant.
@@ -87,6 +104,17 @@ pub fn validate(doc: &Document, result: &mut ValidationResult) {
             check_document_id(&d.document_identification, result);
             check_participant_id(&d.sender.code, result);
             check_participant_id(&d.empfaenger.code, result);
+            for (i, sr) in d.sr_objekte.iter().enumerate() {
+                check_objekt_id(&format!("SR_Objekt[{i}]"), 'C', &sr.code, result);
+                for (j, tr) in sr.enthaltene_tr.iter().enumerate() {
+                    check_objekt_id(
+                        &format!("SR_Objekt[{i}].Enthaltene_TR[{j}]"),
+                        'D',
+                        &tr.code,
+                        result,
+                    );
+                }
+            }
         }
     }
 }

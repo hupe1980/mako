@@ -264,7 +264,7 @@ async fn a_55001_needs_a_grund_its_column_admits() {
         )
         .await;
         assert!(
-            matches!(&refused, Err(DispatchError::InvalidPayload(m)) if m.contains("STS+7")),
+            matches!(&refused, Err(e) if e.refused_payload().is_some_and(|m| m.contains("STS+7"))),
             "{body}: {refused:?}"
         );
     }
@@ -325,7 +325,7 @@ async fn a_55004_needs_a_grund_its_column_admits() {
         )
         .await;
         assert!(
-            matches!(&refused, Err(DispatchError::InvalidPayload(_))),
+            matches!(&refused, Err(e) if e.refused_payload().is_some()),
             "{body}: {refused:?}"
         );
     }

@@ -79,13 +79,7 @@ pub(crate) async fn trace_ctx_middleware(
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
-    let mut values = req.headers().get_all("traceparent").iter();
-    let tp = values
-        .next()
-        .filter(|_| values.next().is_none())
-        .and_then(|v| v.to_str().ok())
-        .filter(|s| mako_service::webhook::valid_traceparent(s))
-        .map(str::to_owned);
+    let tp = mako_service::webhook::request_traceparent(req.headers()).map(str::to_owned);
     mako_engine::trace_ctx::TRACEPARENT
         .scope(tp, next.run(req))
         .await
@@ -237,7 +231,9 @@ pub const MODULE_TABLE: &[ModuleRow] = &[
     //   them by Marktrolle. The MSB Strom receives four GPKE ORDERS — the
     //   Anfrage Sperrung 17116 and the Anfrage/Anforderung/Reklamation von
     //   Werten 17102/17004/17113 — and registers only those
-    //   (`GpkeModule::register_pids_with_roles`).
+    //   (`GpkeModule::register_pids_with_roles`). A deployment with none of
+    //   the three Strom roles takes `GpkeReplies`: the LF Gas's 19110 and the
+    //   PARTIN a BKV receives.
     ModuleRow {
         name: "gpke",
         rollen: &[
@@ -245,6 +241,7 @@ pub const MODULE_TABLE: &[ModuleRow] = &[
             Rolle::NbStrom,
             Rolle::MsbStrom,
             Rolle::LfGas,
+            Rolle::BkvStrom,
         ],
         build: || Box::new(mako_gpke::GpkeModule),
     },
@@ -359,8 +356,10 @@ pub fn modules_for(rollen: &BTreeSet<Rolle>) -> Vec<Box<dyn mako_engine::builder
                     .iter()
                     .any(|r| rollen.contains(r))
             {
-                Box::new(mako_gpke::allokationsliste::GasSupplierReplies)
-                    as Box<dyn mako_engine::builder::EngineModule>
+                Box::new(mako_gpke::GpkeReplies {
+                    gas_supplier: rollen.contains(&Rolle::LfGas),
+                    bkv: rollen.contains(&Rolle::BkvStrom),
+                }) as Box<dyn mako_engine::builder::EngineModule>
             } else if row.name == "mako-gabi-gas" && !rollen.contains(&Rolle::NbGas) {
                 Box::new(mako_gabi_gas::GasParticipantReplies {
                     supplier: rollen.contains(&Rolle::LfGas),

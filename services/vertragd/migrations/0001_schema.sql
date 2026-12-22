@@ -232,6 +232,30 @@ BEGIN
 END
 $$;
 
+-- The same refusal on a table the retention sweep reaches, with one door: a
+-- DELETE inside the sweep's transaction (`mako.aufbewahrung_sweep = 'an'`) of
+-- a row past its statutory floor. TG_ARGV[0] names the row's start column,
+-- TG_ARGV[1] the floor in years; the period ends on the 31.12. of the year
+-- that many years after the start year (§ 147 Abs. 3 Satz 1, Abs. 4 AO), so
+-- the row is past it once heute() is in a later year. The sweep adds the
+-- operator's extra years on top, so it never asks for a row this admits not.
+CREATE OR REPLACE FUNCTION nur_anfuegen_bis_ablauf() RETURNS trigger
+    LANGUAGE plpgsql AS $$
+DECLARE
+    beginn TIMESTAMPTZ;
+BEGIN
+    IF TG_OP = 'DELETE' AND current_setting('mako.aufbewahrung_sweep', true) = 'an' THEN
+        beginn := (to_jsonb(OLD) ->> TG_ARGV[0])::timestamptz;
+        IF extract(year FROM beginn AT TIME ZONE 'Europe/Berlin') + TG_ARGV[1]::int
+               < extract(year FROM heute()) THEN
+            RETURN OLD;
+        END IF;
+    END IF;
+    RAISE EXCEPTION '% is append-only: % refused', TG_TABLE_NAME, TG_OP
+        USING ERRCODE = 'restrict_violation';
+END
+$$;
+
 -- The operator's legal documents as shown to the consumer — § 312i Abs. 1
 -- Satz 1 Nr. 4 BGB: the Vertragsbestimmungen incl. AGB must be retrievable and
 -- storable „bei Vertragsschluss". An order cites them by SHA-256, and every
@@ -302,9 +326,10 @@ COMMENT ON COLUMN bestellnachweise.kunde IS
 
 CREATE INDEX bestellnachweise_tenant ON bestellnachweise (tenant, created_at DESC);
 
+-- Six years from the year of receipt (§ 147 Abs. 1 Nr. 2, Abs. 3 AO).
 CREATE TRIGGER bestellnachweise_nur_anfuegen
     BEFORE UPDATE OR DELETE ON bestellnachweise
-    FOR EACH ROW EXECUTE FUNCTION nur_anfuegen();
+    FOR EACH ROW EXECUTE FUNCTION nur_anfuegen_bis_ablauf('eingegangen_am', '6');
 
 -- ── Versorgungsverträge (Individual Supply Contracts) ─────────────────────────
 
@@ -652,9 +677,9 @@ CREATE INDEX komp_vertrag  ON vertragskomponenten (vertrag_id);
 CREATE INDEX komp_malo     ON vertragskomponenten (tenant, malo_id) WHERE malo_id IS NOT NULL;
 CREATE INDEX komp_status   ON vertragskomponenten (tenant, status, sparte)
     WHERE status IN ('ANGELEGT','ANGEMELDET');
-CREATE INDEX komp_prozess  ON vertragskomponenten (mako_process_id)
+CREATE UNIQUE INDEX komp_prozess ON vertragskomponenten (tenant, mako_process_id)
     WHERE mako_process_id IS NOT NULL;
-CREATE INDEX komp_kuendigung_prozess ON vertragskomponenten (kuendigung_process_id)
+CREATE UNIQUE INDEX komp_kuendigung_prozess ON vertragskomponenten (tenant, kuendigung_process_id)
     WHERE kuendigung_process_id IS NOT NULL;
 
 -- ── Ersatzversorgung opened from the Netzbetreiber's Zuordnung ──────────────
@@ -791,8 +816,8 @@ CREATE INDEX ks_komp ON komponenten_sect14a (komp_id, gueltig_von DESC);
 
 -- One order per (partner, Idempotency-Key). `request_sha256` is compared on a
 -- replay; `antwort` is the first answer, returned unchanged to a replay.
--- `auftrag` and `angebot` keep the order body and the frozen offer it accepted,
--- so an acceptance under `mit_annahme` concludes exactly what was ordered.
+-- Only pending orders need a working copy of the ordering customer.
+-- The signed-off record stays in bestellnachweise.
 CREATE TABLE bestellungen (
     id                  UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant              TEXT        NOT NULL,
@@ -814,6 +839,7 @@ CREATE TABLE bestellungen (
     antwort_status      INTEGER     NOT NULL,
     created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CHECK ((status = 'EINGEGANGEN') = (auftrag ? 'kunde')),
     UNIQUE (tenant, partner, idempotency_key),
     CHECK ((status = 'ANGENOMMEN') = (vertrag_id IS NOT NULL) OR status = 'WIDERRUFEN'),
     UNIQUE (tenant, id),
@@ -863,9 +889,19 @@ CREATE UNIQUE INDEX widerrufe_vertrag_einmal ON widerrufe (tenant, vertrag_id)
 CREATE UNIQUE INDEX widerrufe_bestellung_einmal ON widerrufe (tenant, bestellung_id)
     WHERE rechtzeitig AND bestellung_id IS NOT NULL;
 
+-- A concluded order belongs to its contract owner. Before acceptance only
+-- an existing customer verified when the order was submitted can be linked.
+CREATE VIEW checkout_ownership AS
+SELECT b.tenant, b.id AS bestellung_id, b.status, b.vertrag_id, n.id AS nachweis_id,
+       COALESCE(v.customer_id, (n.kunde->>'customer_id')::uuid) AS customer_id
+  FROM bestellungen b
+  JOIN bestellnachweise n ON n.tenant=b.tenant AND n.id=b.bestellnachweis_id
+  LEFT JOIN versorgungsvertraege v ON v.tenant=b.tenant AND v.id=b.vertrag_id;
+
+-- Six years from the year of receipt (§ 147 Abs. 1 Nr. 2, Abs. 3 AO).
 CREATE TRIGGER widerrufe_nur_anfuegen
     BEFORE UPDATE OR DELETE ON widerrufe
-    FOR EACH ROW EXECUTE FUNCTION nur_anfuegen();
+    FOR EACH ROW EXECUTE FUNCTION nur_anfuegen_bis_ablauf('eingegangen_am', '6');
 
 -- ── CloudEvent inbox (idempotent) ─────────────────────────────────────────────
 
@@ -873,6 +909,7 @@ CREATE TABLE received_events (
     tenant      TEXT        NOT NULL,
     source      TEXT        NOT NULL CHECK (source <> ''),
     event_id    TEXT        NOT NULL CHECK (char_length(event_id) BETWEEN 1 AND 256),
+    body_digest BYTEA       NOT NULL CHECK (octet_length(body_digest) = 32),
     received_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (tenant, source, event_id)
 );
@@ -889,9 +926,14 @@ CREATE TABLE anonymization_log (
     requested_by    TEXT        NOT NULL,
     request_reason  TEXT,
     retention_basis TEXT,
-    anonymized_at   TIMESTAMPTZ NOT NULL DEFAULT now()
-    -- INSERT-only — rows MUST NOT be updated or deleted
+    correspondence_until DATE,
+    anonymized_at   TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    CHECK ((retention_basis IS NULL) = (correspondence_until IS NULL))
 );
+
+CREATE TRIGGER anonymization_log_nur_anfuegen
+    BEFORE UPDATE OR DELETE ON anonymization_log
+    FOR EACH ROW EXECUTE FUNCTION nur_anfuegen();
 
 COMMENT ON TABLE anonymization_log IS
     'GDPR Art. 17 erasure audit trail. INSERT-only. '
@@ -914,8 +956,11 @@ CREATE TABLE preisgarantie_override_log (
     operator_identity   TEXT        NOT NULL,
     override_reason     TEXT,
     overridden_at       TIMESTAMPTZ NOT NULL DEFAULT now()
-    -- INSERT-only
 );
+
+CREATE TRIGGER preisgarantie_override_log_nur_anfuegen
+    BEFORE UPDATE OR DELETE ON preisgarantie_override_log
+    FOR EACH ROW EXECUTE FUNCTION nur_anfuegen();
 
 COMMENT ON TABLE preisgarantie_override_log IS
     'Audit trail for a Preisgarantie bypass (override_preisgarantie=true). '
@@ -1032,3 +1077,23 @@ CREATE TABLE konto_order_items (
 );
 CREATE INDEX konto_suspended_sites ON konto_order_items (tenant, product, component)
     WHERE action='suspend' AND component IS NOT NULL;
+
+-- The last account-holder@1 statement konto acknowledged per customer and
+-- account, so a statement is sent again only when its content changes. The
+-- components column is the set of supply components it covered, and
+-- customer_seen the kunden.updated_at it was built from: a component absent
+-- from every row, or a customer row that moved, makes the customer due.
+-- Equality, not a later-than test against sent_at, because an update that
+-- committed after a round read the row can carry an older updated_at.
+CREATE TABLE konto_holder_statements (
+    tenant      TEXT NOT NULL,
+    customer_id UUID NOT NULL,
+    account     TEXT NOT NULL,
+    components  UUID[] NOT NULL,
+    customer_seen TIMESTAMPTZ NOT NULL,
+    digest      TEXT,
+    refusal     TEXT,
+    sent_at     TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (tenant, customer_id, account),
+    CHECK ((digest IS NULL) <> (refusal IS NULL))
+);

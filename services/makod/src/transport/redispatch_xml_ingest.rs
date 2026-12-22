@@ -159,6 +159,12 @@ pub async fn dispatch_redispatch_xml(
     if eiv::an_eiv_adressiert(doc.receiver_role()) {
         return dispatch_an_eiv(dispatcher, &doc, inbound).await;
     }
+    if eiv::an_btr_adressiert(doc.receiver_role()) {
+        return Ok(IngestOutcome::Skipped {
+            workflow_name: "redispatch-xml",
+            reason: "addressed_to_the_btr_which_no_workflow_serves",
+        });
+    }
 
     match (&doc, kind) {
         (Document::Activation(_), _) if doc.type_code() != Some(eiv::abruf::ABRUF_DOKUMENTTYP) => {
@@ -313,9 +319,12 @@ pub async fn dispatch_redispatch_xml(
 
 /// A document addressed to the Einsatzverantwortlichen.
 ///
-/// The activation (`A96`) opens an [`eiv::AbrufWorkflow`] process held for a
-/// person's decision, with the operator's answer window armed in the spawn. An `AcknowledgementDocument`
-/// answers one of the EIV's own sendings and is delivered by correlation.
+/// The activation (`A96`) opens an [`eiv::AbrufWorkflow`] process; outside the
+/// Duldungsfall it is held for a person's decision with the operator's answer
+/// window armed in the spawn. An `AcknowledgementDocument` answers one of the
+/// EIV's own sendings and is delivered by correlation. The Ergebnisse der
+/// Prognosegüteprüfung and the DP's StatusRequests are recorded by
+/// [`eiv::EingangWorkflow`].
 /// Anything else addressed to the EIV has no workflow and is skipped, which
 /// dead-letters it — it is not handed to the Netzbetreiber side.
 async fn dispatch_an_eiv(
@@ -342,19 +351,36 @@ async fn dispatch_an_eiv(
                 &mrid,
                 d.document_version.v.get(),
             );
+            let ressourcen: Vec<String> = d
+                .time_series
+                .iter()
+                .map(|ts| ts.resource_object.v.clone())
+                .collect();
+            let mut stammdaten = Vec::new();
+            for sr in &ressourcen {
+                stammdaten.extend(dispatcher.eiv_bestaetigte_stammdaten(sr).await?);
+            }
+            let fall =
+                eiv::abruf_fall(&ressourcen, d.activation_time_interval.v.start, &stammdaten);
+            // An activation in the Duldungsfall is not answered with a
+            // Rückmeldung zur Umsetzbarkeit (ActivationDocument AWT 1.1f S. 35),
+            // so no answer window runs against it.
+            let fenster: &[(&'static str, time::OffsetDateTime)] =
+                if matches!(fall, eiv::AbrufFall::Duldungsfall { .. }) {
+                    &[]
+                } else {
+                    &[(EIV_ANTWORTFENSTER, now + antwortfenster)]
+                };
             let eingang = eiv::AbrufEingang {
                 mrid,
                 version: d.document_version.v.get(),
                 digest: document_digest(doc)?,
                 sender: d.sender_identification.v.as_str().to_owned(),
                 empfaenger: d.receiver_identification.v.as_str().to_owned(),
-                ressourcen: d
-                    .time_series
-                    .iter()
-                    .map(|ts| ts.resource_object.v.clone())
-                    .collect(),
+                ressourcen,
                 zeitraum: d.activation_time_interval.v.to_string(),
                 eingegangen_at: received_at,
+                fall,
             };
             dispatcher
                 .spawn_or_resume_redispatch::<eiv::AbrufWorkflow>(
@@ -362,11 +388,46 @@ async fn dispatch_an_eiv(
                     &key,
                     eiv::abruf::WORKFLOW_NAME,
                     eiv::AbrufCommand::Empfangen(eingang),
-                    &[(EIV_ANTWORTFENSTER, now + antwortfenster)],
+                    fenster,
                 )
                 .await
         }
         Document::Acknowledgement(d) => dispatch_eiv_quittung(dispatcher, inbound, d).await,
+        Document::PlannedResourceSchedule(_) | Document::StatusRequest(_) => {
+            let (dokument, version) = match doc {
+                Document::PlannedResourceSchedule(d) => (
+                    "PlannedResourceScheduleDocument",
+                    Some(d.document_version.v.get()),
+                ),
+                _ => ("StatusRequest_MarketDocument", None),
+            };
+            let typ = doc.type_code().unwrap_or_default();
+            let Some(art) = eiv::EingangsArt::von(dokument, typ, doc.sender_role()) else {
+                return Ok(IngestOutcome::Skipped {
+                    workflow_name: eiv::eingang::WORKFLOW_NAME,
+                    reason: "no_eiv_workflow_for_this_document",
+                });
+            };
+            let mrid = doc.mrid().to_owned();
+            let key = eiv::eingang::key(doc.sender_id(), doc.receiver_id(), &mrid, typ, version);
+            let eingang = eiv::Eingang {
+                art,
+                mrid,
+                sender: doc.sender_id().to_owned(),
+                empfaenger: doc.receiver_id().to_owned(),
+                digest: document_digest(doc)?,
+                eingegangen_at: received_at,
+            };
+            dispatcher
+                .spawn_or_resume_redispatch::<eiv::EingangWorkflow>(
+                    inbound,
+                    &key,
+                    eiv::eingang::WORKFLOW_NAME,
+                    eiv::EingangCommand::Empfangen(eingang),
+                    &[],
+                )
+                .await
+        }
         _ => Ok(IngestOutcome::Skipped {
             workflow_name: eiv::abruf::WORKFLOW_NAME,
             reason: "no_eiv_workflow_for_this_document",

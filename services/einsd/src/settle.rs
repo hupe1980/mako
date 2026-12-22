@@ -13,73 +13,6 @@ use sqlx::PgPool;
 use crate::config::EinsdConfig;
 use crate::pg::{AnlageRow, Korrektur, SettleResult};
 
-/// The legal basis a Beihilfevorbehalt refusal or position names.
-pub const BEIHILFEVORBEHALT_GRUNDLAGE: &str = "Beihilfevorbehalt: EEG-2023-Genehmigung befristet bis \
-     31.12.2026; § 104 EEG 2027 (Entwurf, BT-Drs. 21/7867)";
-
-/// A Teil-3 payment for a supply period no recorded state-aid approval covers,
-/// refused under `[policy] beihilfe_politik = "verweigern"`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BeihilfevorbehaltOffen {
-    /// The plant.
-    pub tr_id: String,
-    /// The first day of the supply period.
-    pub periodenbeginn: Option<time::Date>,
-    /// The reading the refusal was decided under.
-    pub policy: mako_service::policy::PolicyTriple,
-}
-
-impl std::fmt::Display for BeihilfevorbehaltOffen {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "Anlage {}: keine beihilferechtliche Genehmigung deckt den Zeitraum ab {} — \
-             Zahlung nicht angewandt ({BEIHILFEVORBEHALT_GRUNDLAGE}; {}). Eine Genehmigung \
-             wird unter [beihilfevorbehalt] genehmigungen erfasst.",
-            self.tr_id,
-            self.periodenbeginn
-                .map_or_else(|| "unbekannt".to_owned(), |d| d.to_string()),
-            self.policy
-        )
-    }
-}
-
-impl std::error::Error for BeihilfevorbehaltOffen {}
-
-/// What the Beihilfevorbehalt makes of one plant's month.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub enum Beihilfeentscheidung {
-    /// An approval covers the period, or the plant is outside the
-    /// reservation: settle and pay as usual. No policy was consulted.
-    #[default]
-    Gedeckt,
-    /// Uncovered, `unter_vorbehalt`: settle and pay, stating `hinweis` on the
-    /// receipt and the Gutschrift.
-    UnterVorbehalt {
-        /// The receipt position's text.
-        hinweis: String,
-        /// The reading the payment was made under.
-        policy: mako_service::policy::PolicyTriple,
-    },
-    /// Uncovered, `halten`: settle without paying — receipt `gehalten`, no
-    /// Gutschrift number, no payout event.
-    Halten {
-        /// The reading the payment was held under.
-        policy: mako_service::policy::PolicyTriple,
-    },
-}
-
-impl Beihilfeentscheidung {
-    /// The reading the result was decided under, if a policy was consulted.
-    #[must_use]
-    pub fn policy(&self) -> Option<&mako_service::policy::PolicyTriple> {
-        match self {
-            Self::Gedeckt => None,
-            Self::UnterVorbehalt { policy, .. } | Self::Halten { policy } => Some(policy),
-        }
-    }
-}
-
 /// The first day of the supply month, or `None` for a month that is no month.
 #[must_use]
 pub fn periodenbeginn(year: i16, month: i16) -> Option<time::Date> {
@@ -89,55 +22,71 @@ pub fn periodenbeginn(year: i16, month: i16) -> Option<time::Date> {
         .and_then(|m| time::Date::from_calendar_date(i32::from(year), m, 1).ok())
 }
 
-/// Whether a recorded approval covers the supply month.
+/// What the plant's claim rests on. The payment after the support
+/// (`POST_EEG_SPOT`) is a claim of its own, founded the day the support ends.
 #[must_use]
-pub fn genehmigung_deckt(cfg: &EinsdConfig, year: i16, month: i16) -> bool {
-    eeg_billing::beihilfevorbehalt(
-        periodenbeginn(year, month),
-        &cfg.beihilfevorbehalt.genehmigungen,
-    )
-    .anwendbar()
+pub fn anspruch(anlage: &AnlageRow) -> eeg_billing::Anspruch {
+    eeg_billing::Anspruch {
+        inbetriebnahme: Some(anlage.inbetriebnahme),
+        gebotstermin: anlage.gebotstermin,
+        foerderende: crate::pg::effektives_foerderende(anlage)
+            .filter(|_| anlage.settlement_model == crate::models::POST_EEG_SPOT),
+    }
 }
 
-/// Consult the Beihilfevorbehalt for one plant and month.
+/// Whether the plant's payment for the month is held under § 104 Abs. 1
+/// EEG 2027: the claim is founded after 31.12.2026 and no recorded approval
+/// covers the month. A held month is computed and stored, never paid.
 ///
-/// A KWKG plant is outside it: the Zuschlag is paid under the KWKG, not under
-/// Teil 3 of the EEG.
+/// The KWKG Zuschlag is not an EEG payment and is never held here.
+#[must_use]
+pub fn gehalten(cfg: &EinsdConfig, anlage: &AnlageRow, year: i16, month: i16) -> bool {
+    anlage.settlement_model != crate::models::KWKG_ZUSCHLAG
+        && !eeg_billing::beihilfevorbehalt(
+            &anspruch(anlage),
+            periodenbeginn(year, month),
+            &cfg.beihilfevorbehalt.genehmigungen,
+        )
+        .zahlbar()
+}
+
+/// Settle again every held month whose payment is no longer held.
 ///
-/// # Errors
-///
-/// [`BeihilfevorbehaltOffen`] under `[policy] beihilfe_politik = "verweigern"`.
-pub fn beihilfevorbehalt_pruefen(
-    cfg: &EinsdConfig,
-    anlage: &AnlageRow,
-    year: i16,
-    month: i16,
-) -> Result<Beihilfeentscheidung, BeihilfevorbehaltOffen> {
-    if anlage.settlement_model == crate::models::KWKG_ZUSCHLAG
-        || genehmigung_deckt(cfg, year, month)
-    {
-        return Ok(Beihilfeentscheidung::Gedeckt);
-    }
-    let periodenbeginn = periodenbeginn(year, month);
-    let politik = &cfg.policy.beihilfe_politik;
-    let policy = politik.triple();
-    match politik.get() {
-        crate::config::BeihilfePolitik::Verweigern => Err(BeihilfevorbehaltOffen {
-            tr_id: anlage.tr_id.clone(),
-            periodenbeginn,
-            policy,
-        }),
-        crate::config::BeihilfePolitik::UnterVorbehalt => {
-            Ok(Beihilfeentscheidung::UnterVorbehalt {
-                hinweis: format!(
-                    "Zahlung unter Beihilfevorbehalt — keine beihilferechtliche Genehmigung \
-                     für den Zeitraum ab {} erfasst ({policy})",
-                    periodenbeginn.map_or_else(|| "unbekannt".to_owned(), |d| d.to_string())
-                ),
-                policy,
-            })
+/// Each month stands on its own: one that fails is logged and stays held, and
+/// the next run tries it again.
+pub async fn freigeben(pool: &PgPool, cfg: &EinsdConfig, http: &reqwest::Client) {
+    let offen = match crate::pg::list_gehaltene(pool, &cfg.tenant).await {
+        Ok(offen) => offen,
+        Err(e) => {
+            tracing::warn!(error = %e, "held-payment lookup failed");
+            return;
         }
-        crate::config::BeihilfePolitik::Halten => Ok(Beihilfeentscheidung::Halten { policy }),
+    };
+    for (tr_id, year, month) in offen {
+        let anlage = match crate::pg::fetch_anlage(pool, &cfg.tenant, &tr_id).await {
+            Ok(Some(anlage)) => anlage,
+            Ok(None) => continue,
+            Err(e) => {
+                tracing::warn!(tr_id, error = %e, "held payment: plant lookup failed");
+                continue;
+            }
+        };
+        if gehalten(cfg, &anlage, year, month) {
+            continue;
+        }
+        if let Err(e) = settle_plant(
+            pool,
+            cfg,
+            http,
+            &anlage,
+            year,
+            month,
+            SettleRequest::default(),
+        )
+        .await
+        {
+            tracing::warn!(tr_id, year, month, error = %e, "held payment: settlement failed");
+        }
     }
 }
 
@@ -199,13 +148,12 @@ impl std::fmt::Display for Verweigert {
 
 impl std::error::Error for Verweigert {}
 
-/// Whether a settlement failure is a refusal — a Beihilfevorbehalt,
-/// Pauschaloption or [`Verweigert`] refusal, the plant's or the period's state
-/// rather than a server fault.
+/// Whether a settlement failure is a refusal — a Pauschaloption or
+/// [`Verweigert`] refusal, the plant's or the period's state rather than a
+/// server fault.
 #[must_use]
 pub fn is_refusal(e: &anyhow::Error) -> bool {
-    e.downcast_ref::<BeihilfevorbehaltOffen>().is_some()
-        || e.downcast_ref::<PauschaloptionNichtAnwendbar>().is_some()
+    e.downcast_ref::<PauschaloptionNichtAnwendbar>().is_some()
         || e.chain().any(|c| c.is::<Verweigert>())
 }
 
@@ -263,7 +211,6 @@ pub async fn settle_plant(
 ) -> anyhow::Result<SettleResult> {
     // ── State-aid gates — before anything is fetched or written ──────────────
     pauschaloption_pruefen(anlage)?;
-    let beihilfe = beihilfevorbehalt_pruefen(cfg, anlage, year, month)?;
 
     // ── Einspeisemenge ───────────────────────────────────────────────────────
     let period = crate::pg::abrechnungsmonat(year, month)?;
@@ -402,8 +349,7 @@ pub async fn settle_plant(
             jahresmarktwert_ct_kwh: None,
             sect51_abs3_unreported_days,
             ausfallverguetung,
-            beihilfe,
-            beihilfegenehmigungen: cfg.beihilfevorbehalt.genehmigungen.clone(),
+            gehalten: gehalten(cfg, anlage, year, month),
             sect52_aufrechnen: matches!(
                 cfg.policy.sect52_aufrechnung.get(),
                 crate::config::Sect52Aufrechnung::Aufrechnen

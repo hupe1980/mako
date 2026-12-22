@@ -5,7 +5,7 @@ declares: it assembles the domain workflow crates into one process engine on a
 durable [SlateDB](https://github.com/slatedb/slatedb) event store, receives and
 sends EDIFACT over AS4, takes ERP commands over REST and serves the BDEW
 API-Webdienste Strom.
-Eight modules register **84 workflows** over 494 Prüfidentifikatoren; which
+Eight modules register **85 workflows** over 494 Prüfidentifikatoren; which
 ones run is decided by `[deployment] rollen`.
 
 Use the original `market_reference` to disambiguate open transactions at one
@@ -15,17 +15,23 @@ and MCP `submit_command` errors in `structuredContent.open_references`.
 
 REQOTE, QUOTES, ORDERS and ORDRSP use the document number without a
 separate `transaction`. For a WiM offer or refusal, copy the intended REQOTE
-from `open_references` into `market_reference`. For a Datenabruf, copy one entry from
-`open_orders` into the answer. It identifies the requester, answering MSB,
-document and PID. Omit unused selectors. An explicit `null` invalidates the command.
+from `open_references` into `market_reference`.
+
+WiM Rechnungsabwicklung (17006), Datenabruf and configuration answers require `order` with `sender_mp_id`,
+`receiver_mp_id`, `document` and `orders_pid`. On `order_reference_mismatch`,
+copy the matching entry from `open_orders`. A rehearsal lists the same choices
+under `selection.open_orders`.
 
 For API-Webdienste, configure the proxy to forward the authenticated
 Marktpartner-ID. MaLo-ID callbacks go to that participant. Retrying with a new
 transaction ID requires the original UUID in `initialTransactionId`.
 
+Answer a Strom Stornierung with the 55022 sender (`requester_mp_id`), BGM
+number (`document`) and IDE transaction (`vorgang_id`).
+
 For EDIFACT WiM Gerätewechsel, send the same `market_reference` with the APERAK and the business answer. Each has its own set of open requests.
 
-Rehearse `wim.wertebestellung.anbieten` with `bindungsfrist_tage` in whole days (default 14). For an ESA Bestellung, the MSB checks consent at the location of the addressed offer. A missing or ambiguous offer stops the order.
+Rehearse `wim.wertebestellung.anbieten` with `bindungsfrist_tage` in whole days (default 14). For an ESA Bestellung, the MSB checks consent at the location of the addressed offer. A missing or ambiguous offer stops the order. For an ESA Abbestellung, include `messprodukt` to stop a single product. Omitting it stops every subscription at the location.
 
 For a Strom Störungsmeldung, send the meter registry’s `messtechnik` with
 `wim.stoerung.bestaetigen`. It determines the Ergebnisfrist.
@@ -134,6 +140,12 @@ Set `[erp] webhook_secret_file` for ERP or EDIFACT webhook delivery. With
 `[marktd] url`, set a separate `[marktd] webhook_secret` for incoming deliveries. For [key rotation](../../site/content/docs/architecture/erp-integration.md#how-do-i-rotate-the-makod-webhook-key),
 set `previous_webhook_secret_file` and `previous_webhook_secret_until` together.
 
+## Deliver ESA readings
+
+For `wim.wertebestellung.liefern`, copy `process_id`, `esa_mp_id`, location,
+`messprodukt` and the original `request_document` from the confirmed order.
+Makod checks those values against the recorded Bestellung before sending.
+
 ## Verify an ESS Fahrplan
 
 Makod checks the exact message ID and every signed reference before a stored
@@ -168,8 +180,8 @@ To approve an intentional change, run `just record-history e2e_lieferbeginn_stro
 | Route | Purpose |
 |---|---|
 | `POST /api/v1/commands` | ERP command — starts or answers a process |
-| `POST /api/v1/probe/{command}` | Rehearse a command — an Anmeldung or any Freigabe answer; writes nothing |
-| `POST /edifact` | Raw EDIFACT interchange |
+| `POST /api/v1/probe/{command}` | Preview an Anmeldung, a Freigabe answer or an order response without writing |
+| `POST /edifact` | Complete EDIFACT interchange with matching UNT and UNZ counts and references |
 | `POST /as4/inbox/<MP-ID>` (`:4080`) | AS4 inbox per `[[party]]`, signed and encrypted |
 | `GET /api/v1/format-candidates/{fv}/impact` | Compare a consultation profile with the operator’s local archive. The Desk’s Formatwechsel view reads the JSON report. JSON and CSV distinguish assessed messages, affected messages, individual findings and skipped input. |
 | `GET /api/v1/invoic/{process_id}/rechnung` | BO4E invoice data, with each unambiguous line price adjusted for its Korrekturfaktor |

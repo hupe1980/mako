@@ -50,12 +50,18 @@ Einsatzverantwortliche (`eiv`), registered for a deployment that plays it:
 | `redispatch-eiv-stammdaten` | `Stammdaten` `Z02` | EIV → DP |
 | `redispatch-eiv-kostenblatt` | `Kostenblatt` `Z05` | EIV → DP |
 | `redispatch-eiv-abruf` | `ActivationDocument` `A96` in, `A41` out after a person's release | DP → EIV → DP |
+| `redispatch-eiv-eingang` | `PlannedResourceScheduleDocument` `Z12`, `StatusRequest_MarketDocument` `A60` / `Z15` | ANB / DP → EIV |
 
 Each sending ends `Bestaetigt` on an `A01` acknowledgement and in a Klärfall on
 an `A02` or on none (`AcknowledgementDocument` FB 1.0g S. 11). An activation is
-never answered without a person's release. Which side an inbound document
-reaches is decided by its `ReceiverRole` (`eiv::an_eiv_adressiert`), and the
-two modules register disjoint workflows.
+never answered without a person's release. `eiv::abruf_fall` decides its case
+from the SR's `Status_Duldungsfall` in the EIV's acknowledged Stammdaten
+(Stammdaten AWT 1.4b S. 3): a Duldungsfall goes to the BTR and owes no
+Rückmeldung (ActivationDocument AWT 1.1f S. 7, S. 35); an open case is held
+for a person. Which side an inbound document reaches is decided by its
+`ReceiverRole` (`eiv::an_eiv_adressiert`; `eiv::an_btr_adressiert` for a
+document no workflow serves), and the two modules register disjoint
+workflows.
 
 XML documents route by document type through `RedispatchRouter`; a business
 acknowledgement matches the sent document’s parties, type, ID, creation time
@@ -75,7 +81,7 @@ Use `bilarem::settle` for one TR, `settle_location` for the shared connection ca
 | Obligation | Value | Source |
 |---|---|---|
 | `AcknowledgementDocument` | 3 minutes, unverzüglich | AcknowledgementDocument FB 1.0g |
-| Vorab-Information, Prognosemodell | 30 minutes before validity | BilAReM Kap. 6.3.1 |
+| Vorab-Information, Prognosemodell | 30 minutes before validity; `grid_billing::quartalswerte` measures it for the cost recognition | BilAReM Kap. 6.3.1, BK8-26-001-A Tz. 3.3 |
 | Ausfallarbeit final or Dissens | end of the 3rd following month | BilAReM Kap. 6.4.3 |
 | Wetterdaten of the Anlagenbetreiber | 4th Werktag of the following month | BilAReM Kap. 3.2.1 |
 | Stammdaten `gueltig_ab` | ≥ 5 or ≥ 10 Werktage ahead, ≤ 2 years | Stammdaten AWT 1.4b Fn. 27/31/32/33 |

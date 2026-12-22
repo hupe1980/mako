@@ -28,15 +28,31 @@ fn open_series(
 
 // ── Archive endpoint handlers ─────────────────────────────────────────────────
 
-/// `GET /api/v1/archive/status`
-///
-/// Returns archive statistics and the 20 most recent batches.
+#[derive(serde::Serialize, utoipa::ToSchema)]
+struct ArchiveStatus {
+    cold_tier_enabled: bool,
+    backend: &'static str,
+    tables: Vec<ArchiveTable>,
+}
+
+#[derive(serde::Serialize, utoipa::ToSchema)]
+struct ArchiveTable {
+    table: String,
+    watermark: String,
+    watermark_lag_seconds: Option<i64>,
+    hot_partitions: i64,
+    partitions_ahead: i64,
+    invariant_violations: i64,
+    healthy: bool,
+}
+
+/// Report the watermark, partition counts and tier health of each table.
 #[utoipa::path(
     get,
     path = "/api/v1/archive/status",
     tag = "archive",
     responses(
-        (status = 200, description = "OK", body = serde_json::Value),
+        (status = 200, description = "Catalogue status", body = ArchiveStatus),
         (status = 401, description = "No or unverifiable token", body = mako_service::ApiError),
         (status = 403, description = "Cedar refused the action", body = mako_service::ApiError),
     )
@@ -51,26 +67,31 @@ pub(crate) async fn get_archive_status(
         return ApiError::forbidden(e.to_string()).into_response();
     }
 
-    // Archival is owned by meterstore (hot Postgres + cold Iceberg). Report the
-    // tier it manages rather than the former per-batch export bookkeeping — and
-    // report it honestly: without `[archive] enabled = true` there is no cold
-    // tier and no maintenance loop, so nothing is ever archived.
-    let store = state.repo.store();
-    Json(serde_json::json!({
-        "cold_tier_enabled": state.cold_tier_enabled,
-        "backend": "meterstore",
-        "tables": {
-            "resolved": store.resolved_table(),
-            "raw": store.raw_table(),
-        },
-        "note": if state.cold_tier_enabled {
-            "Cold-tier archival is managed by meterstore's tiering watermark; \
-             per-batch archive statistics are not tracked."
-        } else {
-            "Hot tier only — `[archive] enabled` is false, so settled intervals \
-             stay in PostgreSQL and the Iceberg warehouse is in-memory."
-        },
-    }))
+    let status = match state
+        .catalog
+        .status(metering::prelude::Timestamp::now())
+        .await
+    {
+        Ok(status) => status,
+        Err(e) => return ApiError::internal(e).into_response(),
+    };
+    let tables = status
+        .into_iter()
+        .map(|row| ArchiveTable {
+            table: row.table,
+            watermark: row.watermark.to_string(),
+            watermark_lag_seconds: row.watermark_lag_seconds,
+            hot_partitions: row.hot_partitions,
+            partitions_ahead: row.partitions_ahead,
+            invariant_violations: row.invariant_violations,
+            healthy: row.healthy,
+        })
+        .collect();
+    Json(ArchiveStatus {
+        cold_tier_enabled: state.cold_tier_enabled,
+        backend: "meterstore",
+        tables,
+    })
     .into_response()
 }
 
@@ -564,27 +585,8 @@ pub(crate) async fn get_archive_timeseries(
 // JSON rows (default) or an Arrow IPC stream (`format: "arrow_ipc"`), and carry
 // the tier provenance meterstore computed the answer against.
 //
-// Tenant scope: the endpoint **does** inject the predicate, and does not rely on
-// the deployment holding one tenant. Before the statement runs it calls
-// `store.scoped(TENANT_COL, cfg.tenant)`, which returns a store whose session
-// carries `tenant = <cfg.tenant>` as a row scope. meterstore applies that
-// equality inside the plan, below the projection — the same place a
-// transaction-time ceiling goes — so the SQL engine never sees a statement
-// without it and no `WHERE`, alias, subquery or `UNION` the caller writes can
-// omit or widen it. A scope also cannot be re-pointed: `scoped` refuses a second
-// value for a column it already holds. `tenant` is a declared merge-key column of
-// the table, which is what makes it scopable at all; naming a non-key column
-// would be an error, not a silent no-op, and the handler turns that into a 500
-// rather than running the query.
-//
-// What the scope confines is *rows*, not *relations*. Which relations a statement
-// may name is a separate check below: a name match on the uppercased SQL that
-// rejects the raw versioned table (summing it double-counts corrected intervals)
-// and both ESA Typ-2 relations (non-authoritative values that must not reach a
-// billing query) with a 403 naming the relation to use instead. That check is
-// what gives the caller a reason; scoping a store also builds a fresh session
-// holding only its own table, so a rejected name would otherwise surface as an
-// unresolved-table parse error.
+// The catalog binds the tenant below the projection. The billing session
+// isolates the interval table from register and ESA data.
 //
 // The value column is `value` and the interval start is `from` (a reserved word,
 // so quote it). Example:
@@ -658,23 +660,7 @@ pub(crate) async fn post_sql_query(
 
     // Three relations are out of bounds for caller-supplied SQL.
     //
-    // The **raw, every-version** relation, because summing it double-counts
-    // every corrected interval — callers use the resolved `meter_reads`.
-    //
-    // And the **ESA Typ-2** store, both of its relations. Typ-2 values are
-    // non-authoritative (Codeliste 1.4 Kap. 4.6): they never reconcile against
-    // `meter_reads` and never reach a billing path, and edmd's claim is that the
-    // separation is *structural* — the `Typ2Repository` trait shares no read
-    // method with the billing store. All three of edmd's tables are built into
-    // one `MeterCatalog` and share its DataFusion session, though, so a free-form
-    // `SELECT * FROM esa_typ2_reads` walked straight around that: the one query
-    // surface where the separation was a naming convention rather than a type.
-    //
-    // Checked here, on the text, and before scoping — deliberately. It is the
-    // only place that can answer *why* a relation is refused and name the one to
-    // use instead. (The scoped session below happens to register this table
-    // alone, so an unrefused Typ-2 name would fail there too — as an unresolved
-    // identifier, which tells the caller nothing.)
+    // Explain the refusal before DataFusion reports an unknown relation.
     let store = state.repo.store();
     let typ2 = state.typ2_repo.store();
     let forbidden = [
@@ -702,28 +688,8 @@ pub(crate) async fn post_sql_query(
         .into_response();
     }
 
-    // Every typed read scopes to the tenant with `column_eq`; caller-supplied SQL
-    // cannot, because the caller writes the `WHERE`. `scoped` injects the
-    // predicate into the plan and enforces it *below the projection*, so no
-    // statement can omit it, alias around it or `UNION` past it — the same
-    // guarantee the typed paths have, on the one surface that cannot express it.
-    let scoped = match store.scoped(TENANT_COL, state.tenant.as_str()).await {
-        Ok(s) => s,
-        Err(e) => {
-            return ApiError::internal(
-                anyhow::Error::from(e).context("SQL session could not be scoped to the tenant"),
-            )
-            .into_response();
-        }
-    };
-
-    // Run the statement across both tiers in meterstore's own DataFusion session
-    // (the resolved relation is registered as `store.resolved_table()`), then take
-    // the provenance the result carries. `spans_tiers` / `touched_hot_tier` tell a
-    // reporting caller whether the figure is reproducible or read the mutable hot
-    // tier — the one fact a bare row set cannot state about itself.
     let limit = req.limit.min(default_sql_limit());
-    match scoped.query(&req.sql).await {
+    match store.query(&req.sql).await {
         Ok(result) => {
             let touched_hot = result.touched_hot_tier();
             let spans = result.spans_tiers();

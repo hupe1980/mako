@@ -8,7 +8,7 @@
   "schema_version": 2,
   "source": {
     "file": "UTILMD_MIG_Strom_S2.1_-_konsolidierte_Lesefassung_Stand_02.03.2026.pdf",
-    "pdftotext": "26.10.0",
+    "pdftotext": "26.12.0",
     "sha256": "1f01c232cab3154230fadac809776eca54a796aa24462a2c6be067af22f5286a",
     "title": "UTILMD MIG Strom S2.1 - konsolidierte Lesefassung mit Fehlerkorrekturen Stand: 02.03.2026"
   },

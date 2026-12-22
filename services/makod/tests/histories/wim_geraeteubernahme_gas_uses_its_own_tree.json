@@ -30,22 +30,22 @@
     },
     "events": [
       {
-        "event_id": "07c7766e-f672-4dc7-86ea-118edcca4178",
-        "stream_id": "process/7885ae60-036d-5632-82ec-8a6aec810656/6de0daec-b35c-44fb-b702-b6ec6f4cd895",
+        "event_id": "be58dadf-875b-4d50-a0f2-56d405140bf4",
+        "stream_id": "process/7885ae60-036d-5632-82ec-8a6aec810656/a824898a-0333-4000-a822-6903b3cae867",
         "sequence_number": 1,
-        "timestamp": "2026-12-13T20:25:48.7594Z",
+        "timestamp": "2026-12-22T07:42:40.702129Z",
         "deadlines": [
           {
-            "id": "0c137683-bd7d-4b13-b008-dc42cd43b615",
+            "id": "7d2dcd49-36a5-4b7c-8feb-cade5db4851c",
             "label": "wim-geraeteubernahme-ordrsp-deadline",
             "due_at": "2026-04-17T23:59:59.999999999+02:00",
             "fired": false
           }
         ],
-        "correlation_id": "b4945984-7be0-4ad1-a6c5-37cc90821a63",
+        "correlation_id": "fc9d69f3-1834-4d6a-a5bb-2ff90b76566a",
         "causation_id": null,
-        "conversation_id": "e9c3d910-501e-441d-bf17-120ce596d7de",
-        "process_id": "6de0daec-b35c-44fb-b702-b6ec6f4cd895",
+        "conversation_id": "c9a16a06-9e9c-4f36-a354-0d3d02312471",
+        "process_id": "a824898a-0333-4000-a822-6903b3cae867",
         "tenant_id": "7885ae60-036d-5632-82ec-8a6aec810656",
         "workflow_id": {
           "name": "wim-geraeteubernahme",
@@ -84,14 +84,14 @@
         }
       },
       {
-        "event_id": "28ef9f8e-3902-4f58-abcd-37e0fa8b75e0",
-        "stream_id": "process/7885ae60-036d-5632-82ec-8a6aec810656/6de0daec-b35c-44fb-b702-b6ec6f4cd895",
+        "event_id": "76361a54-59e2-4b46-9fed-ca3cc0360ad0",
+        "stream_id": "process/7885ae60-036d-5632-82ec-8a6aec810656/a824898a-0333-4000-a822-6903b3cae867",
         "sequence_number": 2,
-        "timestamp": "2026-12-13T20:25:48.7594Z",
-        "correlation_id": "b4945984-7be0-4ad1-a6c5-37cc90821a63",
+        "timestamp": "2026-12-22T07:42:40.702129Z",
+        "correlation_id": "fc9d69f3-1834-4d6a-a5bb-2ff90b76566a",
         "causation_id": null,
-        "conversation_id": "e9c3d910-501e-441d-bf17-120ce596d7de",
-        "process_id": "6de0daec-b35c-44fb-b702-b6ec6f4cd895",
+        "conversation_id": "c9a16a06-9e9c-4f36-a354-0d3d02312471",
+        "process_id": "a824898a-0333-4000-a822-6903b3cae867",
         "tenant_id": "7885ae60-036d-5632-82ec-8a6aec810656",
         "workflow_id": {
           "name": "wim-geraeteubernahme",
@@ -154,7 +154,8 @@
         "message_ref": "MSG-001",
         "orders_nummer": "00017001",
         "content_digest": "6ff28574655e4e9bb8d202c6ba5f2ea6a39f445837a89aa077683c422804ccff",
-        "sparte": "gas"
+        "sparte": "gas",
+        "nachlauf": {}
       }
     }
   },
@@ -185,14 +186,14 @@
     },
     "events": [
       {
-        "event_id": "ff4aed41-d791-4781-ae82-c5080f0b20ee",
-        "stream_id": "process/7885ae60-036d-5632-82ec-8a6aec810656/6de0daec-b35c-44fb-b702-b6ec6f4cd895",
+        "event_id": "22e863a0-e1fb-4fd0-ace0-900c2c18b740",
+        "stream_id": "process/7885ae60-036d-5632-82ec-8a6aec810656/a824898a-0333-4000-a822-6903b3cae867",
         "sequence_number": 3,
-        "timestamp": "2026-12-13T20:25:48.760082Z",
-        "correlation_id": "6806589c-2cc4-4273-a6dd-c3d298a66226",
+        "timestamp": "2026-12-22T07:42:40.703676Z",
+        "correlation_id": "55ad5f33-4135-4ff4-813f-dcf299f73af8",
         "causation_id": null,
-        "conversation_id": "4cd518f2-1004-40cc-a426-9f964daac2a2",
-        "process_id": "6de0daec-b35c-44fb-b702-b6ec6f4cd895",
+        "conversation_id": "aca94052-f7ed-4f54-8d25-dcb618cc1e31",
+        "process_id": "a824898a-0333-4000-a822-6903b3cae867",
         "tenant_id": "7885ae60-036d-5632-82ec-8a6aec810656",
         "workflow_id": {
           "name": "wim-geraeteubernahme",
@@ -275,7 +276,8 @@
         "message_ref": "MSG-001",
         "orders_nummer": "00017001",
         "content_digest": "6ff28574655e4e9bb8d202c6ba5f2ea6a39f445837a89aa077683c422804ccff",
-        "sparte": "gas"
+        "sparte": "gas",
+        "nachlauf": {}
       }
     }
   }

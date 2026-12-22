@@ -1771,6 +1771,47 @@ mod tests {
         ));
     }
 
+    /// The LF's Anmeldung asks for its Paket „in Teilen" with an optional
+    /// product: `CCI+Z65+++Z02` and the product's `PIA`/`CAV+ZH9` reach the
+    /// wire beside the Bilanzkreis (UTILMD AHB Strom 2.2 Kap. 5.3, Codeliste
+    /// der Konfigurationen 1.4 Kap. 6.1.2), and a product the 55001 cannot
+    /// order is refused.
+    #[test]
+    fn the_55001_carries_the_lfs_umsetzungsgrad_and_optional_products() {
+        let mut msg = fake_msg(
+            "UTILMD",
+            "9900987654321",
+            serde_json::json!({
+                "pid": 55001_u32,
+                "sender": "9900123456789",
+                "receiver": "9900987654321",
+                "malo": "51238696012",
+                "process_date": "20261101",
+                "transaktionsgrund": "E03",
+                "bilanzkreis": "11XBK-STD------Y",
+                "produktpaket": {
+                    "umsetzung": "in_teilen",
+                    "eigenschaften": ["9991000002107"],
+                    "prognose_max_kwh": 6000,
+                },
+            }),
+        );
+        let wire =
+            render_to_wire_bytes(&msg, &test_registry("9900123456789")).expect("55001 renders");
+        let text = String::from_utf8_lossy(&wire.bytes);
+        assert!(text.contains("CCI+Z65+++Z02"), "{text}");
+        assert!(text.contains("PIA+5+9991000002008:Z11"), "{text}");
+        assert!(text.contains("CAV+ZH9:::9991000002107"), "{text}");
+        assert!(text.contains("PIA+5+9991000003254:Z11"), "{text}");
+        assert!(text.contains("CAV+ZV4:::6000"), "{text}");
+        assert!(text.contains("CAV+ZV4:::11XBK-STD------Y"), "{text}");
+
+        // Empfänger der Vergütung zur Einspeisung is bestellbar über 55077
+        // and 55601 only.
+        msg.payload["produktpaket"]["eigenschaften"] = serde_json::json!(["9991000002264"]);
+        assert!(render_to_wire_bytes(&msg, &test_registry("9900123456789")).is_err());
+    }
+
     /// A 55007 with `STS+7++Z33` Auszug wegen Stilllegung carries `SG4
     /// DTM+206` Geräteausbaudatum beside `DTM+93`, the German day's beginning
     /// in UTC (UTILMD AHB Strom 2.2 Kap. 8.10, S. 189, Bedingung `[79]`).
@@ -2087,7 +2128,7 @@ mod tests {
     /// `RFF+ACW` (Kap. 4.5, S. 33–35).
     #[test]
     fn the_newer_ordrsp_answers_carry_their_ajt_and_their_references() {
-        for pid in [19_110_u32, 19_121, 19_124, 19_130] {
+        for pid in [19_110_u32, 19_121, 19_123, 19_124, 19_130] {
             let msg = fake_msg(
                 "ORDRSP",
                 "9900555000005",
@@ -2120,12 +2161,14 @@ mod tests {
                 "pid": 19_123_u32, "sender": "9900357000004",
                 "order_reference": "REKL-1", "korrelation_ref": "UTILTS-7",
                 "referenz_vorgangsnummer": "VG-3",
+                "antwort_code": "A02", "antwort_codeliste": "E_0548",
             }),
         );
         let wire = render_to_wire_bytes(&msg, &test_registry("9900357000004")).expect("19123");
         let text = String::from_utf8_lossy(&wire.bytes);
         assert!(text.contains("RFF+ACW:UTILTS-7"), "{text}");
         assert!(text.contains("RFF+TN:VG-3"), "{text}");
+        assert!(text.contains("AJT+A02+E_0548"), "{text}");
     }
 
     #[test]
@@ -2693,7 +2736,7 @@ mod tests {
                     ],
                 })
             } else {
-                serde_json::json!({
+                let mut payload = serde_json::json!({
                     "pid": pid,
                     "malo_id": "51238696781",
                     "korrelation_ref": "BESTELLUNG-2026-1",
@@ -2702,7 +2745,11 @@ mod tests {
                         "from": "202601010000+00",
                         "to": "202602010000+00",
                     },
-                })
+                });
+                if pid == 13019 {
+                    payload["messklassifizierung"] = serde_json::json!(["Z36", "Z37"]);
+                }
+                payload
             };
             let msg = fake_msg("MSCONS", "9900987654321", payload);
             let wire = render_to_wire_bytes(&msg, &test_registry("9900123456789"))
@@ -2727,6 +2774,7 @@ mod tests {
                 "malo_id": "51238696781",
                 "korrelation_ref": "BESTELLUNG-2026-1",
                 "arbeit": { "quantity": "1", "from": "202601010000+00", "to": "202602010000+00" },
+                "messklassifizierung": ["Z36", "Z37"],
                 "leistungsmaxima": [{ "quantity": "5", "period": "202601" }],
             }),
         );

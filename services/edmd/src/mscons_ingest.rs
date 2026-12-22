@@ -194,12 +194,13 @@ pub(crate) async fn ingest(
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
-        if bestellung_ref.is_none() {
-            warn!(
-                process_id = %process_id, pid, malo_id = %malo_id,
-                "edmd: ESA Typ-2 delivery without SG1 RFF+AGI — the subscription it \
-                 belongs to cannot be named (MSCONS AHB 3.2 Kap. 11.2 hint [574])"
-            );
+        if bestellung_ref
+            .as_deref()
+            .is_none_or(|id| id.trim().is_empty())
+        {
+            return ApiError::unprocessable("Typ-2 delivery requires SG1 RFF+AGI")
+                .with_code("missing_order_reference")
+                .into_response();
         }
         let typ2: Vec<Typ2Read> = decoded
             .reads
@@ -461,6 +462,7 @@ async fn decode(
             tenant: state.tenant.clone(),
             source: IngestionSource::Mscons,
             sender_mp_id: sender.cloned(),
+            mscons_pid: Some(pid),
             push_session: Some(process_id.to_string()),
             ablesung_herkunft: herkunft(z["herkunft"].as_str(), &what)?,
         });

@@ -104,12 +104,11 @@ async fn a_contract_event_reaches_the_default_endpoint_signed() {
     .expect("the event is delivered to the endpoint `default`");
 
     let id = mako_service::webhook::verify_configured_request(Some(&secret), &headers, &body)
-        .expect("the delivery verifies with the configured secret")
-        .expect("the delivery carries webhook-id");
+        .expect("the delivery verifies with the configured secret");
     let event: serde_json::Value = serde_json::from_slice(&body).expect("JSON");
     assert_eq!(
         event["id"].as_str(),
-        Some(id.0.as_str()),
+        Some(id.as_str()),
         "webhook-id is the CloudEvent id"
     );
     assert_eq!(event["subject"], vertrag.to_string());

@@ -3,7 +3,10 @@
 
 use std::sync::Arc;
 
-use crate::{ausfallarbeit_api, autorun, config, handlers, kostenblatt, mabis, mcp_server};
+use crate::{
+    ausfallarbeit_api, autorun, bilanzausgleich_api, config, handlers, kostenblatt, mabis,
+    mcp_server,
+};
 use anyhow::Context as _;
 use axum::{Extension, Router};
 use mako_markt::{makod_client::MakodClient, marktd_client::MarktdClient};
@@ -270,6 +273,13 @@ pub fn api(subs: &Subscriptions) -> OpenApiRouter {
         .routes(routes!(ausfallarbeit_api::post_ausfallarbeit_compare))
         .routes(routes!(ausfallarbeit_api::post_ausfallarbeit_kf_bin))
         .routes(routes!(ausfallarbeit_api::post_ausfallarbeit_malo_split))
+        .routes(routes!(bilanzausgleich_api::post_aufwendungsersatz))
+        .routes(routes!(bilanzausgleich_api::list_quartale))
+        .routes(routes!(
+            bilanzausgleich_api::put_quartal,
+            bilanzausgleich_api::get_quartal
+        ))
+        .routes(routes!(bilanzausgleich_api::post_kostenanerkennung))
         // ── The REMADV webhook (HMAC, no bearer) ──────────────────────────────
         .routes(routes!(handlers::post_remadv_webhook))
         .merge(subs.router())

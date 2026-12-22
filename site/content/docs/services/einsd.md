@@ -40,6 +40,8 @@ graph TB
 
 For a konto-connected generator, bind its feed-in contract to the verified generator account and its TR-ID to the feed-in site. Deliver the settlement’s `rated_charges` to konto and set accountingd’s `[eeg] payout_mode = "konto"`. Corrections retain their original charge reference.
 
+To verify the handoff locally, run `just check-konto-bills ../konto --postgres` with Docker and a clone containing Konto v0.15.0. The test delivers the same settlement twice and checks for one transfer of EUR 56.77 to the verified generator account.
+
 ## EEG versions
 
 `eeg_anlagen.eeg_gesetz` (stored as 0, 2000, 2004, 2009, 2012, 2017, 2021 or
@@ -133,7 +135,7 @@ schema `CHECK` and `einsd::models::ALL` are pinned equal by
 | `DIREKTVERMARKTUNG` | § 20 | Anlage 1 gleitende Marktprämie | `de.mako.eeg.marktpraemie.berechnet` |
 | `AUSSCHREIBUNG` | § 22 | the same, AW from the BNetzA tender | `de.mako.eeg.marktpraemie.berechnet` |
 | `SONSTIGE_DIREKTVERMARKTUNG` | § 21a | EUR 0 | — |
-| `POST_EEG_SPOT` | after the Förderdauer | `kwh × Marktwert_ct / 100` (configurable floor) | `de.mako.eeg.verguetung.berechnet` |
+| `POST_EEG_SPOT` | after the Förderdauer, § 23b and § 53 Abs. 4 EEG 2023 | `kwh × (Jahresmarktwert, at most 10 ct, less the published deduction) / 100`, never negative | `de.mako.eeg.verguetung.berechnet` |
 | `EIGENVERBRAUCH` | no grid feed-in | EUR 0 | — |
 | `KWKG_ZUSCHLAG` | § 7 KWKG | `eligible_kwh × rate / 100`, hour-capped | `de.mako.eeg.verguetung.berechnet` |
 | `FLEXIBILITAET` | § 50b | `kwh × (verguetung + flex_praemie) / 100` | `de.mako.eeg.verguetung.berechnet` |
@@ -234,31 +236,68 @@ end of the Förderung.
 
 ---
 
-## Beihilfevorbehalt from 01.01.2027
+## Payment after the support ends {#ausgefoerdert}
 
-The Commission's state-aid approval of the EEG 2023 „bis zum 31. Dezember 2026
-befristet ist" (BT-Drs. 21/7867, Begründung zu § 104 EEG 2027); the decision
-itself — C(2022) 9900 final, SA.102084, recital (211) — has the measures apply
-„between 1 January 2023 and 31 December 2026". The Entwurf's § 104 Abs. 1 lets
-the Bestimmungen des Teils 3 „erst nach der beihilferechtlichen Genehmigung
-durch die Europäische Kommission und nur nach Maßgabe dieser Genehmigung" be
-applied; Abs. 2 has the BMWE announce it in the Bundesanzeiger. Every EEG
-payment for a supply period from **01.01.2027** — including a Marktprämie for
-an existing plant — therefore has no approval behind it until one is recorded.
-KWKG plants are outside it.
+An operator who changes nothing when the support runs out still has a claim.
+Record the plant as `POST_EEG_SPOT` and einsd pays, for each kWh fed in until
+31.12.2032 (§ 25 Abs. 2 EEG 2023):
 
-The gate answers each supply period with one of four states
-(`eeg_billing::Beihilfevorbehalt`), keyed on the period, not the invoice date:
+> the plant's Jahresmarktwert, at most 10 ct/kWh (§ 23b), less the deduction the
+> Übertragungsnetzbetreiber publish for the year (§ 53 Abs. 4), halved from the
+> day in `imesys_rollout_datum`; never less than zero.
 
-| State | When | Fassung of the period |
+For 2027 the deduction is 0.601 ct/kWh. A solar plant at a Jahresmarktwert of
+4.5 ct is paid 3.899 ct/kWh, or 4.1995 ct with an intelligentes Messsystem.
+
+| The plant | Answer |
+|---|---|
+| up to 100 kW, commissioned before 2021, not onshore wind, support over | paid |
+| had no claim to the Einspeisevergütung on 31.12.2020, or `verguetungsanspruch_ende_2020` is not recorded | the register refuses the model (`422`) |
+| above 100 kW, onshore wind, or support still running | the month is refused, naming the provision |
+| Jahresmarktwert not imported | `price_missing`; the worker tries again |
+| no deduction published for the year | the month is refused; it is open, not zero |
+
+During the year import the ÜNB estimate as a Jahresmarktwert with
+`vorlaeufig: true`. When the binding figure arrives, the revaluation list names
+every month to correct. A support that ends on 31.12.2026 or later founds its
+claim under the EEG 2027 and is held, as the next section describes.
+
+## Payments held for state-aid approval {#beihilfevorbehalt}
+
+A plant commissioned before 2027 is paid in January 2027 as in December. The
+EEG 2027 needs the Commission's approval only for a new claim: § 104 Abs. 1
+reserves its payment rules „soweit sie Strom aus Anlagen betreffen, für den nach
+diesem Gesetz nach dem 31. Dezember 2026 ein Anspruch begründet wird"
+(BT-Drs. 21/9691 S. 135).
+
+| The claim | From 2027 | Law |
 |---|---|---|
-| `Eeg2023Genehmigt` | supply period up to 31.12.2026 | EEG 2023 |
-| `Eeg2023Verlaengert` | a recorded `regelung = "eeg2023_verlaengerung"` covers it | EEG 2023, to the extension's `gilt_bis` |
-| `Eeg2027Genehmigt` | a recorded `regelung = "eeg2027"` covers it | none tabled |
-| `Offen` | nothing covers it, the period is unknown, or records of both schemes claim it | none — `[policy] beihilfe_politik` decides |
+| Commissioned before 01.01.2027 | paid | EEG in the version of 31.12.2026 (§ 100 Abs. 1) |
+| Awarded at a Gebotstermin before 01.01.2027, commissioned later | paid | the same |
+| Payment after support (`POST_EEG_SPOT`), support ended before 31.12.2026 | paid | § 100 Abs. 5 |
+| Payment after support, support ends on 31.12.2026 or later | **held** | founded the day after |
+| Commissioned from 01.01.2027 without an earlier award | **held** | EEG 2027 |
+| KWKG Zuschlag | paid | outside the EEG |
 
-No extension of the EEG 2023 approval is published. A recorded one settles
-the periods it covers under the EEG 2023 rather than a statute not in force.
+A held month is stored as `gehalten`: the receipt states the amount where one can
+be computed, has no Gutschrift number and sends no payout CloudEvent. For a plant
+under the EEG 2027 the amount stays open, because einsd holds no rates of that
+law. The batch endpoint counts held plants under `gehalten`.
+
+Record the approval when the Bundesanzeiger publishes it (§ 104 Abs. 2) and
+restart einsd:
+
+```toml
+[[beihilfevorbehalt.genehmigungen]]
+eingang        = "2027-…"     # when the Bundesregierung received it
+gilt_ab        = "2027-01-01"
+# gilt_bis     = "…"          # only when the decision is limited
+bundesanzeiger = "BAnz AT …"
+```
+
+The auto-settle worker then settles every held month the approval covers, however
+old, and pays each once. An entry whose `gilt_bis` lies before `gilt_ab`, or with
+an unknown key, stops the start.
 
 ### `[policy] sect21c_ohne_zuordnung` {#policy-sect21c-ohne-zuordnung}
 
@@ -278,58 +317,14 @@ Zuordnung to the Einspeisevergütung is the Netzbetreiber's reading.
 A registration that names its `settlement_model` is never touched by this
 setting.
 
-### `[policy] beihilfe_politik` {#policy-beihilfe-politik}
+### Which EEG a reduction comes from
 
-What einsd does with an uncovered payment is the operator's reading; none of
-the three is a legal outcome mako asserts. Each option rests on the same
-source (BT-Drs. 21/7867 S. 248, Zu § 104).
-
-| `beihilfe_politik` | Effect |
-|---|---|
-| `verweigern` (default) | Refused with `422` naming the reservation and the setting; no receipt is written and the sweep retries the month |
-| `unter_vorbehalt` | Settled and paid; the receipt and the Gutschrift carry a zero-euro position stating the reservation |
-| `halten` | Stored with status `gehalten`, no Gutschrift number, no payout CloudEvent; the auto-settle worker re-settles and pays every held month once a recorded approval covers it |
-
-A receipt paid under reservation or held carries `policy_json` — the
-`{key, value, quelle}` of the reading — and the settlement result returns it
-as `policy`. The batch endpoint counts held plants under `gehalten`. The
-setting changes only by editing `einsd.toml` and restarting;
-`[beihilfevorbehalt] politik` is refused at startup, naming this one.
-
-A recorded approval opens the supply periods it covers under every policy. It
-names its scheme — the two are never read for each other, because each selects
-a different statute for the same month:
-
-```toml
-[policy]
-beihilfe_politik = "verweigern"
-
-[[beihilfevorbehalt.genehmigungen]]
-regelung       = "eeg2027"    # or "eeg2023_verlaengerung"
-eingang        = "2027-…"     # Eingang bei der Bundesregierung
-gilt_ab        = "2027-01-01"
-# gilt_bis     = "…"           # when the decision is limited; required for an extension
-bundesanzeiger = "BAnz AT …"  # for an extension without a notice: SA number and „C(…) final"
-```
-
-einsd refuses to start on an extension without `gilt_bis`, a `gilt_bis` before
-`gilt_ab`, or an extension and an EEG 2027 approval covering the same day.
-
-**Reductions follow the Fassung of the payment period.** §§ 53b–54 reduce the AW
-under the EEG Fassung of the supply period (`eeg_billing::Fassung::fuer_periode`),
-not the plant's vintage — the EEG 2027 Entwurf renumbers the § 53c Stromsteuer
-reduction as § 53b. Only the EEG 2023 is tabled: for supply periods 01.01.2023
-to 31.12.2026, and beyond that to the end of a recorded extension of its
-approval, where a reduction is labelled „§53c EEG 2023". A period
-outside it with a recorded reduction — including one an EEG 2027 approval
-opens — settles as `fassung_nicht_tabelliert`: nothing paid, retried by the
-sweep.
-
-**A plant keeps the Fassung of its commissioning.** A plant commissioned on or
-before 31.12.2026 settles every later period under its own Fassung. For one
-commissioned later no Fassung is tabled — the EEG 2027 (BT-Drs. 21/7867) is not
-verkündet — so its settlement is `fassung_nicht_tabelliert` too, even under a
-recorded Genehmigung, rather than computed on EEG 2023 arithmetic.
+§§ 53b–54 reduce the anzulegender Wert under the EEG that governs the claim in
+the supply period (`eeg_billing::Fassung::fuer_periode`), because the same §
+number can carry another rule in the next law. einsd holds the EEG 2023, for
+every period from 01.01.2023 of a claim founded before 2027; the receipt names
+it („§53c EEG 2023"). A period without a tabled law settles as
+`fassung_nicht_tabelliert`: nothing is paid, and the worker tries it again.
 
 ---
 
@@ -627,12 +622,13 @@ Content-Type: application/json
 { "einspeisemenge_kwh": "1000", "kwh_during_negative_epex": "80", "negative_price_quarter_hours": 16 }
 ```
 
-Result: `effective_kwh = 920`. **Or omit both**: einsd overlays the plant's ¼h
-feed-in from edmd on the stored day-ahead prices for the Europe/Berlin billing
-month. A missing or overlapping spot price for a reading leaves the automatic
-figures unknown. Provide one reading per observed delivery quarter, with its start and end exactly 15 minutes apart. Duplicate readings leave the automatic figures unknown.
-For hourly meter data, supply verified figures or obtain quarter-hour readings.
-Import missing prices or resolve overlapping prices before retrying.
+This leaves `effective_kwh = 920`.
+
+**Can einsd calculate both figures?** Yes. Omit both fields to match edmd
+feed-in against day-ahead prices for the Berlin billing month. Each observed
+quarter needs one 15-minute reading and one unambiguous price. Duplicate
+readings or missing or overlapping prices leave the figures unknown.
+With hourly meter data, supply both verified figures or obtain quarter-hour readings.
 
 Feed-in for qualifying quarters is summed before rounding. For hourly § 51 rules, all four quarters qualify when their exact mean price is
 negative and the run meets its minimum duration. An exact zero ends the run.
@@ -783,7 +779,7 @@ amount but § 53c's is statutory.
 | § | Trigger | Amount | Table |
 |---|---|---|---|
 | 53b | A Regionalnachweis (§ 79a) issued, **and** the AW is gesetzlich bestimmt | −0,1 ct/kWh | `eeg_regionalnachweise` |
-| 53c | Grid-transited electricity exempt from Stromsteuer | −the granted exemption, capped at the § 3 StromStG rate 2,05 ct/kWh | `eeg_stromsteuerbefreiungen` |
+| 53c | Grid-transited electricity exempt from Stromsteuer | −the granted exemption, capped at the Stromsteuer of the supply year: 2,05 ct/kWh, 0,1 ct/kWh in 2027 | `eeg_stromsteuerbefreiungen` |
 | 54 | Solar erstes Segment tender: Zahlungsberechtigung after 18 months (Abs. 1), Flurstück mismatch (Abs. 2), missing Agri-PV Nutzungsnachweis (Abs. 3), § 37c Abs. 2 Landesverordnung breach (Abs. 4) | −0,3 / −0,3 / −2,5 ct/kWh; Abs. 4 AW → 0 | `eeg_sect54_solar_defekte` |
 
 ```http
@@ -958,8 +954,8 @@ Re-running overwrites the initial receipt (after snapshotting it to
 | `jahreskontingent_erschoepft` | § 8 Abs. 4 KWKG annual hours used up; resumes in January |
 | `sanctioned` | § 52 Abs. 1 EEG ≤ 2021 — EUR 0 |
 | `kein_anspruch` | No § 19 Abs. 1 claim: § 21 Abs. 1 Satz 1 Nr. 1 (> 100 kW on the Einspeisevergütung) or § 39i Abs. 1 (biogas over its Getreide-/Mais-Höchstanteil). Terminal on the same facts |
-| `fassung_nicht_tabelliert` | A recorded reduction under an EEG Fassung not tabled, or a plant commissioned after 31.12.2026, for which no Fassung is tabled; retried |
-| `gehalten` | `[policy] beihilfe_politik = "halten"`: computed, not paid, until an approval covers the period |
+| `fassung_nicht_tabelliert` | A recorded reduction under an EEG Fassung not tabled, or a plant under the EEG 2027 once its approval is recorded; retried |
+| `gehalten` | Held until a state-aid approval covers the period; see [Payments held for state-aid approval](#beihilfevorbehalt) |
 
 The column's `CHECK` lists exactly these (plus `unknown` for a status the
 library adds later), pinned both ways to `pg::RECEIPT_STATUSES`. No status says
@@ -1094,16 +1090,15 @@ cent; any other amount is refused with the plant, the cents and the receipts.
 
 | Head (`posten`) | Settlement models | Provision · Mitteilung item |
 |---|---|---|
-| `EEG_19_ABS1` | `VERGUETUNG`, `AUSFALLVERGUETUNG`, `DIREKTVERMARKTUNG`, `AUSSCHREIBUNG`, `MIETERSTROM`, the § 19 part of `FLEXIBILITAET` | § 13 Abs. 1 Satz 1 Nr. 1, 3 EnFG · § 50 Nr. 1 Buchst. a aa |
+| `EEG_19_ABS1` | `VERGUETUNG`, `AUSFALLVERGUETUNG`, `POST_EEG_SPOT`, `DIREKTVERMARKTUNG`, `AUSSCHREIBUNG`, `MIETERSTROM`, the § 19 part of `FLEXIBILITAET` | § 13 Abs. 1 Satz 1 Nr. 1, 3 EnFG · § 50 Nr. 1 Buchst. a aa |
 | `EEG_50` | `FLEXIBILITAET_ZUSCHLAG`, the Flexibilitätsprämie position of `FLEXIBILITAET` | § 13 Abs. 1 Satz 1 Nr. 1 EnFG · § 50 Nr. 1 Buchst. a bb |
 | `KWKG_STROM` | `KWKG_ZUSCHLAG` | § 13 Abs. 1 Satz 1 Nr. 2, 3 EnFG · § 50 Nr. 1 Buchst. a cc |
 | `SECT14_EEG52` | a § 52 Pflichtzahlung set off against the Vergütung (§ 52 Abs. 6 Satz 2 EEG 2023) | § 14 Satz 1 Nr. 3 EnFG · § 50 Nr. 1 Buchst. e |
 
 `EIGENVERBRAUCH` and `SONSTIGE_DIREKTVERMARKTUNG` carry no Netzbetreiber
-payment, so a payment for one is refused. `POST_EEG_SPOT` and `GGV` refuse too:
-the first settles on the monthly EPEX average, which is not shown to be the
-§ 23b / § 53 Abs. 4 EEG 2023 Einspeisevergütung of an ausgeförderte Anlage, and
-the GGV (§ 42b EnWG) is no § 21b Abs. 1 Veräußerungsform. The mapping is
+payment, so a payment for one is refused. `GGV` refuses too: the
+gemeinschaftliche Gebäudeversorgung (§ 42b EnWG) is no § 21b Abs. 1
+Veräußerungsform. The mapping is
 `eeg_billing::enfg::zuordnung`, an exhaustive `match`.
 
 **The ÜNB.** § 50 EnFG addresses „ihrem vorgelagerten
@@ -1160,7 +1155,7 @@ Mitteilung is mako's JSON shape.
 | `POST` | `/api/v1/anlagen/{tr_id}/jahresabrechnung/{year}` | Annual reconciliation |
 | `POST/GET` | `/api/v1/enfg/ledger/{year}/{month}` | Book / read the EnFG ledger from accountingd's payments |
 | `GET` | `/api/v1/enfg/mitteilung/{year}/{month}` | § 50 Nr. 1 EnFG Mitteilung with the § 72 EEG 2023 items |
-| `PUT/GET` | `/api/v1/epex-monthly/{year}/{month}` | EPEX monthly average (`DIREKTVERMARKTUNG`, `POST_EEG_SPOT` fallback) |
+| `PUT/GET` | `/api/v1/epex-monthly/{year}/{month}` | EPEX monthly average (`DIREKTVERMARKTUNG` fallback for the Monatsmarktwert) |
 | `PUT` | `/api/v1/epex-spot` | Day-ahead spot prices |
 | `PUT/GET` | `/api/v1/marktwert/{year}/{art}/{erzeugungsart}` | Anlage 1 Marktwert, `art` = `monat` \| `jahr` |
 | `GET` | `/api/v1/marktwert/{year}/nachbewertung` | Months on a provisional Jahresmarktwert |
@@ -1225,10 +1220,9 @@ in `error`. Context: `principal_tenant` / `principal_roles` from `mako_tenant` /
 | `[mcp]` | — | MCP API key (`api_key = "env:EINSD_MCP_API_KEY"`) |
 | `[oidc]` | — (required) | REST token verification |
 | `allow_insecure_no_auth` | `false` | Development only |
-| `[beihilfevorbehalt]` | no approvals | Recorded state-aid approvals; see [Beihilfevorbehalt](#beihilfevorbehalt-from-01-01-2027) |
-| `[policy] beihilfe_politik` | `verweigern` | See [`beihilfe_politik`](#policy-beihilfe-politik); every operator setting is listed in [Operator policy](@/docs/reference/operator-policy.md) |
+| `[beihilfevorbehalt]` | no approvals | Recorded approvals of the EEG 2027; see [Payments held for state-aid approval](#beihilfevorbehalt) |
 | `[policy] sect21c_ohne_zuordnung` | `angabe_verlangen` | See [`sect21c_ohne_zuordnung`](#policy-sect21c-ohne-zuordnung) |
-| `[policy] sect52_aufrechnung` | `gesondert` | See [`sect52_aufrechnung`](#policy-sect52-aufrechnung) |
+| `[policy] sect52_aufrechnung` | `gesondert` | See [`sect52_aufrechnung`](#policy-sect52-aufrechnung); every operator setting is listed in [Operator policy](@/docs/reference/operator-policy.md) |
 
 ```toml
 tenant   = "stadtwerke-musterstadt"
@@ -1258,6 +1252,7 @@ the `malo_id` it feeds
 | Tender | `ausschreibungs_zuschlag_id`, `zuschlag_datum`, `gebotstermin` (awarded round for §§ 51, 51b), `zuschlag_erloeschen_datum` (§§ 36e / 37e / 39e; expiry derived per period, distinct from § 35a Entwertung), `is_biogas_sect51b` |
 | § 9 / § 52 | `sect9_fernsteuerbarkeit`, `sect9_begrenzung_60`, `wechselrichterleistung_va`, `fernsteuerbarkeit_datum`, `mastr_*`, `mastr_violation_start`, `last_veraeusserungsform_switch` |
 | § 51 | `negative_price_qh_gesamt`, `pilot_wind_basis`, `sect51_optin_erklaert_am` |
+| § 23b, § 100 Abs. 7 | `verguetungsanspruch_ende_2020`, `imesys_rollout_datum` |
 | Wind | `wind_guetegrad`, `wind_korrekturfaktor`, `wind_guetefaktor_reevaluations` |
 | KWKG and storage | `kwk_anlagenart`, `kwk_verwendung`, `kwk_bmwk_feststellung`, `speicher_option` (`KEINE` · `ABGRENZUNG` · `PAUSCHAL`) |
 | § 24 | `standort_id`, `solar_montage`, `netzverknuepfungspunkt`, `biogaserzeugungsanlage_id` |

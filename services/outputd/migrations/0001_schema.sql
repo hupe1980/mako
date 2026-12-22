@@ -119,7 +119,7 @@ COMMENT ON TABLE document_template_current IS
 -- render. `POST /render` produces bytes and keeps none; that is enough to make
 -- a document and not to communicate one. Two things rest on this table:
 --
---   * **§ 14 Abs. 1 Satz 2 UStG / § 147 Abs. 1 Nr. 2–3 AO** — the
+--   * **§ 14b Abs. 1 Satz 1 UStG / § 147 Abs. 1 Nr. 4, Abs. 3 AO** — the
 --     Rechnungsdoppel is kept eight years *in the form in which it was issued*
 --     (GoBD: Unveränderbarkeit). A pinned template hash makes the layout
 --     resolvable; it does not make the document resolvable, because the data
@@ -182,8 +182,34 @@ CREATE TABLE documents (
 
 COMMENT ON TABLE documents IS
     'Append-only store of documents actually issued to customers, with the bytes '
-    'that were sent. § 14 Abs. 1 UStG / § 147 AO (8 years, unveraendert) and the '
+    'that were sent. § 14b Abs. 1 UStG / § 147 Abs. 1 Nr. 4, Abs. 3 AO (8 years, unveraendert) and the '
     '§ 41f EnWG notice evidence both rest on it. Never UPDATE content.';
+
+-- A DELETE is the retention sweep's alone: inside its transaction
+-- (`mako.aufbewahrung_sweep = 'an'`), of a row past its statutory floor. The
+-- period ends on the 31.12. of the year eight (an invoice, a Gebührenbescheid
+-- or a Mahnung — the Beleg of what it charges: § 147 Abs. 1 Nr. 4, Abs. 3 AO,
+-- § 14b Abs. 1 UStG) or six (every other letter: Abs. 1 Nr. 3) years after
+-- the year of issue (Abs. 4), so the row is past it once heute() is in a later
+-- year. The sweep adds the operator's extra years on top.
+CREATE OR REPLACE FUNCTION documents_nur_bis_ablauf() RETURNS trigger
+    LANGUAGE plpgsql AS $$
+DECLARE
+    jahre INTEGER := CASE WHEN OLD.kind IN ('INVOICE', 'GEBUEHRENBESCHEID', 'MAHNUNG') THEN 8 ELSE 6 END;
+BEGIN
+    IF current_setting('mako.aufbewahrung_sweep', true) = 'an'
+       AND extract(year FROM OLD.issued_at AT TIME ZONE 'Europe/Berlin') + jahre
+           < extract(year FROM heute()) THEN
+        RETURN OLD;
+    END IF;
+    RAISE EXCEPTION 'documents keeps an issued document for its retention period: DELETE refused'
+        USING ERRCODE = 'restrict_violation';
+END
+$$;
+
+CREATE TRIGGER documents_nur_bis_ablauf
+    BEFORE DELETE ON documents
+    FOR EACH ROW EXECUTE FUNCTION documents_nur_bis_ablauf();
 
 CREATE INDEX doc_subject ON documents (tenant, kind, subject_ref);
 CREATE INDEX doc_malo    ON documents (tenant, malo_id, issued_at DESC) WHERE malo_id IS NOT NULL;

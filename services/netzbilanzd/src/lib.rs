@@ -26,6 +26,7 @@
 //! | [`autorun`] | convenience endpoints that source their inputs from `edmd` / `marktd` |
 //! | [`kostenblatt`] | Redispatch 2.0 Kostenblatt and §13a Vergütung |
 //! | [`ausfallarbeit_api`] | the stateless BilAReM Kap.-3 compute surface |
+//! | [`bilanzausgleich_api`] | Aufwendungsersatz, Vorab-Information figures and cost recognition (BK8-26-001-A) |
 //! | [`mabis`] | MaBiS Summenzeitreihen — aggregation, filing, BIKO responses |
 //! | [`mcp_server`] | read-only MCP tooling |
 //! | [`config`] | configuration |
@@ -35,6 +36,7 @@ mod events;
 
 pub mod ausfallarbeit_api;
 pub mod autorun;
+pub mod bilanzausgleich_api;
 pub mod billing;
 pub mod config;
 pub mod daemon;

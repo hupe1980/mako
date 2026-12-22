@@ -160,6 +160,11 @@ export function berlinAchsenzeit(sekunden: number, tz: (d: Date, zone: string) =
   return tz(new Date(sekunden * 1000), BERLIN);
 }
 
+/** A chart's axis seconds as the day they fall on in Berlin: `03.11.`. */
+export function alsAchsentag(sekunden: number): string {
+  return formatTagKurz(berlinYmd.format(sekunden * 1000) as BusinessDate);
+}
+
 /** Whole days from `von` to `bis` (now where open) — the width of a band, for drawing only. */
 export function tageZwischen(von: Instant, bis: Instant | null): number {
   const ende = bis ? Date.parse(bis) : Date.now();

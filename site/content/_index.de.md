@@ -5,7 +5,7 @@ template = "home.html"
 
 [extra]
 translated_from = "templates/index.html"
-source_sha256 = "505a54bcb5d984726b8495f41e3bb31736895e0851a553c9816d710ec4214a82"
+source_sha256 = "bc9d87472889d2d9d1b895f133fc5cf8da2b5260d54890739eb0db47ce411158"
 
 eyebrow = "Rust · MIT oder Apache-2.0 · BDEW EDI@Energy"
 hero_title = "Marktkommunikation und Abrechnung<br>für Strom und Gas."

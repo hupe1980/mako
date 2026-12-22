@@ -119,12 +119,7 @@ pub struct Config {
     #[serde(default)]
     pub mcp: mako_service::mcp_auth::McpAuthConfig,
 
-    /// Start without HTTP token verification and without inbound webhook
-    /// signing (dev/test only).
-    ///
-    /// Both doors decide what this operator answers a market partner, lead to
-    /// the process read model, and queue physical disconnections, so the
-    /// posture is asked for by name.
+    /// Permit local startup without credentials. Webhooks still require signatures.
     #[serde(default)]
     pub allow_insecure_no_auth: bool,
 }
@@ -143,9 +138,7 @@ impl Config {
     pub fn check_auth_posture(&self) -> anyhow::Result<()> {
         if self.allow_insecure_no_auth {
             tracing::warn!(
-                "processd: allow_insecure_no_auth is set — the decision queues, the approval \
-                 routes, the process read model and the Sperrauftrag queue are served to any \
-                 caller, and POST /webhook answers market partners from unsigned events"
+                "processd: local startup permits dev claims. Webhooks still require signatures."
             );
             return Ok(());
         }
@@ -164,10 +157,7 @@ impl Config {
         }
         if self.webhook.inbound_secret.is_none() {
             fehlt.push(
-                "webhook.inbound_secret — without it POST /webhook accepts any unsigned body, \
-                 and a forged de.mako.engine.process.initiated makes this operator answer a market \
-                 partner over a process nobody started, queues a physical disconnection, or \
-                 closes an open process in the read model"
+                "Set webhook.inbound_secret to receive de.mako.engine.process.initiated, unsigned requests are refused."
                     .to_owned(),
             );
         }
@@ -449,7 +439,7 @@ pub struct WebhookConfig {
     /// HMAC-SHA256 secret for verifying inbound webhooks from `marktd`.
     /// Must match the `secret` of processd's endpoint in marktd's
     /// `[[subscriptions.endpoints]]`.
-    /// Leave unset to disable signature verification (dev only).
+    /// Omit to refuse all deliveries.
     /// Use `"env:INBOUND_WEBHOOK_SECRET"`.
     pub inbound_secret: Option<String>,
 }

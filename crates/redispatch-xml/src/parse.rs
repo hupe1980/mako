@@ -93,8 +93,8 @@ impl Document {
     }
 
     /// The `DocumentType` / `type` code of the document kinds a sender
-    /// chooses one for (`A96`/`A41`, `A14`/`Z11`, `A76`/`A80`, `Z02`, `Z05`);
-    /// `None` for the others.
+    /// chooses one for (`A96`/`A41`, `A14`/`Z11`/`Z12`, `A76`/`A80`, `Z02`,
+    /// `Z05`, `A60`/`Z15`); `None` for the others.
     pub fn type_code(&self) -> Option<&'static str> {
         match self {
             Self::Activation(d) => Some(d.document_type.v.code()),
@@ -102,10 +102,8 @@ impl Document {
             Self::Stammdaten(d) => Some(d.document_type.code()),
             Self::Unavailability(d) => Some(d.doc_type.code()),
             Self::Kostenblatt(d) => Some(d.document_type.v.code()),
-            Self::Acknowledgement(_)
-            | Self::StatusRequest(_)
-            | Self::Kaskade(_)
-            | Self::NetworkConstraint(_) => None,
+            Self::StatusRequest(d) => Some(d.doc_type.code()),
+            Self::Acknowledgement(_) | Self::Kaskade(_) | Self::NetworkConstraint(_) => None,
         }
     }
 

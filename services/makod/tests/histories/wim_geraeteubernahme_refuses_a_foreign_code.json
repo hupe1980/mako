@@ -30,22 +30,22 @@
     },
     "events": [
       {
-        "event_id": "571f60ef-9cc3-44be-b963-f3ab33a4b638",
-        "stream_id": "process/7885ae60-036d-5632-82ec-8a6aec810656/ae6f47b1-5b5a-42c9-8104-e7473fd1e873",
+        "event_id": "d5c7f02b-9bd7-4576-ace1-af9b504f2ec4",
+        "stream_id": "process/7885ae60-036d-5632-82ec-8a6aec810656/b8e429ba-9677-4718-adec-47bd11d50802",
         "sequence_number": 1,
-        "timestamp": "2026-12-13T20:25:48.760701Z",
+        "timestamp": "2026-12-22T07:42:42.463197Z",
         "deadlines": [
           {
-            "id": "44f12267-f86d-4179-8968-c2ccc8e80573",
+            "id": "45431312-0806-4c60-9444-d7cc2a79e279",
             "label": "wim-geraeteubernahme-ordrsp-deadline",
             "due_at": "2026-04-17T23:59:59.999999999+02:00",
             "fired": false
           }
         ],
-        "correlation_id": "fb619580-0a94-4a71-89ba-61b554c4a54d",
+        "correlation_id": "08cb09f2-9266-40b3-99cc-aa14715cea89",
         "causation_id": null,
-        "conversation_id": "d67102f2-f45f-4a7c-834b-a0c3d1f65668",
-        "process_id": "ae6f47b1-5b5a-42c9-8104-e7473fd1e873",
+        "conversation_id": "0ac01bfe-7296-4431-9e8f-296e56ddad87",
+        "process_id": "b8e429ba-9677-4718-adec-47bd11d50802",
         "tenant_id": "7885ae60-036d-5632-82ec-8a6aec810656",
         "workflow_id": {
           "name": "wim-geraeteubernahme",
@@ -84,14 +84,14 @@
         }
       },
       {
-        "event_id": "86781a92-418b-4602-9cfe-b8f1d20f35a7",
-        "stream_id": "process/7885ae60-036d-5632-82ec-8a6aec810656/ae6f47b1-5b5a-42c9-8104-e7473fd1e873",
+        "event_id": "84780ec9-fc2c-4aa9-85ed-f18e7b8b887c",
+        "stream_id": "process/7885ae60-036d-5632-82ec-8a6aec810656/b8e429ba-9677-4718-adec-47bd11d50802",
         "sequence_number": 2,
-        "timestamp": "2026-12-13T20:25:48.760701Z",
-        "correlation_id": "fb619580-0a94-4a71-89ba-61b554c4a54d",
+        "timestamp": "2026-12-22T07:42:42.463197Z",
+        "correlation_id": "08cb09f2-9266-40b3-99cc-aa14715cea89",
         "causation_id": null,
-        "conversation_id": "d67102f2-f45f-4a7c-834b-a0c3d1f65668",
-        "process_id": "ae6f47b1-5b5a-42c9-8104-e7473fd1e873",
+        "conversation_id": "0ac01bfe-7296-4431-9e8f-296e56ddad87",
+        "process_id": "b8e429ba-9677-4718-adec-47bd11d50802",
         "tenant_id": "7885ae60-036d-5632-82ec-8a6aec810656",
         "workflow_id": {
           "name": "wim-geraeteubernahme",
@@ -153,7 +153,8 @@
         "message_ref": "MSG-001",
         "orders_nummer": "00017001",
         "content_digest": "082f232c9565fdc411ccbdbab57a7a6a8abbf9687a343afb159826f76704645a",
-        "sparte": "strom"
+        "sparte": "strom",
+        "nachlauf": {}
       }
     }
   },
@@ -197,7 +198,8 @@
         "message_ref": "MSG-001",
         "orders_nummer": "00017001",
         "content_digest": "082f232c9565fdc411ccbdbab57a7a6a8abbf9687a343afb159826f76704645a",
-        "sparte": "strom"
+        "sparte": "strom",
+        "nachlauf": {}
       }
     }
   }

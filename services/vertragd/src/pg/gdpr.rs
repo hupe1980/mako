@@ -22,6 +22,18 @@ pub(crate) struct PartyErased {
     #[serde(with = "time::serde::rfc3339")]
     #[schemars(with = "String", extend("format" = "date-time"))]
     erased_at: time::OffsetDateTime,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    retained: Vec<RetainedCorrespondence>,
+}
+
+#[derive(Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
+struct RetainedCorrespondence {
+    #[schemars(extend("const" = "received-correspondence"))]
+    category: &'static str,
+    basis: &'static str,
+    #[schemars(extend("format" = "date"))]
+    until: String,
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
@@ -58,6 +70,11 @@ pub struct GdprExportRow {
     pub zahlungsinformation: Option<serde_json::Value>,
     pub identitaeten: Vec<KundenIdentitaetRow>,
     pub vertraege: Vec<VersorgungsvertragRow>,
+    pub messstellenvertraege: Vec<super::MessstellenvertragRow>,
+    pub aggregatorvertraege: Vec<super::AggregatorvertragRow>,
+    pub ggv_ids: Vec<String>,
+    pub bestellnachweise: Vec<serde_json::Value>,
+    pub widerrufe: Vec<serde_json::Value>,
     pub komponenten: Vec<VertragskomponenteRow>,
 }
 
@@ -90,6 +107,23 @@ pub async fn gdpr_export(
         zahlungsinformation,
         identitaeten,
         vertraege,
+        messstellenvertraege: sqlx::query_as("SELECT * FROM messstellenvertraege WHERE tenant=$1 AND customer_id=$2 ORDER BY vertragsbeginn, id")
+            .bind(tenant).bind(customer_id).fetch_all(pool).await?,
+        aggregatorvertraege: sqlx::query_as("SELECT * FROM aggregatorvertraege WHERE tenant=$1 AND customer_id=$2 ORDER BY vertragsbeginn, id")
+            .bind(tenant).bind(customer_id).fetch_all(pool).await?,
+        ggv_ids: sqlx::query_scalar("SELECT ggv_id FROM ggv_betreiber WHERE tenant=$1 AND customer_id=$2 ORDER BY ggv_id")
+            .bind(tenant).bind(customer_id).fetch_all(pool).await?,
+        bestellnachweise: sqlx::query_scalar(
+            "SELECT convert_from(n.kanonisch, 'UTF8')::jsonb FROM checkout_ownership o
+              JOIN bestellnachweise n ON n.tenant=o.tenant AND n.id=o.nachweis_id
+             WHERE o.tenant=$1 AND o.customer_id=$2 ORDER BY n.eingegangen_am,n.id"
+        ).bind(tenant).bind(customer_id).fetch_all(pool).await?,
+        widerrufe: sqlx::query_scalar(
+            "SELECT w.erklaerung FROM widerrufe w
+              JOIN checkout_ownership o ON o.tenant=w.tenant AND
+                (o.vertrag_id=w.vertrag_id OR o.bestellung_id=w.bestellung_id)
+             WHERE o.tenant=$1 AND o.customer_id=$2 ORDER BY w.eingegangen_am,w.id"
+        ).bind(tenant).bind(customer_id).fetch_all(pool).await?,
         komponenten,
     }))
 }
@@ -98,7 +132,12 @@ pub async fn gdpr_export(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ErasureOutcome {
     /// The customer's personal data was pseudonymised.
-    Anonymized { fields: Vec<String> },
+    Anonymized {
+        fields: Vec<String>,
+        correspondence_until: Option<time::Date>,
+    },
+    /// A pending checkout still needs its customer data for the operator's decision.
+    PendingOrder,
     /// No such customer in this tenant.
     NotFound,
     /// Erasure does not apply yet, with the reason to give the data subject.
@@ -135,26 +174,21 @@ const ANONYMIZED_FIELDS: &[&str] = &[
     "versorgungsvertraege.standort_bezeichnung",
     "versorgungsvertraege.standort_adresse",
     "versorgungsvertraege.notizen",
+    "messstellenvertraege.customer_id",
+    "aggregatorvertraege.customer_id",
+    "ggv_betreiber.customer_id",
+    "konto_holder_statements.customer_id",
 ];
 
-/// DSGVO Art. 17 — pseudonymise every personal datum, keep the commercial
-/// record.
+/// Received business correspondence, [AO § 147(1) no. 2, (3) and (4)](https://www.gesetze-im-internet.de/ao_1977/__147.html).
+pub const CORRESPONDENCE_BASIS: &str = "AO § 147 Abs. 1 Nr. 2, Abs. 3 und 4";
+
+/// Pseudonymise customer master data and report the ordinary retention period
+/// of the original order and withdrawal correspondence. An override applies
+/// to contract checks only. An open order requires a separate decision.
 ///
-/// # A running contract is not erasable
-///
-/// While supply is live the data is needed to perform the contract
-/// (Art. 6 Abs. 1 lit. b DSGVO), so Art. 17 Abs. 1 lit. a does not apply and
-/// Art. 17 Abs. 3 lit. b keeps what the § 41 EnWG obligations require. The
-/// request is therefore refused with the contracts named, rather than silently
-/// destroying the master data of a customer still being supplied and invoiced.
-/// `force` exists for the cases where erasure applies regardless
-/// (Art. 17 Abs. 1 lit. d unlawful processing) and demands a reason on record.
-///
-/// # What survives
-///
-/// The contract rows themselves: § 147 Abs. 3 AO keeps Handelsbriefe six years
-/// and Buchungsbelege eight, and a contract that grounds bookings is the
-/// latter. They are kept without the personal data that identified the party.
+/// A reference to a location can outlive its owner. Only links to the locked
+/// customer identify the rows that belong to this request.
 ///
 /// # Errors
 ///
@@ -180,6 +214,17 @@ pub async fn anonymize_kunde(
         return Ok(ErasureOutcome::NotFound);
     }
 
+    if sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM checkout_ownership
+          WHERE tenant=$1 AND customer_id=$2 AND status='EINGEGANGEN')",
+    )
+    .bind(tenant)
+    .bind(customer_id)
+    .fetch_one(&mut *tx)
+    .await?
+    {
+        return Ok(ErasureOutcome::PendingOrder);
+    }
     // The refusal and the outbox must describe the same locked set of contracts.
     let owned: Vec<(String, bool)> = sqlx::query_as(
         "SELECT vertrags_nr, status IN ('ANGELEGT','IN_BEARBEITUNG','TEILERFUELLUNG','AKTIV','GEKÜNDIGT')
@@ -191,14 +236,37 @@ pub async fn anonymize_kunde(
     .bind(tenant)
     .fetch_all(&mut *tx)
     .await?;
-    let laufend: Vec<_> = owned
+    let mut laufend: Vec<_> = owned
         .iter()
         .filter(|(_, active)| *active)
         .map(|(nr, _)| nr.clone())
         .collect();
+    // A scheduled Kündigung alone does not establish a completed metering term.
+    laufend.extend(
+        sqlx::query_scalar::<_, String>(
+            "SELECT 'Messstellenvertrag ' || id::text FROM messstellenvertraege
+          WHERE tenant=$1 AND customer_id=$2 AND (beendet_am IS NULL OR beendet_am > heute())
+          ORDER BY id FOR UPDATE",
+        )
+        .bind(tenant)
+        .bind(customer_id)
+        .fetch_all(&mut *tx)
+        .await?,
+    );
+    laufend.extend(
+        sqlx::query_scalar::<_, String>(
+            "SELECT 'Aggregatorvertrag ' || id::text FROM aggregatorvertraege
+          WHERE tenant=$1 AND customer_id=$2 AND (vertragsende IS NULL OR vertragsende > heute())
+          ORDER BY id FOR UPDATE",
+        )
+        .bind(tenant)
+        .bind(customer_id)
+        .fetch_all(&mut *tx)
+        .await?,
+    );
     if !laufend.is_empty() && !force {
         return Ok(ErasureOutcome::Refused {
-            grund: "Die Daten sind zur Erfüllung laufender Lieferverträge erforderlich \
+            grund: "Die Daten sind zur Erfüllung laufender Verträge erforderlich \
                     (Art. 6 Abs. 1 lit. b DSGVO); Art. 17 Abs. 1 lit. a DSGVO greift \
                     daher nicht. Nach Vertragsende ist die Löschung möglich."
                 .to_owned(),
@@ -206,18 +274,34 @@ pub async fn anonymize_kunde(
         });
     }
 
+    // A Widerruf locks its contract before recording receipt. Read the
+    // deadline after acquiring those locks so a waiting erasure sees it.
+    // AO § 147(4) starts the clock at the end of the year of receipt.
+    let correspondence_until: Option<time::Date> = sqlx::query_scalar(
+        "SELECT make_date(EXTRACT(YEAR FROM max(received) AT TIME ZONE 'Europe/Berlin')::int + 6, 12, 31)
+         FROM (
+           SELECT greatest(n.eingegangen_am,w.eingegangen_am) AS received
+             FROM checkout_ownership o
+             JOIN bestellnachweise n ON n.tenant=o.tenant AND n.id=o.nachweis_id
+             LEFT JOIN widerrufe w ON w.tenant=o.tenant AND
+               (o.vertrag_id=w.vertrag_id OR o.bestellung_id=w.bestellung_id)
+            WHERE o.tenant=$1 AND o.customer_id=$2
+         ) AS correspondence"
+    ).bind(tenant).bind(customer_id).fetch_one(&mut *tx).await?;
+
     // Reuse the first audit ID as the pseudonym so a retry can distinguish
     // an already scrubbed party from personal data added since erasure.
     let audit_id = Uuid::new_v4();
-    let first: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM anonymization_log WHERE tenant=$1 AND customer_id=$2
+    let first: Option<(Uuid, Option<time::Date>)> = sqlx::query_as(
+        "SELECT id, max(correspondence_until) OVER ()
+         FROM anonymization_log WHERE tenant=$1 AND customer_id=$2
          ORDER BY anonymized_at, id LIMIT 1",
     )
     .bind(tenant)
     .bind(customer_id)
     .fetch_optional(&mut *tx)
     .await?;
-    let anon_token = format!("anon:{}", first.unwrap_or(audit_id).simple());
+    let anon_token = format!("anon:{}", first.map_or(audit_id, |(id, _)| id).simple());
     let customer = sqlx::query(
         r"UPDATE kunden
           SET erased_at = COALESCE(erased_at, clock_timestamp()),
@@ -296,30 +380,55 @@ pub async fn anonymize_kunde(
     .execute(&mut *tx)
     .await?;
 
-    if first.is_some()
-        && [customer, identities, contracts, frameworks]
-            .iter()
-            .all(|row| row.rows_affected() == 0)
+    let meters = sqlx::query(
+        "UPDATE messstellenvertraege SET customer_id=NULL, updated_at=now() WHERE tenant=$1 AND customer_id=$2"
+    ).bind(tenant).bind(customer_id).execute(&mut *tx).await?;
+    let aggregators = sqlx::query(
+        "UPDATE aggregatorvertraege SET customer_id=NULL, updated_at=now() WHERE tenant=$1 AND customer_id=$2"
+    ).bind(tenant).bind(customer_id).execute(&mut *tx).await?;
+    let communities = sqlx::query("DELETE FROM ggv_betreiber WHERE tenant=$1 AND customer_id=$2")
+        .bind(tenant)
+        .bind(customer_id)
+        .execute(&mut *tx)
+        .await?;
+    let holder_statements =
+        sqlx::query("DELETE FROM konto_holder_statements WHERE tenant=$1 AND customer_id=$2")
+            .bind(tenant)
+            .bind(customer_id)
+            .execute(&mut *tx)
+            .await?;
+    if first.is_some_and(|(_, recorded)| recorded == correspondence_until)
+        && [
+            customer,
+            identities,
+            contracts,
+            frameworks,
+            meters,
+            aggregators,
+            communities,
+            holder_statements,
+        ]
+        .iter()
+        .all(|row| row.rows_affected() == 0)
     {
         return Ok(ErasureOutcome::Anonymized {
+            correspondence_until,
             fields: ANONYMIZED_FIELDS.iter().map(|s| (*s).to_owned()).collect(),
         });
     }
     let erased_at = sqlx::query_scalar(
         r"INSERT INTO anonymization_log
-          (tenant, customer_id, anonymized_fields, requested_by, request_reason, retention_basis, id, anonymized_at)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, clock_timestamp()) RETURNING anonymized_at",
+          (tenant, customer_id, anonymized_fields, requested_by, request_reason, retention_basis, id, correspondence_until, anonymized_at)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, clock_timestamp()) RETURNING anonymized_at",
     )
     .bind(tenant)
     .bind(customer_id)
     .bind(ANONYMIZED_FIELDS)
     .bind(requested_by)
     .bind(request_reason)
-    .bind(
-        "§ 147 Abs. 3 AO: Handelsbriefe 6 Jahre, Buchungsbelege 8 Jahre — \
-         Vertragsdaten bleiben ohne Personenbezug erhalten",
-    )
+    .bind(correspondence_until.map(|_| CORRESPONDENCE_BASIS))
     .bind(audit_id)
+    .bind(correspondence_until)
     .fetch_one(&mut *tx)
     .await?;
     let event = crate::events::typed_event(
@@ -342,6 +451,14 @@ pub async fn anonymize_kunde(
                 .collect(),
             basis: "request",
             erased_at,
+            retained: correspondence_until
+                .into_iter()
+                .map(|until| RetainedCorrespondence {
+                    category: "received-correspondence",
+                    basis: CORRESPONDENCE_BASIS,
+                    until: until.to_string(),
+                })
+                .collect(),
         },
     )?
     .with_id(audit_id.to_string())
@@ -351,6 +468,7 @@ pub async fn anonymize_kunde(
 
     tx.commit().await?;
     Ok(ErasureOutcome::Anonymized {
+        correspondence_until,
         fields: ANONYMIZED_FIELDS.iter().map(|s| (*s).to_owned()).collect(),
     })
 }

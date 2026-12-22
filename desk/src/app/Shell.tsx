@@ -15,8 +15,11 @@ import { useLaufzeit } from "./laufzeit";
 import { navigation } from "./navigation";
 import { RolleBadge } from "./RolleBadge";
 import { ROLLEN, useRolle } from "./rollen";
-import { ShortcutSheet } from "./ShortcutSheet";
 
+// Loaded when it is asked for; most sessions never open it.
+const ShortcutSheet = lazy(() =>
+  import("./ShortcutSheet").then((m) => ({ default: m.ShortcutSheet })),
+);
 // The drift banner and the follow-up on last page's decisions wait for the
 // first paint: nothing in them is urgent.
 const Kopfzeilen = lazy(() => import("./Kopfzeilen").then((m) => ({ default: m.Kopfzeilen })));
@@ -43,7 +46,7 @@ function NavItem({
       href={to}
       {...(onPress && { onPress })}
       {...(current ? { "aria-current": "page" as const } : {})}
-      className={`focus-ring flex h-7 items-center gap-2 rounded-[6px] px-2.5 text-body no-underline ${
+      className={`flex h-7 items-center gap-2 rounded-item px-2.5 text-body no-underline ${
         current ? "bg-fill-strong text-text" : "text-text data-[hovered]:bg-fill"
       }`}
     >
@@ -152,7 +155,7 @@ export function Shell() {
       useHref={(to) => router.buildLocation({ to }).href}
     >
       <HoldProvider>
-        <div className="grid h-full md:grid-cols-[var(--pane-sidebar)_1fr]">
+        <div className="grid h-full md:grid-cols-[var(--rail)_1fr]">
           <aside className="hidden flex-col gap-1 overflow-y-auto border-r border-separator bg-sidebar px-3 pt-4 pb-3 md:flex">
             <Seitenleiste onShortcuts={() => setSheet(true)} />
           </aside>
@@ -162,9 +165,9 @@ export function Shell() {
             isOpen={menue}
             onOpenChange={setMenue}
             isDismissable
-            className="fixed inset-0 z-30 bg-black/30 md:hidden"
+            className="fixed schleier inset-0 z-30 bg-scrim md:hidden"
           >
-            <Modal className="schublade fixed inset-y-0 left-0 flex w-[min(var(--pane-sidebar),calc(100vw-48px))] outline-none">
+            <Modal className="schublade fixed inset-y-0 left-0 flex w-[min(var(--rail),calc(100vw-48px))] outline-none">
               <Dialog
                 aria-label={t.shell.ansichten}
                 className="flex w-full flex-col gap-1 overflow-auto bg-sidebar px-3 pt-4 pb-3 shadow-popover outline-none"
@@ -187,7 +190,7 @@ export function Shell() {
               <Button
                 aria-label={t.shell.menue}
                 onPress={() => setMenue(true)}
-                className="focus-ring -ml-1 flex size-8 shrink-0 items-center justify-center rounded-control text-text-2 data-[hovered]:bg-fill md:hidden"
+                className="-ml-1 flex size-8 shrink-0 items-center justify-center rounded-control text-text-2 data-[hovered]:bg-fill md:hidden"
               >
                 <Icon name="menu" size={18} />
               </Button>
@@ -196,7 +199,7 @@ export function Shell() {
               <div className="flex-1" />
               <Button
                 onPress={() => setPalette(true)}
-                className="focus-ring flex h-8 w-8 shrink-0 items-center justify-center gap-2 rounded-control bg-fill text-body text-text-2 data-[hovered]:bg-fill-strong md:h-7 md:w-64 md:justify-start md:px-2.5"
+                className="flex h-8 w-8 shrink-0 items-center justify-center gap-2 rounded-control bg-fill text-body text-text-2 data-[hovered]:bg-fill-strong md:h-7 md:w-64 md:justify-start md:px-2.5"
               >
                 <Icon name="search" size={14} />
                 {/* The name stays the visible text; at a phone's width only the icon shows. */}
@@ -217,7 +220,11 @@ export function Shell() {
         {/* Inside the holds: a decision made in ⌘K is held like any other. */}
         <CommandPalette open={palette} onOpenChange={setPalette} />
       </HoldProvider>
-      <ShortcutSheet open={sheet} onOpenChange={setSheet} />
+      {sheet && (
+        <Suspense fallback={null}>
+          <ShortcutSheet open onOpenChange={setSheet} />
+        </Suspense>
+      )}
     </RouterProvider>
   );
 }

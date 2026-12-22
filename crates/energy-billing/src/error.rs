@@ -54,6 +54,10 @@ pub enum EngineError {
         value: Decimal,
     },
 
+    /// The product's price clause yields no price for the period.
+    #[error(transparent)]
+    PriceClause(#[from] crate::price_clause::PriceClauseError),
+
     /// A billing period whose end precedes its start.
     ///
     /// Unreachable through [`BillingPeriod::new`](crate::BillingPeriod::new) —
@@ -157,6 +161,7 @@ impl EngineError {
             Self::Unrepresentable { .. } => "UNREPRESENTABLE",
             Self::ReconciliationFailed { .. } => "RECONCILIATION_FAILED",
             Self::RateRefused(_) => "RATE_REFUSED",
+            Self::PriceClause(e) => e.code(),
             Self::Arithmetic(_) => "ARITHMETIC",
         }
     }

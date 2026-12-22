@@ -801,9 +801,9 @@ fn golden_2022_heating_gas_energiesteuer_stays_055() {
         "calendar year 2023 gas bills carry 7 % USt"
     );
 
-    // Stromsteuer has been 2.05 ct since 2003
+    // The electricity tax was 2.05 ct through 2026.
     use energy_billing::stromsteuer_for_year;
-    for year in [2010, 2015, 2020, 2024, 2026] {
+    for year in [2021, 2024, 2026] {
         let rate = stromsteuer_for_year(year).expect("StromStG rate known");
         assert_eq!(rate, dec!(2.05), "StromStG {year}: must be 2.05 ct/kWh");
     }

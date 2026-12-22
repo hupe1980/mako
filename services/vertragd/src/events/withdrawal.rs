@@ -104,12 +104,15 @@ pub(crate) async fn withdrawal_events(
     let mut events = Vec::new();
     let effect = w.wirkung.as_deref();
     if matches!(effect, Some("BESTELLUNG_GESCHLOSSEN" | "STORNIERT")) {
-        let input: crate::bestellung::BestellungInput =
-            serde_json::from_value(order.auftrag.clone())?;
+        let points = order.items()?;
+        let location = match points.as_slice() {
+            [point] => point.malo_id.as_deref(),
+            _ => None,
+        };
         let change = order::change(
-            &input.items,
+            &points,
             w.eingegangen_am,
-            input.single_location(),
+            location,
             w.vertrag_id,
             fact.clone(),
         )?;

@@ -166,9 +166,16 @@ a single annual consumption total cannot price the two supplies.
 
 What `billingd` needs of a product besides its prices goes in `abrechnung`:
 `stromsteuer_tarif`, `energiesteuer_tarif`, `steuerentlastungen`,
-`energiequellen`, `indexed_price`, `gas_indexed_price`, `block_tiers`,
-`seasonal_prices`, `preisgarantie_bis` and `sharing_description`. Each is typed
-as the billing engine reads it, so an unknown key is a `422` at the `PUT`.
+`energiequellen`, `indexed_price`, `gas_indexed_price`, `waerme_indexed_price`,
+`block_tiers`, `seasonal_prices`, `preisgarantie_bis` and `sharing_description`.
+Each is typed as the billing engine reads it, so an unknown key is a `422` at the
+`PUT`.
+
+The three indexed prices are
+[price clauses](@/docs/reference/heat-and-water.md#the-price-clause). The `PUT`
+refuses one whose weights do not sum to 1 or that sits on another commodity's
+product, and a district heating clause that misses an element of § 24 Abs. 4
+AVBFernwärmeV. Add new index values with another `PUT` as they are published.
 
 A `SOLAR` product must state its `stromsteuer_tarif`. A Mieterstrom supplied
 by the plant's operator claims § 9 Abs. 1 Nr. 3 StromStG with the plant's
@@ -377,9 +384,9 @@ maßgeblicher Preis of § 4 Abs. 1 CO2KostAufG for the Stichtag's year. That is
 the Festpreis to 2025 (Nr. 1) and the 60 EUR/t corridor midpoint in 2026
 (Nr. 2), whatever the auctions cleared at. From 2027 it is the
 Umweltbundesamt's published average of the prior July–November auctions
-(Nr. 3, Abs. 2). It never changes the CO₂ cost above. A year with no recorded
-figure is quoted without one. For 2027, `co2kostaufg_hinweis` gives the provisional
-auction average of 65 EUR/t and its source while the UBA publication is pending.
+(Nr. 3, Abs. 2), 65 EUR/t for 2027. It never changes the CO₂ cost above. A year
+whose figure is not published is quoted without one, and `co2kostaufg_hinweis`
+says why.
 
 The Strom- and Energiesteuer are read the same way: the position's own
 `stromsteuer_ct_per_kwh` / `energiesteuer_gas_ct_per_kwh` wins, otherwise the

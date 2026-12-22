@@ -173,6 +173,7 @@ CREATE INDEX zsg_log_outcome ON zsg_conversion_log (outcome) WHERE outcome <> 'R
 -- ── Bitemporal corrections (§ 147 Abs. 1 AO / § 146 Abs. 4 AO (GoBD) audit trail) ──────────────────────────
 
 CREATE TABLE meter_read_corrections (
+    write_ref        TEXT,
     correction_id    UUID          PRIMARY KEY DEFAULT gen_random_uuid(),
     malo_id          TEXT          NOT NULL,
     dtm_from         TIMESTAMPTZ   NOT NULL,
@@ -506,18 +507,9 @@ CREATE TABLE substitute_value_log (
     dtm_to          TIMESTAMPTZ   NOT NULL,
     original_kwh    NUMERIC(18,5),
     substitute_kwh  NUMERIC(18,5) NOT NULL,
-    -- `metering::vee::substitute::Method::as_str`, exactly: the method that
-    -- ran, chosen by the gap's length and the data (MeteringCode 2006
-    -- A8.2.2). `schema_code_guard` pins the list against the enum.
-    method          TEXT          NOT NULL
-                        CHECK (method IN (
-                            'INTERPOLATION','VERGLEICHSWERT','HOLD','ZERO'
-                        )),
     reason          TEXT,
-    -- The Bundesland whose statutory holidays decided the Vergleichswert's
-    -- day class: the same gap forms a different Ersatzwert in another Land,
-    -- so the audit row names the one it ran under.
-    bundesland      TEXT          NOT NULL,
+    -- NULL selects the BDEW calendar for the FNN chain.
+    bundesland      TEXT,
     -- Operator who authorised the Ersatzwert (§ 147 Abs. 1 AO / § 146 Abs. 4 AO (GoBD) attributability).
     created_by      TEXT,
     created_at      TIMESTAMPTZ   NOT NULL DEFAULT now(),
@@ -546,7 +538,6 @@ CREATE TABLE malo_bundesland (
 
 CREATE INDEX svl_malo_dtm ON substitute_value_log (malo_id, dtm_from, dtm_to);
 CREATE INDEX svl_tenant   ON substitute_value_log (tenant);
-CREATE INDEX svl_method   ON substitute_value_log (method);
 
 -- ── Gerätewechsel: not an edmd table ─────────────────────────────────────────
 --
@@ -789,6 +780,21 @@ CREATE INDEX scea_device        ON smgw_cert_expiry_alerts (tenant, device_id, v
 -- correction path); a config-gated worker marks entries UEBERFAELLIG after
 -- the operator-configured deadline (default 8 weeks — aligned with the
 -- MaBiS Bilanzkreisabrechnung correction window; no statute fixes a number).
+
+-- One row per late reading whose SQL effects (audit row, § 60 Abs. 1 MsbG
+-- obligation, billing-period invalidation) committed. A delivery older than the
+-- tiering watermark is appended to the cold tier first and its effects follow
+-- in a second transaction; a resend of a delivery whose second transaction
+-- failed finds no row here and completes them.
+CREATE TABLE late_delivery_effects (
+    tenant         TEXT        NOT NULL,
+    malo_id        TEXT        NOT NULL,
+    obis_code_norm TEXT        NOT NULL,
+    dtm_from       TIMESTAMPTZ NOT NULL,
+    -- meterstore transaction time of the stored row the effects belong to.
+    recorded_at    TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (tenant, malo_id, obis_code_norm, dtm_from, recorded_at)
+);
 
 CREATE TABLE estimated_read_confirmations (
     id             UUID        PRIMARY KEY DEFAULT gen_random_uuid(),

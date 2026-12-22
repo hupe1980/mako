@@ -235,6 +235,26 @@ impl Projection for ZpRegister {
                     },
                 );
             }
+            // Only a Vorgang the answering party did not refuse is forwarded,
+            // so a received forward is opened and confirmed at once.
+            ZpLifecycleEvent::WeiterleitungErhalten {
+                vorgang,
+                serie,
+                mabis_zp_id,
+                billing_period,
+                ..
+            } => {
+                self.pending.insert(
+                    stream.to_owned(),
+                    Anfrage {
+                        mabis_zp_id,
+                        serie,
+                        vorgang,
+                        billing_period: billing_period.as_str().to_owned(),
+                    },
+                );
+                self.bestaetigen(stream, envelope.sequence_number);
+            }
             ZpLifecycleEvent::AntwortGesendet { bestaetigt, .. }
             | ZpLifecycleEvent::AntwortErhalten { bestaetigt, .. } => {
                 if bestaetigt {
@@ -244,7 +264,9 @@ impl Projection for ZpRegister {
             ZpLifecycleEvent::Erfasst { .. } => {
                 self.bestaetigen(stream, envelope.sequence_number);
             }
+            // A Zuordnungsermächtigung names no MaBiS-Zählpunkt.
             ZpLifecycleEvent::WeiterleitungGesendet { .. }
+            | ZpLifecycleEvent::ZuordnungsermaechtigungGesendet { .. }
             | ZpLifecycleEvent::ValidationFailed { .. } => {}
         }
     }

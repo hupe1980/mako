@@ -66,6 +66,8 @@ pub struct Finding {
     pub segment_group: Option<String>,
     /// One-based segment position from UNH.
     pub segment_position: Option<u32>,
+    /// That segment as it stands on the wire, `"LOC+Z16+51238696012"`.
+    pub segment_text: Option<String>,
     /// Zero-based occurrence of the enclosing group when repeated.
     pub parent_repetition: Option<usize>,
     /// Unresolved AHB prerequisites grouped by cause.
@@ -545,7 +547,21 @@ impl ValidationReport {
     }
 }
 
-fn finding_of(s: edi_energy::ValidationIssueSummary, segment_name: Option<&str>) -> Finding {
+fn finding_of(
+    s: edi_energy::ValidationIssueSummary,
+    segment_name: Option<&str>,
+    segments: &[::edifact::OwnedSegment],
+) -> Finding {
+    let segment_text = s
+        .segment_position
+        .and_then(|p| segments.get((p as usize).checked_sub(1)?))
+        .filter(|segment| s.segment_tag.as_deref() == Some(segment.tag.as_ref()))
+        .and_then(|segment| ::edifact::segments_to_bytes(std::slice::from_ref(segment)).ok())
+        .map(|wire| {
+            String::from_utf8_lossy(&wire)
+                .trim_end_matches('\'')
+                .to_owned()
+        });
     Finding {
         severity: s.severity.to_owned(),
         rule_id: s.rule_id,
@@ -556,6 +572,7 @@ fn finding_of(s: edi_energy::ValidationIssueSummary, segment_name: Option<&str>)
         segment_group: s.segment_group,
         parent_repetition: s.parent_repetition,
         segment_position: s.segment_position,
+        segment_text,
         condition_causes: s.condition_causes,
         element: s.element_index,
         component: s.component_index,
@@ -564,14 +581,37 @@ fn finding_of(s: edi_energy::ValidationIssueSummary, segment_name: Option<&str>)
     }
 }
 
+/// The message may be sound; this build carries no edition to judge it by.
+///
+/// `message_type`, `release` and `on` are attributes, so a caller sorting files does
+/// not take the sentence apart.
+fn edition_missing(
+    error: &edi_energy::Error,
+    msg: &edi_energy::AnyMessage,
+    on: time::Date,
+) -> PyErr {
+    let raised = pyo3::exceptions::PyLookupError::new_err(error.to_string());
+    let release = msg.detect_release().ok().map(|r| r.as_str().to_owned());
+    let kind = msg.try_message_type().map(|t| t.as_str().to_owned());
+    let attached = Python::attach(|py| {
+        let value = raised.value(py);
+        value.setattr("message_type", kind)?;
+        value.setattr("release", release)?;
+        value.setattr("on", fmt_date(on)?)
+    });
+    attached.map_or_else(|e| e, |()| raised)
+}
+
 fn report_for(
     index: usize,
     msg: &edi_energy::AnyMessage,
     on: time::Date,
 ) -> PyResult<MessageReport> {
-    let report = msg
-        .validate_on_date(on)
-        .map_err(|e| PyValueError::new_err(format!("validation failed: {e}")))?;
+    let report = msg.validate_on_date(on).map_err(|e| match e {
+        edi_energy::Error::ProfileNotYetActive { .. }
+        | edi_energy::Error::ProfileNotFound { .. } => edition_missing(&e, msg, on),
+        _ => PyValueError::new_err(format!("validation failed: {e}")),
+    })?;
     let pid = report.pruefidentifikator();
     let mt = msg.try_message_type();
     Ok(MessageReport {
@@ -594,6 +634,7 @@ fn report_for(
                 finding_of(
                     edi_energy::ValidationIssueSummary::from_issue_with_pid(i, pid),
                     i.context_get("segment_name"),
+                    msg.segments(),
                 )
             })
             .collect(),
@@ -618,14 +659,16 @@ fn count_messages(raw: &[u8]) -> usize {
 /// Parse and fully validate an EDIFACT interchange (MIG + AHB + semantic rules).
 ///
 /// `on` overrides the UNB preparation date for profile selection. A bare message
-/// needs an explicit date. Missing date evidence raises `LookupError`.
+/// needs an explicit date. Missing date evidence raises `LookupError`, and so
+/// does a message whose edition this build does not carry; the exception then
+/// has the attributes `message_type`, `release` and `on`.
 ///
 /// Accepts either a full interchange (`UNB`…`UNZ`, `UNA` optional) or a bare message
 /// (`UNH`…`UNT`) — the builders return the latter, and being able to validate
 /// one without wrapping it keeps the build/validate round-trip short.
 ///
-/// Raises `ValueError` when the bytes are not parseable as EDIFACT at all; rule
-/// violations come back as findings, not exceptions.
+/// Invalid syntax, envelope or repertoire raises `ValueError` before a report
+/// is available. The report lists MIG, AHB and semantic findings.
 #[pyfunction(signature = (raw, on=None))]
 pub fn validate_edifact(raw: &[u8], on: Option<&str>) -> PyResult<ValidationReport> {
     let date = on.map(parse_date).transpose()?;
@@ -2168,6 +2211,68 @@ pub fn build_utilts(
     complete_to_column(bytes, MessageType::Utilts, &rel, pruefidentifikator)
 }
 
+/// The smallest message an AHB column admits, for any message type the build
+/// carries — `UNH` … `UNT`, wrap it with `build_interchange`.
+///
+/// Every value the profile does not fix is synthetic, so this is test traffic
+/// of the right shape and never a business statement. Without a
+/// `pruefidentifikator` the first column is taken, which is how APERAK and
+/// CONTRL, published without one, are addressed.
+#[pyfunction]
+#[pyo3(signature = (message_type, sender, receiver, *, on=None, release=None, pruefidentifikator=None, sparte=None, message_ref="1"))]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "keyword arguments of a Python builder"
+)]
+pub fn build_skeleton(
+    message_type: &str,
+    sender: &str,
+    receiver: &str,
+    on: Option<&str>,
+    release: Option<&str>,
+    pruefidentifikator: Option<u32>,
+    sparte: Option<&str>,
+    message_ref: &str,
+) -> PyResult<Vec<u8>> {
+    let mt = crate::pids::message_type_from_str(message_type)?;
+    let release = resolve_release(mt, release, on, sparte)?;
+    let profile = edi_energy::ReleaseRegistry::global()
+        .profiles_for(mt)
+        .find(|p| *p.release() == release)
+        .ok_or_else(|| {
+            PyValueError::new_err(format!("no {} profile {}", mt.as_str(), release.as_str()))
+        })?;
+    let column = match pruefidentifikator {
+        Some(pid) => profile.anwendungsfall(pid),
+        None => profile.ahb.anwendungsfaelle.first(),
+    }
+    .ok_or_else(|| {
+        PyValueError::new_err(format!(
+            "{} {} has no such column",
+            mt.as_str(),
+            release.as_str()
+        ))
+    })?;
+    let parties = edi_energy::profile::SkeletonParties {
+        sender: sender.to_owned(),
+        receiver: receiver.to_owned(),
+    };
+    let mut segments = profile.skeleton(column, &parties);
+    for (tag, element) in [("UNH", 0), ("UNT", 1)] {
+        for segment in segments.iter_mut().filter(|s| s.tag == tag) {
+            if let Some(value) = segment
+                .elements
+                .get_mut(element)
+                .and_then(|e| e.components.get_mut(0))
+            {
+                value.0 = message_ref.to_owned().into();
+            }
+        }
+    }
+    ::edifact::segments_to_bytes(&segments)
+        .map_err(|e| PyRuntimeError::new_err(format!("{} serialize failed: {e}", mt.as_str())))
+}
+
 /// Wrap one or more messages in a UNB/UNZ interchange envelope.
 ///
 /// A message (`UNH`…`UNT`) is not sendable on its own — the wire unit a market
@@ -2234,6 +2339,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(build_quotes, m)?)?;
     m.add_function(wrap_pyfunction!(build_utilts, m)?)?;
     m.add_function(wrap_pyfunction!(build_interchange, m)?)?;
+    m.add_function(wrap_pyfunction!(build_skeleton, m)?)?;
     m.add_class::<UtilmdTransaction>()?;
     m.add_class::<Vorgang>()?;
     m.add_class::<Positionsfehler>()?;

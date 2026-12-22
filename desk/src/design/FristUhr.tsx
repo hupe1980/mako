@@ -3,13 +3,20 @@ import type { Instant } from "../format/brands";
 import { formatInstant, formatInstantUtc } from "../format/date";
 import { distance, type Urgency, useNow } from "../format/frist";
 import { useT } from "../i18n";
-import { Icon } from "./Icon";
+import { Icon, type IconName, STATUS_ICON } from "./Icon";
 
 const LOOK: Record<Urgency, string> = {
   lapsed: "bg-critical-fill text-critical",
   critical: "bg-critical-fill text-critical",
   soon: "bg-soon-fill text-soon",
   calm: "text-text-2",
+};
+
+const SYMBOL: Record<Urgency, IconName> = {
+  lapsed: STATUS_ICON.critical,
+  critical: STATUS_ICON.critical,
+  soon: STATUS_ICON.soon,
+  calm: "clock",
 };
 
 /**
@@ -39,9 +46,9 @@ export function FristUhr({
           dateTime={due}
           // biome-ignore lint/a11y/noNoninteractiveTabindex: the tooltip with the exact instant must be reachable by keyboard
           tabIndex={0}
-          className={`focus-ring inline-flex items-center gap-1 rounded-full font-semibold whitespace-nowrap ${gross ? "h-9 px-3 text-title1" : "h-6 px-2 text-body"} ${LOOK[urgency]}`}
+          className={`inline-flex items-center gap-1 rounded-full font-semibold whitespace-nowrap ${gross ? "h-9 px-3 text-title1" : "h-6 px-2 text-body"} ${LOOK[urgency]}`}
         >
-          <Icon name={urgency === "lapsed" ? "warn" : "clock"} size={gross ? 20 : 14} />
+          <Icon name={SYMBOL[urgency]} size={gross ? 20 : 14} />
           <span className="sr-only">{t.fristUhr[urgency]}: </span>
           {text}
         </time>

@@ -52,11 +52,7 @@ impl Daemon for Marktd {
             .context("ensure webhook subscription schema")
     }
 
-    /// Fail closed: without `[oidc]` every request is admitted with dev claims,
-    /// and without `webhook.inbound_secret` the inbound events endpoint accepts
-    /// unsigned events that mutate VersorgungsStatus and the device registry.
-    /// Either gap must be asked for by name, never reached by omission; each is
-    /// its own finding.
+    /// Require operator and publisher credentials outside local development.
     fn validate(cfg: &Config) -> Vec<mako_service::Befund> {
         use mako_service::findings::{Befund, Bereich};
         let mut out = cfg.subscriptions.befunde();
@@ -77,9 +73,7 @@ impl Daemon for Marktd {
             out.push(
                 Befund::blockiert(
                     "webhook.inbound_secret",
-                    "no webhook.inbound_secret configured — the inbound events endpoint would \
-                     accept unsigned events that mutate master data. Configure it, or set \
-                     allow_insecure_no_auth = true.",
+                    "Configure webhook.inbound_secret to receive events from makod.",
                 )
                 .bereich(Bereich::Zugriff),
             );
@@ -96,8 +90,7 @@ impl Daemon for Marktd {
         // The auth posture is refused in `validate`, before `build` runs.
         if cfg.allow_insecure_no_auth {
             tracing::warn!(
-                "marktd: allow_insecure_no_auth is set — dev claims accepted and unsigned \
-                 inbound events accepted"
+                "marktd: allow_insecure_no_auth permits dev claims. Webhooks still require signatures."
             );
         }
 
@@ -117,20 +110,8 @@ impl Daemon for Marktd {
             .map(config::resolve_env)
             .transpose()
             .context("resolve webhook.inbound_secret")?;
-        // `None` means "accept unsigned events", a posture
-        // `allow_insecure_no_auth` has to admit by name. An *empty* secret is
-        // neither posture: verification stays on, keyed with nothing, so every
-        // signature fails and the sender sees 401 on every event.
-        if inbound_secret
-            .as_deref()
-            .is_some_and(|s| s.trim().is_empty())
-        {
-            anyhow::bail!(
-                "webhook.inbound_secret is set but empty. Leave it unset to accept \
-                 unsigned events (together with allow_insecure_no_auth), or give it \
-                 the same shared secret the sender signs with — an empty key \
-                 verifies nothing and rejects every inbound event with 401."
-            );
+        if let Some(key) = &inbound_secret {
+            mako_service::webhook::signing_key(key).context("invalid webhook.inbound_secret")?;
         }
 
         let verifier = mako_service::oidc::OidcConfig::build_verifier(

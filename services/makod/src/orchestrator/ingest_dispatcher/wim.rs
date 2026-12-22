@@ -7,6 +7,106 @@ use super::*;
 use mako_service::market_reference::Direction;
 
 impl EdifactIngestDispatcher {
+    /// The one confirmed Gerätewechsel at the MSBA `receiver` that takes
+    /// `meldung` ([`mako_wim::geraeteubernahme::GeraeteubernahmeState::nimmt_nachlauf`]);
+    /// `None` when no chain or several do.
+    pub(super) async fn geraetewechsel_chain(
+        &self,
+        meldung: &mako_wim::geraeteubernahme::Nachlaufmeldung,
+        sender: &str,
+        receiver: &str,
+        location: &str,
+        dokument: &str,
+    ) -> Result<Option<ProcessIdentity>, EngineError> {
+        use mako_wim::geraeteubernahme::{WORKFLOW_NAME, wechsel_key};
+        let mut takers = Vec::new();
+        for identity in self
+            .store
+            .as_process_registry()
+            .lookup_correlated(self.tenant_id, &wechsel_key(receiver, location))
+            .await?
+        {
+            if identity.workflow_id.name.as_ref() == WORKFLOW_NAME
+                && Process::<WimGeraeteubernahmeWorkflow, _>::from_identity(
+                    Arc::clone(&self.store),
+                    identity.clone(),
+                )
+                .state()
+                .await?
+                .nimmt_nachlauf(meldung, sender, receiver, location, dokument)
+            {
+                takers.push(identity);
+            }
+        }
+        takers.dedup_by_key(|id| id.process_id);
+        Ok(match <[_; 1]>::try_from(takers) {
+            Ok([identity]) => Some(identity),
+            Err(_) => None,
+        })
+    }
+
+    /// WiM Teil 1 Kap. 3.1.2 Nr. 5 (S. 47–48) and AWH WiM Gas 2.0 Kap. 4.1.2
+    /// Nr. 5 (S. 50): a Zählerstand MSCONS (13017 Strom, 13002 Gas) the MSBN
+    /// sends after the Ausbau is also a step of the Gerätewechsel it
+    /// follows. The reading keeps its own process on `gpke-messwerte` resp.
+    /// `geli-gas-mscons`; this only records it on the one confirmed chain of
+    /// the same parties, Messlokation and Sparte (SR-1402), measured on the
+    /// original receipt. It writes no outbox — the reading's own process
+    /// answers it — and a repeat changes nothing, so it runs before that
+    /// dispatch and a redelivery after a failure cannot lose it.
+    pub(super) async fn zaehlerstand_an_geraetewechsel(
+        &self,
+        msg: &AnyMessage,
+        pid: u32,
+        received_at: OffsetDateTime,
+    ) -> Result<(), EngineError> {
+        if !matches!((pid, msg), (13_017 | 13_002, AnyMessage::Mscons(_)))
+            || !adapters::ahb_verdict(msg).0
+        {
+            return Ok(());
+        }
+        let Some((sender, receiver)) = adapters::message_parties(msg) else {
+            return Ok(());
+        };
+        let mut locations = msg
+            .segments()
+            .iter()
+            .filter(|s| s.tag == "LOC" && s.component_str(0, 0) == Some("172"))
+            .filter_map(|s| s.component_str(1, 0));
+        let (Some(location), None) = (locations.next(), locations.next()) else {
+            return Ok(());
+        };
+        let Some(dokument) = adapters::document_number(msg) else {
+            return Ok(());
+        };
+        let meldung = mako_wim::geraeteubernahme::Nachlaufmeldung::Zaehlerstand { pid };
+        let Some(identity) = self
+            .geraetewechsel_chain(&meldung, sender, receiver, location, dokument)
+            .await?
+        else {
+            return Ok(());
+        };
+        Process::<WimGeraeteubernahmeWorkflow, Arc<SlateDbStore>>::from_identity(
+            Arc::clone(&self.store),
+            identity,
+        )
+        .run(
+            mako_wim::GeraeteubernahmeCommand::ReceiveNachlauf {
+                meldung,
+                sender: mako_engine::types::MarktpartnerCode::new(sender),
+                receiver: mako_engine::types::MarktpartnerCode::new(receiver),
+                location: mako_engine::types::MeLo::new(location),
+                dokument: dokument.to_owned(),
+                received_at,
+            },
+            RunOptions::system()
+                .received_at(received_at)
+                .snapshot(&self.snap_store, self.snapshot_interval),
+        )
+        .await?;
+        Ok(())
+    }
+
     /// ORDERS AHB 1.1b Kap. 4.15 identifies the offer by AAG and the order by ACW.
     async fn resume_esa_order(
         &self,
@@ -438,10 +538,24 @@ impl EdifactIngestDispatcher {
                             reason: "order_already_answered",
                         });
                     };
-                    if !transaction.locations.iter().any(|loc| {
-                        loc.qualifier == qualifier
-                            && loc.location_id.as_deref() == Some(order.melo_id.as_str())
-                    }) {
+                    if order.pruefidentifikator.as_u32() != request
+                        || order.incoming_msb.as_str() != requester
+                        || order.grid_operator.as_str() != responder
+                        || order.vorgangsnummer.as_deref() != Some(original)
+                    {
+                        return Ok(IngestOutcome::Skipped {
+                            workflow_name,
+                            reason: "assignment_order_mismatch",
+                        });
+                    }
+                    let mut targets = transaction
+                        .locations
+                        .iter()
+                        .filter(|loc| loc.qualifier == qualifier);
+                    if targets.next().and_then(|loc| loc.location_id.as_deref())
+                        != Some(order.melo_id.as_str())
+                        || targets.next().is_some()
+                    {
                         return Ok(IngestOutcome::Skipped {
                             workflow_name,
                             reason: "assignment_location_mismatch",
@@ -493,6 +607,50 @@ impl EdifactIngestDispatcher {
                         r.mp_id_for_role("AMSB") == Some(receiver)
                             && r.mp_id_for_role("NMSB") != Some(receiver)
                     });
+                    // WiM Teil 1 Kap. 3.1.2 Nr. 3 and 6 (S. 46–48): the MSBA's
+                    // 21010 and 21036 are steps of the Gerätewechsel it confirmed.
+                    // Exactly one such chain takes it; none or several leave the
+                    // notice independent below rather than guess.
+                    let nachlauf = match (p, detail.removal.as_ref()) {
+                        (21_010, _) if previous_operator => {
+                            Some(mako_wim::geraeteubernahme::Nachlaufmeldung::Uebernahme)
+                        }
+                        (21_036, Some(removal)) => {
+                            Some(mako_wim::geraeteubernahme::Nachlaufmeldung::Ausbau {
+                                removed_at: removal.removed_at,
+                            })
+                        }
+                        _ => None,
+                    };
+                    if let Some(meldung) = nachlauf
+                        && let Some(dokument) = adapters::document_number(msg)
+                        && let Some(identity) = self
+                            .geraetewechsel_chain(
+                                &meldung,
+                                sender,
+                                receiver,
+                                detail.location.as_str(),
+                                dokument,
+                            )
+                            .await?
+                    {
+                        let cmd = mako_wim::GeraeteubernahmeCommand::ReceiveNachlauf {
+                            meldung,
+                            sender: mako_engine::types::MarktpartnerCode::new(sender),
+                            receiver: mako_engine::types::MarktpartnerCode::new(receiver),
+                            location: detail.location.clone(),
+                            dokument: dokument.to_owned(),
+                            received_at,
+                        };
+                        return self
+                            .resume_identity::<WimGeraeteubernahmeWorkflow>(
+                                inbound,
+                                mako_wim::geraeteubernahme::WORKFLOW_NAME,
+                                identity,
+                                cmd,
+                            )
+                            .await;
+                    }
                     let independent = matches!(p, 21007 | 21015 | 21018 | 21036)
                         || (matches!(p, 21011 | 21013) && role == Some("LF"))
                         || (matches!(p, 21010 | 21011 | 21013) && previous_operator);
@@ -602,12 +760,25 @@ impl EdifactIngestDispatcher {
                         sender,
                         receiver,
                         orders_nummer,
+                        bezug,
                         ..
                     } = &cmd
                     else {
                         return Err(EngineError::Deserialization(
                             "expected the MSBN's ORDERS".into(),
                         ));
+                    };
+                    // The 21010, 21036 and Zählerstand after a confirmed 17009
+                    // name no ORDERS; they find the chain by MSBA and MeLo.
+                    let wechsel = match bezug {
+                        mako_wim::geraeteubernahme::Bestellbezug::Wechsel {
+                            melo_id: Some(melo),
+                            ..
+                        } => mako_wim::geraeteubernahme::wechsel_key(
+                            receiver.as_str(),
+                            melo.as_str(),
+                        ),
+                        _ => String::new(),
                     };
                     let original = crate::orchestrator::market_reference::order(
                         Direction::Inbound,
@@ -621,17 +792,18 @@ impl EdifactIngestDispatcher {
                     } else {
                         String::new()
                     };
-                    self.spawn_or_resume_guarded::<WimGeraeteubernahmeWorkflow>(
+                    self.spawn_or_resume_keyed::<WimGeraeteubernahmeWorkflow>(
                         inbound,
                         &key,
                         "wim-geraeteubernahme",
                         cmd,
                         &fv,
                         &[],
+                        &[wechsel.as_str()],
                         // The crate publishes the verdict; a local `!is_terminal()`
                         // would be a second definition of the same domain fact,
                         // and it differs — `New` occupies nothing.
-                        mako_engine::workflow::OccupiesBusinessKey::occupies_business_key,
+                        Some(mako_engine::workflow::OccupiesBusinessKey::occupies_business_key),
                     )
                     .await
                 }
@@ -1155,7 +1327,25 @@ impl EdifactIngestDispatcher {
                 } else if pid == 17006 {
                     let cmd = adapters::wim_rechnungsabwicklung_registry(inbound.received_at)
                         .dispatch(raw, &fv)?;
-                    let malo_id = extract_malo_from_msg(msg);
+                    use crate::orchestrator::market_reference::{
+                        quotation_parties_location, received_billing_end_key,
+                    };
+                    let Some(((issuer, respondent, location), document)) =
+                        quotation_parties_location(msg)
+                            .zip(adapters::document_number(msg))
+                            .filter(|((_, _, malo), number)| {
+                                malo.parse::<rubo4e::identifiers::MaloId>().is_ok()
+                                    && number.trim() == *number
+                                    && adapters::order_mode(msg)
+                                        == Some(mako_wim::esa::Abonnement::EndeAbo)
+                            })
+                    else {
+                        return Ok(IngestOutcome::Skipped {
+                            workflow_name: mako_wim::RECHNUNGSABWICKLUNG_WORKFLOW_NAME,
+                            reason: "invalid_billing_end_order",
+                        });
+                    };
+                    let key = received_billing_end_key(issuer, respondent, location, document);
                     let deadlines = [(
                         mako_wim::RECHNUNGSABWICKLUNG_DEADLINE_LABEL,
                         fristen::deadline_at_werktage(
@@ -1164,14 +1354,15 @@ impl EdifactIngestDispatcher {
                             HolidayCalendar::BdewMaKo,
                         ),
                     )];
-                    self.spawn_or_resume_guarded::<mako_wim::WimRechnungsabwicklungWorkflow>(
+                    self.spawn_or_resume_keyed::<mako_wim::WimRechnungsabwicklungWorkflow>(
                         inbound,
-                        malo_id.as_str(),
+                        &key,
                         "wim-rechnungsabwicklung",
                         cmd,
                         &fv,
                         &deadlines,
-                        mako_engine::workflow::OccupiesBusinessKey::occupies_business_key,
+                        &[location],
+                        Some(occupied_by_own_reference),
                     )
                     .await
                 } else if mako_wim::RECHNUNGSABWICKLUNG_ORDRSP_PIDS.contains(&pid) {

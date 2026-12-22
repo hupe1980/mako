@@ -340,7 +340,7 @@ impl EinsdMcpHandler {
     }
 
     #[tool(
-        description = "The operator policy and posture this einsd deployment runs under: each [policy] setting (e.g. beihilfe_politik) with its value, whether it was set or defaulted, and the primary source of the value. Read-only; a setting changes only by editing the config and restarting.",
+        description = "The operator policy and posture this einsd deployment runs under: each [policy] setting (e.g. sect52_aufrechnung) with its value, whether it was set or defaulted, and the primary source of the value. Read-only; a setting changes only by editing the config and restarting.",
         meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
@@ -535,7 +535,7 @@ impl EinsdMcpHandler {
 
     #[tool(
         description = "Look up the stored EPEX Spot Day-Ahead monthly average price (ct/kWh). \
-        Required for DIREKTVERMARKTUNG (Gleitende Marktpraemie) and POST_EEG_SPOT settlement.",
+        Read for a DIREKTVERMARKTUNG plant on the Monatsmarktwert whose Energietraeger has no own series.",
         meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
@@ -567,7 +567,7 @@ impl EinsdMcpHandler {
 
     #[tool(
         description = "Store or update the EPEX Spot Day-Ahead monthly average price (ct/kWh). \
-        Required before settling DIREKTVERMARKTUNG or POST_EEG_SPOT plants. Idempotent.",
+        Read for DIREKTVERMARKTUNG plants on the Monatsmarktwert; POST_EEG_SPOT settles on the Jahresmarktwert. Idempotent.",
         meta = mako_service::mcp::approval_meta(),
         annotations(read_only_hint = false)
     )]
@@ -1175,7 +1175,7 @@ operator asks why a Gutschrift is smaller than expected: these cuts apply silent
 payment without changing the Einspeisemenge or the tariff table. sect. 53b = Regionalnachweis \
 (sect. 79a), fixed 0.1 ct/kWh, only where the AW is gesetzlich bestimmt (never a tender award). \
 sect. 53c = Stromsteuerbefreiung for grid-transited electricity, capped at the sect. 3 StromStG \
-full rate of 2.05 ct/kWh. sect. 54 = solar first-segment auction defects (0.3 / 0.3 / 2.5 ct/kWh, \
+rate of the supply year (2.05 ct/kWh, 0.1 in 2027). sect. 54 = solar first-segment auction defects (0.3 / 0.3 / 2.5 ct/kWh, \
 or AW to zero). All of them cut the AW BEFORE the settlement formula, and the gleitende \
 Marktpraemie is floored at zero, so a cut can reduce the payment to zero but never below it.",
         meta = mako_service::mcp::read_meta(),
@@ -1383,7 +1383,7 @@ impl EinsdMcpHandler {
                  MIETERSTROM / GGV   kwh × (verguetungssatz_ct + mieter_zuschlag_ct) / 100\n\
                  DIREKTVERMARKTUNG   max(0, AW − Marktwert) × kwh / 100\n\
                  AUSSCHREIBUNG       the same, on the tender-awarded AW\n\
-                 POST_EEG_SPOT       kwh × Marktwert / 100\n\
+                 POST_EEG_SPOT       kwh × (min(Jahresmarktwert, 10 ct) − published deduction) / 100\n\
                  KWKG_ZUSCHLAG       kwh × kwk_ct / 100, capped by the kWh hour limit\n\
                  FLEXIBILITAET       kwh × (verguetungssatz_ct + flex_praemie_ct) / 100\n\
                  FLEXIBILITAET_ZUSCHLAG  kW × rate_eur_per_kw / 12 — a capacity payment\n\
@@ -1428,7 +1428,9 @@ impl EinsdMcpHandler {
                    ausschreibungspflichtige Anlagen.\n\
                  - §36e/§37e/§39e: a lapsed Zuschlag ends the settlement early.\n\n\
                  ## Options at the end\n\
-                 A. POST_EEG_SPOT — paid the market value. No paperwork.\n\
+                 A. POST_EEG_SPOT — §23b EEG 2023: the Jahresmarktwert, at most 10 ct/kWh,\n\
+                    less the published deduction (§53 Abs. 4). Up to 100 kW, no onshore wind,\n\
+                    and only with verguetungsanspruch_ende_2020 = true.\n\
                  B. EIGENVERBRAUCH — self-consumption, no grid payment.\n\
                  C. DIREKTVERMARKTUNG — a new Direktvermarkter and AW. Use\n\
                     POST /switch-veraeusserungsform, which enforces the §21b/§21c timing.\n\
@@ -1498,7 +1500,9 @@ impl EinsdMcpHandler {
                     plant keeps being paid through the extension. The stored\n\
                     foerderendedatum is the statutory one and does not move.\n\n\
                  ## Options\n\
-                 A. POST_EEG_SPOT — paid the market value.\n\
+                 A. POST_EEG_SPOT — §23b EEG 2023: the Jahresmarktwert, at most 10 ct/kWh,\n\
+                    less the published deduction (§53 Abs. 4), until 31.12.2032. Record\n\
+                    verguetungsanspruch_ende_2020 first; without it the model is refused.\n\
                     PUT /api/v1/anlagen/{tr_id} settlement_model=POST_EEG_SPOT\n\
                  B. EIGENVERBRAUCH — self-consumption, no grid payment.\n\
                     Notify the NB via UTILMD (GPKE Lieferende).\n\
@@ -1889,6 +1893,7 @@ mod contract_tests {
             imesys_rollout_datum: d,
             pilot_wind_basis: None,
             sect51_optin_erklaert_am: d,
+            verguetungsanspruch_ende_2020: gesetzt.then_some(true),
             veraeusserungsform_notification_sent_at: t,
             foerderung_alert_sent_at: t,
             created_at: datetime!(2024-03-01 09:00 UTC),

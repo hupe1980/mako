@@ -196,6 +196,10 @@ pub struct AnlageUpsertRequest {
     /// is settled under the Solarspitzengesetz §51 regime and its anzulegender
     /// Wert rises by 0,6 ct/kWh.
     pub sect51_optin_erklaert_am: Option<String>,
+    /// § 100 Abs. 7 EEG 2023 — whether the plant had a claim to the
+    /// Einspeisevergütung on 31.12.2020. `POST_EEG_SPOT` requires `true`.
+    #[serde(default)]
+    pub verguetungsanspruch_ende_2020: Option<bool>,
     /// §36e / §37e / §39e EEG 2023 — the date the BNetzA Zuschlag lapses if the
     /// plant is not commissioned in time (ISO 8601). From that date the plant has
     /// no award to settle against.
@@ -436,6 +440,8 @@ pub struct AnlageRow {
     #[schemars(with = "Option<String>", extend("format" = "date"))]
     #[schema(value_type = Option<String>, format = Date)]
     pub sect51_optin_erklaert_am: Option<Date>,
+    /// § 100 Abs. 7 EEG 2023 — a claim to the Einspeisevergütung on 31.12.2020.
+    pub verguetungsanspruch_ende_2020: Option<bool>,
     // §21c notification tracking
     #[serde(with = "time::serde::rfc3339::option")]
     #[schemars(with = "Option<String>", extend("format" = "date-time"))]
@@ -702,7 +708,7 @@ pub async fn upsert_anlage(
                ist_innovationsausschreibung, ist_buergerenergie, pilot_wind_basis,
                sect51_optin_erklaert_am, sect9_fernsteuerbarkeit, fernsteuerbarkeit_datum,
                sect9_begrenzung_60, wechselrichterleistung_va,
-               gebotstermin, feed_in_contract,
+               gebotstermin, feed_in_contract, verguetungsanspruch_ende_2020,
                updated_at
            ) VALUES (
                $1, $2, $3, $4, $5, $6,
@@ -721,7 +727,7 @@ pub async fn upsert_anlage(
                $37, $38, $39,
                $41, $42, $43,
                $47, $48,
-               $49, $52,
+               $49, $52, $53,
                now()
            )
            ON CONFLICT (tr_id, tenant) DO UPDATE SET
@@ -776,6 +782,7 @@ pub async fn upsert_anlage(
                                            END,
                einspeiser_id             = EXCLUDED.einspeiser_id,
                feed_in_contract          = EXCLUDED.feed_in_contract,
+               verguetungsanspruch_ende_2020 = EXCLUDED.verguetungsanspruch_ende_2020,
                notes                     = EXCLUDED.notes,
                is_biogas_sect51b         = EXCLUDED.is_biogas_sect51b,
                zuschlag_erloeschen_datum = EXCLUDED.zuschlag_erloeschen_datum,
@@ -836,6 +843,7 @@ pub async fn upsert_anlage(
     .bind(kwk_bimschg_genehmigung) // $50
     .bind(kwk_verbindliche_bestellung) // $51
     .bind(&req.feed_in_contract) // $52
+    .bind(req.verguetungsanspruch_ende_2020) // $53
     .execute(pool)
     .await
     .map_err(|e| {
@@ -848,6 +856,16 @@ pub async fn upsert_anlage(
             anyhow::anyhow!(
                 "einspeiser_id {:?} is not a registered Anlagenbetreiber",
                 req.einspeiser_id
+            )
+        } else if e
+            .as_database_error()
+            .and_then(sqlx::error::DatabaseError::constraint)
+            == Some("ausgefoerdert_anspruch")
+        {
+            anyhow::anyhow!(
+                "POST_EEG_SPOT requires verguetungsanspruch_ende_2020 = true: \
+                 § 100 Abs. 7 EEG 2023 pays only a plant that had a claim to the \
+                 Einspeisevergütung on 31.12.2020"
             )
         } else {
             anyhow::Error::new(e)
@@ -1159,6 +1177,8 @@ pub struct SettleInput {
     pub sect51_abs3_unreported_days: u32,
     /// §100 EEG: when the Solarspitzengesetz opt-in takes effect, if it does.
     pub sect51_optin_wirksam_ab: Option<Date>,
+    /// § 100 Abs. 7 EEG 2023 — a claim to the Einspeisevergütung on 31.12.2020.
+    pub verguetungsanspruch_ende_2020: Option<bool>,
     /// §3 EEG 2023: plant lifecycle type (Erstinbetriebnahme / Wiederinbetriebnahme / Repowering …).
     /// Stored as TEXT in `eeg_anlagen.inbetriebnahme_typ`; `None` = Erstinbetriebnahme.
     pub inbetriebnahme_typ: Option<String>,
@@ -1174,14 +1194,10 @@ pub struct SettleInput {
     ///   Höchstanteil → `KeinAnspruch` (EUR 0)
     /// - **§44 Güllekleinanlage**: `ist_guellebonusanlage` recorded in audit positions
     pub biomasse: Option<eeg_billing::biomasse::BiomassSettlementData>,
-    /// What the Beihilfevorbehalt decided for the period: covered, paid under
-    /// reservation (a zero-euro position states it on the receipt and the
-    /// Gutschrift), or held (receipt `gehalten`, no Gutschrift, no payout).
-    pub beihilfe: crate::settle::Beihilfeentscheidung,
-    /// `[beihilfevorbehalt] genehmigungen`: a recorded extension of the
-    /// EEG 2023 approval keeps the periods it covers on the EEG 2023 Fassung
-    /// ([`eeg_billing::Fassung::fuer_periode`]).
-    pub beihilfegenehmigungen: Vec<eeg_billing::Beihilfegenehmigung>,
+    /// The payment is held under § 104 Abs. 1 EEG 2027
+    /// ([`crate::settle::gehalten`]): the receipt is `gehalten`, with no
+    /// Gutschrift and no payout.
+    pub gehalten: bool,
     /// Whether the Netzbetreiber sets the month's § 52 Pflichtzahlung off
     /// against its § 19 Abs. 1 claim (§ 52 Abs. 6 Satz 2 EEG 2023).
     pub sect52_aufrechnen: bool,
@@ -1231,10 +1247,6 @@ pub struct SettleResult {
     /// the month's § 19 Abs. 1 claim, and what stays owed
     /// ([`crate::sect52::sect52_monat`]). `None` where no § 52 claim runs.
     pub sect52: Option<crate::sect52::Sect52Monat>,
-    /// The operator policy this result branched on — `[policy]
-    /// beihilfe_politik` for a payment made under, or held for, the
-    /// Beihilfevorbehalt. `None` where no policy was consulted.
-    pub policy: Option<mako_service::policy::PolicyTriple>,
 }
 
 // ── §44b quota computation ─────────────────────────────────────────────────────
@@ -1311,8 +1323,8 @@ pub fn abrechnungsmonat(jahr: i16, monat: i16) -> anyhow::Result<(time::Date, ti
 /// and lives in `eeg_billing::aw_reductions`, so a wrong row cannot invent a
 /// reduction the law does not provide for. §53c is the exception the statute
 /// makes itself — it ties the cut to "die Höhe der pro Kilowattstunde gewährten
-/// Stromsteuerbefreiung" — and the column is CHECK-bounded to the §3 StromStG
-/// full rate.
+/// Stromsteuerbefreiung" — and the engine caps it at the Stromsteuer of the
+/// supply year.
 async fn load_aw_reductions(
     conn: &mut sqlx::PgConnection,
     tr_id: &str,
@@ -2014,6 +2026,35 @@ pub async fn fetch_marktwert(
         }))
 }
 
+/// The § 23b EEG 2023 rate for the month, from the plant's register facts.
+///
+/// # Errors
+///
+/// [`crate::settle::Verweigert`] when the plant has no claim, a fact is open or
+/// the year's deduction is not published: the period stays open, never zero.
+fn ausgefoerderte_weitergabe(
+    input: &SettleInput,
+    jahresmarktwert_ct: Decimal,
+) -> Result<eeg_billing::Weitergabe, crate::settle::Verweigert> {
+    let verweigert = |grund: String| {
+        crate::settle::Verweigert(format!("Anlage {}, § 23b EEG 2023: {grund}", input.tr_id))
+    };
+    let fehlt = |feld: &str| verweigert(format!("{feld} is not recorded"));
+    let tag = input.billing_date.ok_or_else(|| fehlt("billing_date"))?;
+    eeg_billing::AusgefoerderteAnlage {
+        inbetriebnahme: input
+            .inbetriebnahme
+            .ok_or_else(|| fehlt("inbetriebnahme"))?,
+        leistung_kw: input.leistung_kwp.ok_or_else(|| fehlt("leistung_kwp"))?,
+        erzeugungsart: eeg_billing::ErzeugungsArt::from_db_str(&input.erzeugungsart)
+            .map_err(|e| verweigert(e.to_string()))?,
+        verguetungsanspruch_ende_2020: input.verguetungsanspruch_ende_2020,
+        imesys_seit: input.imesys_rollout_datum,
+    }
+    .weitergabe(tag, jahresmarktwert_ct)
+    .map_err(|e| verweigert(e.to_string()))
+}
+
 /// Override values callers can supply to `build_settle_input`.
 ///
 /// Fields left `None` use plant-DB or handler-default values.
@@ -2053,14 +2094,29 @@ pub struct SettleOverrides {
     /// Höchstdauer check; read from the receipts by
     /// [`crate::pg::ausfallverguetung_nutzung`].
     pub ausfallverguetung: crate::sect52::AusfallverguetungNutzung,
-    /// The Beihilfevorbehalt decision — see [`SettleInput::beihilfe`].
-    pub beihilfe: crate::settle::Beihilfeentscheidung,
-    /// The recorded state-aid approvals — see
-    /// [`SettleInput::beihilfegenehmigungen`].
-    pub beihilfegenehmigungen: Vec<eeg_billing::Beihilfegenehmigung>,
+    /// See [`SettleInput::gehalten`].
+    pub gehalten: bool,
     /// `[policy] sect52_aufrechnung = "aufrechnen"` — see
     /// [`SettleInput::sect52_aufrechnen`].
     pub sect52_aufrechnen: bool,
+}
+
+/// The plant's last day of support: the statutory end moved forward by the
+/// accrued § 51a EEG 2023 extension, computed from the raw cumulative
+/// quarter-hours (rounded once).
+#[must_use]
+pub fn effektives_foerderende(anlage: &AnlageRow) -> Option<Date> {
+    let is_solar = eeg_billing::ErzeugungsArt::from_db_str(&anlage.erzeugungsart)
+        .map(eeg_billing::ErzeugungsArt::is_solar)
+        .unwrap_or(false);
+    anlage.foerderendedatum.map(|ende| {
+        eeg_billing::foerderdauer::effektives_foerderende(
+            ende,
+            u64::try_from(anlage.negative_price_qh_gesamt).unwrap_or(0),
+            is_solar,
+        )
+        .unwrap_or(ende)
+    })
 }
 
 /// Build a [`SettleInput`] from a plant row and a billing period.
@@ -2093,20 +2149,7 @@ pub fn build_settle_input(
     )
     .ok();
 
-    // §51a EEG 2023: move the Förderende forward by the accrued negative-price
-    // extension so the plant keeps being paid past its statutory 20-year end.
-    // Computed from the RAW cumulative QH (rounded once), technology-aware.
-    let is_solar = eeg_billing::ErzeugungsArt::from_db_str(&anlage.erzeugungsart)
-        .map(eeg_billing::ErzeugungsArt::is_solar)
-        .unwrap_or(false);
-    let effektives_foerderende = anlage.foerderendedatum.map(|ende| {
-        eeg_billing::foerderdauer::effektives_foerderende(
-            ende,
-            u64::try_from(anlage.negative_price_qh_gesamt).unwrap_or(0),
-            is_solar,
-        )
-        .unwrap_or(ende)
-    });
+    let effektives_foerderende = effektives_foerderende(anlage);
 
     // §36h Abs. 2 EEG 2023: the Korrekturfaktor in effect for this billing period.
     // A Standortgüte re-evaluation at year 6/11/16 supersedes the initial factor.
@@ -2217,6 +2260,7 @@ pub fn build_settle_input(
         sect51_abs3_unreported_days: overrides.sect51_abs3_unreported_days,
         // §100 EEG: the declaration alone does nothing — it starts running at the
         // turn of the year after the plant's iMSys went in.
+        verguetungsanspruch_ende_2020: anlage.verguetungsanspruch_ende_2020,
         sect51_optin_wirksam_ab: anlage.sect51_optin_erklaert_am.and_then(|erklaert| {
             eeg_billing::negativpreis::optin_wirksam_ab(erklaert, anlage.imesys_rollout_datum)
         }),
@@ -2224,8 +2268,7 @@ pub fn build_settle_input(
         // §§42–44 EEG 2023: derive biomass fuel composition from the three typed
         // DB columns. `None` for non-biomass plants.
         biomasse: derive_biomasse(anlage),
-        beihilfe: overrides.beihilfe,
-        beihilfegenehmigungen: overrides.beihilfegenehmigungen,
+        gehalten: overrides.gehalten,
         sect52_aufrechnen: overrides.sect52_aufrechnen,
     })
 }
@@ -2403,8 +2446,6 @@ struct ReceiptRow<'a> {
     rechnung_json: Option<serde_json::Value>,
     gutschrift_nummer: Option<String>,
     marktwert_vorlaeufig: bool,
-    /// The `{key, value, quelle}` of the policy the result branched on.
-    policy_json: Option<serde_json::Value>,
 }
 
 /// The receipt a write left behind.
@@ -2484,9 +2525,9 @@ async fn persist_receipt(
                pflichtzahlung_eur, faelligkeitsdatum,
                verlaengerungsanspruch_qh, billing_days_fraction, positions_json,
                is_correction, correction_of, correction_reason,
-               rechnung_json, gutschrift_nummer, marktwert_vorlaeufig, policy_json, payout_hold_reason)
+               rechnung_json, gutschrift_nummer, marktwert_vorlaeufig, payout_hold_reason)
           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9,
-                  $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
+                  $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
           ON CONFLICT (tr_id, tenant, billing_year, billing_month) WHERE is_correction = false DO UPDATE
           SET settlement_model          = EXCLUDED.settlement_model,
               einspeisemenge_kwh        = EXCLUDED.einspeisemenge_kwh,
@@ -2503,7 +2544,6 @@ async fn persist_receipt(
               correction_reason         = EXCLUDED.correction_reason,
               rechnung_json             = EXCLUDED.rechnung_json,
               gutschrift_nummer         = EXCLUDED.gutschrift_nummer,
-              policy_json               = EXCLUDED.policy_json,
               payout_hold_reason        = EXCLUDED.payout_hold_reason,
               settled_at                = now()
           RETURNING id, ketten_folge",
@@ -2528,7 +2568,6 @@ async fn persist_receipt(
     .bind(row.rechnung_json.clone())
     .bind(row.gutschrift_nummer.clone())
     .bind(row.marktwert_vorlaeufig)
-    .bind(row.policy_json.clone())
     .bind(row.payout_hold_reason)
     .fetch_one(&mut *conn)
     .await
@@ -2833,8 +2872,6 @@ pub async fn run_settlement(
                 rechnung_json: None,
                 gutschrift_nummer: None,
                 marktwert_vorlaeufig: false,
-                // Nothing is paid or held: the expiry, not the policy, decides.
-                policy_json: None,
             },
         )
         .await?;
@@ -2859,7 +2896,6 @@ pub async fn run_settlement(
             // stated here either — the receipt's own columns are cleared with it.
             pflichtzahlung_kumuliert_eur: None,
             sect52: None,
-            policy: None,
         });
     }
 
@@ -3012,7 +3048,7 @@ pub async fn run_settlement(
     // Build data-bearing SettlementScheme variant now that direktverm_aw_ct_effective is ready.
     // One token per model — the schema CHECK is the same list, so an unknown
     // value here means the schema and this match have drifted apart.
-    let (scheme, tariff_source) = match input.settlement_model.as_str() {
+    let (mut scheme, tariff_source) = match input.settlement_model.as_str() {
         "VERGUETUNG" => (
             SettlementScheme::FeedInTariff {
                 verguetungssatz_ct: input.verguetungssatz_ct,
@@ -3057,7 +3093,8 @@ pub async fn run_settlement(
             }),
         ),
         "POST_EEG_SPOT" => (
-            SettlementScheme::PostEeg { price_floor: None },
+            // Priced below, once the Jahresmarktwert is read.
+            SettlementScheme::PostEeg { weitergabe: None },
             TariffSource::Statutory,
         ),
         "EIGENVERBRAUCH" => (SettlementScheme::Eigenverbrauch, TariffSource::Statutory),
@@ -3144,17 +3181,25 @@ pub async fn run_settlement(
     // Energieträger its row, DEFAULT, then for the Monatsmarktwert the EPEX
     // monthly mean) → `PriceMissing`. It never falls back to the *other*
     // series, and a Jahresmarktwert is never the monthly spot mean.
-    let serie = eeg_billing::marktwertserie(
-        inbetriebnahme,
-        input.zuschlag_datum,
-        input.speicher_abgrenzungs_oder_pauschaloption,
-    );
+    //
+    // § 23b EEG 2023 prices an ausgeförderte Anlage at the Jahresmarktwert
+    // whatever its vintage.
+    let ausgefoerdert = input.settlement_model == crate::models::POST_EEG_SPOT;
+    let serie = if ausgefoerdert {
+        eeg_billing::Marktwertserie::Jahresmarktwert
+    } else {
+        eeg_billing::marktwertserie(
+            inbetriebnahme,
+            input.zuschlag_datum,
+            input.speicher_abgrenzungs_oder_pauschaloption,
+        )
+    };
     let mut marktwert_vorlaeufig = false;
     let effective_marktwert = if input.jahresmarktwert_ct_kwh.is_some() {
         input.jahresmarktwert_ct_kwh
     } else if matches!(
         input.settlement_model.as_str(),
-        "DIREKTVERMARKTUNG" | "AUSSCHREIBUNG"
+        "DIREKTVERMARKTUNG" | "AUSSCHREIBUNG" | crate::models::POST_EEG_SPOT
     ) {
         let treffer = fetch_marktwert(
             &mut *conn,
@@ -3171,6 +3216,12 @@ pub async fn run_settlement(
     } else {
         input.epex_avg_ct_kwh
     };
+
+    if ausgefoerdert && let Some(jahresmarktwert) = effective_marktwert {
+        scheme = SettlementScheme::PostEeg {
+            weitergabe: Some(ausgefoerderte_weitergabe(&input, jahresmarktwert)?),
+        };
+    }
 
     // ── §51 Abs. 2 Nr. 1 — the <100 kW exemption lapses at the turn of the year ─
     // The exemption covers „Zeiträume vor dem Ablauf des Kalenderjahres, in dem
@@ -3242,10 +3293,6 @@ pub async fn run_settlement(
         // Getreide- und Mais-Höchstanteil and detects § 44 Güllekleinanlage
         // eligibility at every billing period.
         biomasse: input.biomasse.clone(),
-        // § 104 EEG 2027 (Entwurf): the Fassung of a period from 01.01.2027
-        // follows the recorded approvals — EEG 2023 under an extension of its
-        // approval, none tabled otherwise.
-        beihilfegenehmigungen: input.beihilfegenehmigungen.clone(),
     });
 
     // ── § 21 Abs. 1 Satz 1 Nr. 1 — override the money side, keep the § 52 side ─
@@ -3287,35 +3334,19 @@ pub async fn run_settlement(
              assign a Direktvermarktung (§20) or the Ausfallvergütung (§21 Abs. 1 Satz 1 Nr. 3)"
         );
     }
-    // A payment made under the open Beihilfevorbehalt says so on the receipt
-    // and on the Gutschrift: a zero-euro position, so the amount is unchanged
-    // and the reservation travels with the document.
-    if let crate::settle::Beihilfeentscheidung::UnterVorbehalt { hinweis, .. } = &input.beihilfe
-        && output.settlement_eur.is_some()
-    {
-        output.positions.push(eeg_billing::SettlePosition {
-            description: hinweis.clone(),
-            legal_basis: crate::settle::BEIHILFEVORBEHALT_GRUNDLAGE.to_owned(),
-            kwh: rust_decimal::Decimal::ZERO,
-            rate_ct_kwh: rust_decimal::Decimal::ZERO,
-            eur: rust_decimal::Decimal::ZERO,
-        });
-    }
     let output = output;
 
     let status = receipt_status(output.status);
-    // `[policy] beihilfe_politik = "halten"`: a computed payment no approval
-    // covers is stored, not paid. `gehalten` is outside `SETTLED_STATUSES`, so
-    // the sweep re-settles the period, and pays it once an approval covers it.
-    let gehalten = matches!(
-        input.beihilfe,
-        crate::settle::Beihilfeentscheidung::Halten { .. }
-    ) && output.settlement_eur.is_some();
+    // § 104 Abs. 1 EEG 2027: what would be paid, or could not be computed
+    // because no Fassung is tabled for the claim, is held. `gehalten` is outside
+    // `SETTLED_STATUSES`, so the period is settled again once an approval
+    // covers it. A period with no claim or no data keeps its own answer.
+    let gehalten = input.gehalten
+        && matches!(
+            output.status,
+            SettlementStatus::Calculated | SettlementStatus::FassungNichtTabelliert
+        );
     let status = if gehalten { "gehalten" } else { status };
-    let policy_json = input
-        .beihilfe
-        .policy()
-        .and_then(|t| serde_json::to_value(t).ok());
     let settlement_eur = output.settlement_eur;
     let effective_kwh = output.eligible_kwh;
     let pflichtzahlung_eur = output.pflichtzahlung_eur;
@@ -3399,7 +3430,6 @@ pub async fn run_settlement(
             rechnung_json: rechnung_json.clone(),
             gutschrift_nummer: gutschrift_nummer.clone(),
             marktwert_vorlaeufig,
-            policy_json,
         },
     )
     .await?;
@@ -3548,7 +3578,6 @@ pub async fn run_settlement(
         gutschrift_brutto_eur,
         pflichtzahlung_kumuliert_eur: pflichtzahlung_eur,
         sect52,
-        policy: input.beihilfe.policy().cloned(),
     })
 }
 
@@ -3648,7 +3677,7 @@ pub const RECEIPT_STATUSES: [&str; 10] = [
     "sanctioned",
     "kein_anspruch",
     "fassung_nicht_tabelliert",
-    // `[policy] beihilfe_politik = "halten"`: computed, not paid.
+    // § 104 Abs. 1 EEG 2027: held until the state-aid approval, not paid.
     "gehalten",
     "unknown",
 ];
@@ -3737,25 +3766,26 @@ pub async fn list_unsettled(
     .context("list_unsettled")
 }
 
-/// The supply months that hold a `gehalten` receipt — payments held under
-/// `[policy] beihilfe_politik = "halten"` — oldest first.
+/// Every `(tr_id, year, month)` waiting for an approval (`gehalten`) or for its
+/// statute (`fassung_nicht_tabelliert`), oldest first.
 ///
-/// The auto-settle worker re-settles each once an approval covers it, however
-/// far back it lies: the catch-up window bounds how far a *missed* month is
-/// looked for, and a held payment is not missed but waiting.
-pub async fn list_gehalten_perioden(
+/// The worker settles each again once it can, however far back it lies: the
+/// catch-up window bounds how far a *missed* month is looked for, and these are
+/// not missed but waiting.
+pub async fn list_gehaltene(
     pool: &PgPool,
     tenant: &str,
-) -> anyhow::Result<Vec<(i16, i16)>> {
-    sqlx::query_as::<_, (i16, i16)>(
-        "SELECT DISTINCT billing_year, billing_month FROM settlement_receipts
-          WHERE tenant = $1 AND status = 'gehalten' AND is_correction = false
-          ORDER BY billing_year, billing_month",
+) -> anyhow::Result<Vec<(String, i16, i16)>> {
+    sqlx::query_as(
+        "SELECT tr_id, billing_year, billing_month FROM settlement_receipts
+          WHERE tenant = $1 AND status IN ('gehalten', 'fassung_nicht_tabelliert')
+            AND is_correction = false
+          ORDER BY billing_year, billing_month, tr_id",
     )
     .bind(tenant)
     .fetch_all(pool)
     .await
-    .context("list_gehalten_perioden")
+    .context("list_gehaltene")
 }
 
 /// §24 EEG 2023 — Zusammenlegung: merge a child plant into a parent entity.
@@ -4904,7 +4934,7 @@ pub async fn aw_reduktionen_am(
         cuts.push(serde_json::json!({
             "paragraph": "§53c EEG 2023",
             "grund": "Stromsteuerbefreiung für durchgeleiteten Strom",
-            "abzug_ct_kwh": ct.min(eeg_billing::aw_reductions::STROMSTEUER_REGELSATZ_CT_PER_KWH),
+            "abzug_ct_kwh": eeg_billing::aw_reductions::stromsteuer_for_year(on.year()).map_or(ct, |s| ct.min(s)),
         }));
     }
     if let Some(s54) = ctx.sect54_solar {

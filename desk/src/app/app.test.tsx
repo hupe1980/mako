@@ -166,7 +166,7 @@ describe("the Desk", () => {
     localStorage.setItem("mako-desk.rolle", "lieferant");
     await open("/kunde/k-1");
     expect(await screen.findByRole("heading", { name: "Erika Mustermann", level: 1 })).toBeTruthy();
-    const anmeldung = screen.getAllByRole("link", { name: /51238696012: Anmeldung läuft/ })[0];
+    const anmeldung = screen.getAllByRole("link", { name: /51238696012 Anmeldung läuft/ })[0];
     expect(anmeldung?.getAttribute("href")).toBe("/prozess?key=51238696012");
     expect(screen.getAllByText("beendet zum 31.01.2026").length).toBeGreaterThan(0);
     // One Frist, the earliest, on the Lieferstelle with open processes.

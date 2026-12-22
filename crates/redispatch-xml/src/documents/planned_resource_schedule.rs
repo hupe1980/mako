@@ -12,21 +12,24 @@ use crate::types::{
 /// `DocumentType` codes for `PlannedResourceScheduleDocument`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum PrsDocType {
-    /// Day-ahead plan.
+    /// `A14` Resource Provider Resource Schedule — the Planungsdaten
+    /// (PlannedResourceScheduleDocument FB 1.0f, konsolidierte Lesefassung
+    /// 19.02.2026, S. 4, and every code below).
     #[serde(rename = "A14")]
     DayAheadPlan,
-    /// Intraday plan (Planungsdaten).
+    /// `Z08` Sensitivitätendokument.
     #[serde(rename = "Z08")]
-    IntradayPlan,
-    /// Stammdaten-based plan.
+    Sensitivitaeten,
+    /// `Z09` Abrufinformationsdokument.
     #[serde(rename = "Z09")]
-    StammdatenPlan,
-    /// Aggregate plan.
+    Abrufinformation,
+    /// `Z11` Probeplanungsdaten für die Prognosegüteprüfung.
     #[serde(rename = "Z11")]
-    AggregatePlan,
-    /// Corrected plan.
+    Probeplanungsdaten,
+    /// `Z12` Prognosezeitreihendaten — the Ergebnisse der Prognosegüteprüfung
+    /// the ANB sends the EIV (AWT 1.0f S. 3, SD-Prozessschritt 3).
     #[serde(rename = "Z12")]
-    CorrectedPlan,
+    Prognosezeitreihen,
 }
 
 impl PrsDocType {
@@ -35,10 +38,10 @@ impl PrsDocType {
     pub const fn code(self) -> &'static str {
         match self {
             Self::DayAheadPlan => "A14",
-            Self::IntradayPlan => "Z08",
-            Self::StammdatenPlan => "Z09",
-            Self::AggregatePlan => "Z11",
-            Self::CorrectedPlan => "Z12",
+            Self::Sensitivitaeten => "Z08",
+            Self::Abrufinformation => "Z09",
+            Self::Probeplanungsdaten => "Z11",
+            Self::Prognosezeitreihen => "Z12",
         }
     }
 }

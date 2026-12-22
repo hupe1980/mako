@@ -53,7 +53,10 @@ spool), `erp_webhook_url` — each relay URL with its `*_api_key` — and
 
 `[policy]`: [`anrede`](https://hupe1980.github.io/mako/docs/services/outputd/#policy-anrede)
 — `sie` (default) or `du`, applied to every letter and built-in mail subject.
-The Widerrufsbelehrung and the Gebührenbescheid always say „Sie". See the
+The Widerrufsbelehrung and the Gebührenbescheid always say „Sie".
+[`aufbewahrung_zusatz_jahre.documents`](https://hupe1980.github.io/mako/docs/services/outputd/#policy-aufbewahrung)
+— years kept beyond the § 147 AO floor (8 for an invoice, Gebührenbescheid or
+Mahnung, 6 for a letter) before the daily sweep deletes a document. See the
 [operator policy reference](https://hupe1980.github.io/mako/docs/reference/operator-policy/).
 
 The [operator guide](https://hupe1980.github.io/mako/docs/services/outputd/)

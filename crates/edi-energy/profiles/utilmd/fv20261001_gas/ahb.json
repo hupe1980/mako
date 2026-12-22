@@ -80189,7 +80189,7 @@
   "schema_version": 2,
   "source": {
     "file": "UTILMD_AHB_Gas_1.2_-_konsolidierte_Lesefassung_mit_Fehlerkorrekturen_Stand_06.08.2026.pdf",
-    "pdftotext": "26.10.0",
+    "pdftotext": "26.12.0",
     "sha256": "7562e2fd2fb24cbd04242d5820c4bab86f697c0c50f604ceb65652ff72c9e802",
     "title": "UTILMD AHB Gas 1.2 - konsolidierte Lesefassung mit Fehlerkorrekturen Stand: 06.08.2026"
   }

@@ -19430,7 +19430,7 @@
   "schema_version": 2,
   "source": {
     "file": "ORDRSP_AHB_1.1a_-_konsolidierte_Lesefassung_Stand_27.03.2026.pdf",
-    "pdftotext": "26.10.0",
+    "pdftotext": "26.12.0",
     "sha256": "d8569abec0310e05cc8043ef0960aeb2ce9d5f0b9565641ddb06db981168e38c",
     "title": "ORDRSP AHB 1.1a - konsolidierte Lesefassung mit Fehlerkorrekturen Stand: 27.03.2026"
   }

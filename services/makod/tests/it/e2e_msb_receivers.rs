@@ -779,6 +779,63 @@ fn each_role_routes_the_konfiguration_orders_it_receives() {
     assert_eq!(all.route(17_118), Some(wf));
 }
 
+#[tokio::test]
+async fn configuration_orders_share_a_document_but_keep_their_own_receipt_and_deadline() {
+    let (store, dispatcher) = store_and_dispatcher().await;
+    let arrival = time::macros::datetime!(2026-10-07 10:00 UTC);
+    let name = mako_gpke::KONFIGURATION_AENDERUNG_WORKFLOW_NAME;
+    for pid in [17_120, 17_123] {
+        let wire = skeleton(pid);
+        let prefix = |tag: &str| {
+            let start = wire.find(tag).unwrap();
+            let element = wire[start + tag.len()..].find('+').unwrap();
+            &wire[start..start + tag.len() + element + 1]
+        };
+        let original = set_element(&wire, prefix("BGM+"), "SHARED");
+        assert!(matches!(
+            dispatcher
+                .dispatch(&parse(&original), name, pid, arrival)
+                .await
+                .unwrap(),
+            IngestOutcome::Spawned { .. }
+        ));
+        let later = arrival + time::Duration::days(4);
+        let retry = set_element(
+            &set_element(&original, "UNH+", "RETRY"),
+            prefix("UNT+"),
+            "RETRY",
+        );
+        assert!(matches!(
+            dispatcher
+                .dispatch(&parse(&retry), name, pid, later)
+                .await
+                .unwrap(),
+            IngestOutcome::Skipped {
+                reason: "receipt_already_dispatched",
+                ..
+            }
+        ));
+        let start = retry.find("DTM+137:").unwrap() + "DTM+137:".len();
+        let mut changed = retry.clone();
+        changed.replace_range(start..start + 12, "202610080900");
+        assert_ne!(changed, retry);
+        let conflict = dispatcher
+            .dispatch(&parse(&changed), name, pid, later)
+            .await;
+        assert!(conflict.is_err(), "{pid}: {conflict:?} {changed}");
+    }
+    let key = mako_gpke::konfiguration_aenderung::auftrag_key(NB_MP, OWN_MP, "SHARED");
+    assert_eq!(processes_on(&store, &key, name).await.len(), 2);
+    assert_eq!(
+        deadlines_labelled(
+            &store,
+            mako_gpke::konfiguration_aenderung::EINGANG_WINDOW_LABEL
+        )
+        .await,
+        vec![mako_gpke::konfiguration_aenderung::eingang_antwortfrist(17_120, arrival).unwrap()]
+    );
+}
+
 /// An independently addressed ORDERS opens a process. A 17131 requires the
 /// referenced 15004; the 17120 opens the NB's 1-WT
 /// window (GPKE Teil 3 Kap. 1.3.2.2 Nr. 2).

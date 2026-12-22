@@ -92,7 +92,7 @@ async fn dispatch(
             &mako_gpke::stammdatenaenderung::StammdatenState::New,
             domain_cmd.clone(),
         )
-        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+        .map_err(|e| DispatchError::Engine(e.into()))?;
         super::eog_stammdaten::refuse_what_the_gate_refuses(
             state,
             &latest_format_version(),

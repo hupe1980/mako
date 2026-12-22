@@ -6,7 +6,9 @@ Calculate German EEG and KWKG feed-in payments for renewable and CHP plants.
 `calculate_settlement` returns the amount in EUR and its calculation lines.
 For EEG tenders, supply the commissioning date and awarded bid round.
 Supply `PilotWindBasis` for a registered wind pilot. A designation that conflicts with the technology holds settlement.
-For hourly negative-price rules, pass complete billed hours to `derive_negativpreis_with_context`. Adjacent prices can establish a run across a billing boundary. For complete series, `eeg` counts the affected quarters and sums their feed-in with one final rounding.
+For hourly negative-price rules, pass complete billed hours to `derive_negativpreis_with_context`.
+Adjacent prices establish runs across billing boundaries. Only billed quarters contribute energy.
+Use the re-exported `negativpreis::{DeliveryDate, Price, QuarterHour}` types to build inputs.
 The calling service manages award validity, receipts and payment dispatch.
 
 ## Example
@@ -33,7 +35,7 @@ assert_eq!(out.settlement_eur, Some(dec!(40.55)));
 | `TemporaryFeedInTariff` | § 21 Abs. 1 Satz 1 Nr. 3 EEG | Ausfallvergütung, AW cut by 20 % (§ 53 Abs. 3) |
 | `MarketPremium` | § 23a EEG i.V.m. Anlage 1 | `max(0, AW − MW) × kwh / 100`, no Managementprämie |
 | `TenantElectricity` | § 21 Abs. 3 EEG 2023 | Vergütung plus Mieterstromzuschlag |
-| `PostEeg` | § 21 EEG, after the Förderung | `kwh × EPEX / 100` with a configurable floor |
+| `PostEeg` | § 23b, § 53 Abs. 4 EEG 2023, after the Förderung | `kwh × (Jahresmarktwert, at most 10 ct, less the published deduction) / 100`, never negative |
 | `KwkSurcharge` | §§ 7, 8 KWKG | Mischsatz, capped by Vollbenutzungsstunden and the § 8 Abs. 4 annual cap |
 | `FlexibilityPremium` | § 50b EEG 2023 | Vergütung plus Flexibilitätsprämie |
 | `FlexibilitySurcharge` | § 50a EEG 2023 | `kw × rate / 12` |

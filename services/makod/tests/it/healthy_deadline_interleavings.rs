@@ -417,6 +417,7 @@ fn lf_anmeldung_survives_every_interleaving() {
                     enfg_grund: None,
                     stammdaten: mako_engine::payload::Stammdaten::default(),
                 })),
+                produktpaket: None,
             },
             C::HandleAntwort {
                 response_pid: pid(55_002),

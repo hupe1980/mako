@@ -276,6 +276,8 @@ const Gallery = lazy(() => import("../gallery/Gallery").then((m) => ({ default: 
 const gallery = createRoute({
   getParentRoute: () => root,
   path: "/dev/gallery",
+  validateSearch: (q: Record<string, unknown>): { kontrast?: "mehr" } =>
+    q.kontrast === "mehr" ? { kontrast: "mehr" } : {},
   component: Gallery,
 });
 

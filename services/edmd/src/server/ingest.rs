@@ -151,6 +151,7 @@ pub struct DirectPushRequest {
         (status = 403, description = "Cedar refused the action", body = mako_service::ApiError),
         (status = 409, description = "Session ID already bound to another request", body = mako_service::ApiError),
         (status = 422, description = "Refused on its content", body = mako_service::ApiError),
+        (status = 503, description = "Storage busy; send the same delivery again", body = mako_service::ApiError),
     )
 )]
 pub async fn post_direct_reads_rlm(
@@ -194,6 +195,7 @@ pub async fn post_direct_reads_rlm(
         (status = 403, description = "Cedar refused the action", body = mako_service::ApiError),
         (status = 409, description = "Session ID already bound to another request", body = mako_service::ApiError),
         (status = 422, description = "Refused on its content", body = mako_service::ApiError),
+        (status = 503, description = "Storage busy; send the same delivery again", body = mako_service::ApiError),
     )
 )]
 pub async fn post_direct_reads_gas(
@@ -854,15 +856,9 @@ mod ingest_contract_tests {
 ///
 /// Submit one or more retroactive corrections to stored meter intervals.
 ///
-/// ## § 147 Abs. 1 AO / § 146 Abs. 4 AO (GoBD) compliance
-///
-/// Every correction creates an immutable `meter_read_corrections` row that
-/// preserves the original value, corrected value, reason, and operator identity,
-/// so an auditor can reconstruct the billing basis at any point in time. Billed
-/// data is a Buchungsbeleg (§ 147 Abs. 3 AO / GoBD: 8 years); § 60 Abs. 6 MsbG
-/// separately caps *personal* Messwert storage (delete or anonymize at latest
-/// three years after the end of the collection year) — the correction trail
-/// itself carries no personal data beyond the MaLo reference.
+/// Supply a distinct `correction_id` UUID per interval. Retry with the identical
+/// record to recover its receipt even after a later correction. Omit the ID
+/// for a server-generated UUID.
 ///
 /// ## Request body
 ///
@@ -905,6 +901,7 @@ mod ingest_contract_tests {
         (status = 401, description = "No or unverifiable token", body = mako_service::ApiError),
         (status = 403, description = "Cedar refused the action", body = mako_service::ApiError),
         (status = 422, description = "Refused on its content", body = mako_service::ApiError),
+        (status = 503, description = "Storage busy; send the same delivery again", body = mako_service::ApiError),
     )
 )]
 pub async fn post_corrections(
@@ -912,7 +909,7 @@ pub async fn post_corrections(
     Extension(enforcer): Extension<Arc<CedarEnforcer>>,
     State(state): State<HandlerState>,
     Path(malo_id): Path<String>,
-    Json(req): Json<crate::domain::CorrectionRequest>,
+    Json(mut req): Json<crate::domain::CorrectionRequest>,
 ) -> impl IntoResponse {
     let resource_tenant = state.tenant.as_str();
     if let Err(e) = enforcer.check(&claims.principal(), "write-timeseries", resource_tenant) {
@@ -924,7 +921,9 @@ pub async fn post_corrections(
     }
 
     // Validate: all corrections must reference the path MaLo
-    for (i, rec) in req.corrections.iter().enumerate() {
+    for (i, rec) in req.corrections.iter_mut().enumerate() {
+        rec.corrected_by
+            .get_or_insert_with(|| claims.sub().to_owned());
         if rec.malo_id != malo_id {
             return ApiError::bad_request(format!(
                 "correction[{}].malo_id {:?} does not match path malo_id {:?}",
@@ -1092,6 +1091,7 @@ pub struct BulkReadEntry {
         (status = 403, description = "Cedar refused the action", body = mako_service::ApiError),
         (status = 409, description = "Session ID already bound to another request", body = mako_service::ApiError),
         (status = 422, description = "Refused on its content", body = mako_service::ApiError),
+        (status = 503, description = "Storage busy; send the same delivery again", body = mako_service::ApiError),
     )
 )]
 pub async fn post_bulk_reads(

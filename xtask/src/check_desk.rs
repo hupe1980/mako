@@ -29,7 +29,7 @@
 //! **One page shape, one type ramp.** A view sits in `design/Page.tsx`, so a
 //! title's leading edge is the same in every view: a `.tsx` under
 //! `desk/src/views/` that sets its own width (`max-w-*`, `mx-auto`) is
-//! refused. Anywhere in `desk/src`, the macOS ramp in `design/tokens.css` is
+//! refused. Anywhere in `desk/src`, the macOS ramp in `design/stack.css` is
 //! the only type: an all-caps label, letter tracking, an arbitrary size
 //! (`text-[17px]`) or a weight other than Regular and Semibold is refused.
 //!

@@ -617,6 +617,24 @@ CREATE INDEX pm_open_negative ON pruefmitteilung
     (tenant, bilanzierungsgebiet_id, period_from)
     WHERE NOT positiv AND corrected_by_run_id IS NULL;
 
+-- ── Vorab-Information per quarter (BNetzA BK8-26-001-A Tz. 4) ─────────────────
+-- Append-only: a correction is a new version, because the values first published
+-- stay shown beside it with their dates (Rn. 173). `adjustments` is what the
+-- figures were formed from, and the proof of when each notice arrived (Rn. 148).
+
+CREATE TABLE vorab_information_quarters (
+    tenant              TEXT        NOT NULL,
+    year                SMALLINT    NOT NULL CHECK (year BETWEEN 2027 AND 2031),
+    quarter             SMALLINT    NOT NULL CHECK (quarter BETWEEN 1 AND 4),
+    version             INTEGER     NOT NULL CHECK (version > 0),
+    ausfallarbeit_mwh   NUMERIC     NOT NULL,
+    rechtzeitig_mwh     NUMERIC     NOT NULL,
+    adjustments         JSONB       NOT NULL,
+    recorded_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (tenant, year, quarter, version),
+    CHECK (rechtzeitig_mwh BETWEEN 0 AND ausfallarbeit_mwh)
+);
+
 CREATE TABLE hydrogen_balances (
     tenant TEXT NOT NULL,
     id UUID NOT NULL,

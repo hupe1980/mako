@@ -2349,3 +2349,151 @@ async fn a_list_cannot_use_an_ended_subscription_or_an_order_on_an_independent_r
         );
     }
 }
+
+/// The party a Summenzeitreihe is forwarded to records the forwarded 55062 and
+/// reads the 13003 that follows off it; it never answers the forward.
+///
+/// Prozessschritt 4 re-uses the request code: the BIKO forwards the MaBiS-ZP
+/// of a BK-SZR to the BKV (Anwendungsübersicht 4.0 lfd. Nr. 7520, S. 16) and
+/// that of a BG-SZR to the NB (lfd. Nr. 7250, S. 15). Read as an Anfrage, the
+/// forward would owe the BIKO a 55064 for a Vorgang it already accepted, and a
+/// BKV holding no record of it would refuse its 13003 for want of a series.
+#[tokio::test]
+async fn a_forwarded_55062_is_recorded_and_names_the_series_of_its_13003() {
+    use mako_engine::builder::EngineModule as _;
+    use mako_engine::marktrolle::Marktrolle;
+    use mako_mabis::{BillingState, MabisBillingWorkflow, ZpLifecycleState, ZpSerie};
+    const BIKO_MP: &str = "9900000000027";
+    for (empfaenger, rolle, serie, cav, verantwortlich, bilanzkreis) in [
+        (
+            Marktrolle::Bkv,
+            "BKV",
+            ZpSerie::BilanzkreissummenzeitreiheNb,
+            "Z97",
+            "ZA8",
+            true,
+        ),
+        (
+            Marktrolle::Nb,
+            "NB",
+            ZpSerie::Bilanzierungsgebietssummenzeitreihe,
+            "Z95",
+            "ZA9",
+            false,
+        ),
+    ] {
+        let mut router = PidRouter::new();
+        mako_mabis::MabisModule
+            .register_pids_with_roles(&mut router, &DeploymentRoles::from_roles([empfaenger]));
+        let (state, dispatcher) = state_for(LF_MP, rolle).await;
+
+        let abrechnung = skeleton(13_003, BIKO_MP, LF_MP);
+        let zp = makod::ingest_dispatcher::extract_malo_from_msg(&parse(&abrechnung));
+        let wire = skeleton(55_062, BIKO_MP, LF_MP);
+        let wire = set_element(&wire, "LOC+Z15+", zp.as_str());
+        let wire = set_element(&wire, "CCI+++ZB4'CAV+", cav);
+        let wire = set_element(&wire, "CCI+6++", verantwortlich);
+        // A Bilanzkreissummenzeitreihe names its Bilanzkreis and no
+        // Spannungsebene (UTILMD AHB Strom 2.2 Kap. 13.1, Nr. 00367 / 00372).
+        let wire = if bilanzkreis {
+            wire.replacen("CCI+Z18++X'", "CCI+Z18++X'CCI+Z19++11XBK-STD------Y'", 1)
+                .replacen("CCI+++ZB5'CAV+E03'", "", 1)
+                .replacen("UNT+23+", "UNT+22+", 1)
+        } else {
+            wire
+        };
+        let outcome = dispatcher
+            .dispatch(
+                &parse(&wire),
+                router
+                    .route(55_062)
+                    .unwrap_or_else(|| panic!("{rolle} receives 55062")),
+                55_062,
+                time::OffsetDateTime::now_utc(),
+            )
+            .await;
+        assert!(
+            matches!(outcome, Ok(IngestOutcome::Spawned { .. })),
+            "{rolle}: {outcome:?}"
+        );
+        let ids = processes_on(&state, zp.as_str(), "mabis-zp-lifecycle").await;
+        let process = Process::<mako_mabis::MabisZpLifecycleWorkflow, _>::from_identity(
+            state.store.clone(),
+            ids[0].clone(),
+        );
+        let recorded = process.state().await.expect("state");
+        let ZpLifecycleState::Erfasst(data) = &recorded else {
+            panic!("{rolle}: the forward is recorded, not held for an answer: {recorded:?}");
+        };
+        assert_eq!(data.serie, serie, "{rolle}");
+
+        if empfaenger == Marktrolle::Bkv {
+            let outcome = dispatcher
+                .dispatch(
+                    &parse(&abrechnung),
+                    router.route(13_003).expect("the BKV receives 13003"),
+                    13_003,
+                    time::OffsetDateTime::now_utc(),
+                )
+                .await;
+            assert!(
+                matches!(outcome, Ok(IngestOutcome::Spawned { .. })),
+                "13003: {outcome:?}"
+            );
+            let ids = processes_on(&state, zp.as_str(), "mabis-billing").await;
+            let process = Process::<MabisBillingWorkflow, _>::from_identity(
+                state.store.clone(),
+                ids[0].clone(),
+            );
+            let BillingState::Offen(data) = process.state().await.expect("state") else {
+                panic!("the BK-SZR opened its settlement");
+            };
+            assert_eq!(Some(data.zeitreihe), serie.zeitreihe());
+        }
+    }
+}
+
+/// The four AAÜZ forwards reach a BKV and are recorded under their own series
+/// (Anwendungsübersicht 4.0 lfd. Nr. 9670, 9720 S. 24; 9870, 9920 S. 25).
+#[tokio::test]
+async fn a_bkv_records_the_aauez_forwards() {
+    use mako_engine::builder::EngineModule as _;
+    use mako_engine::marktrolle::Marktrolle;
+    use mako_mabis::{ZpLifecycleState, ZpSerie};
+    const BIKO_MP: &str = "9900000000027";
+    let mut router = PidRouter::new();
+    mako_mabis::MabisModule
+        .register_pids_with_roles(&mut router, &DeploymentRoles::from_roles([Marktrolle::Bkv]));
+    for (pid, serie) in [
+        (55_205_u32, ZpSerie::MonatlicheAauezBkvLf),
+        (55_211, ZpSerie::MonatlicheAauezBkvAnfNb),
+    ] {
+        let (state, dispatcher) = state_for(LF_MP, "BKV").await;
+        let wire = skeleton(pid, BIKO_MP, LF_MP);
+        let zp = makod::ingest_dispatcher::extract_malo_from_msg(&parse(&wire));
+        let outcome = dispatcher
+            .dispatch(
+                &parse(&wire),
+                router
+                    .route(pid)
+                    .unwrap_or_else(|| panic!("the BKV receives {pid}")),
+                pid,
+                time::OffsetDateTime::now_utc(),
+            )
+            .await;
+        assert!(
+            matches!(outcome, Ok(IngestOutcome::Spawned { .. })),
+            "{pid}: {outcome:?}"
+        );
+        let ids = processes_on(&state, zp.as_str(), "mabis-zp-lifecycle").await;
+        let process = Process::<mako_mabis::MabisZpLifecycleWorkflow, _>::from_identity(
+            state.store.clone(),
+            ids[0].clone(),
+        );
+        let recorded = process.state().await.expect("state");
+        let ZpLifecycleState::Erfasst(data) = &recorded else {
+            panic!("{pid}: the forward is recorded: {recorded:?}");
+        };
+        assert_eq!(data.serie, serie, "{pid}");
+    }
+}

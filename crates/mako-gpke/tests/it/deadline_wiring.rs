@@ -48,6 +48,7 @@ fn initiate_cmd() -> LfAnmeldungCommand {
             enfg_grund: None,
             stammdaten: mako_engine::payload::Stammdaten::default(),
         })),
+        produktpaket: None,
     }
 }
 

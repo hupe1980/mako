@@ -375,6 +375,22 @@ pub async fn fetch_nachweis_bytes(
 
 // ── Kunde ─────────────────────────────────────────────────────────────────────
 
+/// Serialize pending and immediate checkout with customer erasure.
+#[must_use = "refuse an unavailable customer"]
+pub(crate) async fn lock_customer(
+    conn: &mut sqlx::PgConnection,
+    tenant: &str,
+    id: Uuid,
+) -> Result<Option<Uuid>> {
+    Ok(sqlx::query_scalar(
+        "SELECT id FROM kunden WHERE id=$1 AND tenant=$2 AND erased_at IS NULL FOR UPDATE",
+    )
+    .bind(id)
+    .bind(tenant)
+    .fetch_optional(conn)
+    .await?)
+}
+
 /// The Kunde an order is for, in the order's transaction: the existing one it
 /// names, or a new `kunden` row. `None` when it names a Kunde this tenant does
 /// not hold.
@@ -391,13 +407,7 @@ pub async fn insert_bestellkunde(
     kunde: &BestellKunde,
 ) -> Result<Option<Uuid>> {
     if let Some(customer_id) = kunde.customer_id {
-        return Ok(
-            sqlx::query_scalar("SELECT id FROM kunden WHERE id = $1 AND tenant = $2")
-                .bind(customer_id)
-                .bind(tenant)
-                .fetch_optional(&mut *conn)
-                .await?,
-        );
+        return lock_customer(conn, tenant, customer_id).await;
     }
     let haushaltskunde = kunde.haushaltskunde.unwrap_or(kunde.kundentyp == "B2C");
     Ok(sqlx::query_scalar(
@@ -437,6 +447,16 @@ pub struct BestellungRow {
     pub created_at: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339")]
     pub updated_at: OffsetDateTime,
+}
+
+impl BestellungRow {
+    /// Lifecycle events need the original supply points after the checkout copy is scrubbed.
+    #[must_use = "a missing order item prevents publication"]
+    pub(crate) fn items(&self) -> Result<Vec<crate::bestellung::SupplyItem>> {
+        let items: Vec<_> = serde_json::from_value(self.auftrag["items"].clone())?;
+        anyhow::ensure!(!items.is_empty(), "order without supply points");
+        Ok(items)
+    }
 }
 
 const BESTELLUNG_COLUMNS: &str = "id, tenant, partner, idempotency_key, request_sha256, \
@@ -586,7 +606,7 @@ pub async fn annehmen(
 ) -> Result<()> {
     let n = sqlx::query(
         "UPDATE bestellungen
-            SET status = 'ANGENOMMEN', vertrag_id = $3, bonitaet_ref = $4, updated_at = now()
+            SET auftrag = auftrag - 'kunde', status = 'ANGENOMMEN', vertrag_id = $3, bonitaet_ref = $4, updated_at = now()
           WHERE tenant = $1 AND id = $2 AND status = 'EINGEGANGEN'",
     )
     .bind(tenant)
@@ -615,7 +635,7 @@ pub async fn schliessen(
 ) -> Result<bool> {
     Ok(sqlx::query(
         "UPDATE bestellungen
-            SET status = $3, ablehnungsgrund = COALESCE($4, ablehnungsgrund), updated_at = now()
+            SET auftrag = auftrag - 'kunde', status = $3, ablehnungsgrund = COALESCE($4, ablehnungsgrund), updated_at = now()
           WHERE tenant = $1 AND id = $2 AND status = 'EINGEGANGEN'
             AND $3 IN ('ABGELEHNT','WIDERRUFEN')",
     )

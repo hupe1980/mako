@@ -1513,6 +1513,33 @@ impl<'a, 'd> Ctx<'a, 'd> {
         }
     }
 
+    /// Where a „mehr als n-mal vorhanden" counts.
+    ///
+    /// Counting the segment that heads the scope group counts that group's
+    /// **occurrences**, which live side by side in its parent: „Wenn SG8
+    /// SEQ+ZH0 … mehr als einmal vorhanden" (Bedingung [66]) asked inside one
+    /// `SEQ+ZH0` group would only ever see that one, and refuse the `CAV+Z75`
+    /// Priorisierung a second Produktpaket requires.
+    fn count_range(
+        &self,
+        instance: InstanceId,
+        scope: &Scope,
+        pattern: &super::conditions::SegmentPattern,
+    ) -> std::ops::Range<usize> {
+        if let Scope::Group(g) = scope
+            && let Some(i) = self.res.enclosing(self.structure, instance, g)
+            && self
+                .segments
+                .get(self.res.instances[i].first)
+                .is_some_and(|s| pattern.matches(s))
+            && let Some(parent) = self.res.instances[i].parent
+        {
+            let p = &self.res.instances[parent];
+            return p.first..p.last;
+        }
+        self.scope_range(instance, scope)
+    }
+
     fn scope_range(&self, instance: InstanceId, scope: &Scope) -> std::ops::Range<usize> {
         match scope {
             Scope::Message => 0..self.segments.len(),
@@ -1711,7 +1738,7 @@ impl<'a, 'd> Ctx<'a, 'd> {
                 pattern,
                 more_than,
             } => {
-                let n = self.segments[self.scope_range(instance, &scope)]
+                let n = self.segments[self.count_range(instance, &scope, &pattern)]
                     .iter()
                     .filter(|s| pattern.matches(s))
                     .count();

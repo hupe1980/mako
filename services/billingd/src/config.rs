@@ -27,7 +27,7 @@ pub struct RatesConfig {
     /// Sourced supplier acquisition prices in EUR/t.
     #[serde(default)]
     pub behg_eur_per_t: Vec<DatierterSatz>,
-    /// § 3 StromStG rates (ct/kWh) for years the statutory series does not cover.
+    /// Stromsteuer rates (ct/kWh) for years whose law mako has not read.
     #[serde(default)]
     pub stromsteuer_ct_per_kwh: Vec<DatierterSatz>,
     /// § 2 Abs. 3 Satz 1 Nr. 4 EnergieStG rates (ct/kWh_Hs) for years the
@@ -562,11 +562,7 @@ pub struct BillingdConfig {
     #[serde(default)]
     pub risk: crate::risk::RiskConfig,
 
-    /// Shared secret for verifying inbound webhook HMAC-SHA256 signatures.
-    ///
-    /// When set, `POST /api/v1/webhooks/vpp-dispatch` (and future inbound webhook
-    /// endpoints) validate the Standard Webhooks headers.
-    /// When absent, signature verification is disabled (dev mode).
+    /// Standard Webhooks key for VPP dispatch. Omit to refuse all deliveries.
     pub inbound_webhook_secret: Option<String>,
 
     /// Enable automatic VPP settlement billing triggered by
@@ -1017,7 +1013,7 @@ impl BillingdConfig {
         {
             anyhow::bail!(
                 "refusing to start: vpp_auto_billing is enabled but inbound_webhook_secret \
-                 is not set — unsigned webhooks could trigger billing. Configure \
+                 is not set — all dispatch deliveries would be refused. Configure \
                  inbound_webhook_secret or set allow_insecure_no_auth = true (dev only)."
             );
         }
@@ -1144,34 +1140,27 @@ impl BillingdConfig {
         nehs: Option<NehsPreis>,
         mwst_rate: rust_decimal::Decimal,
     ) -> energy_billing::RegulatoryRates {
-        use energy_billing::{
-            ENERGIESTEUER_GAS_SERIE, RateRefusal, RegulatoryRates, STROMSTEUER_SERIE,
-        };
+        use energy_billing::{RateRefusal, RegulatoryRates};
         let year = period_from.year();
         let cfg = self.rates_config();
         let statutory = RegulatoryRates::for_year(year);
 
-        let tax = |statutory: energy_billing::ResolvedRate,
-                   rows: &[DatierterSatz],
-                   satz: &str,
-                   serie: &[energy_billing::SatzZeile]| {
+        let tax = |statutory: energy_billing::ResolvedRate, rows: &[DatierterSatz], satz: &str| {
             statutory.or_else(|_| {
                 deckende_zeile(rows, period_from, period_to)
                     .map(|z| z.wert)
-                    .ok_or_else(|| RateRefusal::ausserhalb_der_serie(satz, serie, year))
+                    .ok_or_else(|| RateRefusal::jahr_nicht_gelesen(satz, year))
             })
         };
         let stromsteuer_ct_per_kwh = tax(
             statutory.stromsteuer_ct_per_kwh,
             &cfg.stromsteuer_ct_per_kwh,
             "Stromsteuer",
-            STROMSTEUER_SERIE,
         );
         let energiesteuer_gas_ct_per_kwh = tax(
             statutory.energiesteuer_gas_ct_per_kwh,
             &cfg.energiesteuer_gas_ct_per_kwh,
             "Energiesteuer Erdgas",
-            ENERGIESTEUER_GAS_SERIE,
         );
         let (behg_gas_ct_per_kwh, behg_rechtsgrundlage) =
             self.behg_for_period(category, period_from, period_to, nehs);
@@ -1504,7 +1493,7 @@ mod dated_rate_tests {
             (73, "§ 15 BEHV"),
         ] {
             let config = cfg(
-                serde_json::json!({"behg_eur_per_t": [row("2027-01-01", "2027-01-31", &price.to_string())], "published_carbon_price": [{"year": 2027, "eur_per_t": "61", "publication": "https://www.umweltbundesamt.de/test-fixtures/2027"}]}),
+                serde_json::json!({"behg_eur_per_t": [row("2027-01-01", "2027-01-31", &price.to_string())], "published_carbon_price": [{"year": 2027, "eur_per_t": "65", "publication": "https://www.umweltbundesamt.de/test-fixtures/2027"}]}),
             );
             als_ergebnis(config.validate()).unwrap();
             let rates = config
@@ -1527,7 +1516,7 @@ mod dated_rate_tests {
                 Decimal::from(price) * dec!(0.00018139464)
             );
             assert!(invoice.positions.iter().any(|line| {
-                line.description.contains("61 EUR/t")
+                line.description.contains("65 EUR/t")
                     && line
                         .legal_basis
                         .as_deref()
@@ -1552,10 +1541,17 @@ mod dated_rate_tests {
         let rates = config
             .try_regulatory_rates_for_period("GAS", from, to, None)
             .unwrap();
-        let err = bill_gas(from, to, rates)
-            .expect_err("a supplier price cannot replace the UBA publication");
         assert!(
-            matches!(err,energy_billing::EngineError::RateRefused(ref r) if r.satz=="CO2KostAufG" && r.jahr==2027)
+            bill_gas(from, to, rates).is_ok(),
+            "the published 65 EUR/t suffices"
+        );
+
+        let config = cfg(
+            serde_json::json!({"published_carbon_price": [{"year": 2027, "eur_per_t": "61", "publication": "https://www.umweltbundesamt.de/test-fixtures/2027"}]}),
+        );
+        assert!(
+            als_ergebnis(config.validate()).is_err(),
+            "a row cannot contradict the published price"
         );
     }
 
@@ -1631,7 +1627,7 @@ mod dated_rate_tests {
         );
     }
 
-    /// A Strom period in a year past the § 3 StromStG series is refused,
+    /// A Strom period in a year whose Stromsteuer is unread is refused,
     /// naming the tax and the year; a supplied row with its source fills it.
     #[test]
     fn a_2028_strom_period_refuses_until_a_sourced_row_fills_it() {
@@ -1658,6 +1654,31 @@ mod dated_rate_tests {
                 .unwrap(),
             dec!(2.05)
         );
+    }
+
+    /// A Strom bill crossing into 2027 splits: 2,05 ct/kWh to 31.12.2026 and
+    /// 0,1 ct/kWh after it. Billed whole, one leg carries the other's tax.
+    #[test]
+    fn a_strom_period_crossing_into_2027_is_split_at_the_tax_step() {
+        let c = cfg(serde_json::Value::Null);
+        let jan1 = time::macros::date!(2027 - 01 - 01);
+        let (from, to) = (
+            time::macros::date!(2026 - 12 - 10),
+            time::macros::date!(2027 - 01 - 09),
+        );
+        let err = c
+            .try_regulatory_rates_for_period("STROM", from, to, None)
+            .expect_err("two tax rates");
+        assert_eq!(err.stichtage, vec![jan1]);
+        for (from, to, ct) in [
+            (from, jan1.previous_day().unwrap(), dec!(2.05)),
+            (jan1, to, dec!(0.1)),
+        ] {
+            let r = c
+                .try_regulatory_rates_for_period("STROM", from, to, None)
+                .expect("one rate");
+            assert_eq!(r.effective_stromsteuer(None).unwrap(), ct);
+        }
     }
 
     /// A supplied row may fill a gap, never contradict the statute.

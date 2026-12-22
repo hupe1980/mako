@@ -221,7 +221,10 @@ plus all installations permanently remote-controllable by a grid operator.
 
 **Bilanzieller Ausgleich (§14 EnWG, amended late 2025):** until **31.12.2031** the
 **BKV** performs the bilanzielle Ausgleich of DSO redispatch measures (with DSO
-compensation); from **2032** the Netzbetreiber-Ausgleich returns.
+compensation); from **2032** the Netzbetreiber-Ausgleich returns. **BK8-26-001-A**
+(Beschluss 10.12.2026) sets that compensation from 01.01.2027, and
+[`netzbilanzd`](@/docs/services/netzbilanzd.md#redispatch-without-bilanzieller-ausgleich)
+calculates it.
 
 ---
 

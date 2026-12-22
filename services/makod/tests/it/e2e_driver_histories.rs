@@ -231,6 +231,11 @@ store_scenario!(
     mako_redispatch::eiv::abruf::WORKFLOW_NAME
 );
 store_scenario!(
+    replay_redispatch_eiv_eingang,
+    mako_redispatch::eiv::EingangWorkflow,
+    mako_redispatch::eiv::eingang::WORKFLOW_NAME
+);
+store_scenario!(
     replay_redispatch_eiv_kostenblatt,
     mako_redispatch::eiv::KostenblattSendungWorkflow,
     mako_redispatch::eiv::kostenblatt::WORKFLOW_NAME

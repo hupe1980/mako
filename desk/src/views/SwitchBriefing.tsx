@@ -25,7 +25,7 @@ export function SwitchBriefing({ id, cutoff }: { id: string; cutoff: Instant | n
   return (
     <Panel className="p-5">
       <details onToggle={(event) => setOpen(event.currentTarget.open)}>
-        <summary className="focus-ring cursor-pointer font-semibold">{t.title}</summary>
+        <summary className="cursor-pointer font-semibold">{t.title}</summary>
         <form
           className="mt-4 flex flex-wrap items-end gap-3"
           onSubmit={(event) => {
@@ -42,10 +42,10 @@ export function SwitchBriefing({ id, cutoff }: { id: string; cutoff: Instant | n
               value={input}
               placeholder={cutoff ?? t.now}
               onChange={(event) => setInput(event.target.value)}
-              className="focus-ring rounded border border-separator bg-surface px-2 py-1"
+              className="rounded border border-separator bg-surface px-2 py-1"
             />
           </label>
-          <button type="submit" className="focus-ring rounded px-2 py-1 text-accent">
+          <button type="submit" className="rounded px-2 py-1 text-accent">
             {t.show}
           </button>
         </form>
@@ -74,7 +74,7 @@ export function SwitchBriefing({ id, cutoff }: { id: string; cutoff: Instant | n
                     {e.archive_id ? (
                       <a
                         href={`/svc/makod/api/v1/market-messages/${e.archive_id}`}
-                        className="focus-ring text-accent underline"
+                        className="text-accent underline"
                       >
                         {e.reference}
                       </a>

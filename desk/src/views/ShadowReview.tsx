@@ -118,7 +118,7 @@ function Evidence({ row, data, reload }: { row: Row; data: Review; reload: () =>
         <p>{t.missing}</p>
       )}
       <details>
-        <summary className="focus-ring cursor-pointer">{t.references}</summary>
+        <summary className="cursor-pointer">{t.references}</summary>
         <dl className="break-all text-body text-text-2">
           <dt>{t.receipt}</dt>
           <dd>{row.request_sha256}</dd>
@@ -176,7 +176,7 @@ function Evidence({ row, data, reload }: { row: Row; data: Review; reload: () =>
                 required
                 value={reason}
                 onChange={(e) => setReason(e.target.value)}
-                className="focus-ring block rounded-control border border-separator p-2"
+                className="block rounded-control border border-separator p-2"
               />
             </label>
             <label>
@@ -185,7 +185,7 @@ function Evidence({ row, data, reload }: { row: Row; data: Review; reload: () =>
                 required
                 value={reference}
                 onChange={(e) => setReference(e.target.value)}
-                className="focus-ring block rounded-control border border-separator p-2"
+                className="block rounded-control border border-separator p-2"
               />
             </label>
             <Button type="submit" isDisabled={busy || !reason.trim() || !reference.trim()}>

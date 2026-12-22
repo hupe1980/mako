@@ -105,7 +105,7 @@ does not (`LIEFERBEGINN:{komp}`).
 follow-up write (the component `ANGEMELDET` with processd's `process_id`, the
 edmd reading order on the component) runs in a savepoint of the transaction
 that marks the delivery done, and a failure there is recorded in the row's
-`last_error`, not retried as a second UTILMD 55001. A Stornierung or a
+`last_error`. If processd omits the process ID, match the delivered command to its process before scheduling any further work. A Stornierung or a
 withdrawn Kündigung parks the commands not yet delivered.
 
 The same table carries every `de.mako.vertrag.*` CloudEvent, statutory notices
@@ -119,12 +119,30 @@ curl -X POST http://vertragd:9780/api/v1/outbound/dead/{id}/retry
 
 ## Authentication
 
-Every REST route extracts `Claims`, which also rejects a token whose
-`mako_tenant` is not this deployment's (generic `401`, mismatch logged at
-`WARN`). The two webhook routes (`POST /api/v1/events`,
-`POST /api/v1/webhooks/angebot`) are authenticated by the Standard Webhooks
-signature over the raw body. `vertragd` refuses to start without **both**
-`[oidc]` and `inbound_secret` unless `allow_insecure_no_auth = true`. Both endpoints require CloudEvents 1.0 and return `400 webhook_id_mismatch` when the signed `webhook-id` differs from `id`. They deduplicate on the event’s `source` and `id` within the receiving tenant. Accepting a quotation commits the customer, framework contract and all site contracts together. A failed site leaves the quotation available for redelivery.
+Operator routes require OIDC claims for this deployment. Configure `[oidc]`
+and `inbound_secret` before startup. The local `allow_insecure_no_auth` option
+relaxes startup checks. Webhooks always require a Standard Webhooks signature.
+
+| POST route | Expected source | Signing key |
+|---|---|---|
+| `/api/v1/events` | `urn:mako:marktd:tenant:<tenant>` | `inbound_secret` |
+| `/api/v1/webhooks/angebot` | `urn:mako:productd:tenant:<tenant>` | `angebot_secret` |
+
+Use distinct keys. Omit `angebot_secret` to disable quotation intake.
+A missing key or invalid signature returns `401 webhook_signature_invalid`.
+A different publisher returns `401 event_source_invalid` after tenant validation.
+
+Both endpoints require CloudEvents 1.0 and return `400 webhook_id_mismatch`
+when the signed `webhook-id` differs from `id`. Receipts use tenant, source
+and event ID. The customer, framework contract and all sites commit together.
+A failed site leaves the quotation available for redelivery.
+
+Retry an accepted event with unchanged body bytes. A different body returns
+`409 event_delivery_conflict`. For `422 event_reference_invalid`, compare
+`subject` with the process or quotation ID. For `422 market_answer_invalid`,
+check the response PID, Sparte, supplier and result. An Anmeldung or Kündigung completion needs
+`accepted` (boolean) or `outcome` (`accepted` or `rejected`). If both appear,
+they must agree. A refused delivery leaves the ID available for correction.
 
 `billingd` and `portald` read contract data with an `[[oidc.service_keys]]`
 credential.
@@ -391,6 +409,38 @@ Every `product-lifecycle@1` identifies the contract as `mako:vertrag/<contract n
 
 For a multi-point contract, `product.id` identifies the contract. A component event can name its MaLo. Checkout has no authority to assign a konto account to that MaLo. A suspension requires a verified account binding for the specific supply point.
 
+### Account holder
+
+With `[konto]` configured, vertragd tells kontod who the bills for a customer's
+energy contracts go to, so nobody enters the customer twice. Once a minute it
+looks up each active supply component's site binding (`GET /v1/sites`) and
+sends one `account-holder@1` per bound account to `POST
+/v1/accounts/{account}/holder`, with `Idempotency-Key` equal to
+`client_reference`. The document names only the contracts kontod binds to that
+account, and only an active `supply` binding whose contract is the customer's
+own. It goes over REST and never on the event bus, because it carries a name
+and an address.
+
+| Field | From |
+|---|---|
+| `holder` | `mako:holder/<customer UUID>`, the same id `erasure@1` names |
+| `party` | `organisationsname` (or any `B2B_*` customer) as an organization with a well-formed `umsatzsteuer_id`; otherwise `vorname`/`nachname` as an individual |
+| `postal_address` | the Geschäftspartner's `adresse`; the country defaults to `DE` |
+| `contact.email` | the preferred `E_MAIL` Kontaktweg |
+| `delivery` | always `post` |
+| `valid_from` | the Berlin business day the statement is built |
+
+vertragd records no consent to electronic bills, so it states `post`. The
+customer chooses e-mail in kontod's portal, and kontod keeps that choice
+against later statements.
+
+A statement is sent again only when its content changes: a new address, a new
+name, or another bound contract. A day passing is no change. A customer without
+a `nachname` (or organization name), `strasse`, `postleitzahl` or `ort` is
+logged with the missing fact and sent nothing until the record is corrected.
+If kontod answers `other_holder`, the account is led by another holder id;
+vertragd logs it, and a person decides which holder is right.
+
 ### Creditor suspension orders
 
 Configure `[konto]` with two HTTPS services. Set `url` and `token` for the
@@ -407,7 +457,7 @@ Vertragd ignores additional fields in an `order@1` request. A replay must carry 
 
 Vertragd checks the creditor-scoped `/v1/orders/claims` snapshot against the order’s account, contract, decision date and evidence digest. The count must cover the entire list, including any credits.
 
-Konto 0.12 supplies the numeric posting index, charge references and evidence
+Konto supplies the numeric posting index, charge references and evidence
 digests. Each `bill#posting` must agree with the bill and index. The snapshot
 and every claim must be `traced` with no withheld charges. Each bill and
 charge appears once. Each claim needs a due date and a nonzero signed
@@ -513,6 +563,7 @@ code's `klasse` and the `reaktion` taken.
   months from the Zuordnungsbeginn (§ 38 Abs. 4 Satz 1 EnWG), priced on
   `ersatzversorgung_produkt`, with no Anmeldung — the Netzbetreiber assigned
   it. Once per (MaLo, Zuordnungsbeginn), however often the outcome arrives.
+  Send an explicit boolean `haushaltskunde`, the MaLo and the start date. Missing classification returns `422 market_answer_invalid`.
   Without `ersatzversorgung_produkt` no contract is opened, and
   `--check-config` says so. A Gas 44013 opens no contract.
 
@@ -615,7 +666,7 @@ so the contract is billed at what the customer signed. Each refusal is a stable
 | `malo_id_abweichend` | 422 | the item IDs or supply points differ from the frozen offer |
 | `lieferbeginn_zu_frueh` | 422 | `fruehestens` — the maximum of the offer, market and applicable withdrawal bounds |
 | `anmeldedaten_unvollstaendig` | 422 | `fehlend: [...]` — a fact the Anmeldung needs |
-| `kunde_unbekannt` | 422 | `kunde.customer_id` names no Kunde of this deployment |
+| `kunde_unbekannt` | 422 | `kunde.customer_id` names an unknown or erased Kunde in this deployment |
 | `sect14a_kombination_unzulaessig` · `sect14a_nur_strom` | 422 | the § 14a module set ([below](#the-ss-14a-enwg-module-state-lives-here-too)) |
 | `vorversorger_fehlt` · `vorversorger_mp_id_ungueltig` · `vollmacht_in_zukunft` · `kuendigung_zum_vergangen` · `freitext_ungueltig` | 422 | the Kündigung beim Vorversorger ([above](#kundigung-beim-vorversorger)) |
 
@@ -815,7 +866,9 @@ no binding UTILMD element carries it.
 ### Art. 15 / Art. 20 — access and portability
 
 `GET /api/v1/kunden/{id}/export` returns Kunde, Person, Zahlungsinformation,
-portal identities, contracts and components; any failing read fails the export.
+portal identities, supply contracts and components, Messstellenverträge,
+Aggregatorverträge, GGV operator IDs, Bestellnachweise and Widerrufe.
+A failed read fails the export.
 Beside them it states `datenuebertragbarkeit` — which of those categories form
 the Art. 20 document — and `automatisierte_entscheidungen` — the Art. 15
 Abs. 1 lit. h statement — each entry with the reading it was decided under.
@@ -858,17 +911,63 @@ Erasure queues `erasure@1` in the same transaction. Match `subject.id` to
 the mako customer UUID. When the customer has contracts, `also_known_as`
 lists their `mako:vertrag/<number>` references for this tenant. The operator
 and reason stay in the local audit. A retry emits another event only if it
-erases more data.
+erases more data. kontod erases the holder vertragd stated as
+`mako:holder/<customer UUID>` from that event; vertragd drops its own record of
+the statements in the same transaction and sends none for an erased customer.
 
-**`409` while supply runs**: the data is needed to perform the contract
-(Art. 6 Abs. 1 lit. b DSGVO; Art. 17 Abs. 3 lit. b), and the response names the
-contracts. `force` covers Art. 17 Abs. 1 lit. d and requires a `request_reason`.
-The same transaction pseudonymises the Geschäftspartner and each portal login.
+A `409` names the active supply contracts and open or future metering and
+aggregation terms. A scheduled Kündigung alone does not close a metering term.
+A contract override requires `force` and a `request_reason`. For
+`pending_customer_order`, resolve the open order and retry.
+
+Erasure unlinks only the customer's metering, aggregation and GGV operator
+records. A new customer at the same meter needs a separate term. Reassigning
+an existing term returns `409 term_owner_conflict`.
+
+A closed order drops the working copy of the customer. The original
+Bestellnachweis and Widerruf remain append-only. `retained_correspondence`
+gives the latest ordinary retention date across these received business letters,
+six years from the end of the Berlin receipt year. Check `review_due`; the
+[retention sweep](#policy-aufbewahrung) deletes the records of an order that
+never became a contract after that date and any configured extra years. The field is null without those records.
+The erasure event lists the same date under `retained` for
+`received-correspondence`. Without retained letters the list is empty.
+[AO § 147(1) no. 2, (3) and (4)](https://www.gesetze-im-internet.de/ao_1977/__147.html)
+
+The erasure transaction pseudonymises the Geschäftspartner and each portal login.
 It clears Person, Zahlungsinformation, VAT ID, e-invoicing choices, site labels,
 supply addresses, customer and contract notes, invitation and login times.
-It disables SEPA and portal access. An erased customer ID cannot receive
-another login. Contract rows remain and `anonymization_log` records the fields,
-requester and reason.
+It disables SEPA and portal access. An erased ID refuses new logins, customer updates, payment details and contracts. Contract rows remain and `anonymization_log` records the fields,
+requester and reason. Entries are append-only. Repeating erasure after a later withdrawal extends the recorded retention date when needed and emits a fresh notice.
+
+### Retention — `[policy] aufbewahrung_zusatz_jahre` {#policy-aufbewahrung}
+
+```toml
+[policy.aufbewahrung_zusatz_jahre]
+bestellnachweise = 2   # each table defaults to 0
+```
+
+A daily sweep deletes the order correspondence past its retention period: the
+Bestellnachweis, the order and its Widerruf are received business letters, kept
+six years from the end of the Berlin year of receipt (§ 147 Abs. 1 Nr. 2,
+Abs. 3 and 4 AO). A Widerruf received on 10.05.2026 is kept through 31.12.2032
+and deleted from 01.01.2033.
+
+| Table | Swept | Kept |
+|---|---|---|
+| `widerrufe` | the Widerruf of an order | the Widerruf of a contract |
+| `bestellungen` | a refused or withdrawn order no Widerruf cites | an open order, an order a contract came from |
+| `bestellnachweise` | one no order and no contract cites | the rest |
+
+So an order chain lives as long as its latest record. A contract and
+everything it cites are not swept: a contract's period runs from its end, and
+what that end is for a running contract is not on the row. The setting adds
+whole years per table; it is unsigned, so a shorter period does not load, and a
+key that names a table the sweep does not reach refuses the start.
+
+The database enforces the floor: `bestellnachweise` and `widerrufe` refuse every
+`UPDATE` and every `DELETE` except one inside the sweep's transaction of a row
+past six years.
 
 ## Background workers
 
@@ -879,9 +978,12 @@ requester and reason.
 | Preisanpassung | daily | Sends the § 41 Abs. 5 notice for every scheduled Tarifwechsel whose notice is still owed, issues it as a document where `outputd` is configured, and logs at `ERROR` every change that took effect **without** its notice |
 | Auto-renewal | daily | Announces the extension once per term, then applies it |
 | Ablauf | daily | Ends supply whose Lieferende has passed and closes the contract behind it; announces a term or price guarantee running out, once per date |
+| Aufbewahrung | daily | Deletes order correspondence past its § 147 AO period ([retention](#policy-aufbewahrung)) |
 
 The daily workers sleep **23 hours**, so a delayed run drifts earlier rather
-than skipping a day; each holds its own advisory lock.
+than skipping a day; each lifecycle worker holds its own advisory lock. The
+retention sweep takes none: its `DELETE` is idempotent, so two replicas running
+it at once delete each row once.
 
 ### The price-change notice
 
@@ -1080,6 +1182,7 @@ outputd_url     = "http://outputd:9880"
 erp_webhook_url = "http://erp:8000/events"     # the webhook endpoint `default`
 erp_hmac_secret = "env:VERTRAGD_ERP_HMAC_SECRET"
 inbound_secret  = "env:VERTRAGD_INBOUND_SECRET"
+angebot_secret  = "env:VERTRAGD_ANGEBOT_SECRET"  # optional, shared only with productd
 
 max_identitaeten_per_kunde = 50
 
@@ -1112,6 +1215,8 @@ audience = "vertragd"
 # vertragsschluss = "mit_bestellung"
 # lieferbeginn_in_widerrufsfrist = "nur_auf_verlangen"
 # nach_kuendigungsablehnung = "halten"
+# [policy.aufbewahrung_zusatz_jahre]   # see Retention; each table defaults to 0
+# bestellnachweise = 2
 
 # [policy.dsr.portabel]          # see [policy.dsr]; every entry defaults to true
 # zahlungsinformation = false

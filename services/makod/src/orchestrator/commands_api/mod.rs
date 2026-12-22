@@ -839,24 +839,8 @@ struct KeyOccupancy {
     _guard: tokio::sync::OwnedMutexGuard<()>,
 }
 
-/// Return the process that still occupies `business_key`, if any.
-///
-/// This is the check every `anmelden`-style dispatcher runs before spawning a
-/// process, and it must not be written as "does the correlation index contain
-/// an entry?". The spawn writes the entry ([`spawn_process`]) and the process
-/// ending does not remove it, so presence proves a process once existed, never
-/// that one is still running. Refusing on presence would block a MaLo
-/// permanently after its first process, including the routine flow where the
-/// counterpart rejects and the sender submits a correction.
-///
-/// So each candidate is rehydrated and asked
-/// [`OccupiesBusinessKey::occupies_business_key`]. That also makes the guard
-/// self-healing: a stale index entry stops blocking as soon as its process
-/// reaches a terminal state, with no cleanup job to run or to forget.
-///
-/// # Errors
-///
-/// Propagates store failures from the correlation lookup or the state replay.
+/// Replay all holders under the spawn lock. Only a single live holder
+/// identifies a duplicate. Finished streams may still have index entries.
 async fn find_occupying_process<W>(
     state: &CommandsApiState,
     business_key: &str,
@@ -880,6 +864,7 @@ where
         .await
         .map_err(DispatchError::Engine)?;
 
+    let mut active = Vec::new();
     for identity in existing
         .into_iter()
         .filter(|id| id.workflow_id.name.as_ref() == workflow_name)
@@ -895,28 +880,10 @@ where
             .map_err(DispatchError::Engine)?
             .occupies_business_key()
         {
-            return Ok(KeyOccupancy {
-                process: Some(process_id),
-                _guard: guard,
-            });
+            active.push(process_id);
+            continue;
         }
-        // Retire the stale index entry now that replay has *proved* the process
-        // finished. This is what keeps the index's meaning true — "processes that
-        // may still be resumed by this business key" — and it is not merely
-        // housekeeping:
-        //
-        // `dispatch_to_process_keyed` requires exactly one match for a business
-        // key and fails with `AmbiguousProcess` on two. Allowing a second process
-        // (which is the whole point of this guard) would therefore break every
-        // follow-up command — `bestaetigen`, `ablehnen`, `aktivieren` — on that
-        // MaLo. Pruning here means that by the time a replacement process is
-        // registered, the finished one is already gone, so the resume path still
-        // sees exactly one.
-        //
-        // A failure to prune is logged, not propagated: the guard's answer is
-        // already known and correct, and refusing a legitimate Anmeldung because
-        // a cleanup write failed would be the worse outcome. The next dispatch
-        // retries the prune.
+        // Retire finished entries so the replacement's answer finds one live stream.
         if let Err(e) = state
             .store
             .as_process_registry()
@@ -939,8 +906,18 @@ where
             );
         }
     }
+    let process = match active.as_slice() {
+        [] => None,
+        [id] => Some(*id),
+        _ => {
+            return Err(DispatchError::AmbiguousProcess {
+                business_key: business_key.to_owned(),
+                count: active.len(),
+            });
+        }
+    };
     Ok(KeyOccupancy {
-        process: None,
+        process,
         _guard: guard,
     })
 }
@@ -1408,7 +1385,7 @@ async fn issue_readings(
             message: body.message,
         };
         let out = GeliGasMsconsWorkflow::handle(&Default::default(), cmd.clone())
-            .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+            .map_err(|e| DispatchError::Engine(e.into()))?;
         eog_stammdaten::refuse_what_the_gate_refuses(state, &fv, &out.outbox)?;
         spawn_process::<GeliGasMsconsWorkflow>(
             &state.store,
@@ -1427,7 +1404,7 @@ async fn issue_readings(
             sent_at: time::OffsetDateTime::now_utc(),
         };
         let out = GpkeDatenabrufWorkflow::handle(&Default::default(), cmd.clone())
-            .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+            .map_err(|e| DispatchError::Engine(e.into()))?;
         eog_stammdaten::refuse_what_the_gate_refuses(state, &fv, &out.outbox)?;
         spawn_process::<GpkeDatenabrufWorkflow>(
             &state.store,

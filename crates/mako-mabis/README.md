@@ -59,7 +59,10 @@ so a MaBiS message addressed to another role is refused as an unknown PID.
 The NB records a BKV's Zuordnungsermächtigung (55071 Aktivierung, 55072
 Deaktivierung) with `ZpLifecycleCommand::ReceiveZuordnungsermaechtigung`: it
 „erfolgt je ZRT, BG, BK und LF ab einem bestimmten Zeitpunkt" (Kap. 10.2.1,
-S. 119) and is the Prüfgrundlage of `E_0622` Prüfschritt 60.
+S. 119) and is the Prüfgrundlage of `E_0622` Prüfschritt 60. The BKV sends
+one with `ZpLifecycleCommand::SendZuordnungsermaechtigung`, which refuses an
+Aktivierung reaching back before the current month's 1., and a Deaktivierung
+off a month's 1. or later than 5 WT before it (Kap. 10.2.2, 10.3.2).
 
 ## How MaBiS differs
 

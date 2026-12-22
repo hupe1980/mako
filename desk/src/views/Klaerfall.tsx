@@ -16,7 +16,9 @@ import { FristUhr } from "../design/FristUhr";
 import { Page } from "../design/Page";
 import { EmptyState, Notice, Panel } from "../design/Panel";
 import { Refusal } from "../design/Refusal";
+import { Skeleton } from "../design/Skeleton";
 import { SourceChip } from "../design/SourceChip";
+import { Status } from "../design/Status";
 import { formatInstant } from "../format/date";
 import { eintrag, useT } from "../i18n";
 import { DeliveryProof } from "./DeliveryProof";
@@ -116,7 +118,7 @@ function Entscheidung({
     <section
       ref={abschnitt}
       aria-labelledby={id}
-      className="squircle flex flex-col gap-3 rounded-panel border border-[color-mix(in_srgb,var(--accent)_30%,transparent)] bg-[color-mix(in_srgb,var(--accent)_7%,var(--surface))] px-6 py-4"
+      className="squircle flex flex-col gap-3 rounded-panel border border-accent/30 bg-accent-fill px-6 py-4"
     >
       <div className="flex flex-col items-start gap-3 sm:flex-row sm:flex-wrap sm:items-center">
         <div className="min-w-0 flex-1">
@@ -175,7 +177,7 @@ function Entscheidung({
             <Radio
               key={b}
               value={b}
-              className="focus-ring flex h-8 cursor-default items-center rounded-control border border-separator px-3 text-callout text-text-2 data-[hovered]:bg-fill data-[selected]:border-accent data-[selected]:text-accent"
+              className="flex h-8 cursor-default items-center rounded-control border border-separator px-3 text-callout text-text-2 data-[hovered]:bg-fill data-[selected]:border-accent data-[selected]:text-accent"
             >
               {befehlName(b, index)}
             </Radio>
@@ -197,13 +199,13 @@ function Entscheidung({
             <TextArea
               rows={2}
               maxLength={512}
-              className="focus-ring rounded-control border border-separator bg-surface px-3 py-2 text-body text-text outline-none"
+              className="rounded-control border border-separator bg-surface px-3 py-2 text-body text-text"
             />
           </TextField>
         )}
       {offen && (
         <details className="min-w-0 break-words text-callout text-text-2">
-          <summary className="focus-ring cursor-default">{k.aktionsdetails}</summary>
+          <summary className="cursor-default">{k.aktionsdetails}</summary>
           <p className="m-0 mt-1" lang="en">
             {fall.hinweis}
           </p>
@@ -270,7 +272,7 @@ function CaseLink({ id }: { id: string }) {
             readOnly
             value={url}
             onFocus={(e) => e.currentTarget.select()}
-            className="focus-ring min-w-0 rounded-control border border-separator bg-bg px-2 text-text"
+            className="min-w-0 rounded-control border border-separator bg-bg px-2 text-text"
           />
         </label>
       )}
@@ -357,13 +359,11 @@ export function KlaerfallView() {
   const f = q.data?.klaerfall;
   return (
     <Page width="work">
-      {q.isPending && <div className="skeleton h-40" />}
+      {q.isPending && <Skeleton className="h-40" />}
       {q.data === null && <EmptyState title={k.keiner} />}
       {q.isError &&
         (q.error instanceof ServiceUnavailable ? (
-          <Notice tone="failure" title={nichtErreichbar("processd")}>
-            {q.error.message}
-          </Notice>
+          <Notice tone="failure" title={nichtErreichbar("processd")} raw={q.error.message} />
         ) : (
           <Refusal title={k.keiner} raw={q.error.message} />
         ))}
@@ -378,7 +378,7 @@ export function KlaerfallView() {
                 <Link
                   to="/heute"
                   search={{ quelle: "klaerfaelle" }}
-                  className="focus-ring rounded-[4px] text-accent underline underline-offset-2"
+                  className="rounded-mark text-accent underline underline-offset-2"
                 >
                   {t.quellen.klaerfaelle}
                 </Link>
@@ -397,13 +397,15 @@ export function KlaerfallView() {
                   ) : (
                     k.ursacheCode(f.ursache_code)
                   )}
-                  <span
-                    className={`ml-3 inline-flex h-6 items-center rounded-full px-2.5 align-middle text-body font-semibold ${f.zustand === "open" && geschlossenId !== f.id ? "bg-info-fill text-info" : "bg-done-fill text-done"}`}
+                  <Status
+                    gross
+                    className="ml-3"
+                    ton={f.zustand === "open" && geschlossenId !== f.id ? "info" : "done"}
                   >
                     {geschlossenId === f.id && f.zustand === "open"
                       ? t.prozessAnsicht.abgeschlossen
                       : eintrag(k.zustand, f.zustand)}
-                  </span>
+                  </Status>
                 </h1>
                 {!f.bedeutung && <p className="m-0 mt-1 text-body text-text-2">{k.ohneWortlaut}</p>}
                 <ul
@@ -426,7 +428,7 @@ export function KlaerfallView() {
                       <Link
                         to="/prozess"
                         search={{ key: f.process_id }}
-                        className="focus-ring rounded-[4px] text-accent underline underline-offset-2"
+                        className="rounded-mark text-accent underline underline-offset-2"
                       >
                         {k.prozess}
                       </Link>
@@ -460,7 +462,7 @@ export function KlaerfallView() {
               <Link
                 to="/freigaben"
                 search={{ id: f.delivery_approval_id }}
-                className="focus-ring text-accent underline"
+                className="text-accent underline"
               >
                 {k.versandOeffnen}
               </Link>
@@ -495,7 +497,7 @@ export function KlaerfallView() {
                       </span>
                       {(v.befehl ?? v.vorgeschlagen) && (
                         <details className="text-callout break-words text-text-2">
-                          <summary className="focus-ring">{k.befehlsdetails}</summary>
+                          <summary>{k.befehlsdetails}</summary>
                           <code>{v.befehl ?? v.vorgeschlagen}</code>
                         </details>
                       )}

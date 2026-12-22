@@ -248,6 +248,11 @@ When an approved 55001 or 55077 owes a 55037, processd saves the operator, confi
 
 After a timeout, open the original Freigabe in the Desk or read `get_queue_entry`. An approved entry leaves the pending queue. Its `pending_delivery` value identifies the next handoff to makod. `confirmation` means the application still needs a command acknowledgement. `supplier_notice` means makod accepted the confirmation and the incumbent notice is outstanding. The periodic worker resumes that stage after restart. HTTP 202 records acceptance with work outstanding. HTTP 204 indicates completed handoff. The open Klärfall links to this read-only status. The Desk shows the most recent failed attempt and the notice’s original market deadline. Open the originating Klärfall to check delivery to each recipient.
 
+Processd accepts signed deliveries from `urn:mako:marktd:tenant:{tenant}`.
+Conflicting PID claims are refused before projection. A 21029 needs the
+addressed document and transaction to start a deadline. The direction,
+roles and MP-IDs must match the announcement.
+
 The **Heute** list shows the original document and transaction on a Klärfall when available. Open the case to copy the identifiers, check both market parties and see which direction the message travelled. For an IFTSTA 21029, the answer context distinguishes a decision you owe, a reply you expect, an informational copy and an unresolved obligation. REST and MCP apply the same tenant and role checks.
 
 The original Klärfall keeps the two delivery legs visible after it closes. Find it from the process by business key or original process ID in the Desk, or pass its process UUID as `originating_process_id` to `list_klaerfaelle` or `GET /api/v1/klaerfaelle`. On its detail endpoint or `get_klaerfall`, `delivery_receipts.status` is `available` when makod returns valid evidence for the intended parties. The `parties` field identifies the applicant and incumbent from the recorded decision even while a receipt is outstanding or the reader is unavailable. Each populated leg identifies the PID, recipient, originating event, outbox entry, transport message and receipt time. An external AS4 leg includes the signed receipt ID. A local leg records acceptance by the addressed local party. An empty leg still awaits evidence. If the reader fails, the case returns its history with `status: unavailable`. The Desk refreshes the evidence while you keep the case open. With a site Cedar policy, grant the principal behind processd’s makod key `ReadProcess` on the NB workflow `gpke-supplier-change` for this tenant.
@@ -1688,7 +1693,7 @@ A missing receipt leaves timeliness unknown. A recorded expiry counts as
 confirmation even if a reply subsequently arrives late. A timely receipt
 discovered after a recorded expiry requires review. The raw interchange is
 available to an authorized caller by its archive reference. [GPKE Teil 2,
-Kap. 2.1.2 Nr. 4, pp. 20–22](https://www.bundesnetzagentur.de/DE/Beschlusskammern/1_GZ/BK6-GZ/2024/BK6-24-174/Beschluss/BK6-24-174_GPKE_Teil2_Lesefassung.pdf?__blob=publicationFile&v=1#page=20)
+Kap. 2.1.2 Nr. 4, pp. 20–22](https://www.bundesnetzagentur.de/DE/Beschlusskammern/1_GZ/BK6-GZ/2024/BK6-24-174/Beschluss/BK6-24-174_GPKE_Teil2_Lesefassung.pdf?__blob=publicationFile#page=20)
 
 Counts cover the application’s operator cases and the cases on its visible
 inquiries. A case is explained when the related reply outcome is established.

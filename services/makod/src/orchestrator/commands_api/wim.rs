@@ -369,13 +369,21 @@ fn device_body<T: serde::de::DeserializeOwned>(
         .map_err(|e| DispatchError::InvalidPayload(e.to_string()))
 }
 
-/// A delivery acknowledgement and a business answer have separate open states.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DeviceAction {
+    Acknowledge,
+    Answer,
+    Report,
+    Assign,
+}
+
+/// Only an obligation open for this action can be a candidate.
 async fn device_target(
     state: &CommandsApiState,
     melo: &str,
     process_id: Option<ProcessId>,
     requested: Option<&mako_service::market_reference::MarketReference>,
-    technical: bool,
+    action: DeviceAction,
 ) -> Result<mako_engine::ids::ProcessIdentity, DispatchError> {
     use mako_engine::process::Process;
     use mako_wim::DeviceChangeState as S;
@@ -399,38 +407,88 @@ async fn device_target(
             identity.clone(),
         );
         let current = process.state().await?;
-        let data = match current.offen() {
-            S::ValidationPassed(d) => d,
-            S::AperakSent(d) if !technical => d,
+        let data = match (current.offen(), action) {
+            (S::ValidationPassed(d), DeviceAction::Acknowledge | DeviceAction::Answer)
+            | (S::AperakSent(d), DeviceAction::Answer) => d,
+            (S::AuftragBestaetigt(d), DeviceAction::Report)
+                if d.received_at.is_none() && d.document_number.is_none() =>
+            {
+                d
+            }
+            (S::GesamtvorgangGemeldet(d), DeviceAction::Assign) if d.received_at.is_some() => d,
             _ => continue,
         };
-        // A REST order at the same MeLo cannot receive a UTILMD or APERAK.
         if data.melo_id.as_str() != melo || data.device_category.is_some() {
             continue;
         }
-        let receiver = data.grid_operator.as_str();
-        if !state.parties.is_own_mp_id(receiver)
-            || selected_party.is_some_and(|id| id != Some(receiver))
+        if matches!(action, DeviceAction::Report | DeviceAction::Assign)
+            && !matches!(data.pruefidentifikator.as_u32(), 55042 | 44042)
         {
             continue;
         }
-        let reference = crate::orchestrator::market_reference::device_change(
-            data.pruefidentifikator.as_u32(),
-            data.incoming_msb.as_str(),
-            receiver,
-            data.document_number.as_deref().unwrap_or_default(),
-            data.vorgangsnummer.as_deref().unwrap_or_default(),
-        )
-        .ok_or_else(|| {
-            DispatchError::InvalidPayload(
+        let msb = data.incoming_msb.as_str();
+        let nb = data.grid_operator.as_str();
+        let own = if action == DeviceAction::Report {
+            msb
+        } else {
+            nb
+        };
+        if !state.parties.is_own_mp_id(own) || selected_party.is_some_and(|id| id != Some(own)) {
+            continue;
+        }
+        let Some(reference) = device_reference(data, action) else {
+            return Err(DispatchError::InvalidPayload(
                 "an open WiM transaction lacks its original address".into(),
-            )
-        })?;
-        if state.parties.ahb_rolle(receiver) == Some(reference.receiver.role.as_str()) {
+            ));
+        };
+        let role = if action == DeviceAction::Report {
+            &reference.sender.role
+        } else {
+            &reference.receiver.role
+        };
+        if state.parties.ahb_rolle(own) == Some(role.as_str()) {
             candidates.push((identity, reference));
         }
     }
     super::select_market_reference(candidates, requested)
+}
+
+fn device_reference(
+    data: &mako_wim::geraetewechsel::DeviceChangeData,
+    action: DeviceAction,
+) -> Option<mako_service::market_reference::MarketReference> {
+    use mako_service::market_reference::Direction;
+    let msb = data.incoming_msb.as_str();
+    let nb = data.grid_operator.as_str();
+    if action == DeviceAction::Assign {
+        let report = data.gesamtvorgang_referenz.as_ref()?;
+        let mut reference = crate::orchestrator::market_reference::order(
+            Direction::Inbound,
+            (msb, "MSB"),
+            (nb, "NB"),
+            &report.dokumentennummer,
+            21010,
+        );
+        reference.transaction = Some(report.vorgangsnummer.clone());
+        return reference.is_valid().then_some(reference);
+    }
+    // The outbound UTILMD builder uses the message reference as BGM.
+    let outbound = action == DeviceAction::Report;
+    let mut reference = crate::orchestrator::market_reference::device_change(
+        data.pruefidentifikator.as_u32(),
+        msb,
+        nb,
+        if outbound {
+            data.message_ref.as_str()
+        } else {
+            data.document_number.as_deref()?
+        },
+        data.vorgangsnummer.as_deref()?,
+    )?;
+    if outbound {
+        reference.direction = Direction::Outbound;
+    }
+    Some(reference)
 }
 
 /// Called for `wim.geraetewechsel.bestaetigen` and `wim.geraetewechsel.ablehnen`.
@@ -485,7 +543,7 @@ pub(super) async fn dispatch_wim_antwort(
         &melo_id,
         process_id,
         market_reference.as_ref(),
-        false,
+        DeviceAction::Answer,
     )
     .await?;
     let outcome = dispatch_to_identity_in_version::<WimDeviceChangeWorkflow, _>(
@@ -545,7 +603,7 @@ pub(super) async fn dispatch_wim_antwort(
             if assignment || closure_includes_malo.is_some() {
                 use mako_engine::workflow::Workflow as _;
                 let output = WimDeviceChangeWorkflow::handle(st, command.clone())
-                    .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+                    .map_err(|e| DispatchError::Engine(e.into()))?;
                 super::eog_stammdaten::refuse_what_the_gate_refuses(
                     state,
                     version,
@@ -730,36 +788,50 @@ fn process_date_field(
     )))
 }
 
-/// Report the outcome of the Gesamtvorgang as the **MSBN**
-/// (`wim.gesamtvorgang.melden`, IFTSTA 21010 / 21009).
-///
-/// | Payload field | Required | Meaning |
-/// |---|---|---|
-/// | `melo_id` | yes | Business key of the Beginn-Messstellenbetrieb process |
-/// | `erfolgreich` | no (default `true`) | 21010 vs. 21009 |
-/// | `zuordnungsbeginn` | on success | `SG15 DTM+2380`, the day the MSBN takes over |
-///
-/// The date must lie inside the ±9-Werktage Realisierungskorridor around the
-/// Zuordnungsbeginn the NB confirmed; the workflow refuses one that does not.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReportBody {
+    melo_id: MeloId,
+    #[serde(default, deserialize_with = "super::present_selector")]
+    process_id: Option<ProcessId>,
+    #[serde(default, deserialize_with = "super::present_selector")]
+    market_reference: Option<mako_service::market_reference::MarketReference>,
+    erfolgreich: bool,
+    zuordnungsbeginn: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AssignmentBody {
+    melo_id: MeloId,
+    #[serde(default, deserialize_with = "super::present_selector")]
+    process_id: Option<ProcessId>,
+    #[serde(default, deserialize_with = "super::present_selector")]
+    market_reference: Option<mako_service::market_reference::MarketReference>,
+}
+
+/// The MSBN reports the outcome of the confirmed assignment order.
 pub(super) async fn dispatch_wim_gesamtvorgang(
     state: &CommandsApiState,
     payload: &serde_json::Value,
 ) -> Result<DispatchOutcome, DispatchError> {
-    let melo_id = extract_melo_id(payload)?;
-    // The outcome is the message, so it is stated rather than defaulted: a
-    // Gesamtvorgang reported successful by omission tells the NB to assign the
-    // MSBN.
-    let Some(erfolgreich) = payload
-        .get("erfolgreich")
-        .and_then(serde_json::Value::as_bool)
-    else {
+    let ReportBody {
+        melo_id,
+        process_id,
+        market_reference,
+        erfolgreich,
+        zuordnungsbeginn,
+    } = device_body(payload)?;
+    let zuordnungsbeginn = zuordnungsbeginn
+        .as_deref()
+        .map(parse_process_date)
+        .transpose()?
+        .map(|d| format!("{:04}{:02}{:02}", d.year(), d.month() as u8, d.day()));
+    if !erfolgreich && zuordnungsbeginn.is_some() {
         return Err(DispatchError::InvalidPayload(
-            "a Mitteilung über den Gesamtvorgang must state \"erfolgreich\" \
-             (WiM Teil 1 Kap. 2.3.2 Nr. 7)"
-                .to_owned(),
+            "a failed Gesamtvorgang cannot assign a start date".into(),
         ));
-    };
-    let zuordnungsbeginn = process_date_field(payload, "zuordnungsbeginn")?;
+    }
     if erfolgreich && zuordnungsbeginn.is_none() {
         return Err(DispatchError::InvalidPayload(
             "an erfolgreicher Gesamtvorgang must carry \"zuordnungsbeginn\" — the NB assigns \
@@ -768,16 +840,21 @@ pub(super) async fn dispatch_wim_gesamtvorgang(
         ));
     }
     let document_id = uuid::Uuid::new_v4().simple().to_string();
-    dispatch_to_process::<WimDeviceChangeWorkflow, _>(
+    let identity = device_target(
         state,
-        melo_id.as_str(),
-        mako_wim::WORKFLOW_NAME,
-        move || DeviceChangeCommand::MeldeGesamtvorgang {
+        &melo_id,
+        process_id,
+        market_reference.as_ref(),
+        DeviceAction::Report,
+    )
+    .await?;
+    dispatch_to_identity::<WimDeviceChangeWorkflow, _>(state, identity, &[], move || {
+        DeviceChangeCommand::MeldeGesamtvorgang {
             document_id: document_id.clone(),
             erfolgreich,
             zuordnungsbeginn: zuordnungsbeginn.clone(),
-        },
-    )
+        }
+    })
     .await
 }
 
@@ -790,13 +867,22 @@ pub(super) async fn dispatch_wim_zuordnung(
     payload: &serde_json::Value,
     zugeordnet: bool,
 ) -> Result<DispatchOutcome, DispatchError> {
-    let melo_id = extract_melo_id(payload)?;
-    dispatch_to_process::<WimDeviceChangeWorkflow, _>(
+    let AssignmentBody {
+        melo_id,
+        process_id,
+        market_reference,
+    } = device_body(payload)?;
+    let identity = device_target(
         state,
-        melo_id.as_str(),
-        mako_wim::WORKFLOW_NAME,
-        move || DeviceChangeCommand::DispatchZuordnung { zugeordnet },
+        &melo_id,
+        process_id,
+        market_reference.as_ref(),
+        DeviceAction::Assign,
     )
+    .await?;
+    dispatch_to_identity::<WimDeviceChangeWorkflow, _>(state, identity, &[], move || {
+        DeviceChangeCommand::DispatchZuordnung { zugeordnet }
+    })
     .await
 }
 
@@ -815,8 +901,14 @@ pub(super) async fn dispatch_wim_aperak(
         reason,
         positive,
     } = device_body(payload)?;
-    let identity =
-        device_target(state, &melo_id, process_id, market_reference.as_ref(), true).await?;
+    let identity = device_target(
+        state,
+        &melo_id,
+        process_id,
+        market_reference.as_ref(),
+        DeviceAction::Acknowledge,
+    )
+    .await?;
     dispatch_to_identity::<WimDeviceChangeWorkflow, _>(state, identity, &[], move || {
         DeviceChangeCommand::DispatchAperak {
             positive,
@@ -895,7 +987,7 @@ pub(super) async fn dispatch_wim_weiterverpflichtung_beantworten(
             };
             let command = body.decision(order)?;
             let out = WimWeiterverpflichtungWorkflow::handle(current, command.clone())
-                .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+                .map_err(|e| DispatchError::Engine(e.into()))?;
             super::eog_stammdaten::refuse_what_the_gate_refuses(state, fv, &out.outbox)?;
             Ok(command)
         },
@@ -1340,7 +1432,7 @@ pub(super) async fn dispatch_price_reply(
     };
     let output =
         <WimPreisanfrageWorkflow as mako_engine::workflow::Workflow>::handle(&current, cmd.clone())
-            .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+            .map_err(|e| DispatchError::Engine(e.into()))?;
     super::eog_stammdaten::refuse_what_the_gate_refuses(state, fv, &output.outbox)?;
     let offer_key = match &cmd {
         PreisanfrageCommand::SendAngebot(offer) if offer.pid() == 15002 => {
@@ -1674,7 +1766,7 @@ async fn dispatch_wim_preisanfrage_anfragen(
         &Default::default(),
         command.clone(),
     )
-    .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+    .map_err(|e| DispatchError::Engine(e.into()))?;
     super::eog_stammdaten::refuse_what_the_gate_refuses(state, &fv, &out.outbox)?;
     let process_id = spawn_process::<WimPreisanfrageWorkflow>(
         &state.store,
@@ -1814,7 +1906,16 @@ pub(super) async fn dispatch_wim_rechnungsabwicklung_beenden(
         })?
         .to_owned();
 
-    let beendet_durch = billing_arrangement_role(&state.configured_marktrollen, payload)?;
+    let beendet_durch = billing_arrangement_role(
+        &state.configured_marktrollen,
+        payload
+            .get("rolle")
+            .map(|v| {
+                v.as_str()
+                    .ok_or_else(|| DispatchError::InvalidPayload("invalid rolle".into()))
+            })
+            .transpose()?,
+    )?;
     // `DTM+203` is Muss (ORDERS AHB 1.1b Kap. 4.14.2, S. 93).
     let ausfuehrungsdatum = process_date_field(payload, "ausfuehrungsdatum")?.ok_or_else(|| {
         DispatchError::InvalidPayload(
@@ -1855,7 +1956,7 @@ pub(super) async fn dispatch_wim_rechnungsabwicklung_beenden(
     {
         use mako_engine::workflow::Workflow as _;
         let out = WimRechnungsabwicklungWorkflow::handle(&Default::default(), domain_cmd.clone())
-            .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+            .map_err(|e| DispatchError::Engine(e.into()))?;
         super::eog_stammdaten::refuse_what_the_gate_refuses(
             state,
             &latest_format_version(),
@@ -1904,11 +2005,19 @@ pub(super) async fn dispatch_wim_rechnungsabwicklung_beenden(
     Ok(DispatchOutcome::Spawned { process_id })
 }
 
-/// Answer a received Beendigung (ORDRSP 19009 Zustimmung / 19010 Ablehnung).
-///
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BillingEndAnswer {
+    malo_id: MaloId,
+    order: OrderReference,
+    antwort_code: String,
+    #[serde(default, deserialize_with = "super::present_selector")]
+    rolle: Option<String>,
+}
+
 fn billing_arrangement_role(
     configured: &[String],
-    payload: &serde_json::Value,
+    stated: Option<&str>,
 ) -> Result<mako_wim::rechnungsabwicklung::BeendigungDurch, DispatchError> {
     use mako_wim::rechnungsabwicklung::BeendigungDurch;
     let invalid = || {
@@ -1916,10 +2025,6 @@ fn billing_arrangement_role(
             "The billing arrangement requires the licensed LF or MSB role.".to_owned(),
         )
     };
-    let stated = payload
-        .get("rolle")
-        .map(|v| v.as_str().ok_or_else(invalid))
-        .transpose()?;
     let licensed = super::ROLLE.try_with(|role| role.to_string()).ok();
     if let (Some(stated), Some(licensed)) = (stated, licensed.as_deref())
         && !stated.eq_ignore_ascii_case(licensed)
@@ -1951,40 +2056,60 @@ pub(super) async fn dispatch_wim_rechnungsabwicklung_antwort(
     use mako_wim::rechnungsabwicklung::BeendigungDurch;
     use mako_wim::{RechnungsabwicklungCommand, WimRechnungsabwicklungWorkflow};
 
-    let malo_id = extract_malo_id(payload)?;
-    // `SG2 AJT` is Muss: the code comes from `E_0206` (the MSB ended it, this
-    // party is the LF) or `E_0209` (the LF ended it, this party is the MSB) —
-    // ORDRSP AHB 1.1b Kap. 4.14, S. 58. The workflow checks it against the
-    // tree and the cluster.
-    let antwort_code = payload
-        .get("antwort_code")
-        .and_then(|v| v.as_str())
-        .filter(|c| !c.is_empty())
-        .ok_or_else(|| {
-            DispatchError::InvalidPayload(
-                "payload must contain \"antwort_code\" — E_0206 (as LF) or E_0209 (as MSB)"
-                    .to_owned(),
-            )
-        })?
-        .to_owned();
+    let BillingEndAnswer {
+        malo_id,
+        order,
+        antwort_code,
+        rolle,
+    } = mako_service::json::from_value(payload.clone())
+        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
     let (role, beendet_durch) =
-        match billing_arrangement_role(&state.configured_marktrollen, payload)? {
+        match billing_arrangement_role(&state.configured_marktrollen, rolle.as_deref())? {
             BeendigungDurch::Msb => ("MSB", BeendigungDurch::Lf),
             BeendigungDurch::Lf => ("LF", BeendigungDurch::Msb),
         };
     let answering_party = MarktpartnerCode::new(state.own_mp_id(&[role], "rolle")?);
-    dispatch_to_process::<WimRechnungsabwicklungWorkflow, _>(
+    if answering_party.as_str() != order.receiver_mp_id.as_ref() || antwort_code.trim().is_empty() {
+        return Err(DispatchError::InvalidPayload(
+            "supply the addressed receiver and antwort_code".into(),
+        ));
+    }
+    let key = crate::orchestrator::market_reference::received_billing_end_key(
+        order.sender_mp_id.as_ref(),
+        answering_party.as_str(),
+        malo_id.as_ref(),
+        &order.document,
+    );
+    let identity = super::msb_antworten::select_order::<WimRechnungsabwicklungWorkflow>(
         state,
-        malo_id.as_str(),
+        &order,
+        key,
         mako_wim::RECHNUNGSABWICKLUNG_WORKFLOW_NAME,
-        move || RechnungsabwicklungCommand::SendAntwort {
+        |current| {
+            let mako_wim::rechnungsabwicklung::RechnungsabwicklungState::BeendigungEingegangen(
+                data,
+            ) = current
+            else {
+                return None;
+            };
+            Some((
+                17006,
+                data.sender.as_str(),
+                data.receiver.as_str(),
+                &data.dokumentennummer,
+            ))
+        },
+    )
+    .await?;
+    dispatch_to_identity::<WimRechnungsabwicklungWorkflow, _>(state, identity, &[], move || {
+        RechnungsabwicklungCommand::SendAntwort {
             answering_party,
             zustimmung,
             antwort_code: antwort_code.clone(),
             beendet_durch,
             message_ref: MessageRef::new(format!("WIM-RA-RSP-{}", uuid::Uuid::new_v4())),
-        },
-    )
+        }
+    })
     .await
 }
 

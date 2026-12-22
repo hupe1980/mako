@@ -832,8 +832,8 @@ pub struct SettleTriggerRequest {
     /// When absent, `einsd` will return `status = "no_data"`.
     #[schema(value_type = Option<String>, format = "decimal")]
     pub einspeisemenge_kwh: Option<Decimal>,
-    /// Override EPEX monthly average ct/kWh (only for DIREKTVERMARKTUNG /
-    /// POST_EEG_SPOT).  When absent, the value stored in `epex_monthly_prices`
+    /// Override EPEX monthly average ct/kWh (only for DIREKTVERMARKTUNG on the
+    /// Monatsmarktwert).  When absent, the value stored in `epex_monthly_prices`
     /// is used automatically.
     #[schema(value_type = Option<String>, format = "decimal")]
     pub epex_avg_ct_kwh: Option<Decimal>,
@@ -1910,8 +1910,8 @@ pub async fn post_batch_settle(
                     }
                     "no_data" => skipped_no_data += 1,
                     "price_missing" => skipped_price_missing += 1,
-                    // `[policy] beihilfe_politik = "halten"`: computed, stored,
-                    // not paid — counted apart, never as settled or failed.
+                    // § 104 Abs. 1 EEG 2027: stored, not paid — counted apart,
+                    // never as settled or failed.
                     "gehalten" => gehalten += 1,
                     _ => errors += 1,
                 },
@@ -2929,7 +2929,8 @@ pub struct RegionalnachweisRequest {
 #[serde(deny_unknown_fields)]
 pub struct StromsteuerbefreiungRequest {
     /// The exemption granted, in ct/kWh. Capped at the §3 StromStG full rate of
-    /// 2,05 ct/kWh — an exemption cannot exceed the tax it exempts from.
+    /// 2,05 ct/kWh, and in each month at that year's rate (0,1 ct/kWh in 2027):
+    /// an exemption cannot exceed the tax it exempts from.
     #[schema(value_type = String, format = "decimal")]
     pub befreiung_ct_kwh: Decimal,
     /// Which StromStG provision it rests on, e.g. `"§9 Abs. 1 Nr. 1 StromStG"`.

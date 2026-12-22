@@ -441,7 +441,7 @@ fn contrl_uci_echoes_the_acknowledged_interchange_parties() {
         transmission_datetime: None,
         control_ref: "REF-A-TO-B".into(),
         syntax_id: "UNOC".into(),
-        syntax_version: 3,
+        syntax_version: edi_energy::SyntaxVersion::V3,
         test_indicator: false,
     };
     let msg = ContrlBuilder::new(Release::new("1.0a"))

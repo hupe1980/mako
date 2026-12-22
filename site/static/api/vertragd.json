@@ -10,7 +10,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.58.0"
+    "version": "0.59.0"
   },
   "paths": {
     "/api/v1/aggregatorvertraege": {
@@ -606,7 +606,7 @@
         "tags": [
           "inbound"
         ],
-        "summary": "`POST /api/v1/events` — inbound CloudEvents from `makod` / `processd`.",
+        "summary": "`POST /api/v1/events` — inbound CloudEvents forwarded by `marktd`.",
         "description": "A confirmation moves the component into supply and, in the same\ntransaction, enqueues everything that follows from it: the GPKE\nBeginnablesung, the tariff assignment `billingd` prices from, the billing\naccount, and — once every commodity is in supply — `de.mako.vertrag.aktiv`. None\nof that is a detached task any more, so a restart mid-confirmation costs a\nretry rather than a lost obligation.",
         "operationId": "cloud_event",
         "requestBody": {
@@ -4551,7 +4551,7 @@
         "summary": "Accept a signed productd quotation and create its framework and site contracts atomically.\nRedelivery of the same source and event ID returns 200.",
         "operationId": "angebot",
         "requestBody": {
-          "description": "A CloudEvent, signed with the `inbound_secret` (Standard Webhooks)",
+          "description": "A CloudEvent, signed with the `angebot_secret` (Standard Webhooks)",
           "content": {
             "application/json": {
               "schema": {}

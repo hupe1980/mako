@@ -362,10 +362,16 @@ pub(super) fn render_mscons_arbeit_leistungsmax(
         mp = mp.ersatzwert(verfahren, grund);
     }
     if pid == MSCONS_PID_ENERGIEMENGE {
-        // `SG6 RFF+AGK` Konfigurations-ID and `SG10 STS+10` Messklassifizierung
-        // — Muss on the Energiemenge (13019).
-        if let Some(k) = text(&p.messklassifizierung) {
-            mp = mp.messklassifizierung(k);
+        // `SG10 STS+10` stands exactly twice per `SG9 LIN` on a MSB's 13019
+        // for a Marktlokation (`[2003]`, MSCONS AHB 3.2 S. 42–43): the Stand
+        // at the start (`Z36`/`Z38`) and at the end (`Z37`/`Z39`).
+        if p.messklassifizierung.len() != 2 {
+            return Err(missing(
+                "messklassifizierung (two SG10 STS+10: Z36/Z38 and Z37/Z39)",
+            ));
+        }
+        for k in &p.messklassifizierung {
+            mp = mp.messklassifizierung(k.as_str());
         }
     }
 
@@ -509,9 +515,12 @@ pub(super) fn render_mscons_zaehlerstand(
                 QTY_WAHRER_WERT
             },
             &st.quantity,
-            gueltig,
+            &gueltig,
             ablesedatum,
         );
+        if let Some(value) = text(&st.ausfuehrungszeitpunkt) {
+            mp = mp.ausfuehrungszeitpunkt(ausfuehrungszeitpunkt(mt, &gueltig, value)?);
+        }
         // `STS+Z32` / `STS+Z40` — Muss beside a `QTY+67` (`[92]`).
         if st.ersatzwert {
             mp = mp.ersatzwert(
@@ -523,6 +532,43 @@ pub(super) fn render_mscons_zaehlerstand(
         }
     }
     finish_interchange(mp.done().serialize(), sender, receiver, msg)
+}
+
+/// A Zählerstand's `SG10 DTM+60` Ausführungs-/Änderungszeitpunkt as
+/// `CCYYMMDDHHMM`, held against its `DTM+7` Gültigkeitsdatum `gueltig` (same
+/// form): MSCONS AHB 3.2 Kap. 6.3.1, S. 27, `[130]` admits a difference of
+/// less than 24 hours, less than 25 across the Sommer/Winter-Zeitumschaltung
+/// and less than 23 across the Winter/Sommer-Zeitumschaltung — the length of
+/// a German day, which is what the change in the Berlin offset between the
+/// two instants measures.
+fn ausfuehrungszeitpunkt(mt: &str, gueltig: &str, value: &str) -> Result<String, RenderError> {
+    let refuse = |why: String| RenderError::InsufficientPayload {
+        message_type: mt.into(),
+        detail: format!("zaehlerstaende[].ausfuehrungszeitpunkt {value:?}: {why}").into(),
+    };
+    let (Some(Datumsangabe::Zeitpunkt(at)), Some(Datumsangabe::Zeitpunkt(valid))) =
+        (datumsangabe(value), datumsangabe(gueltig))
+    else {
+        return Err(refuse(
+            "DTM+60 is a CCYYMMDDHHMM UTC instant (format 303)".to_owned(),
+        ));
+    };
+    let (earlier, later) = if at <= valid {
+        (at, valid)
+    } else {
+        (valid, at)
+    };
+    let shift = mako_fristen::in_berlin(later).offset().whole_seconds()
+        - mako_fristen::in_berlin(earlier).offset().whole_seconds();
+    let limit = time::Duration::hours(24) - time::Duration::seconds(i64::from(shift));
+    if later - earlier >= limit {
+        return Err(refuse(format!(
+            "lies {} h from the Gültigkeitsdatum; [130] admits less than {} h",
+            (later - earlier).whole_hours(),
+            limit.whole_hours()
+        )));
+    }
+    Ok(ccyymmddhhmm(at))
 }
 
 /// Render an outbound series of interval values: MSCONS 13027 "Werte nach
@@ -642,4 +688,39 @@ pub(super) fn render_mscons_werte(
         // Lastgang (Kap. 7.2.2, S. 69).
         Some("TL"),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ausfuehrungszeitpunkt;
+
+    /// `[130]` (MSCONS AHB 3.2 Kap. 6.3.1, S. 27): a `DTM+60` lies less than
+    /// a German day from its `DTM+7` — 24 h, 25 h across the switch to
+    /// winter time (25.10.2026), 23 h across the switch to summer time
+    /// (28.03.2027).
+    #[test]
+    fn the_ausfuehrungszeitpunkt_lies_within_a_german_day_of_its_gueltigkeit() {
+        let at = |gueltig: &str, value: &str| ausfuehrungszeitpunkt("MSCONS", gueltig, value);
+        assert_eq!(
+            at("202610312300", "202611010815").expect("9 h"),
+            "202611010815"
+        );
+        assert!(at("202610312300", "202611012259").is_ok());
+        assert!(at("202610312300", "202611012300").is_err(), "24 h");
+        assert!(at("202610312300", "202610302300").is_err(), "24 h before");
+        assert!(
+            at("202610242200", "202610252259").is_ok(),
+            "24 h 59 min, 25-h day"
+        );
+        assert!(at("202610242200", "202610252300").is_err(), "25 h");
+        assert!(
+            at("202703272300", "202703282159").is_ok(),
+            "22 h 59 min, 23-h day"
+        );
+        assert!(at("202703272300", "202703282200").is_err(), "23 h");
+        assert!(
+            at("202610312300", "2026-11-01").is_err(),
+            "a day is no instant"
+        );
+    }
 }

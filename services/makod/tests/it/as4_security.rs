@@ -2409,3 +2409,38 @@ async fn a_linked_confirmation_to_a_hosted_supplier_uses_its_signed_market_route
     assert_eq!(leg.cause_event_id, msg.causation_event_id);
     assert_eq!(received.0.lock().unwrap().len(), 1);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_signed_receipt_does_not_authorize_an_invalid_unz() {
+    use mako_engine::{outbox::OutboxStore as _, registry::ProcessRegistry as _};
+    let pki = Pki::new();
+    let loopback = Loopback::new();
+    let inbox = mount_inbox(&pki, &loopback, UnbekannteAbsender::NurKonfigurierte, true).await;
+    let partner = pki.counterparty(&pki.partner, &loopback);
+    let mut wire = utilmd_55001(PARTNER, OWN);
+    let unz = wire.windows(6).rposition(|w| w == b"UNZ+1+").unwrap();
+    wire[unz + 4] = b'0';
+    partner
+        .send(push(&pki.own.partner(OWN_URL), wire, "bad-count"))
+        .await
+        .expect("transport receipt");
+    let found = inbox
+        .store
+        .as_process_registry()
+        .lookup_correlated(mako_engine::ids::TenantId::from_tenant(OWN), "51238696781")
+        .await
+        .unwrap();
+    assert!(found.is_empty());
+    let queued = inbox.store.pending_now(10).await.unwrap();
+    assert_eq!(queued.len(), 2);
+    let entry = |kind: &str| {
+        queued
+            .iter()
+            .find(|m| m.message_type.as_ref() == kind)
+            .unwrap()
+    };
+    assert_eq!(entry("CONTRL").payload["syntax_error"], "29");
+    let evidence = &entry("MessageReceived").payload;
+    assert_eq!(evidence["message"], "UTILMD");
+    assert_eq!(evidence.get("process"), Some(&serde_json::Value::Null));
+}

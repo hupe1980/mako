@@ -57,15 +57,12 @@ pub struct VertragdConfig {
     /// Standard Webhooks secret signing the outbound events.
     pub erp_hmac_secret: Option<String>,
 
-    /// HMAC-SHA256 secret verifying INBOUND CloudEvents from `makod`,
-    /// `processd` and `productd` on `POST /api/v1/events` and
-    /// `POST /api/v1/webhooks/angebot`.
-    ///
-    /// Those two routes carry no operator token, so this is their only
-    /// authentication: a forged event moves supply and creates contracts.
-    /// `check_auth_posture` refuses to start without it.
+    /// Key for marktd process deliveries.
     #[serde(default)]
     pub inbound_secret: Option<String>,
+    /// Independent productd key. Omit to refuse accepted quotations.
+    #[serde(default)]
+    pub angebot_secret: Option<String>,
 
     /// `outputd` — renders and delivers the § 41 Abs. 5 EnWG
     /// Preisänderungsanzeige.
@@ -115,12 +112,7 @@ pub struct VertragdConfig {
     #[serde(default = "VertragdConfig::default_max_identitaeten")]
     pub max_identitaeten_per_kunde: u32,
 
-    /// Start without authentication.
-    ///
-    /// With `[oidc]` absent every request is admitted with synthetic dev
-    /// claims, and without `inbound_secret` any unsigned body can move supply.
-    /// That posture has to be asked for by name rather than reached by leaving
-    /// a section out.
+    /// Allow local startup without OIDC or signing keys. Webhooks still require signatures.
     #[serde(default)]
     pub allow_insecure_no_auth: bool,
 
@@ -161,6 +153,10 @@ pub struct VertragdPolicy {
     /// of the Kündigung beim Vorversorger.
     #[serde(default)]
     pub nach_kuendigungsablehnung: Policy<NachKuendigungsablehnung>,
+    /// `aufbewahrung_zusatz_jahre.<table>` — years the retention sweep keeps
+    /// a table's rows beyond its § 147 Abs. 3 AO floor ([`crate::aufbewahrung`]).
+    #[serde(default)]
+    pub aufbewahrung_zusatz_jahre: mako_service::policy::ZusatzJahre,
 }
 
 impl Default for VertragdPolicy {
@@ -171,9 +167,13 @@ impl Default for VertragdPolicy {
             lieferbeginn_in_widerrufsfrist: Policy::default(),
             bestellbutton_beschriftungen: default_bestellbutton(),
             nach_kuendigungsablehnung: Policy::default(),
+            aufbewahrung_zusatz_jahre: mako_service::policy::ZusatzJahre::new(),
         }
     }
 }
+
+/// The docs anchor of `[policy] aufbewahrung_zusatz_jahre`.
+pub const AUFBEWAHRUNG_DOC: &str = "@/docs/services/vertragd.md#policy-aufbewahrung";
 
 /// The statutory label of § 312j Abs. 3 Satz 2 BGB.
 pub const BESTELLBUTTON_GESETZLICH: &str = "zahlungspflichtig bestellen";
@@ -283,9 +283,20 @@ impl VertragdConfig {
             review_by: None,
             review_grund: None,
         });
+        for (tabelle, klasse) in crate::aufbewahrung::AUFBEWAHRUNG {
+            let extra = self.policy.aufbewahrung_zusatz_jahre.get(*tabelle);
+            r = r.zahl(
+                &mako_service::policy::zusatz_jahre_key(tabelle),
+                extra.copied().map_or(0, u32::from),
+                extra.is_some(),
+                klasse.quelle(),
+                AUFBEWAHRUNG_DOC,
+            );
+        }
         r.posture_flag("allow_insecure_no_auth", self.allow_insecure_no_auth)
             .posture_presence("oidc", self.oidc.is_some(), true)
             .posture_presence("inbound_secret", self.inbound_secret.is_some(), true)
+            .posture_presence("angebot_secret", self.angebot_secret.is_some(), false)
             .posture_presence(
                 "erp_hmac_secret",
                 self.erp_hmac_secret.is_some(),
@@ -297,27 +308,17 @@ impl VertragdConfig {
         50
     }
 
-    /// Refuse to start in a posture that exposes customer data or lets an
-    /// unauthenticated caller move supply.
-    ///
-    /// The three mechanisms are checked together because each guards a
-    /// different door: OIDC guards the operator API (GDPR export, IBAN writes,
-    /// contract mutation), the inbound HMAC guards the two webhook routes
-    /// (`de.mako.engine.process.*` outcomes and CPQ Angebote) that no token ever
-    /// reaches, and the outbound HMAC is what lets the ERP tell a notice this
-    /// service issued from one anybody posted.
+    /// Check operator authentication and webhook credentials.
     ///
     /// # Errors
-    ///
-    /// When either is unconfigured and `allow_insecure_no_auth` is not set.
+    /// Reports missing credentials and invalid or shared publisher keys.
     pub fn check_auth_posture(&self) -> anyhow::Result<()> {
         let fehlt: Vec<String> = self.auth_befunde().into_iter().map(|b| b.text).collect();
         if fehlt.is_empty() {
             return Ok(());
         }
         Err(anyhow::Error::msg(format!(
-            "vertragd refuses to start: {}. Configure them, or set \
-             allow_insecure_no_auth = true to accept an unauthenticated deployment.",
+            "vertragd refuses to start: {}",
             fehlt.join("; ")
         )))
     }
@@ -390,34 +391,45 @@ impl VertragdConfig {
         self.subscriptions.befunde()
     }
 
-    /// One finding per missing credential of [`Self::check_auth_posture`],
-    /// each at its own key — none under `allow_insecure_no_auth`.
+    /// Keep the process and quotation publishers in separate trust domains.
     pub fn auth_befunde(&self) -> Vec<mako_service::Befund> {
         use mako_service::findings::{Befund, Bereich};
-        if self.allow_insecure_no_auth {
-            tracing::warn!(
-                "vertragd: allow_insecure_no_auth is set — requests are admitted with dev \
-                 claims and inbound webhooks are accepted unsigned"
-            );
-            return Vec::new();
-        }
         let mut out = Vec::new();
-        if self.oidc.is_none() {
+        let mut key = |name, secret: &Option<String>| {
+            secret
+                .as_deref()
+                .and_then(|value| match mako_service::webhook::signing_key(value) {
+                    Ok(key) => Some(key),
+                    Err(_) => {
+                        out.push((name, "Set a nonblank key or a valid whsec_ secret."));
+                        None
+                    }
+                })
+        };
+        let process = key("inbound_secret", &self.inbound_secret);
+        let offer = key("angebot_secret", &self.angebot_secret);
+        if offer.is_some() && offer == process {
+            out.push((
+                "angebot_secret",
+                "Use a different signing key from inbound_secret.",
+            ));
+        }
+        if !self.allow_insecure_no_auth && self.oidc.is_none() {
             out.push((
                 "oidc",
-                "[oidc] — without it every request is admitted with dev claims, GDPR \
-                 customer data, IBANs and contract mutation included",
+                "Configure [oidc] to authenticate operator requests.",
             ));
         }
-        if self.inbound_secret.is_none() {
+        if !self.allow_insecure_no_auth && self.inbound_secret.is_none() {
             out.push((
                 "inbound_secret",
-                "inbound_secret — without it POST /api/v1/events and \
-                 POST /api/v1/webhooks/angebot accept any unsigned body, and a forged one \
-                 confirms supply or creates a contract",
+                "Set inbound_secret to receive process events from marktd.",
             ));
         }
-        if self.erp_webhook_url.is_some() && self.erp_hmac_secret.is_none() {
+        if !self.allow_insecure_no_auth
+            && self.erp_webhook_url.is_some()
+            && self.erp_hmac_secret.is_none()
+        {
             out.push((
                 "erp_hmac_secret",
                 "erp_hmac_secret — erp_webhook_url is set, and its webhook endpoint \
@@ -472,6 +484,19 @@ fn default_http() -> mako_service::config::HttpConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn publisher_keys_must_be_distinct_after_decoding_even_in_dev() {
+        for secret in ["s3cret", "whsec_czNjcmV0", " ", "whsec_%"] {
+            let mut cfg = config("");
+            cfg.allow_insecure_no_auth = true;
+            cfg.angebot_secret = Some(secret.into());
+            assert!(cfg.check_auth_posture().is_err());
+        }
+        let mut cfg = config("");
+        cfg.angebot_secret = Some("productd-key".into());
+        cfg.check_auth_posture().unwrap();
+    }
 
     /// A minimal startable configuration, plus whatever `extra` adds.
     fn config(extra: &str) -> VertragdConfig {

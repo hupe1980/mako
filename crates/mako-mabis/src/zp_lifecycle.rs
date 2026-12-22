@@ -323,6 +323,36 @@ impl ZpSerie {
         Zeitreihe::new(familie, kategorie).ok()
     }
 
+    /// The Marktrolle (BDEW abbreviation) this series' Aktivierung and
+    /// Deaktivierung is forwarded to in Prozessschritt 4, or `None` when the
+    /// series has no Weiterleitung.
+    ///
+    /// Anwendungsübersicht der Prüfidentifikatoren 4.0 (19.11.2026): the
+    /// Bilanzierungsgebietssummenzeitreihe and the Deltazeitreihenübertrag go
+    /// BIKO → NB (lfd. Nr. 7250/7300, S. 15; 8040/8090, S. 19), the
+    /// Bilanzkreissummenzeitreihe of either Kategorie BIKO → BKV (7520/7570,
+    /// S. 16; 7740/7790, S. 17), and the monatliche AAÜZ BIKO → BKV on their own
+    /// codes 55205/55208 and 55211/55214 (9670/9720, S. 24; 9870/9920, S. 25);
+    /// the Zuordnung des ZP der Netzgangzeitreihe is the verantwortlicher NB's
+    /// Information an den ÜNB (19150/19190, S. 31). The recipient records the
+    /// forward and owes no answer; read as an Anfrage, the shared 55062/55063
+    /// would be answered with a 55064 to the BIKO, which is not the party that
+    /// asked.
+    #[must_use]
+    pub const fn weiterleitung_an(self) -> Option<&'static str> {
+        match self {
+            Self::Bilanzierungsgebietssummenzeitreihe | Self::Deltazeitreihenuebertrag => {
+                Some("NB")
+            }
+            Self::BilanzkreissummenzeitreiheNb
+            | Self::BilanzkreissummenzeitreiheUenb
+            | Self::MonatlicheAauezBkvLf
+            | Self::MonatlicheAauezBkvAnfNb => Some("BKV"),
+            Self::NetzgangzeitreiheNzr => Some("ÜNB"),
+            _ => None,
+        }
+    }
+
     /// Resolve the series from what the UTILMD actually carries.
     ///
     /// The two codes together are the discriminator 55062/55063 lack:
@@ -736,6 +766,20 @@ pub fn ist_weiterleitung_pid(pid: u32) -> bool {
     ZP_FAMILIEN.iter().any(|f| f.weiterleitung == Some(pid))
 }
 
+/// The Summenzeitreihen whose Prozessschritt-4 code is `pid` and whose
+/// Weiterleitung is addressed to `rolle` (see [`ZpSerie::weiterleitung_an`]).
+///
+/// Non-empty means a `pid` arriving at a deployment acting as `rolle` is a
+/// forward to record, not an Anfrage to answer.
+#[must_use]
+pub fn weiterleitungen_an(pid: u32, rolle: &str) -> Vec<ZpSerie> {
+    ZP_FAMILIEN
+        .iter()
+        .filter(|f| f.weiterleitung == Some(pid) && f.serie.weiterleitung_an() == Some(rolle))
+        .map(|f| f.serie)
+        .collect()
+}
+
 /// Every PID this workflow is registered for — Anfragen, Antworten and
 /// Weiterleitungen alike.
 ///
@@ -874,6 +918,23 @@ pub enum ZpLifecycleEvent {
         /// EDIFACT message reference.
         message_ref: MessageRef,
     },
+    /// Outbound 55071 / 55072 queued to the NB (terminal: nothing is owed).
+    ZuordnungsermaechtigungGesendet {
+        /// The message's BGM document and IDE transaction numbers.
+        original: ZpRequestReference,
+        /// 55071 or 55072.
+        pruefidentifikator: Pruefidentifikator,
+        /// Aktivierung or Deaktivierung.
+        vorgang: ZpVorgang,
+        /// MP-ID of this BKV.
+        sender: MarktpartnerCode,
+        /// MP-ID of the NB.
+        empfaenger: MarktpartnerCode,
+        /// The Ermächtigung as sent.
+        zuordnungsermaechtigung: ZuordnungsermaechtigungAngaben,
+        /// EDIFACT message reference.
+        message_ref: MessageRef,
+    },
     /// Inbound Antwort to an Anfrage this participant sent.
     AntwortErhalten {
         /// The peer's decision code (STS DE 9013).
@@ -906,6 +967,32 @@ pub enum ZpLifecycleEvent {
         /// Rejection reason, when `bestaetigt` is `false`.
         grund: Option<String>,
     },
+    /// Inbound Weiterleitung (Prozessschritt 4) recorded by the party it is
+    /// forwarded to (terminal). Only a Vorgang the answering party did not
+    /// refuse is forwarded, so the forward is the confirmation: nothing is owed
+    /// in reply.
+    WeiterleitungErhalten {
+        /// The forward's BGM document and IDE transaction numbers.
+        original: ZpRequestReference,
+        /// Prüfidentifikator of the Weiterleitung.
+        pruefidentifikator: Pruefidentifikator,
+        /// Activation or deactivation.
+        vorgang: ZpVorgang,
+        /// Series affected.
+        serie: ZpSerie,
+        /// MaBiS-Zählpunkt the Weiterleitung names, as it arrived.
+        mabis_zp_id: String,
+        /// MP-ID of the forwarding party.
+        sender: MarktpartnerCode,
+        /// MP-ID of this participant.
+        receiver: MarktpartnerCode,
+        /// Billing period the Vorgang takes effect in.
+        billing_period: BillingPeriod,
+        /// EDIFACT document date (`YYYYMMDD`).
+        document_date: String,
+        /// EDIFACT message reference.
+        message_ref: MessageRef,
+    },
     /// Outbound Weiterleitung dispatched to the downstream BKV.
     WeiterleitungGesendet {
         /// Weiterleitung Prüfidentifikator actually sent.
@@ -925,9 +1012,13 @@ impl EventPayload for ZpLifecycleEvent {
         match self {
             Self::AnfrageErhalten { .. } => "MabisZpAnfrageErhalten",
             Self::AnfrageGesendet { .. } => "MabisZpAnfrageGesendet",
+            Self::ZuordnungsermaechtigungGesendet { .. } => {
+                "MabisZpZuordnungsermaechtigungGesendet"
+            }
             Self::AntwortErhalten { .. } => "MabisZpAntwortErhalten",
             Self::Erfasst { .. } => "MabisZpErfasst",
             Self::AntwortGesendet { .. } => "MabisZpAntwortGesendet",
+            Self::WeiterleitungErhalten { .. } => "MabisZpWeiterleitungErhalten",
             Self::WeiterleitungGesendet { .. } => "MabisZpWeiterleitungGesendet",
             Self::ValidationFailed { .. } => "MabisZpValidationFailed",
         }
@@ -948,6 +1039,11 @@ impl EventPayload for ZpLifecycleEvent {
                 pruefidentifikator,
                 message_ref,
                 ..
+            }
+            | Self::ZuordnungsermaechtigungGesendet {
+                pruefidentifikator,
+                message_ref,
+                ..
             } => Some(Verlauf {
                 richtung: Richtung::Ausgang,
                 pid: Some(pruefidentifikator.as_u32()),
@@ -960,6 +1056,15 @@ impl EventPayload for ZpLifecycleEvent {
             } => Some(Verlauf {
                 richtung: Richtung::Eingang,
                 pid: Some(antwort_pid.as_u32()),
+                message_ref: Some(message_ref.as_str().to_owned()),
+            }),
+            Self::WeiterleitungErhalten {
+                pruefidentifikator,
+                message_ref,
+                ..
+            } => Some(Verlauf {
+                richtung: Richtung::Eingang,
+                pid: Some(pruefidentifikator.as_u32()),
                 message_ref: Some(message_ref.as_str().to_owned()),
             }),
             Self::AntwortGesendet { antwort_pid, .. } => Some(Verlauf {
@@ -1151,6 +1256,84 @@ pub fn zuordnungsermaechtigung_payload(
     })
 }
 
+/// The Zuordnungsermächtigung a BKV issues on 55071 / 55072 — its (ZRT, BG,
+/// BK, LF) key and the day.
+///
+/// Typed where [`ZuordnungsermaechtigungAngaben`] keeps strings: these values
+/// are the BKV's own, so a Bilanzierungsgebiet in the Bilanzkreis field is
+/// unconstructible rather than an Ermächtigung the NB checks every Anmeldung
+/// against.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Zuordnungsermaechtigung {
+    /// `SG12 NAD+VY` — the Lieferant ermächtigt to assign into the BK.
+    pub lf: MarktpartnerCode,
+    /// `SG10 CCI+Z19` — the Bilanzkreis.
+    pub bilanzkreis: crate::BilanzkreisId,
+    /// `SG10 CCI+Z20` — the Bilanzierungsgebiet.
+    pub bilanzierungsgebiet: crate::BilanzierungsgebietId,
+    /// `SG10 CCI+15++Z21` / `CAV` DE 7111 — the Zeitreihentyp code.
+    pub zeitreihentyp: String,
+    /// The German day the Ermächtigung begins (55071) or ends (55072).
+    pub datum: time::Date,
+}
+
+impl Zuordnungsermaechtigung {
+    /// The MaBiS rules on the day, for a message sent on `heute`.
+    ///
+    /// BK6-24-174 Anlage 3 (MaBiS): an Aktivierung „kann im
+    /// Bilanzierungsmonat rückwirkend zum 1. des Bilanzierungsmonats erteilt
+    /// werden" (Kap. 10.2.2 Nr. 1, S. 120); a Deaktivierung „kann nur zum 1.
+    /// eines Bilanzierungsmonats 00:00 Uhr beendet werden" and „muss
+    /// spätestens 5 WT vor dem angestrebten Deaktivierungsdatum erfolgen"
+    /// (Kap. 10.3.2 Nr. 1, S. 122).
+    fn verstoss(&self, vorgang: ZpVorgang, heute: time::Date) -> Option<String> {
+        match vorgang {
+            ZpVorgang::Aktivierung => {
+                let monatserster = heute.replace_day(1).expect("day 1 exists");
+                (self.datum < monatserster).then(|| {
+                    format!(
+                        "eine Aktivierung reicht höchstens bis zum {monatserster} zurück, nicht bis zum {}",
+                        self.datum
+                    )
+                })
+            }
+            ZpVorgang::Deaktivierung => {
+                if self.datum.day() != 1 {
+                    return Some(format!(
+                        "eine Deaktivierung endet nur zum 1. eines Bilanzierungsmonats, nicht zum {}",
+                        self.datum
+                    ));
+                }
+                let spaetestens = mako_fristen::checked_sub_werktage(
+                    self.datum,
+                    mako_fristen::vorlauf::ZUORDNUNGSERMAECHTIGUNG_DEAKTIVIERUNG_VORLAUF_WT,
+                    mako_fristen::HolidayCalendar::BdewMaKo,
+                )?;
+                (heute > spaetestens).then(|| {
+                    format!(
+                        "eine Deaktivierung zum {} muss bis zum {spaetestens} gesendet sein",
+                        self.datum
+                    )
+                })
+            }
+        }
+    }
+
+    /// The string form the NB's side records.
+    #[must_use]
+    pub fn angaben(&self, nachrichtendatum: time::Date) -> ZuordnungsermaechtigungAngaben {
+        let tag = |d: time::Date| format!("{:04}{:02}{:02}", d.year(), d.month() as u8, d.day());
+        ZuordnungsermaechtigungAngaben {
+            lf_mp_id: self.lf.as_str().to_owned(),
+            bilanzkreis: self.bilanzkreis.to_string(),
+            bilanzierungsgebiet: self.bilanzierungsgebiet.to_string(),
+            zeitreihentyp: self.zeitreihentyp.clone(),
+            datum: tag(self.datum),
+            nachrichtendatum: tag(nachrichtendatum),
+        }
+    }
+}
+
 // ── Domain commands ───────────────────────────────────────────────────────────
 
 /// Commands for the MaBiS-ZP lifecycle workflow.
@@ -1200,6 +1383,39 @@ pub enum ZpLifecycleCommand {
         /// Validation errors collected by the AHB validator.
         validation_errors: Vec<String>,
     },
+    /// Inbound Weiterleitung (Prozessschritt 4): a MaBiS-ZP's Aktivierung or
+    /// Deaktivierung forwarded to this participant, which records it and
+    /// answers nothing ([`ZpSerie::weiterleitung_an`]).
+    ///
+    /// The fields are those of [`Self::ReceiveAnfrage`]; `pid` must be the
+    /// series' Weiterleitung code — for the series sharing 55062/55063 the same
+    /// code again, for the monatliche AAÜZ 55205/55208/55211/55214.
+    ReceiveWeiterleitung {
+        /// The forward's BGM document and IDE transaction numbers.
+        original: ZpRequestReference,
+        /// Prüfidentifikator of the inbound UTILMD.
+        pid: Pruefidentifikator,
+        /// Which Summenzeitreihe — and axis — the MaBiS-Zählpunkt belongs to.
+        serie: ZpSerie,
+        /// Activation or deactivation.
+        vorgang: ZpVorgang,
+        /// MaBiS-Zählpunkt, as it arrived.
+        mabis_zp_id: String,
+        /// MP-ID of the forwarding party.
+        sender: MarktpartnerCode,
+        /// MP-ID of this participant.
+        receiver: MarktpartnerCode,
+        /// Billing period the Vorgang takes effect in.
+        billing_period: BillingPeriod,
+        /// EDIFACT document date (`YYYYMMDD`).
+        document_date: String,
+        /// EDIFACT message reference.
+        message_ref: MessageRef,
+        /// `true` if AHB profile validation passed.
+        validation_passed: bool,
+        /// Validation errors collected by the AHB validator.
+        validation_errors: Vec<String>,
+    },
     /// Inbound 55071 / 55072 — a BKV activates or deactivates a
     /// Zuordnungsermächtigung at this NB.
     ///
@@ -1226,6 +1442,27 @@ pub enum ZpLifecycleCommand {
         validation_passed: bool,
         /// Validation errors collected by the AHB validator.
         validation_errors: Vec<String>,
+    },
+    /// Send a 55071 / 55072 as the BKV to the NB.
+    ///
+    /// No Antwort follows: MaBiS Kap. 10.2.2 / 10.3.2 has the NB clear an
+    /// error manually with the BKV, so the process ends once the message is
+    /// queued.
+    SendZuordnungsermaechtigung {
+        /// Aktivierung (55071) or Deaktivierung (55072).
+        vorgang: ZpVorgang,
+        /// The key and the day.
+        ermaechtigung: Zuordnungsermaechtigung,
+        /// MP-ID of this BKV.
+        sender: MarktpartnerCode,
+        /// MP-ID of the NB.
+        empfaenger: MarktpartnerCode,
+        /// `BGM` DE 1004 and `IDE+24` DE 7402.
+        original: ZpRequestReference,
+        /// The German day the message is sent — the MaBiS date rules read it.
+        heute: time::Date,
+        /// EDIFACT message reference.
+        message_ref: MessageRef,
     },
     /// Raise the Aktivierung/Deaktivierung as the requesting party.
     ///
@@ -1356,6 +1593,55 @@ impl Workflow for MabisZpLifecycleWorkflow {
                 receiver: receiver.clone(),
                 billing_period: billing_period.clone(),
                 document_date: document_date.clone(),
+                message_ref: message_ref.clone(),
+            })),
+
+            ZpLifecycleEvent::WeiterleitungErhalten {
+                original,
+                pruefidentifikator,
+                vorgang,
+                serie,
+                mabis_zp_id,
+                sender,
+                receiver,
+                billing_period,
+                document_date,
+                message_ref,
+            } => ZpLifecycleState::Erfasst(Box::new(ZpLifecycleData {
+                reply: None,
+                original: Some(original.clone()),
+                pruefidentifikator: *pruefidentifikator,
+                vorgang: *vorgang,
+                serie: *serie,
+                mabis_zp_id: mabis_zp_id.clone(),
+                sender: sender.clone(),
+                receiver: receiver.clone(),
+                billing_period: billing_period.clone(),
+                document_date: document_date.clone(),
+                message_ref: message_ref.clone(),
+            })),
+
+            ZpLifecycleEvent::ZuordnungsermaechtigungGesendet {
+                original,
+                pruefidentifikator,
+                vorgang,
+                sender,
+                empfaenger,
+                zuordnungsermaechtigung,
+                message_ref,
+            } => ZpLifecycleState::Erfasst(Box::new(ZpLifecycleData {
+                reply: None,
+                original: Some(original.clone()),
+                pruefidentifikator: *pruefidentifikator,
+                vorgang: *vorgang,
+                serie: ZpSerie::Zuordnungsermaechtigung,
+                mabis_zp_id: String::new(),
+                sender: sender.clone(),
+                receiver: empfaenger.clone(),
+                billing_period: BillingPeriod::new(
+                    zuordnungsermaechtigung.datum.get(..6).unwrap_or(""),
+                ),
+                document_date: zuordnungsermaechtigung.nachrichtendatum.clone(),
                 message_ref: message_ref.clone(),
             })),
 
@@ -1551,6 +1837,58 @@ impl Workflow for MabisZpLifecycleWorkflow {
                 Ok(vec![erhalten].into())
             }
 
+            ZpLifecycleCommand::ReceiveWeiterleitung {
+                original,
+                pid,
+                serie,
+                vorgang,
+                mabis_zp_id,
+                sender,
+                receiver,
+                billing_period,
+                document_date,
+                message_ref,
+                validation_passed,
+                validation_errors,
+            } => {
+                if !matches!(state, ZpLifecycleState::New) {
+                    // Idempotent: a redelivered Weiterleitung is a no-op.
+                    return Ok(vec![].into());
+                }
+                if !original.identifies(serie, mabis_zp_id.as_str()) {
+                    return Err(WorkflowError::rejected(
+                        "a MaBiS-ZP Weiterleitung requires BGM, IDE and the delivery points of its series",
+                    ));
+                }
+                let familie = familie_for(serie, vorgang)
+                    .filter(|f| f.weiterleitung == Some(pid.as_u32()))
+                    .ok_or_else(|| {
+                        WorkflowError::rejected(format!(
+                            "PID {pid} ist keine Weiterleitung von {} / {vorgang:?}",
+                            serie.label()
+                        ))
+                    })?;
+                if !validation_passed {
+                    return Ok(vec![ZpLifecycleEvent::ValidationFailed {
+                        reason: validation_errors.join("; "),
+                    }]
+                    .into());
+                }
+                Ok(vec![ZpLifecycleEvent::WeiterleitungErhalten {
+                    original,
+                    pruefidentifikator: pid,
+                    vorgang: familie.vorgang,
+                    serie: familie.serie,
+                    mabis_zp_id,
+                    sender,
+                    receiver,
+                    billing_period,
+                    document_date,
+                    message_ref,
+                }]
+                .into())
+            }
+
             ZpLifecycleCommand::ReceiveZuordnungsermaechtigung {
                 pid,
                 vorgang,
@@ -1613,6 +1951,93 @@ impl Workflow for MabisZpLifecycleWorkflow {
                     events,
                     outbox: vec![PendingOutbox::new("ProcessCompleted", "", payload)],
                     deadlines: Vec::new(),
+                })
+            }
+
+            ZpLifecycleCommand::SendZuordnungsermaechtigung {
+                vorgang,
+                ermaechtigung,
+                sender,
+                empfaenger,
+                original,
+                heute,
+                message_ref,
+            } => {
+                if !matches!(state, ZpLifecycleState::New) {
+                    // Idempotent: a retried dispatch is a no-op.
+                    return Ok(vec![].into());
+                }
+                let familie = familie_for(ZpSerie::Zuordnungsermaechtigung, vorgang)
+                    .expect("both Vorgänge of the Zuordnungsermächtigung are families");
+                if original.document.trim().is_empty() || original.transaction.trim().is_empty() {
+                    return Err(WorkflowError::rejected(
+                        "a Zuordnungsermächtigung requires BGM and IDE numbers",
+                    ));
+                }
+                if ermaechtigung.zeitreihentyp.trim().is_empty() {
+                    return Err(WorkflowError::rejected(
+                        "a Zuordnungsermächtigung requires its Zeitreihentyp",
+                    ));
+                }
+                if let Some(verstoss) = ermaechtigung.verstoss(vorgang, heute) {
+                    return Err(WorkflowError::rejected(verstoss));
+                }
+                let pid = Pruefidentifikator::new(familie.anfrage).map_err(|e| {
+                    WorkflowError::rejected(format!("invalid Anfrage PID {}: {e}", familie.anfrage))
+                })?;
+                let angaben = ermaechtigung.angaben(heute);
+                // UTILMD AHB Strom 2.2 Kap. 13.5: `SG4 DTM+158` / `159`, one
+                // `SG8 SEQ+Z22` with the Bilanzierungsgebiet, Bilanzkreis and
+                // Zeitreihentyp, and the Lieferant in `SG12 NAD+VY`.
+                let cci = |kategorie: &str, wert: &str| mako_engine::payload::StammdatenSegment {
+                    tag: "CCI".into(),
+                    elemente: vec![vec![kategorie.into()], vec![], vec![wert.into()]],
+                };
+                let mut payload = UtilmdPayload {
+                    pid: familie.anfrage,
+                    document_number: Some(original.document.clone()),
+                    vorgangsnummer: Some(original.transaction.clone()),
+                    sender: sender.as_str().to_owned(),
+                    receiver: Some(empfaenger.as_str().to_owned()),
+                    beteiligte_marktpartner: vec![ermaechtigung.lf.as_str().to_owned()],
+                    stammdaten: mako_engine::payload::Stammdaten {
+                        bloecke: vec![mako_engine::payload::StammdatenBlock {
+                            seq: "Z22".into(),
+                            zeitraum_id: None,
+                            segmente: vec![
+                                cci("Z20", ermaechtigung.bilanzierungsgebiet.as_ref()),
+                                cci("Z19", ermaechtigung.bilanzkreis.as_ref()),
+                                cci("15", "Z21"),
+                                mako_engine::payload::StammdatenSegment {
+                                    tag: "CAV".into(),
+                                    elemente: vec![vec![ermaechtigung.zeitreihentyp.clone()]],
+                                },
+                            ],
+                        }],
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                match vorgang {
+                    ZpVorgang::Aktivierung => {
+                        payload.bilanzierungsbeginn = Some(angaben.datum.clone());
+                    }
+                    ZpVorgang::Deaktivierung => {
+                        payload.bilanzierungsende = Some(angaben.datum.clone());
+                    }
+                }
+                Ok(WorkflowOutput {
+                    events: vec![ZpLifecycleEvent::ZuordnungsermaechtigungGesendet {
+                        original,
+                        pruefidentifikator: pid,
+                        vorgang,
+                        sender,
+                        empfaenger: empfaenger.clone(),
+                        zuordnungsermaechtigung: angaben,
+                        message_ref,
+                    }],
+                    outbox: vec![PendingOutbox::typed(empfaenger.as_str(), &payload)],
+                    deadlines: vec![],
                 })
             }
 
@@ -2289,6 +2714,148 @@ mod tests {
         assert_eq!(nb.antwort_ebd, Some("E_0078"));
     }
 
+    // ── Prozessschritt 4 received ──────────────────────────────────────────
+
+    fn forward(serie: ZpSerie, vorgang: ZpVorgang, pid: u32) -> ZpLifecycleCommand {
+        let ZpLifecycleCommand::ReceiveAnfrage {
+            original,
+            serie,
+            vorgang,
+            mabis_zp_id,
+            sender,
+            receiver,
+            billing_period,
+            document_date,
+            message_ref,
+            validation_passed,
+            validation_errors,
+            ..
+        } = receive_with_pid(serie, vorgang, pid)
+        else {
+            unreachable!("receive_with_pid builds ReceiveAnfrage")
+        };
+        ZpLifecycleCommand::ReceiveWeiterleitung {
+            original,
+            pid: Pruefidentifikator::new(pid).expect("valid PID"),
+            serie,
+            vorgang,
+            mabis_zp_id,
+            sender,
+            receiver,
+            billing_period,
+            document_date,
+            message_ref,
+            validation_passed,
+            validation_errors,
+        }
+    }
+
+    /// Every series with a Weiterleitung names who receives it, and only those.
+    #[test]
+    fn each_forwarded_series_names_its_recipient() {
+        for f in ZP_FAMILIEN {
+            assert_eq!(
+                f.weiterleitung.is_some(),
+                f.serie.weiterleitung_an().is_some(),
+                "{}",
+                f.serie.label()
+            );
+        }
+        assert_eq!(
+            ZpSerie::BilanzkreissummenzeitreiheNb.weiterleitung_an(),
+            Some("BKV")
+        );
+        assert_eq!(
+            ZpSerie::BilanzkreissummenzeitreiheUenb.weiterleitung_an(),
+            Some("BKV")
+        );
+        assert_eq!(
+            ZpSerie::MonatlicheAauezBkvAnfNb.weiterleitung_an(),
+            Some("BKV")
+        );
+        assert_eq!(
+            ZpSerie::Deltazeitreihenuebertrag.weiterleitung_an(),
+            Some("NB")
+        );
+        assert_eq!(
+            ZpSerie::NetzgangzeitreiheNzr.weiterleitung_an(),
+            Some("ÜNB")
+        );
+    }
+
+    /// A received forward is recorded and owes nothing: no outbox, terminal,
+    /// and no Antwort can follow it.
+    #[test]
+    fn a_received_weiterleitung_is_recorded_without_an_answer() {
+        for (serie, vorgang, pid) in [
+            (
+                ZpSerie::BilanzkreissummenzeitreiheNb,
+                ZpVorgang::Aktivierung,
+                55062,
+            ),
+            (
+                ZpSerie::BilanzkreissummenzeitreiheUenb,
+                ZpVorgang::Deaktivierung,
+                55063,
+            ),
+            (ZpSerie::MonatlicheAauezBkvLf, ZpVorgang::Aktivierung, 55205),
+            (
+                ZpSerie::MonatlicheAauezBkvAnfNb,
+                ZpVorgang::Deaktivierung,
+                55214,
+            ),
+        ] {
+            let out = MabisZpLifecycleWorkflow::handle(
+                &ZpLifecycleState::New,
+                forward(serie, vorgang, pid),
+            )
+            .expect("a forward is recorded");
+            assert!(out.outbox.is_empty(), "{pid}");
+            let state = fold(&out.events);
+            let ZpLifecycleState::Erfasst(data) = &state else {
+                panic!("{pid}: {state:?}")
+            };
+            assert_eq!((data.serie, data.vorgang), (serie, vorgang));
+            let answer = ZpLifecycleCommand::SendAntwort {
+                bestaetigt: true,
+                grund: None,
+            };
+            assert!(
+                MabisZpLifecycleWorkflow::handle(&state, answer).is_err(),
+                "{pid}: no Antwort follows a forward"
+            );
+        }
+    }
+
+    /// The code must be the series' Weiterleitung: a 55203 is the BIKO's
+    /// Anfrage, not its forward, and a series without a forward has none.
+    #[test]
+    fn a_weiterleitung_on_a_foreign_code_is_refused() {
+        for (serie, vorgang, pid) in [
+            (ZpSerie::MonatlicheAauezBkvLf, ZpVorgang::Aktivierung, 55203),
+            (
+                ZpSerie::Abrechnungssummenzeitreihe,
+                ZpVorgang::Aktivierung,
+                55062,
+            ),
+            (
+                ZpSerie::BilanzkreissummenzeitreiheNb,
+                ZpVorgang::Aktivierung,
+                55063,
+            ),
+        ] {
+            assert!(
+                MabisZpLifecycleWorkflow::handle(
+                    &ZpLifecycleState::New,
+                    forward(serie, vorgang, pid)
+                )
+                .is_err(),
+                "{pid} for {}",
+                serie.label()
+            );
+        }
+    }
+
     // ── The 30.09.2026 cut ──────────────────────────────────────────────────
 
     #[test]
@@ -2868,6 +3435,136 @@ mod tests {
         for bad in ["2026", "", "202613"] {
             assert_eq!(super::abrechnungszeitraum_beginn(bad), None, "{bad:?}");
         }
+    }
+
+    fn tag(y: i32, m: time::Month, d: u8) -> time::Date {
+        time::Date::from_calendar_date(y, m, d).expect("a day")
+    }
+
+    fn sende_ermaechtigung(
+        vorgang: ZpVorgang,
+        datum: time::Date,
+        heute: time::Date,
+    ) -> Result<WorkflowOutput<ZpLifecycleEvent>, WorkflowError> {
+        MabisZpLifecycleWorkflow::handle(
+            &ZpLifecycleState::New,
+            ZpLifecycleCommand::SendZuordnungsermaechtigung {
+                vorgang,
+                ermaechtigung: Zuordnungsermaechtigung {
+                    lf: mp("9900357000004"),
+                    bilanzkreis: crate::BilanzkreisId::new("11XBK-LF-------9").expect("an EIC"),
+                    bilanzierungsgebiet: crate::BilanzierungsgebietId::new("11YB-TENNET----U")
+                        .expect("an EIC"),
+                    zeitreihentyp: "SLS".into(),
+                    datum,
+                },
+                sender: mp("9900000000019"),
+                empfaenger: mp("9900357000011"),
+                original: ZpRequestReference {
+                    document: "DOK1".into(),
+                    transaction: "VORGANG1".into(),
+                    related_point: None,
+                },
+                heute,
+                message_ref: MessageRef::new("M1"),
+            },
+        )
+    }
+
+    /// The BKV's 55071 carries the key in `SEQ+Z22`, the LF in `NAD+VY`
+    /// and the day in `DTM+158`, and ends the process: no Antwort follows.
+    #[test]
+    fn a_bkv_sends_its_zuordnungsermaechtigung_and_owes_nothing_more() {
+        use mako_engine::workflow::OccupiesBusinessKey as _;
+        let out = sende_ermaechtigung(
+            ZpVorgang::Aktivierung,
+            tag(2026, time::Month::August, 1),
+            tag(2026, time::Month::July, 20),
+        )
+        .expect("accepted");
+        let [outbox] = out.outbox.as_slice() else {
+            panic!("one message");
+        };
+        let payload: UtilmdPayload =
+            serde_json::from_value(outbox.payload.clone()).expect("a UTILMD payload");
+        assert_eq!(payload.pid, 55_071);
+        assert_eq!(payload.bilanzierungsbeginn.as_deref(), Some("20260801"));
+        assert_eq!(payload.beteiligte_marktpartner, ["9900357000004"]);
+        let block = &payload.stammdaten.bloecke[0];
+        assert_eq!(block.seq, "Z22");
+        let werte: Vec<_> = block.segmente.iter().map(|s| s.elemente.clone()).collect();
+        assert!(werte.contains(&vec![
+            vec!["Z19".into()],
+            vec![],
+            vec!["11XBK-LF-------9".into()]
+        ]));
+        assert!(werte.contains(&vec![
+            vec!["Z20".into()],
+            vec![],
+            vec!["11YB-TENNET----U".into()]
+        ]));
+        assert!(werte.contains(&vec![vec!["SLS".to_owned()]]));
+        let state = fold(&out.events);
+        assert_eq!(state.label(), "Erfasst");
+        assert!(!state.occupies_business_key());
+    }
+
+    /// MaBiS Kap. 10.2.2 / 10.3.2: an Aktivierung reaches back to the 1. of
+    /// the current month at most; a Deaktivierung ends on a 1. only, at least
+    /// 5 WT ahead.
+    #[test]
+    fn the_mabis_date_rules_refuse_the_bkvs_own_message() {
+        let heute = tag(2026, time::Month::July, 20);
+        assert!(
+            sende_ermaechtigung(
+                ZpVorgang::Aktivierung,
+                tag(2026, time::Month::July, 1),
+                heute
+            )
+            .is_ok()
+        );
+        assert!(
+            sende_ermaechtigung(
+                ZpVorgang::Aktivierung,
+                tag(2026, time::Month::June, 30),
+                heute
+            )
+            .is_err()
+        );
+        assert!(
+            sende_ermaechtigung(
+                ZpVorgang::Deaktivierung,
+                tag(2026, time::Month::August, 15),
+                heute
+            )
+            .is_err()
+        );
+        assert!(
+            sende_ermaechtigung(
+                ZpVorgang::Deaktivierung,
+                tag(2026, time::Month::August, 1),
+                heute
+            )
+            .is_ok()
+        );
+        // 01.08.2026 is a Saturday: the fifth Werktag before it is Mon 27.07.,
+        // the last day the Deaktivierung may be sent.
+        let erster = tag(2026, time::Month::August, 1);
+        assert!(
+            sende_ermaechtigung(
+                ZpVorgang::Deaktivierung,
+                erster,
+                tag(2026, time::Month::July, 27)
+            )
+            .is_ok()
+        );
+        let err = sende_ermaechtigung(
+            ZpVorgang::Deaktivierung,
+            erster,
+            tag(2026, time::Month::July, 28),
+        )
+        .expect_err("too late");
+        assert!(err.to_string().contains("2026-07-27"), "{err}");
     }
 }
 

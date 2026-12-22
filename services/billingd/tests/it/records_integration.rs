@@ -2879,9 +2879,8 @@ async fn the_erp_webhook_receives_an_issued_event_signed_with_its_secret() {
         .expect("the delivery arrives")
         .expect("a delivery");
     let id = mako_service::webhook::verify_request(Some(b"erp-secret"), &headers, &body)
-        .expect("signed with erp_hmac_secret")
-        .expect("a webhook-id");
-    assert_eq!(id.0, ce.id, "webhook-id is the CloudEvent id");
+        .expect("signed with erp_hmac_secret");
+    assert_eq!(id.as_str(), ce.id, "webhook-id is the CloudEvent id");
     let received: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(received["source"], ce.source);
     assert_eq!(received["data"]["lf_mp_id"], "9900357000028");

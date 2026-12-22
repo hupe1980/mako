@@ -2100,6 +2100,269 @@ fn two_products_in_one_produktpaket_keep_their_own_values() {
     assert_eq!(groesse.prozent_wert(), Some("40"));
 }
 
+/// A 55001-shaped Anmeldung carrying `pakete`, serialised under `pid`.
+#[cfg(feature = "utilmd")]
+#[expect(
+    clippy::result_large_err,
+    reason = "the tests match on the crate's own Error, as a caller would"
+)]
+fn anmeldung_mit(
+    pid: u32,
+    pakete: Vec<edi_energy::utilmd_codes::Produktpaket>,
+) -> Result<Vec<u8>, edi_energy::Error> {
+    use edi_energy::utilmd_codes::{Transaktionsgrund, transaktionsgrund};
+
+    let mut tx = edi_energy::builders::UtilmdBuilder::new(Release::new("S2.1"))
+        .pruefidentifikator(Pruefidentifikator::new(pid).expect("valid PID"))
+        .sender("4012345000023")
+        .receiver("9900357000004")
+        .document_date("202608280900")
+        .transaction("VORGANG-0001")
+        .date(dtm::BEGINN_ZUM, "202610312300")
+        .transaktionsgrund(Transaktionsgrund::verbrauchende_malo(
+            transaktionsgrund::WECHSEL,
+        ));
+    for paket in pakete {
+        tx = tx.produktpaket(paket);
+    }
+    tx.marktlokation("51238696781")
+        .stammdaten("Z01")
+        .cci("", "Z15")
+        .done()
+        .stammdaten("Z75")
+        .cci("Z61", "ZF9")
+        .cav("ZU5")
+        .done()
+        .kunde_des_lf(["Mustermann".to_owned()], "Z01")
+        .anschrift(
+            "Z04",
+            ["Mustermann".to_owned()],
+            "Z01",
+            "Musterstr. 1",
+            "Berlin",
+            "10115",
+            "DE",
+        )
+        .done()
+        .serialize()
+}
+
+#[cfg(feature = "utilmd")]
+fn utilmd_of(bytes: &[u8]) -> edi_energy::messages::utilmd::UtilmdMessage {
+    match Platform::with_all_profiles()
+        .parse(bytes)
+        .expect("must re-parse")
+    {
+        edi_energy::AnyMessage::Utilmd(u) => u,
+        other => panic!("expected UTILMD, got {other:?}"),
+    }
+}
+
+/// Every optional product of Codeliste der Konfigurationen 1.4 Kap.
+/// 6.1.2–6.1.4 — each Eigenschaft, each Jahresverbrauchsprognose — survives
+/// the round trip inside a `Z02` Paket on a PID it is bestellbar über.
+#[cfg(feature = "utilmd")]
+#[test]
+fn every_optional_product_round_trips() {
+    use edi_energy::utilmd_codes::{
+        BilanzkreisId, OPTIONALE_PRODUKTE, Produkt, Produktpaket, Umsetzungsgrad,
+    };
+
+    let bk = BilanzkreisId::new("11XBK-STD------Y").unwrap();
+    let mut checked = 0;
+    for def in OPTIONALE_PRODUKTE {
+        let pid = def.bestellbar_ueber[0];
+        let produkte: Vec<Produkt> = if def.eigenschaften.is_empty() {
+            vec![Produkt {
+                produkt_code: def.produkt_code.to_owned(),
+                eigenschaft: None,
+                wert: Some("4200".to_owned()),
+            }]
+        } else {
+            def.eigenschaften
+                .iter()
+                .map(|e| Produkt::mit_eigenschaft(e).expect("a Codeliste Eigenschaft"))
+                .collect()
+        };
+        for produkt in produkte {
+            let paket = Produktpaket::mit_umsetzung(1, &bk, Umsetzungsgrad::InTeilen, [produkt]);
+            let bytes = anmeldung_mit(pid, vec![paket.clone()])
+                .unwrap_or_else(|e| panic!("{} on {pid}: {e}", def.produkt_code));
+            let raw = String::from_utf8_lossy(&bytes).into_owned();
+            assert!(raw.contains("CCI+Z65+++Z02"), "{raw}");
+            let msg = utilmd_of(&bytes);
+            let tx = msg.transactions().first().expect("one Vorgang");
+            assert_eq!(tx.produktpakete().expect("readable"), vec![paket]);
+            checked += 1;
+        }
+    }
+    // 19 Eigenschaften in 6.1.2, 19 in 6.1.3, 22 in 6.1.4, plus the three
+    // Jahresverbrauchsprognosen.
+    assert_eq!(checked, 63);
+}
+
+/// Two Pakete, each mixing the mandatory Bilanzkreis with optional products,
+/// come back in their Priorisierung with their own Umsetzungsgrad — and the
+/// message still validates against the 55001 column.
+#[cfg(feature = "utilmd")]
+#[test]
+fn a_paket_mixing_mandatory_and_optional_products_round_trips_both() {
+    use edi_energy::EdiEnergyMessage;
+    use edi_energy::utilmd_codes::{
+        BilanzkreisId, Produkt, Produktpaket, Prognosewert, Umsetzungsgrad,
+    };
+
+    let bk = BilanzkreisId::new("11XBK-STD------Y").unwrap();
+    let erstes = Produktpaket::mit_umsetzung(
+        1,
+        &bk,
+        Umsetzungsgrad::Vollumfaenglich,
+        [
+            Produkt::mit_eigenschaft("9991000002107").unwrap(), // iMS
+            Produkt::mit_eigenschaft("9991000002785").unwrap(), // Kraft / Licht
+            Produkt::mit_eigenschaft("9991000002793").unwrap(), // Wärme / Kälte
+            Produkt::jahresverbrauchsprognose(Prognosewert::Maximal, 100_000),
+        ],
+    );
+    let zweites = Produktpaket::mit_umsetzung(
+        2,
+        &bk,
+        Umsetzungsgrad::InTeilen,
+        [
+            Produkt::mit_eigenschaft("9991000003288").unwrap(), // Ausschluss iMS
+            Produkt::mit_eigenschaft("9991000002131").unwrap(), // Modul 1
+        ],
+    );
+    let bytes = anmeldung_mit(55001, vec![erstes.clone(), zweites.clone()]).expect("serialises");
+    let raw = String::from_utf8_lossy(&bytes).into_owned();
+    assert!(raw.contains("CAV+Z75") && raw.contains("CAV+Z76"), "{raw}");
+
+    let msg = utilmd_of(&bytes);
+    let report = msg.validate().expect("profile is registered");
+    let errors: Vec<_> = report
+        .iter_issues()
+        .filter(|i| i.severity == edifact::ValidationSeverity::Error)
+        .map(|i| i.message.clone())
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}");
+
+    let tx = msg.transactions().first().expect("one Vorgang");
+    assert_eq!(tx.bilanzkreis(), Some("11XBK-STD------Y"));
+    assert_eq!(tx.produktpakete().expect("readable"), vec![erstes, zweites]);
+}
+
+/// Bedingung `[67]` keys the 55001 Marktlokation group on one product code:
+/// the group is owed only where no Paket asks to form a ruhende Marktlokation
+/// (`9991000002933`). Any other Produkteigenschaft leaves it owed, and that
+/// one switches it off — so the code, not the mere `CAV+ZH9`, is what counts.
+#[cfg(feature = "utilmd")]
+#[test]
+fn only_the_ruhende_marktlokation_code_switches_the_marktlokation_group_off() {
+    use edi_energy::EdiEnergyMessage;
+    use edi_energy::utilmd_codes::{BilanzkreisId, Produkt, Produktpaket, Umsetzungsgrad};
+
+    let bk = BilanzkreisId::new("11XBK-STD------Y").unwrap();
+    let errors_with = |eigenschaft: &str| -> Vec<String> {
+        let paket = Produktpaket::mit_umsetzung(
+            1,
+            &bk,
+            Umsetzungsgrad::Vollumfaenglich,
+            [Produkt::mit_eigenschaft(eigenschaft).unwrap()],
+        );
+        let msg = utilmd_of(&anmeldung_mit(55001, vec![paket]).expect("serialises"));
+        msg.validate()
+            .expect("profile is registered")
+            .iter_issues()
+            .filter(|i| i.severity == edifact::ValidationSeverity::Error)
+            .map(|i| i.message.clone())
+            .collect()
+    };
+    assert!(errors_with("9991000002925").is_empty());
+    let ruhend = errors_with("9991000002933");
+    assert!(
+        ruhend
+            .iter()
+            .any(|e| e.contains("SG5") && e.contains("[67]")),
+        "{ruhend:?}"
+    );
+}
+
+/// The Codeliste's own limits are refused before anything is written: an
+/// optional product on a PID it is not „bestellbar über", a Produkt-Code past
+/// its „Maximale Wiederholbarkeit … je Produktpaket-ID", and a value where
+/// the product takes an Eigenschaft.
+#[cfg(feature = "utilmd")]
+#[test]
+fn a_paket_the_codeliste_does_not_admit_is_refused() {
+    use edi_energy::utilmd_codes::{BilanzkreisId, Produkt, Produktpaket, Umsetzungsgrad};
+
+    let bk = BilanzkreisId::new("11XBK-STD------Y").unwrap();
+    let paket = |p: Vec<Produkt>| Produktpaket::mit_umsetzung(1, &bk, Umsetzungsgrad::InTeilen, p);
+
+    // Empfänger der Vergütung zur Einspeisung: bestellbar über 55077, 55601 only.
+    let einspeisung = Produkt::mit_eigenschaft("9991000002264").unwrap();
+    assert!(matches!(
+        anmeldung_mit(55001, vec![paket(vec![einspeisung])]),
+        Err(edi_energy::Error::Produktpaket { .. })
+    ));
+    // Art der E-Mobilität: once per Produktpaket-ID.
+    let wallbox = Produkt::mit_eigenschaft("9991000002892").unwrap();
+    let ladepark = Produkt::mit_eigenschaft("9991000002917").unwrap();
+    assert!(matches!(
+        anmeldung_mit(55001, vec![paket(vec![wallbox, ladepark])]),
+        Err(edi_energy::Error::Produktpaket { .. })
+    ));
+    // Steuerbare Ressource carries an Eigenschaft, not a value.
+    let ohne_eigenschaft = Produkt {
+        produkt_code: "9991000002751".to_owned(),
+        eigenschaft: None,
+        wert: Some("1".to_owned()),
+    };
+    assert!(matches!(
+        anmeldung_mit(55001, vec![paket(vec![ohne_eigenschaft])]),
+        Err(edi_energy::Error::Produktpaket { .. })
+    ));
+    assert!(Produkt::mit_eigenschaft("9991000002082").is_err());
+}
+
+/// A Paket whose `SEQ+ZH0` lost its `CCI+Z65` is refused on read: guessing
+/// `Z01` or `Z02` would decide the Zuordnung for the sender.
+#[cfg(feature = "utilmd")]
+#[test]
+fn an_inbound_paket_without_its_umsetzungsgrad_is_refused() {
+    use edi_energy::utilmd_codes::{BilanzkreisId, Produktpaket};
+
+    let bk = BilanzkreisId::new("11XBK-STD------Y").unwrap();
+    let bytes = anmeldung_mit(55001, vec![Produktpaket::bilanzkreis(&bk)]).expect("serialises");
+    let raw = String::from_utf8_lossy(&bytes).replace("CCI+Z65+++Z01'", "");
+    let raw = fix_segment_count(&raw);
+    let msg = utilmd_of(raw.as_bytes());
+    let tx = msg.transactions().first().expect("one Vorgang");
+    assert!(matches!(
+        tx.produktpakete(),
+        Err(edi_energy::Error::Produktpaket { .. })
+    ));
+}
+
+/// Recount `UNT` DE 0074 after a segment was cut out of a message.
+#[cfg(feature = "utilmd")]
+fn fix_segment_count(raw: &str) -> String {
+    let segs: Vec<&str> = raw.split('\'').collect();
+    let unh = segs
+        .iter()
+        .position(|s| s.trim_start().starts_with("UNH+"))
+        .unwrap();
+    let unt = segs
+        .iter()
+        .position(|s| s.trim_start().starts_with("UNT+"))
+        .unwrap();
+    let count = unt - unh + 1;
+    let fields: Vec<&str> = segs[unt].trim_start().split('+').collect();
+    let mut out: Vec<String> = segs.iter().map(|s| (*s).to_owned()).collect();
+    out[unt] = format!("UNT+{count}+{}", fields[2]);
+    out.join("'")
+}
+
 /// The same product carries three Produkteigenschaften and only one of them is
 /// a share. An Aufteilungsfaktor read as a percentage would put a number that
 /// is not a share into `E_0623` Prüfschritte 510–530.

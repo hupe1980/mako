@@ -61,7 +61,7 @@ fn each_role_registers_its_module_set() {
         (Rolle::MsbStrom, &["gpke", "wim", "geli-gas"]),
         (Rolle::MsbGas, &["wim", "geli-gas"]),
         (Rolle::EsaStrom, &["wim"]),
-        (Rolle::BkvStrom, &["mabis"]),
+        (Rolle::BkvStrom, &["gpke", "mabis"]),
         (Rolle::TkGas, &["mako-gabi-gas"]),
         (Rolle::EivStrom, &["redispatch-eiv"]),
     ];
@@ -114,19 +114,32 @@ fn an_lf_strom_deployment_registers_no_network_module() {
     }
 }
 
-/// A BKV-only deployment loads the BKV side of MaBiS and nothing else.
+/// A BKV-only deployment loads the BKV side of MaBiS and the PARTIN it
+/// receives, and nothing else.
 ///
-/// The Bilanzkreisverantwortlicher is party to no GPKE, WiM, NZR-EMob or
-/// Redispatch process; MaBiS loads with its own PIDs only
-/// (`mako_mabis::BKV_PIDS`).
+/// The Bilanzkreisverantwortlicher is party to no GPKE Lieferantenwechsel,
+/// WiM, NZR-EMob or Redispatch process; MaBiS loads with its own PIDs only
+/// (`mako_mabis::BKV_PIDS`), and GPKE with the NB's 37001, the BIKO's 37004
+/// and the ÜNB's 37005 (Anwendungsübersicht der Prüfidentifikatoren 4.0,
+/// lfd. Nr. 25850, 25970, 26010).
 #[test]
-fn a_bkv_strom_deployment_loads_mabis_alone() {
-    let names: Vec<&str> =
-        makod::startup::modules_for(&std::iter::once(makod::deployment::Rolle::BkvStrom).collect())
-            .iter()
-            .map(|m| m.name())
-            .collect();
-    assert_eq!(names, ["mabis"]);
+fn a_bkv_strom_deployment_loads_mabis_and_its_partin() {
+    let modules =
+        makod::startup::modules_for(&std::iter::once(makod::deployment::Rolle::BkvStrom).collect());
+    let names: Vec<&str> = modules.iter().map(|m| m.name()).collect();
+    assert_eq!(names, ["gpke", "mabis"]);
+
+    let mut router = mako_engine::pid_router::PidRouter::new();
+    for m in &modules {
+        m.register_pids(&mut router);
+    }
+    for pid in [37001, 37004, 37005] {
+        assert_eq!(router.route(pid), Some("gpke-partin"), "{pid}");
+    }
+    // Its own 37003 it sends; the LF's 37000 and the Anmeldung are not its.
+    for pid in [37000, 37003, 55001, 19110] {
+        assert_eq!(router.route(pid), None, "{pid}");
+    }
 }
 
 /// The two sides of Redispatch 2.0 never share a deployment role: a

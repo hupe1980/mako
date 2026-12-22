@@ -33,11 +33,10 @@ import { useT } from "../i18n";
 import { VorschlagKarte } from "./Fragen";
 
 const WAHL =
-  "focus-ring flex h-9 cursor-default items-center rounded-control border border-separator px-4 text-body text-text-2 data-[disabled]:opacity-40 data-[hovered]:bg-fill data-[selected]:border-accent data-[selected]:bg-[color-mix(in_srgb,var(--accent)_10%,transparent)] data-[selected]:text-accent";
+  "flex h-9 cursor-default items-center rounded-control border border-separator px-4 text-body text-text-2 data-[disabled]:opacity-40 data-[hovered]:bg-fill data-[selected]:border-accent data-[selected]:bg-accent-fill data-[selected]:text-accent";
 const PRIMAER =
-  "focus-ring h-9 rounded-control bg-accent px-4 text-body font-semibold text-on-accent data-[disabled]:opacity-40";
-const FELD =
-  "focus-ring rounded-control border border-separator bg-surface px-3 py-2 text-body text-text outline-none";
+  "h-9 rounded-control bg-accent px-4 text-body font-semibold text-text-on-accent data-[disabled]:opacity-40";
+const FELD = "rounded-control border border-separator bg-surface px-3 py-2 text-body text-text";
 
 type Aktion = "buchen" | "verwerfen";
 
@@ -268,7 +267,7 @@ export function GeparktEntscheiden({
           )}
           {!wartet && vorschlag?.status === "running" && (
             <p role="status" className="m-0 flex items-center gap-2 text-caption text-ai">
-              <Icon name="sparkle" size={12} className="animate-pulse" />
+              <Icon name="sparkle" size={12} className="motion-safe:animate-pulse" />
               {k.prueft}
             </p>
           )}

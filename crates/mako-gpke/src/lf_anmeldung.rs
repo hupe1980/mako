@@ -566,6 +566,9 @@ pub enum LfAnmeldungCommand {
         /// The Kunde's facts — **Muss on 55001**, `None` on every other
         /// Anfrage here, whose columns list none of them.
         kundendaten: Option<Box<Kundendaten>>,
+        /// `CCI+Z65` and the optional products beside the Bilanzkreis — the
+        /// renderer holds them to the Codeliste der Konfigurationen 1.4.
+        produktpaket: Option<Box<mako_engine::payload::ProduktpaketVorgabe>>,
     },
     /// Inbound NB/LFA response (55002/55003, 55005/55006, 55017, 55018, 55078, 55080) received via AS4.
     ///
@@ -732,6 +735,7 @@ impl Workflow for GpkeLfAnmeldungWorkflow {
                 transaktionsgrund_ergaenzung,
                 tranchengroesse,
                 kundendaten,
+                produktpaket,
             } => {
                 if !matches!(state, LfAnmeldungState::New) {
                     return Err(WorkflowError::invalid_state("New", state.label()));
@@ -880,6 +884,8 @@ impl Workflow for GpkeLfAnmeldungWorkflow {
                         transaktionsgrund_ergaenzung,
                         // `SG8 SEQ+Z79` Produkt 9991000002090 — Muss on ZW2.
                         tranchengroesse,
+                        // `CCI+Z65` and the optional products, as the LF chose.
+                        produktpaket: produktpaket.map(|p| *p),
                         // `92` on an Aufhebung 55004 ([7]/[11]).
                         dtm_qualifier,
                         // The 55001's Kunde: `SG8 SEQ+Z01`, `SEQ+Z75`, `SG12`.
@@ -1190,6 +1196,7 @@ mod tests {
             transaktionsgrund: grund,
             bilanzkreis: Some("11XBK-LF-------9".to_owned()),
             kundendaten: (pid == ANMELDUNG_PID).then(|| Box::new(kundendaten())),
+            produktpaket: None,
         }
     }
 
@@ -1230,7 +1237,59 @@ mod tests {
             transaktionsgrund_ergaenzung: erg.map(str::to_owned),
             tranchengroesse,
             kundendaten,
+            produktpaket: None,
         }
+    }
+
+    /// The LF's Produktpaket choice reaches the outbound payload unchanged:
+    /// a `Z02` request dropped on the way would go out as the renderer's
+    /// default `Z01`, and the NB would refuse a partial Zuordnung the LF
+    /// agreed to.
+    #[test]
+    fn the_anmeldung_carries_the_lfs_produktpaket_choice() {
+        use mako_engine::payload::{ProduktpaketVorgabe, Umsetzungsvorgabe};
+        let LfAnmeldungCommand::InitiateAnmeldung {
+            vorgangsnummer,
+            pid,
+            sender,
+            receiver,
+            location_id,
+            process_date,
+            transaktionsgrund,
+            bilanzkreis,
+            transaktionsgrund_ergaenzung,
+            tranchengroesse,
+            kundendaten,
+            ..
+        } = make_initiate(ANMELDUNG_PID)
+        else {
+            unreachable!()
+        };
+        let vorgabe = ProduktpaketVorgabe {
+            umsetzung: Umsetzungsvorgabe::InTeilen,
+            eigenschaften: vec!["9991000002107".to_owned()],
+            prognose_max_kwh: None,
+            prognose_min_kwh: None,
+            prognose_kwh: None,
+        };
+        let cmd = LfAnmeldungCommand::InitiateAnmeldung {
+            vorgangsnummer,
+            pid,
+            sender,
+            receiver,
+            location_id,
+            process_date,
+            transaktionsgrund,
+            bilanzkreis,
+            transaktionsgrund_ergaenzung,
+            tranchengroesse,
+            kundendaten,
+            produktpaket: Some(Box::new(vorgabe)),
+        };
+        let out = GpkeLfAnmeldungWorkflow::handle(&LfAnmeldungState::New, cmd).expect("sendable");
+        let payload = &out.outbox[0].payload;
+        assert_eq!(payload["produktpaket"]["umsetzung"], "in_teilen");
+        assert_eq!(payload["produktpaket"]["eigenschaften"][0], "9991000002107");
     }
 
     /// `SG4 STS+7` is Muss on the 55004 and the 55016, Grund and Ergänzung
@@ -1339,6 +1398,7 @@ mod tests {
             transaktionsgrund_ergaenzung: Some(erg.to_owned()),
             tranchengroesse: groesse,
             kundendaten: None,
+            produktpaket: None,
         }
     }
 

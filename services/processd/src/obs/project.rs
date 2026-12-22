@@ -99,14 +99,9 @@ pub async fn project(state: &ObsState, event: &serde_json::Value) -> Result<Proj
 
     let data = &event["data"];
 
-    // Extract fields — prefer forwarded CE extensions, fall back to data payload.
-    let pid = match event.get("makopid").or_else(|| data.get("pid")) {
-        Some(value) => value
-            .as_u64()
-            .and_then(|n| u32::try_from(n).ok())
-            .ok_or(ObsError::InvalidPid)?,
-        None => 0,
-    };
+    let pid = mako_service::webhook::event_pid(event)
+        .map_err(|_| ObsError::InvalidPid)?
+        .unwrap_or(0);
     super::domain::database_pid(pid)?;
 
     let workflow_name = event["makoworkflow"]
@@ -219,10 +214,28 @@ pub async fn project(state: &ObsState, event: &serde_json::Value) -> Result<Proj
             Some(_) => return Err(ObsError::ConflictingProjection(process_id)),
             None => Some(AnswerContext::Unresolved),
         }
+    } else if matches!(pid, 55_168 | 44_168) && ce_type == mako_events::mako::PROCESS_INITIATED {
+        if supplied.is_none() {
+            Some(AnswerContext::Unresolved)
+        } else if workflow_name == "wim-device-change"
+            && mdm_role.as_deref() == Some("MSB")
+            && crate::msb_module::MsbWechselPayload::parse(event).is_some()
+        {
+            Some(AnswerContext::Owed)
+        } else {
+            return Err(ObsError::ConflictingProjection(process_id));
+        }
     } else if pid == 17116 {
         Some(AnswerContext::Unresolved)
     } else {
-        ersteinbau_answer_context(pid, &workflow_name, mdm_role.as_deref(), data)
+        let context = ersteinbau_answer_context(pid, &workflow_name, mdm_role.as_deref(), data);
+        match (context, supplied.as_ref()) {
+            (Some(_), None) => Some(AnswerContext::Unresolved),
+            (Some(context), Some(reference)) if !announcement_matches(reference, context, data) => {
+                return Err(ObsError::ConflictingProjection(process_id));
+            }
+            _ => context,
+        }
     };
     if modell_2 && supplied.is_some() && answer_context == Some(AnswerContext::Unresolved) {
         return Err(ObsError::ConflictingProjection(process_id));
@@ -370,6 +383,34 @@ fn modell_2_answer_context(
     } else {
         AnswerContext::Unresolved
     }
+}
+
+fn announcement_matches(
+    reference: &mako_service::market_reference::MarketReference,
+    context: AnswerContext,
+    data: &serde_json::Value,
+) -> bool {
+    use mako_service::market_reference::Direction;
+    let (direction, from, to) = match context {
+        AnswerContext::Expected => (Direction::Outbound, "own_mp_id", "partner_mp_id"),
+        AnswerContext::Owed | AnswerContext::Informational => {
+            (Direction::Inbound, "partner_mp_id", "own_mp_id")
+        }
+        AnswerContext::Unresolved => return false,
+    };
+    reference.direction == direction
+        && reference.pruefidentifikator.as_deref() == Some("21029")
+        && reference.transaction.is_some()
+        && reference.sender.role == "MSB"
+        && data["empfaengerrolle"] == reference.receiver.role
+        && data[from] == reference.sender.id
+        && data[to] == reference.receiver.id
+        && data
+            .get("vorabinformation_ref")
+            .is_none_or(|v| *v == reference.document)
+        && data
+            .get("vorgangsnummer")
+            .is_none_or(|v| v.as_str() == reference.transaction.as_deref())
 }
 
 /// WiM Strom Teil 1 Kap. 3.5.2 Nr. 1–4, pp. 61–64 assigns these legs to

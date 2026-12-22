@@ -41,13 +41,12 @@ pub(crate) fn check(text: &str, empfangen: Option<&str>) -> Value {
         }
     };
     let (bom, source) = text.strip_prefix('\u{feff}').map_or((0, text), |s| (1, s));
-    let charset = match edifact::sniff_charset(source.as_bytes()) {
-        Ok(charset) => charset.unwrap_or(edifact::Charset::UnoY),
-        Err(e) => return refused("keine_edifact_nachricht", e.to_string()),
-    };
-    let bytes = match charset.encode(source) {
+    let bytes = match edifact::encode_interchange(source) {
         Ok(bytes) => bytes,
-        Err(e) => return refused("zeichenrepertoire_ungueltig", e.to_string()),
+        Err(e @ edifact::EdifactError::CharacterNotInRepertoire { .. }) => {
+            return refused("zeichenrepertoire_ungueltig", e.to_string());
+        }
+        Err(e) => return refused("keine_edifact_nachricht", e.to_string()),
     };
     let offsets = BrowserOffsets::new(source, bom);
     let input = bytes.as_ref();
@@ -66,6 +65,9 @@ pub(crate) fn check(text: &str, empfangen: Option<&str>) -> Value {
                     "umschlag_ungueltig",
                     "Prüfe Anzahl und Kontrollreferenz in UNB und UNZ.",
                 );
+            }
+            Err(edi_energy::Error::Repertoire(issue)) => {
+                return refused("zeichenrepertoire_ungueltig", issue.to_string());
             }
             Err(e) => return refused("umschlag_ungueltig", e.to_string()),
         }

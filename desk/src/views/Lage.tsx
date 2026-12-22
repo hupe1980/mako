@@ -31,7 +31,7 @@ function Zeile({
             el?.closest("section")?.querySelector<HTMLElement>("[role=grid]")?.focus();
           } else router.navigate({ to: ziel });
         }}
-        className={`focus-ring cursor-default rounded-[6px] border-0 bg-transparent p-0 text-left text-body outline-none hover:underline ${
+        className={`cursor-default rounded-item border-0 bg-transparent p-0 text-left text-body hover:underline ${
           tone === "breach" ? "text-critical" : "text-accent"
         }`}
       >

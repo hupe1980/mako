@@ -158,7 +158,7 @@ impl Profile {
         for tool in tools {
             add(Probe::Tool(tool.clone()), true)?;
         }
-        let inbound = suite.inbound();
+        let inbound = suite.inbound("<tenant>");
         for route in &inbound {
             add(Probe::Inbound(route.path.into()), true)?;
         }

@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use sqlx::{PgPool, Row as _};
+use sqlx::PgPool;
 use time::Date;
 use uuid::Uuid;
 
@@ -51,21 +51,27 @@ const AGG_COLS: &str = "id, tenant, sr_id, vpp_id, malo_id, aggregator_mp_id,
 /// overlaps an existing contract for the same SR — surfaced to the caller as a
 /// conflict rather than silently creating a second active contract.
 ///
+/// Returns None for an unavailable customer or a change of owner within a term.
+///
 /// # Errors
 ///
 /// Propagates storage errors, including the exclusion violation.
+#[must_use = "check the contract owner before acknowledging the write"]
 pub async fn upsert_aggregatorvertrag(
     pool: &PgPool,
     tenant: &str,
     sr_id: &str,
     input: &UpsertAggregatorvertragInput,
-) -> Result<Uuid> {
-    let r = sqlx::query(
+) -> Result<Option<Uuid>> {
+    let id = sqlx::query_scalar(
         r"INSERT INTO aggregatorvertraege
               (tenant, sr_id, vpp_id, malo_id, aggregator_mp_id,
                capacity_price_eur_per_kwh, vertragsbeginn, vertragsende,
                customer_id)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+          SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9
+          WHERE $9::uuid IS NULL OR EXISTS (
+              SELECT 1 FROM kunden WHERE tenant=$1 AND id=$9 AND erased_at IS NULL FOR UPDATE
+          )
           ON CONFLICT (tenant, sr_id, vertragsbeginn) DO UPDATE
           SET vpp_id                     = EXCLUDED.vpp_id,
               malo_id                    = EXCLUDED.malo_id,
@@ -74,6 +80,7 @@ pub async fn upsert_aggregatorvertrag(
               vertragsende               = EXCLUDED.vertragsende,
               customer_id                  = EXCLUDED.customer_id,
               updated_at                 = now()
+          WHERE aggregatorvertraege.customer_id IS NOT DISTINCT FROM EXCLUDED.customer_id
           RETURNING id",
     )
     .bind(tenant)
@@ -85,9 +92,9 @@ pub async fn upsert_aggregatorvertrag(
     .bind(input.vertragsbeginn)
     .bind(input.vertragsende)
     .bind(input.customer_id)
-    .fetch_one(pool)
+    .fetch_optional(pool)
     .await?;
-    Ok(r.try_get("id")?)
+    Ok(id)
 }
 
 /// The Aggregatorvertrag in force for `sr_id` on `on_date`, if any.

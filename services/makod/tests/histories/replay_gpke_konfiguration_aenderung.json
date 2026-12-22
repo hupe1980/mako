@@ -15,6 +15,11 @@
           "backend_values": false,
           "dokumentennummer": "KONF-1",
           "bgm": "Z73",
+          "definition": {
+            "overview": null,
+            "document": null,
+            "transaction": null
+          },
           "message_ref": "UNH-1"
         },
         "validation_passed": true,
@@ -23,14 +28,14 @@
     },
     "events": [
       {
-        "event_id": "bdb91ca6-0fef-4f72-be81-90bb410aeab8",
-        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/4db45aef-871c-46da-a7fa-573997139bcb",
+        "event_id": "a393b58b-28ec-476d-920f-2941473541b8",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/a2eb69fe-582d-452e-a922-36776dc54c86",
         "sequence_number": 1,
-        "timestamp": "2026-12-13T20:45:34.732158Z",
-        "correlation_id": "04ffc029-3322-47a2-8c0b-526f3aebee74",
+        "timestamp": "2026-12-22T07:42:34.883307Z",
+        "correlation_id": "b6b0e15f-cb97-4e2b-8361-6d715fc1862f",
         "causation_id": null,
-        "conversation_id": "69f4ee28-6112-454d-a4e0-90d0a03faa67",
-        "process_id": "4db45aef-871c-46da-a7fa-573997139bcb",
+        "conversation_id": "2b4e6890-a4a8-40ce-87d0-bc4e8d3f0101",
+        "process_id": "a2eb69fe-582d-452e-a922-36776dc54c86",
         "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
         "workflow_id": {
           "name": "gpke-konfiguration-aenderung",
@@ -49,6 +54,11 @@
               "backend_values": false,
               "dokumentennummer": "KONF-1",
               "bgm": "Z73",
+              "definition": {
+                "overview": null,
+                "document": null,
+                "transaction": null
+              },
               "message_ref": "UNH-1"
             }
           }
@@ -76,6 +86,11 @@
           "backend_values": false,
           "dokumentennummer": "KONF-1",
           "bgm": "Z73",
+          "definition": {
+            "overview": null,
+            "document": null,
+            "transaction": null
+          },
           "message_ref": "UNH-1"
         }
       }
@@ -95,14 +110,14 @@
     },
     "events": [
       {
-        "event_id": "c9f0fc60-e07f-43eb-beac-71b6d5739ce4",
-        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/4db45aef-871c-46da-a7fa-573997139bcb",
+        "event_id": "99750d1d-e147-46e2-a10a-b261ddf0b952",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/a2eb69fe-582d-452e-a922-36776dc54c86",
         "sequence_number": 2,
-        "timestamp": "2026-12-13T20:45:34.732727Z",
-        "correlation_id": "2b02545a-7987-4836-9b84-0d1d485bf7f2",
+        "timestamp": "2026-12-22T07:42:34.916487Z",
+        "correlation_id": "0264b1e5-1fd8-4c21-8417-f2c50a82a410",
         "causation_id": null,
-        "conversation_id": "7a241698-fb4a-4907-bb88-7da0fd6c257e",
-        "process_id": "4db45aef-871c-46da-a7fa-573997139bcb",
+        "conversation_id": "0f55dc6d-3201-49bc-bdc7-1d0d208d32fa",
+        "process_id": "a2eb69fe-582d-452e-a922-36776dc54c86",
         "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
         "workflow_id": {
           "name": "gpke-konfiguration-aenderung",
@@ -139,6 +154,11 @@
               "backend_values": false,
               "dokumentennummer": "KONF-1",
               "bgm": "Z73",
+              "definition": {
+                "overview": null,
+                "document": null,
+                "transaction": null
+              },
               "message_ref": "UNH-1"
             }
           }

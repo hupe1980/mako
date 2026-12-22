@@ -432,19 +432,7 @@ impl IngestionSource {
         Self::IotPush,
     ];
 
-    /// Whether edmd itself authored the value, rather than receiving it.
-    ///
-    /// The distinction decides how a write resolves against what is already
-    /// stored. A *delivery* — MSCONS, direct push, IoT, a bulk import — is
-    /// legitimately shadowed by a newer one, and forcing it to win would let a
-    /// replayed original supersede the correction that fixed it. A value edmd
-    /// authored is not a delivery: it is edmd asserting a figure about a slot
-    /// whose current content it has just read and judged unusable — a § 60
-    /// Abs. 1 MsbG Ersatzwert for a `FAULTY` reading, or an operator's explicit
-    /// correction — and it has to take effect or be refused, never be silently
-    /// outranked. See `store::MeterStoreTimeSeriesRepository::append_superseding`.
-    ///
-    /// `Manual` and `Estimated` are operator entries, so they are authored too.
+    /// Locally authored values cannot arrive through a delivery channel.
     #[must_use]
     pub fn is_edmd_authored(self) -> bool {
         matches!(
@@ -616,8 +604,7 @@ pub struct Typ2Read {
     /// may carry several, since a subscription is the (Meldepunkt,
     /// Messprodukt) pair.
     ///
-    /// `None` on a delivery from a counterparty that omitted the Muss, and on
-    /// a 4.6.2 value that arrived over SM-PKI rather than as EDIFACT.
+    /// Both delivery paths require this reference before storage.
     #[serde(default)]
     pub bestellung_ref: Option<String>,
     /// When `edmd` received the value (database clock on write).
@@ -687,6 +674,9 @@ pub struct MeterReading {
     pub source: IngestionSource,
     /// BDEW Codenummer of the reporting MSB / network operator.
     pub sender_mp_id: Option<String>,
+    /// Prüfidentifikator of the delivering MSCONS.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mscons_pid: Option<u32>,
     /// Idempotency key of the delivering session, when there was one.
     pub push_session: Option<String>,
     /// Who read the register, when the delivery says so (`STS+Z33` / `Z83`).
@@ -1184,6 +1174,9 @@ pub enum CorrectionSource {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CorrectionRecord {
+    /// A unique ID per correction, reused only for an identical retry.
+    #[serde(default)]
+    pub correction_id: Option<Uuid>,
     /// MaLo for the corrected interval.
     pub malo_id: String,
     /// OBIS register the correction applies to.

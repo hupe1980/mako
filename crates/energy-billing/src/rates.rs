@@ -1,8 +1,7 @@
 //! `RegulatoryRates` — the statutory rates of one billing period.
 //!
-//! The per-kWh taxes come from dated series that end at the last year their
-//! statute was read for; a year outside a series has no rate and its
-//! provider refuses the period.
+//! The per-kWh taxes come from `abgaben`, year by year; a year whose law has not
+//! been read has no rate and its provider refuses the period.
 
 use rust_decimal::Decimal;
 use rust_decimal::dec;
@@ -22,50 +21,15 @@ pub fn erdgas_emissionsfaktor_kg_per_kwh(year: i32) -> Option<Decimal> {
         .map(|rate| rate.value)
 }
 
-// ── Dated statutory series ───────────────────────────────────────────────────
+// ── Stromsteuer and Energiesteuer ────────────────────────────────────────────
 
-pub use grid_billing::SatzZeile;
-
-/// The row of `series` covering `year`, if any.
-fn zeile_fuer(series: &'static [SatzZeile], year: i32) -> Option<&'static SatzZeile> {
-    SatzZeile::fuer(series, year)
-}
-
-// ── Stromsteuer (§ 3 StromStG) ───────────────────────────────────────────────
-
-/// The § 3 StromStG series lives in `grid-billing`, the one source `eeg-billing`
-/// reads as well. The reliefs from it are **Entlastungen** (§ 9b StromStG),
-/// which the customer claims from the Hauptzollamt and which never change what
-/// a supplier invoices — see [`crate::steuer`].
-pub use grid_billing::stromsteuer::{
-    STROMSTEUER_REGELSATZ_CT_PER_KWH, STROMSTEUER_SERIE, stromsteuer_for_year,
-};
-
-// ── Energiesteuer Erdgas (§ 2 Abs. 3 Satz 1 Nr. 4 EnergieStG) ────────────────
-
-/// The Erdgas-als-Heizstoff rate: **0,55 ct/kWh_Hs** — „für 1 MWh Erdgas und
-/// 1 MWh gasförmige Kohlenwasserstoffe 5,50 EUR".
-pub const ENERGIESTEUER_GAS_CT_PER_KWH: Decimal = dec!(0.55);
-
-/// The § 2 Abs. 3 Satz 1 Nr. 4 EnergieStG series.
-///
-/// Starts in 2006, the first year of the EnergieStG (in force 01.08.2006);
-/// ends with 2027, the last year the reading in its `quelle` reaches: § 2
-/// Abs. 3 carries no Befristung and no verkündete Änderung for 2027, and a
-/// later year is not read. The time-limited Fassungen
-/// of § 68 EnergieStG (2022 and 2026) reach § 2 Abs. 1 motor fuels only, never
-/// § 2 Abs. 3 heating gas.
-pub const ENERGIESTEUER_GAS_SERIE: &[SatzZeile] = &[SatzZeile {
-    von_jahr: 2006,
-    bis_jahr: 2027,
-    ct_per_kwh: ENERGIESTEUER_GAS_CT_PER_KWH,
-    quelle: "§ 2 Abs. 3 Satz 1 Nr. 4 EnergieStG (5,50 EUR/MWh), gelesen auf \
-             gesetze-im-internet.de am 2026-10-05; Abs. 3 ohne Befristung und \
-             ohne verkündete Änderung für 2027",
-}];
+/// The reliefs from the Stromsteuer are **Entlastungen** (§ 9b StromStG), which
+/// the customer claims from the Hauptzollamt and which never change what a
+/// supplier invoices — see [`crate::steuer`].
+pub use grid_billing::stromsteuer::{stromsteuer_for_year, stromsteuer_rechtsgrundlage};
 
 /// The § 2 Abs. 3 Satz 1 Nr. 4 EnergieStG heating-gas rate (ct/kWh_Hs) for a
-/// calendar year, or `None` outside [`ENERGIESTEUER_GAS_SERIE`].
+/// calendar year, or `None` for a year whose law has not been read.
 ///
 /// The 2022 Energiesteuersenkungsgesetz (BGBl. I 2022 S. 810) reduced
 /// **motor-fuel** rates (§ 2 Abs. 1) only; the 2022/23 gas reliefs were the
@@ -81,7 +45,9 @@ pub const ENERGIESTEUER_GAS_SERIE: &[SatzZeile] = &[SatzZeile {
 /// ```
 #[must_use]
 pub fn energiesteuer_gas_for_year(year: i32) -> Option<Decimal> {
-    zeile_fuer(ENERGIESTEUER_GAS_SERIE, year).map(|z| z.ct_per_kwh)
+    abgaben::energy_tax(year, abgaben::Fuel::NaturalGas)
+        .ok()
+        .map(|rate| rate.value)
 }
 
 /// The statutory fixed acquisition price converted to ct/kWh, when one exists.
@@ -239,19 +205,15 @@ impl RateRefusal {
         }
     }
 
-    /// The refusal for a year past (or before) a statutory series.
+    /// The refusal for a year whose law has not been read.
     #[must_use]
-    pub fn ausserhalb_der_serie(satz: &str, series: &[SatzZeile], jahr: i32) -> Self {
-        let (von, bis) = (
-            series.iter().map(|z| z.von_jahr).min().unwrap_or(jahr),
-            series.iter().map(|z| z.bis_jahr).max().unwrap_or(jahr),
-        );
+    pub fn jahr_nicht_gelesen(satz: &str, jahr: i32) -> Self {
         Self::new(
             satz,
             jahr,
             format!(
-                "kein gelesener Satz für {jahr}; die Reihe ist für {von}–{bis} belegt — \
-                 den Satz für {jahr} aus dem Gesetz in der geltenden Fassung hinterlegen"
+                "kein gelesener Satz für {jahr} — den Satz aus dem Gesetz in der geltenden \
+                 Fassung hinterlegen"
             ),
         )
     }
@@ -363,43 +325,31 @@ fn default_mwst_reduced() -> Decimal {
 
 impl Default for RegulatoryRates {
     fn default() -> Self {
-        Self {
-            stromsteuer_ct_per_kwh: Ok(STROMSTEUER_REGELSATZ_CT_PER_KWH),
-            energiesteuer_gas_ct_per_kwh: Ok(ENERGIESTEUER_GAS_CT_PER_KWH),
-            behg_gas_ct_per_kwh: Err(missing_certificate_price(2026)),
-            behg_rechtsgrundlage: String::new(),
-            published_carbon_price: None,
-            mwst_rate: dec!(0.19),
-            mwst_rate_reduced: dec!(0.07),
-        }
+        Self::for_year(2026)
     }
 }
 
 impl RegulatoryRates {
-    /// The statutory per-kWh taxes for a calendar year, straight from the
-    /// series: Stromsteuer, Energiesteuer Erdgas and the tabled § 10 BEHG
-    /// price, each refused where the year has no row. The VAT fields are the
-    /// [`Default`] ones; a caller resolving a real period sets them.
+    /// The statutory per-kWh taxes for a calendar year: Stromsteuer,
+    /// Energiesteuer Erdgas and the tabled § 10 BEHG price, each refused for a
+    /// year without one. The VAT fields are the ordinary rates; a caller
+    /// resolving a real period sets them.
     #[must_use]
     pub fn for_year(year: i32) -> Self {
         Self {
-            stromsteuer_ct_per_kwh: stromsteuer_for_year(year).ok_or_else(|| {
-                RateRefusal::ausserhalb_der_serie("Stromsteuer", STROMSTEUER_SERIE, year)
-            }),
-            energiesteuer_gas_ct_per_kwh: energiesteuer_gas_for_year(year).ok_or_else(|| {
-                RateRefusal::ausserhalb_der_serie(
-                    "Energiesteuer Erdgas",
-                    ENERGIESTEUER_GAS_SERIE,
-                    year,
-                )
-            }),
+            stromsteuer_ct_per_kwh: stromsteuer_for_year(year)
+                .ok_or_else(|| RateRefusal::jahr_nicht_gelesen("Stromsteuer", year)),
+            energiesteuer_gas_ct_per_kwh: energiesteuer_gas_for_year(year)
+                .ok_or_else(|| RateRefusal::jahr_nicht_gelesen("Energiesteuer Erdgas", year)),
             behg_gas_ct_per_kwh: behg_ct_per_kwh_for_year(year)
                 .or_else(|| (year < BEHG_ERSTES_JAHR).then_some(Decimal::ZERO))
                 .ok_or_else(|| missing_certificate_price(year)),
             behg_rechtsgrundlage: behg_rechtsgrundlage_for_year(year)
                 .unwrap_or_default()
                 .to_owned(),
-            ..Self::default()
+            published_carbon_price: None,
+            mwst_rate: dec!(0.19),
+            mwst_rate_reduced: dec!(0.07),
         }
     }
 
@@ -583,29 +533,18 @@ mod tests {
         assert!(behg_ct_per_kwh_from_price(dec!(65), 2031).is_err());
     }
 
-    /// Each series ends at the last year the statute was read for, so the
-    /// year after it has no rate. Answering it with the last row's rate bills
-    /// a year nobody checked as if somebody had.
+    /// A year nobody has read the law for has no rate: answering it with the
+    /// year before's bills it as if somebody had. 2027 is the reason — its
+    /// Stromsteuer is a twentieth of 2026's, for that year only.
     #[test]
-    fn the_tax_series_end_where_they_were_read() {
-        let last_strom = STROMSTEUER_SERIE.iter().map(|z| z.bis_jahr).max().unwrap();
-        let last_gas = ENERGIESTEUER_GAS_SERIE
-            .iter()
-            .map(|z| z.bis_jahr)
-            .max()
-            .unwrap();
-        assert_eq!(stromsteuer_for_year(last_strom), Some(dec!(2.05)));
-        assert_eq!(stromsteuer_for_year(last_strom + 1), None);
-        assert_eq!(energiesteuer_gas_for_year(last_gas), Some(dec!(0.55)));
-        assert_eq!(energiesteuer_gas_for_year(last_gas + 1), None);
-        assert_eq!(stromsteuer_for_year(2002), None);
-        assert_eq!(energiesteuer_gas_for_year(2005), None);
-        for z in STROMSTEUER_SERIE.iter().chain(ENERGIESTEUER_GAS_SERIE) {
-            assert!(
-                z.quelle.contains("gelesen"),
-                "a row names when it was read: {z:?}"
-            );
-        }
+    fn a_tax_is_known_only_for_years_that_were_read() {
+        assert_eq!(stromsteuer_for_year(2026), Some(dec!(2.05)));
+        assert_eq!(stromsteuer_for_year(2027), Some(dec!(0.1)));
+        assert_eq!(stromsteuer_for_year(2028), None);
+        assert_eq!(stromsteuer_rechtsgrundlage(2026), "§ 3 StromStG");
+        assert_eq!(stromsteuer_rechtsgrundlage(2027), "§ 16 Abs. 2 StromStG");
+        assert_eq!(energiesteuer_gas_for_year(2027), Some(dec!(0.55)));
+        assert_eq!(energiesteuer_gas_for_year(2028), None);
     }
 
     /// A year outside the series is refused by the provider that bills it,
@@ -667,8 +606,8 @@ mod tests {
     }
 
     /// The § 4 Abs. 1 CO2KostAufG price is keyed by year: the Festpreis to
-    /// 2025, the corridor midpoint in 2026, and from 2027 only a recorded UBA
-    /// publication — never the 2026 figure carried forward.
+    /// 2025, the corridor midpoint in 2026, and from 2027 only the published
+    /// figure — never the last one carried forward.
     #[test]
     fn cost_sharing_uses_only_the_published_price_for_the_delivery_year() {
         assert_eq!(
@@ -678,10 +617,11 @@ mod tests {
         let (p, quelle) = co2kostaufg_preis_eur_per_t(2026).expect("2026 is Nr. 2");
         assert_eq!(p, dec!(60));
         assert!(quelle.contains("§ 4 Abs. 1 Nr. 2"), "{quelle}");
-        let auction_average = abgaben::carbon_price_for_cost_sharing(2027).unwrap();
-        assert_eq!(auction_average.value, dec!(65));
-        assert!(auction_average.reservation.is_some());
-        assert_eq!(co2kostaufg_preis_eur_per_t(2027), None);
+        assert_eq!(
+            co2kostaufg_preis_eur_per_t(2027).map(|p| p.0),
+            Some(dec!(65))
+        );
+        assert_eq!(co2kostaufg_preis_eur_per_t(2028), None);
         assert_eq!(co2kostaufg_preis_eur_per_t(2020), None);
     }
 
@@ -851,7 +791,7 @@ mod mwst_period_tests {
 /// caller can split `[from, stichtag-1]` and `[stichtag, to]` and bill each at
 /// its own rate. An empty result means one rate governs the whole period.
 ///
-/// Three families of Stichtag exist:
+/// The Stichtage:
 ///
 /// - **Umsatzsteuer** — the COVID window (01.07.2020–31.12.2020, 16 %) for every
 ///   commodity, plus the gas/Fernwärme window (01.10.2022–31.03.2024, 7 %,
@@ -860,10 +800,10 @@ mod mwst_period_tests {
 ///   so a `GAS` period spanning a year-end has two levy rates. A Fernwärme
 ///   period does not: its CO₂ cost is the heat product's own CO2KostAufG § 3
 ///   figure, which no calendar boundary moves.
-/// - **End of a series** — a 1 January after which a per-year rate (BEHG,
-///   Energiesteuer Erdgas for `GAS`; Stromsteuer for the electricity
-///   categories) has no row: the leg after it refuses rather than inherit
-///   the year before's rate.
+/// - **Stromsteuer** — for the electricity categories, each 1 January on which
+///   the rate changes: 2,05 ct/kWh in 2026, 0,1 ct/kWh in 2027.
+/// - **An unread year** — a 1 January after which a per-year rate has no value:
+///   the leg after it refuses rather than inherit the year before's rate.
 ///
 /// # Example
 ///
@@ -917,7 +857,7 @@ pub fn steuer_stichtage_im_zeitraum(
     // A year whose price is not tabled is a boundary too: billing the leg
     // after it at the earlier year's price is the substitution the refusal
     // exists to stop, so the period splits and the untabled leg refuses on
-    // its own. The same holds where a tax series ends.
+    // its own. The same holds for a tax whose law has not been read.
     if category == "GAS" {
         stichtage.extend(jahresgrenzen(from, to, behg_ct_per_kwh_for_year));
         stichtage.extend(jahresgrenzen(from, to, energiesteuer_gas_for_year));
@@ -1034,16 +974,24 @@ mod stichtag_tests {
         );
     }
 
-    /// Where the § 3 StromStG series ends, the year after has no rate; a
-    /// period running into it splits so that leg refuses on its own.
+    /// The Stromsteuer changes on 1 January 2027 and is unread for 2028. An
+    /// electricity period crossing either day splits: billed whole, part of it
+    /// carries the other year's tax.
     #[test]
-    fn the_end_of_the_stromsteuer_series_splits_an_electricity_period() {
-        let last = STROMSTEUER_SERIE.iter().map(|z| z.bis_jahr).max().unwrap();
-        let von = time::Date::from_calendar_date(last, time::Month::December, 1).unwrap();
-        let bis = time::Date::from_calendar_date(last + 1, time::Month::January, 31).unwrap();
-        let jan1 = time::Date::from_calendar_date(last + 1, time::Month::January, 1).unwrap();
-        assert_eq!(steuer_stichtage_im_zeitraum("STROM", von, bis), vec![jan1]);
-        assert!(steuer_stichtage_im_zeitraum("WASSER", von, bis).is_empty());
+    fn a_stromsteuer_step_splits_an_electricity_period() {
+        for jahr in [2027, 2028] {
+            let jan1 = time::Date::from_calendar_date(jahr, time::Month::January, 1).unwrap();
+            let (von, bis) = (
+                jan1 - time::Duration::days(31),
+                jan1 + time::Duration::days(30),
+            );
+            assert_eq!(
+                steuer_stichtage_im_zeitraum("STROM", von, bis),
+                vec![jan1],
+                "{jahr}"
+            );
+            assert!(steuer_stichtage_im_zeitraum("WASSER", von, bis).is_empty());
+        }
     }
 
     /// Electricity carries no BEHG levy, so a year crossing does not split it.

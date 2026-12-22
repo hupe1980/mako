@@ -3131,8 +3131,8 @@ pub async fn confirm_notice_delivery(
 /// Records that the Grundversorger's **offer** went out, and emits
 /// `de.mako.accounting.abwendung.angeboten` with the interest-free instalment terms.
 ///
-/// Owed within **one week** of the customer demanding it after the Androhung, and
-/// no later than the Ankündigung. Recorded separately from acceptance because it
+/// Owed within **one week** of the customer demanding it after the Androhung. The
+/// Ankündigung carries the offer in every other case. Recorded separately from acceptance because it
 /// is the only evidence the obligation was met — a supplier that never offered
 /// and one that offered and was refused are otherwise indistinguishable.
 ///
@@ -3180,12 +3180,6 @@ pub async fn abwendung_angebot(
             Ok(v) => v,
             Err(e) => return ledger_failure(e).into_response(),
         };
-    // § 41g Abs. 1 S. 7–9: 6–18 Monate in der Regel, 12–24 Monate über 300 EUR.
-    let (min_monate, max_monate) = if verzug_ct > 30_000 {
-        (12, 24)
-    } else {
-        (6, 18)
-    };
 
     let done = async {
         let ce = mako_service::CloudEvent::typed(
@@ -3197,12 +3191,7 @@ pub async fn abwendung_angebot(
                 case_id: id.to_string(),
                 amount_due_ct: verzug_ct,
                 rechtsgrundlage: "§41g Abs. 1 EnWG".into(),
-                ratenzahlung: crate::events::InstallmentTerms {
-                    zinsfrei: true,
-                    min_laufzeit_monate: min_monate,
-                    max_laufzeit_monate: max_monate,
-                    weiterversorgung: true,
-                },
+                ratenzahlung: crate::events::InstallmentTerms::for_arrears(verzug_ct),
             },
         )?;
 

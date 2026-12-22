@@ -13,8 +13,9 @@ rust-version.workspace = true
 
 [dependencies]
 abgaben.workspace = true
-bilarem        = { workspace = true }
+bilarem        = { workspace = true, features = ["serde"] }
 billing        = { workspace = true }
+jiff           = { workspace = true }
 rust_decimal   = { workspace = true }
 serde          = { workspace = true, features = ["derive"] }
 serde_json     = { workspace = true, optional = true }

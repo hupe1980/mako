@@ -134,49 +134,25 @@ pub struct EinsdConfig {
     pub allow_insecure_no_auth: bool,
 }
 
-/// `[beihilfevorbehalt]` — the state-aid approvals recorded so far.
+/// `[beihilfevorbehalt]` — the state-aid approvals of the EEG 2027.
 ///
-/// The Commission's approval of the EEG 2023 „bis zum 31. Dezember 2026
-/// befristet ist" (BT-Drs. 21/7867, Begründung zu § 104; C(2022) 9900 final,
-/// SA.102084, recital (211)), so a payment for a supply period from
-/// 01.01.2027 has none until one is recorded here. What einsd does with an
-/// uncovered payment is `[policy] beihilfe_politik`.
+/// § 104 Abs. 1 EEG 2027 (BT-Drs. 21/9691 S. 135) allows no payment on a claim
+/// founded after 31.12.2026 before the Commission has approved it. einsd holds
+/// such a payment until the approval is recorded here. A claim founded earlier
+/// needs none.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BeihilfevorbehaltConfig {
-    /// Each recorded approval: `regelung` (`eeg2023_verlaengerung` — a
-    /// short-term extension of the EEG 2023 approval, under which the periods
-    /// it covers settle on the EEG 2023 — or `eeg2027`), `eingang`, `gilt_ab`,
-    /// `gilt_bis` (required for an extension), `bundesanzeiger`. A list in
-    /// which an extension and an EEG 2027 approval cover the same day is
-    /// refused at load ([`eeg_billing::genehmigungen_pruefen`]).
-    #[serde(default, deserialize_with = "genehmigungen")]
-    pub genehmigungen: Vec<eeg_billing::Beihilfegenehmigung>,
-    /// Removed: the choice is `[policy] beihilfe_politik`. Named so a config
-    /// still carrying it is refused at startup instead of running under the
-    /// default while the operator believes their value is in force.
+    /// Each recorded approval: `eingang`, `gilt_ab`, `gilt_bis` (omitted for an
+    /// open end), `bundesanzeiger` — the notice of § 104 Abs. 2.
     #[serde(default)]
-    pub politik: Option<String>,
-}
-
-/// Read `[beihilfevorbehalt] genehmigungen`, refusing a list the gate cannot
-/// read together.
-fn genehmigungen<'de, D>(d: D) -> Result<Vec<eeg_billing::Beihilfegenehmigung>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let liste = Vec::<eeg_billing::Beihilfegenehmigung>::deserialize(d)?;
-    eeg_billing::genehmigungen_pruefen(&liste).map_err(serde::de::Error::custom)?;
-    Ok(liste)
+    pub genehmigungen: Vec<eeg_billing::Beihilfegenehmigung>,
 }
 
 /// `[policy]` — einsd's operator settings.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EinsdPolicy {
-    /// What happens to a Teil-3 payment no recorded approval covers.
-    #[serde(default)]
-    pub beihilfe_politik: mako_service::policy::Policy<BeihilfePolitik>,
     /// Whether a § 52 Pflichtzahlung is set off against the month's payout.
     #[serde(default)]
     pub sect52_aufrechnung: mako_service::policy::Policy<Sect52Aufrechnung>,
@@ -233,52 +209,12 @@ mako_service::policy_choice! {
     }
 }
 
-mako_service::policy_choice! {
-    /// What einsd does with a Teil-3 payment for a supply period no recorded
-    /// state-aid approval covers.
-    ///
-    /// The legal answer is the operator's to give; none of the three is a legal
-    /// outcome mako asserts. The default refuses, because paying is the step
-    /// that cannot be taken back.
-    pub enum BeihilfePolitik {
-        key: "beihilfe_politik",
-        doc: "@/docs/services/einsd.md#policy-beihilfe-politik",
-        default: tightening(Verweigern, "paying is the step that cannot be taken back; a refused period is retried by the sweep once an approval is recorded"),
-        options: {
-            /// Refuse the settlement, naming the reservation; no receipt is
-            /// written, and the sweep retries the period once an approval is
-            /// recorded.
-            Verweigern = "verweigern" => "the EEG 2023 Beihilfegenehmigung is befristet to 31.12.2026; an uncovered payment is refused (BT-Drs. 21/7867 S. 248, Zu § 104)",
-            /// Settle and pay, with the reservation stated as a zero-euro
-            /// position on the receipt and the Gutschrift.
-            UnterVorbehalt = "unter_vorbehalt" => "the EEG 2023 Beihilfegenehmigung is befristet to 31.12.2026; an uncovered payment is made under Genehmigungsvorbehalt (BT-Drs. 21/7867 S. 248, Zu § 104)",
-            /// Settle without paying: the receipt is stored as `gehalten` with
-            /// no Gutschrift number and no payout event, and the sweep
-            /// releases it once an approval covering the period is recorded.
-            Halten = "halten" => "the EEG 2023 Beihilfegenehmigung is befristet to 31.12.2026; an uncovered payment is held until an approval is recorded (BT-Drs. 21/7867 S. 248, Zu § 104)",
-        }
-    }
-}
-
 impl EinsdConfig {
-    /// Every finding that keeps einsd from running as documented: a removed
-    /// key, or a posture that serves payment obligations unauthenticated.
+    /// Every finding that keeps einsd from running as documented: a posture
+    /// that serves payment obligations unauthenticated or unsigned.
     pub fn validate(&self) -> Vec<mako_service::Befund> {
         use mako_service::findings::{Befund, Bereich};
         let mut out = Vec::new();
-        if let Some(old) = &self.beihilfevorbehalt.politik {
-            out.push(
-                Befund::blockiert(
-                    "beihilfevorbehalt.politik",
-                    format!(
-                        "einsd: `[beihilfevorbehalt] politik = {old:?}` is not read; the choice is \
-                         `[policy] beihilfe_politik` (verweigern | unter_vorbehalt | halten). Move \
-                         the value there."
-                    ),
-                )
-                .referenz_auf::<BeihilfePolitik>(),
-            );
-        }
         // Settling a plant creates a payment obligation to the Anlagenbetreiber, so
         // the API is closed by default; running it open has to be stated explicitly.
         if self.oidc.is_none() && !self.allow_insecure_no_auth {
@@ -318,7 +254,6 @@ impl EinsdConfig {
     #[must_use]
     pub fn policy_report(&self) -> mako_service::policy::PolicyReport {
         mako_service::policy::PolicyReport::new()
-            .with(&self.policy.beihilfe_politik)
             .with(&self.policy.sect52_aufrechnung)
             .with(&self.policy.sect21c_ohne_zuordnung)
             .posture_flag("allow_insecure_no_auth", self.allow_insecure_no_auth)

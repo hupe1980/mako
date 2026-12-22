@@ -59,6 +59,9 @@ pub const REHEARSABLE: &[&str] = {
         "geli.lieferbeginn.anmelden",
         "geli.lieferende.anmelden",
         "geli.kuendigung.anmelden",
+        c::GPKE_DATENABRUF_ABLEHNEN,
+        c::GPKE_DATENABRUF_WERTE_SENDEN,
+        c::GPKE_KONFIGURATION_BEANTWORTEN,
         c::GPKE_LIEFERBEGINN_BESTAETIGEN,
         c::GPKE_LIEFERBEGINN_ABLEHNEN,
         c::GPKE_LIEFERENDE_BESTAETIGEN,
@@ -416,6 +419,14 @@ pub async fn rehearse(
                 ..probe(Urteil::Abgelehnt, Some(Stufe::Tuer), None, Vec::new())
             })
         }
+        (Err(DispatchError::OrderReferenceMismatch { open_orders }), _) => Ok(Probe {
+            selection: Some(super::MarketSelection {
+                code: "order_reference_mismatch",
+                open_references: Vec::new(),
+                open_orders,
+            }),
+            ..probe(Urteil::Abgelehnt, Some(Stufe::Tuer), None, Vec::new())
+        }),
         (Err(e), _) => Ok(probe(
             Urteil::Abgelehnt,
             Some(Stufe::Tuer),

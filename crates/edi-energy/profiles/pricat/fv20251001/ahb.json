@@ -2298,7 +2298,7 @@
   "schema_version": 2,
   "source": {
     "file": "PRICAT_AHB_2.0f_-_konsolidierte_Lesefassung_Stand_11.12.2025.pdf",
-    "pdftotext": "26.10.0",
+    "pdftotext": "26.12.0",
     "sha256": "4033aee805fa34edb78778ff7a78d2ec4b99f35964040cb7c5b77b1b569c8f00",
     "title": "PRICAT AHB 2.0f - konsolidierte Lesefassung mit Fehlerkorrekturen Stand: 11.12.2025"
   }

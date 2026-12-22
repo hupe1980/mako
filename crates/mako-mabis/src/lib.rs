@@ -147,9 +147,9 @@ pub use summenzeitreihe::{
 pub use zp_lifecycle::{
     MabisZpLifecycleWorkflow, TAEGLICHE_AAUEZ_ENDE, WORKFLOW_NAME as ZP_LIFECYCLE_WORKFLOW_NAME,
     ZP_FAMILIEN, ZpFamilie, ZpLifecycleCommand, ZpLifecycleData, ZpLifecycleEvent,
-    ZpLifecycleState, ZpSerie, ZpVorgang, ZuordnungsermaechtigungAngaben,
+    ZpLifecycleState, ZpSerie, ZpVorgang, Zuordnungsermaechtigung, ZuordnungsermaechtigungAngaben,
     all_pids as zp_lifecycle_pids, antwort_ist_zustimmung as zp_antwort_ist_zustimmung,
-    familie_for, ist_antwort_pid, ist_weiterleitung_pid, serien_fuer_pid,
+    familie_for, ist_antwort_pid, ist_weiterleitung_pid, serien_fuer_pid, weiterleitungen_an,
     zuordnungsermaechtigung_payload,
 };
 
@@ -225,13 +225,16 @@ pub const LF_PIDS: &[(u32, &str)] = &[
 /// | 17203 | 7590, 7610, 7810, 7830 | BKV → NB · ÜNB (Anforderung Bilanzkreiszuordnungsliste) |
 /// | 17204 | 8410 | BKV → BIKO (Anforderung Clearingliste BAS) |
 /// | 17207 / 19204 | 7840, 7880 / 7850, 7890 | BKV → ÜNB / ÜNB → BKV (Ab-/Bestellung BK-SZR auf Aggregationsebene) |
+/// | 55062 / 55063 | 7520, 7570, 7740, 7790 (Prozessschritt 4); 8250, 8310, 8570, 8580 (Prozessschritt 1) | BIKO · ÜNB → BKV (MaBiS-ZP of the BK-SZR, Abrechnungssummenzeitreihe, täglichen BK-SZR) |
+/// | 55205 / 55208 / 55211 / 55214 | 9670, 9720, 9870, 9920 | BIKO → BKV (Weiterleitung AAÜZ) |
 ///
-/// Not here, though the BKV is party to them: the Weiterleitungen 55062 /
-/// 55063 / 55205 / 55208 / 55211 / 55214 (BIKO · ÜNB → BKV) and the
-/// Zuordnungsermächtigung 55071 / 55072 (BKV → NB). `mabis-zp-lifecycle`
-/// takes an inbound 55062 / 55063 as an Anfrage it answers and a
-/// Weiterleitung as addressed to nobody it deploys, so routing them to a BKV
-/// would answer the BIKO's forward as the BIKO's counterparty.
+/// The BKV records each of them and answers none: a Prozessschritt-4 code is
+/// the forward of a Vorgang the BIKO accepted ([`ZpSerie::weiterleitung_an`]),
+/// and the Prozessschritt-1 series owe no Antwort. The 13003 / 13020 that
+/// follows reads its Summenzeitreihe off that record.
+///
+/// Not here, though the BKV is party to it: the Zuordnungsermächtigung
+/// 55071 / 55072 (BKV → NB), which a BKV sends and makod has no command for.
 pub const BKV_PIDS: &[(u32, &str)] = &[
     (
         bilanzkreisabrechnung::SUMMENZEITREIHE_PID,
@@ -246,6 +249,12 @@ pub const BKV_PIDS: &[(u32, &str)] = &[
     (17_204, anforderung::WORKFLOW_NAME),
     (17_207, anforderung::WORKFLOW_NAME),
     (ABLEHNUNG_PID, anforderung::WORKFLOW_NAME),
+    (55_062, zp_lifecycle::WORKFLOW_NAME),
+    (55_063, zp_lifecycle::WORKFLOW_NAME),
+    (55_205, zp_lifecycle::WORKFLOW_NAME),
+    (55_208, zp_lifecycle::WORKFLOW_NAME),
+    (55_211, zp_lifecycle::WORKFLOW_NAME),
+    (55_214, zp_lifecycle::WORKFLOW_NAME),
 ];
 
 /// Engine module for the MaBiS process family.

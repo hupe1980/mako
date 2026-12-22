@@ -1,3 +1,4 @@
+import { Link, useSearch } from "@tanstack/react-router";
 import { type ReactNode, useState } from "react";
 import { GridList } from "react-aria-components";
 import { LaufPill } from "../app/LaufPills";
@@ -9,27 +10,35 @@ import { Abgelehnt } from "../data/rechnung";
 import { AiNote } from "../design/AiNote";
 import { Button } from "../design/Button";
 import { FristUhr } from "../design/FristUhr";
-import { Icon } from "../design/Icon";
+import { Gehalten } from "../design/Gehalten";
+import { HaltRing } from "../design/HaltRing";
+import { Icon, type IconName } from "../design/Icon";
 import { Kbd } from "../design/Kbd";
 import { Angabe, AngabenListe, ListDetail } from "../design/ListDetail";
 import { ListRow } from "../design/ListRow";
+import { Page } from "../design/Page";
 import { EmptyState, Notice, Panel } from "../design/Panel";
 import { Refusal } from "../design/Refusal";
 import { SearchField } from "../design/SearchField";
+import { Skeleton } from "../design/Skeleton";
 import { SourceChip } from "../design/SourceChip";
+import { Status, type StatusTon } from "../design/Status";
 import { Table } from "../design/Table";
 import { Tile } from "../design/Tile";
 import type { BusinessDate, Instant } from "../format/brands";
 import { epochMs } from "../format/date";
+import { useT } from "../i18n";
 import { DateiAnsicht } from "../views/Befragung";
 import { GeparktEntscheiden } from "../views/Buchungen";
 import { AmpelZeichen, BefundZeile, DienstChip } from "../views/Einrichtung";
 import { SpurAnsicht } from "../views/Spur";
 import { WarumAntwort } from "../views/Warum";
 import { AktionenVorschau } from "./Aktionen";
+import { mehrKontrast } from "./kontrast";
 
-// Every control in every state, in both appearances side by side: the Desk's
-// visual regression fixture, and the page a design change is reviewed on.
+// Every control in every state, light and dark side by side, at the system's
+// contrast or the raised one (`?kontrast=mehr`): the page a design change is
+// reviewed on, and a page `just desk-axe` scans.
 
 const at = (iso: string) => iso as Instant;
 const NOW = epochMs(at("2026-11-03T09:00:00Z"));
@@ -161,16 +170,19 @@ const LAUF: Lauf = {
   zuschauer: 0,
 };
 
-/** Every colour token, by the name a view writes it with (`design/tokens.css`). */
+/** Every colour token a view may write (`design/stack.css`, `design/tokens.css`). */
 const FARBEN = [
   "--bg",
   "--surface",
+  "--surface-raised",
   "--sidebar",
   "--fill",
+  "--fill-strong",
   "--separator",
   "--text",
   "--text-2",
   "--accent",
+  "--accent-fill",
   "--critical",
   "--critical-fill",
   "--soon",
@@ -180,6 +192,13 @@ const FARBEN = [
   "--done",
   "--done-fill",
   "--ai",
+  "--ai-fill",
+  "--chart-1",
+  "--chart-2",
+  "--chart-3",
+  "--chart-4",
+  "--chart-5",
+  "--chart-6",
 ] as const;
 
 /** The macOS ramp, each step under its token's name. */
@@ -194,14 +213,45 @@ const RAMPE = [
   ["text-caption text-text-2", "Caption 11/14"],
 ] as const;
 
-/** Tinted text on its own fill; the only solid fill is the primary Button. */
-const STATUS = [
-  ["bg-critical-fill text-critical", "Frist abgelaufen"],
-  ["bg-soon-fill text-soon", "Frist heute"],
-  ["bg-info-fill text-info", "Anmeldung läuft"],
-  ["bg-done-fill text-done", "beliefert"],
-  ["bg-fill text-text-2", "beendet"],
-] as const;
+/** One word per tone, as the services' states read. */
+const STATUS: [StatusTon, string][] = [
+  ["critical", "Frist abgelaufen"],
+  ["soon", "Fällig in 2 Std."],
+  ["info", "Wartet auf Netzbetreiber"],
+  ["done", "Bestätigt"],
+  ["neutral", "beendet"],
+];
+
+/** Keyed by name, so an icon the stack adds is missing here until it is shown. */
+const SYMBOLE: Record<IconName, true> = {
+  back: true,
+  bars: true,
+  blocked: true,
+  check: true,
+  chevron: true,
+  clock: true,
+  close: true,
+  copy: true,
+  doc: true,
+  download: true,
+  external: true,
+  flow: true,
+  grid: true,
+  info: true,
+  lock: true,
+  menu: true,
+  person: true,
+  renew: true,
+  search: true,
+  sparkle: true,
+  stop: true,
+  thumb: true,
+  tray: true,
+  tune: true,
+  undo: true,
+  unknown: true,
+  warn: true,
+};
 
 function Specimen({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -252,6 +302,7 @@ function ListeDetailProbe() {
 }
 
 function Specimens() {
+  const t = useT();
   return (
     <div className="flex flex-col gap-8">
       <Specimen title="Schaltflächen">
@@ -261,13 +312,17 @@ function Specimens() {
         <Button variant="primary" isDisabled>
           Gesperrt
         </Button>
+        <Button variant="destructive">Ablehnen</Button>
+        <span data-focus-visible className="squircle inline-flex rounded-control">
+          <Button>Im Fokus</Button>
+        </span>
       </Specimen>
 
       <Specimen title="Farben">
         {FARBEN.map((token) => (
           <span key={token} className="flex w-36 items-center gap-2 text-callout text-text-2">
             <span
-              className="size-6 shrink-0 rounded-[6px] border border-separator"
+              className="size-6 shrink-0 rounded-item border border-separator"
               style={{ background: `var(${token})` }}
             />
             {token}
@@ -285,12 +340,14 @@ function Specimens() {
       </Specimen>
       <Specimen title="Status">
         {STATUS.map(([ton, wort]) => (
-          <span
-            key={ton}
-            className={`inline-flex h-6 items-center rounded-full px-2 text-body font-semibold ${ton}`}
-          >
+          <Status key={ton} ton={ton}>
             {wort}
-          </span>
+          </Status>
+        ))}
+        {STATUS.map(([ton, wort]) => (
+          <Status key={ton} ton={ton} gross>
+            {wort}
+          </Status>
         ))}
       </Specimen>
       <Specimen title="Ablehnung">
@@ -342,11 +399,14 @@ function Specimens() {
 
       <Specimen title="Suchfeld">
         <div className="w-full">
-          <SearchField aria-label="Suche" placeholder="MaLo-ID, MeLo-ID oder Vorgangsnummer" />
+          <SearchField
+            aria-label={t.shell.suchen}
+            placeholder="MaLo-ID, MeLo-ID oder Vorgangsnummer"
+          />
         </div>
         <div className="w-64">
           <SearchField
-            aria-label="Suche"
+            aria-label={t.shell.suchen}
             placeholder="Suchen"
             size="compact"
             defaultValue="51238696012"
@@ -368,7 +428,7 @@ function Specimens() {
           <span
             key={r}
             data-rolle={r}
-            className="inline-flex h-7 items-center gap-2 rounded-full bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] px-3 text-body font-semibold text-accent"
+            className="inline-flex h-7 items-center gap-2 rounded-full bg-accent-fill px-3 text-body font-semibold text-accent"
           >
             <span className="size-2 rounded-full bg-accent" />
             {ROLLEN[r].label}
@@ -530,7 +590,7 @@ function Specimens() {
       <Specimen title="Zeilen">
         <Panel className="w-full overflow-hidden">
           <GridList
-            aria-label="Zeilen"
+            aria-label={t.liste.angaben}
             selectionMode="single"
             selectionBehavior="replace"
             defaultSelectedKeys={["gewaehlt"]}
@@ -604,6 +664,26 @@ function Specimens() {
       <Specimen title="Liste, Detail, Angaben">
         <Panel className="w-full overflow-hidden">
           <ListeDetailProbe />
+        </Panel>
+      </Specimen>
+
+      <Specimen title="Gehaltene Entscheidung">
+        <Gehalten text="Anmeldung bestätigen" />
+        <HaltRing ms={10_000} label="wird in 10 Sekunden gesendet" />
+      </Specimen>
+
+      <Specimen title="Lädt">
+        <Skeleton className="h-16 w-80" />
+      </Specimen>
+
+      <Specimen title="Seite">
+        <Panel className="w-full overflow-hidden">
+          <Page width="reading">
+            <h3 className="m-0 text-large-title font-semibold">Titel der Ansicht</h3>
+            <p className="measure m-0 text-body">
+              Fließtext hält sein Zeilenmaß, in jeder Seitenbreite.
+            </p>
+          </Page>
         </Panel>
       </Specimen>
 
@@ -719,45 +799,47 @@ function Specimens() {
       </Specimen>
 
       <Specimen title="Symbole">
-        {(
-          [
-            "search",
-            "clock",
-            "sparkle",
-            "doc",
-            "tray",
-            "flow",
-            "grid",
-            "copy",
-            "check",
-            "warn",
-            "lock",
-            "stop",
-            "menu",
-            "blockiert",
-            "unbekannt",
-            "erneuern",
-          ] as const
-        ).map((n) => (
-          <Icon key={n} name={n} size={20} />
+        {(Object.keys(SYMBOLE) as IconName[]).map((n) => (
+          <span key={n} className="flex w-20 flex-col items-center gap-1 text-caption text-text-2">
+            <Icon name={n} size={20} className="text-text" />
+            {n}
+          </span>
         ))}
       </Specimen>
     </div>
   );
 }
 
-/** /dev/gallery — light and dark, side by side. */
+/** /dev/gallery — light and dark side by side; `?kontrast=mehr` raises the contrast. */
 export function Gallery() {
+  const { kontrast } = useSearch({ from: "/dev/gallery" });
+  const mehr = kontrast === "mehr";
   return (
-    <div className="grid min-h-full grid-cols-2">
-      {(["light", "dark"] as const).map((theme) => (
-        <div key={theme} data-theme={theme} className="bg-bg px-8 py-10 text-text">
-          <p className="m-0 mb-6 text-caption font-semibold text-text-2">
-            {theme === "light" ? "Hell" : "Dunkel"}
-          </p>
-          <Specimens />
-        </div>
-      ))}
-    </div>
+    <>
+      <div className="flex flex-wrap items-center gap-3 px-8 py-4">
+        <h1 className="m-0 flex-1 text-large-title font-semibold">Galerie</h1>
+        <Link
+          to="/dev/gallery"
+          search={mehr ? {} : { kontrast: "mehr" }}
+          className="rounded-item text-accent underline underline-offset-2"
+        >
+          {mehr ? "Kontrast des Systems zeigen" : "Mehr Kontrast zeigen"}
+        </Link>
+      </div>
+      <div className="grid grid-cols-2" data-kontrast={mehr ? "mehr" : "system"}>
+        {(["scheme-light", "scheme-dark"] as const).map((schema) => (
+          <div
+            key={schema}
+            className={`${schema} min-w-0 bg-bg px-8 py-10 text-text`}
+            style={mehr ? mehrKontrast() : undefined}
+          >
+            <p className="m-0 mb-6 text-caption font-semibold text-text-2">
+              {schema === "scheme-light" ? "Hell" : "Dunkel"}
+            </p>
+            <Specimens />
+          </div>
+        ))}
+      </div>
+    </>
   );
 }

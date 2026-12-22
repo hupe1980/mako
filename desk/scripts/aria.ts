@@ -17,31 +17,12 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { chromium } from "playwright";
 import { aufnehmen, buehne, KONTEXT, seite } from "./buehne.ts";
+import { ROUTEN, steht } from "./routen.ts";
 
 const BASIS = resolve(import.meta.dirname, "../aria");
 const bless = process.argv.includes("--bless");
 const JETZT = "2026-11-04T09:20:00Z";
 const sagen = (zeile: string) => process.stdout.write(`${zeile}\n`);
-
-/** Every route, with the level-1 heading that says its view has rendered. */
-const ROUTEN: { name: string; pfad: string; titel: RegExp }[] = [
-  { name: "heute", pfad: "heute", titel: /^Heute$/ },
-  { name: "freigaben", pfad: "freigaben", titel: /^Freigaben$/ },
-  { name: "fristen", pfad: "fristen", titel: /^Fristen/ },
-  { name: "ueberblick", pfad: "ueberblick", titel: /^Überblick$/ },
-  { name: "dead-letters", pfad: "dead-letters", titel: /^Dead Letters$/ },
-  { name: "prozesse", pfad: "prozess", titel: /^Prozesse$/ },
-  { name: "prozess", pfad: "prozess?key=51238696012", titel: /^Lieferantenwechsel/ },
-  { name: "kunden", pfad: "kunden", titel: /^Kunden$/ },
-  { name: "assistent", pfad: "assistent", titel: /^Assistent$/ },
-  { name: "schattenbetrieb", pfad: "schattenbetrieb", titel: /^Schattenbetrieb$/ },
-  { name: "einrichtung", pfad: "einrichtung", titel: /^Einrichtung$/ },
-  { name: "lokation", pfad: "lokation/51238696012", titel: /^Marktlokation 51238696012/ },
-  { name: "nachrechnen", pfad: "rechnung/b-1", titel: /^Nachrechnen$/ },
-  { name: "gegenpartei", pfad: "gegenpartei/9800357000005/NB", titel: /Gasnetz|9800357000005/ },
-  { name: "gegenparteien", pfad: "gegenparteien", titel: /^Gegenparteien$/ },
-  { name: "zustellungen", pfad: "zustellungen", titel: /^Zustellungen$/ },
-];
 
 /** The lines of `a` and `b` that differ, marked as a unified diff marks them. */
 function unterschied(a: string, b: string): string[] {
@@ -63,14 +44,11 @@ try {
   mkdirSync(BASIS, { recursive: true });
   for (const r of ROUTEN) {
     const context = await browser.newContext({ ...KONTEXT, reducedMotion: "reduce" });
-    await aufnehmen(context, "beantwortet");
-    const page = await seite(context, r.name === "kunden" ? "lieferant" : "netz");
+    await aufnehmen(context, r.lauf ?? "beantwortet");
+    const page = await seite(context, r.rolle ?? "netz");
     await page.clock.setFixedTime(JETZT);
     await page.goto(`${stage.base}${r.pfad}`);
-    await page.getByRole("heading", { level: 1, name: r.titel }).waitFor();
-    await page.waitForLoadState("networkidle");
-    // Skeletons gone: every read the view started has answered.
-    await page.locator("main [aria-busy='true']").waitFor({ state: "detached" });
+    await steht(page, r);
     const baum = `${await page.locator("main").ariaSnapshot()}\n`;
     const datei = resolve(BASIS, `${r.name}.yml`);
     if (bless || !existsSync(datei)) {

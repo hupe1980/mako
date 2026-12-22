@@ -69,9 +69,7 @@ impl Daemon for Agentd {
 
     async fn build(cfg: Arc<AgentdConfig>, ctx: ServiceContext) -> anyhow::Result<Router> {
         if cfg.allow_insecure_no_auth {
-            warn!(
-                "agentd: allow_insecure_no_auth is set — API authentication and inbound webhook verification may be degraded (dev mode)"
-            );
+            warn!("agentd: allow_insecure_no_auth is set — operator requests may use dev claims");
         }
 
         // Credentials first: an `env:VAR` placeholder that reached a driver
@@ -493,8 +491,7 @@ impl Daemon for Agentd {
 
         if secrets.inbound_hmac_secret.is_none() {
             warn!(
-                "agentd: inbound_hmac_secret not configured — POST /webhook accepts all \
-                 inbound events (dev mode)"
+                "agentd: inbound_hmac_secret not configured — POST /webhook refuses all deliveries"
             );
         }
 

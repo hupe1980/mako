@@ -32,15 +32,15 @@ export function SearchField({
       <Input
         ref={inputRef}
         placeholder={placeholder}
-        className={`focus-ring squircle w-full rounded-control border border-separator bg-surface text-text placeholder:text-text-2 [&::-webkit-search-cancel-button]:hidden ${
+        className={`squircle w-full rounded-control border border-separator bg-surface text-text placeholder:text-text-2 [&::-webkit-search-cancel-button]:hidden ${
           large ? "h-11 pl-11 pr-10 text-body" : "h-7 pl-8 pr-8 text-body"
         }`}
       />
       <Button
         aria-label={t.steuer.leeren}
-        className="focus-ring absolute right-2 hidden size-6 items-center justify-center rounded-full text-text-2 group-data-[empty=false]:flex data-[hovered]:bg-fill"
+        className="absolute right-2 hidden size-6 items-center justify-center rounded-full text-text-2 group-data-[empty=false]:flex data-[hovered]:bg-fill"
       >
-        ×
+        <Icon name="close" size={12} />
       </Button>
     </AriaSearchField>
   );

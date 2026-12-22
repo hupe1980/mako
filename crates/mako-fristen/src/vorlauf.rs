@@ -605,6 +605,12 @@ pub const RUECKERSTATTUNG_ZAHLUNGSZIEL_HOECHST_WT: u32 = 10;
 // [`SPERRUNG_MSB_ANFRAGE_WT`] Werktage out, and the MSB's own answer window
 // (3 WT, `antwort`) has to close inside it.
 
+/// Werktage a BKV's Deaktivierung der Zuordnungsermächtigung (UTILMD 55072)
+/// must precede the Deaktivierungsdatum: „Die Deaktivierung muss spätestens
+/// 5 WT vor dem angestrebten Deaktivierungsdatum erfolgen" (BK6-24-174
+/// Anlage 3 (MaBiS) Kap. 10.3.2 Nr. 1, S. 122).
+pub const ZUORDNUNGSERMAECHTIGUNG_DEAKTIVIERUNG_VORLAUF_WT: u32 = 5;
+
 /// Mindestvorlaufzeit of an **untermingebundener** Sperrauftrag, in Werktagen
 /// before the frühestmöglicher Sperrtermin (GPKE Teil 2 Kap. 3.5.1.2 Nr. 1).
 pub const SPERRAUFTRAG_VORLAUF_WT: u32 = 6;

@@ -1189,6 +1189,7 @@ fn a_zaehlerstand_anfrage_is_answered_with_a_sendable_13017() {
         quantity: "12345.000".to_owned(),
         gueltig: "2026-11-01".to_owned(),
         ablesedatum: ablesung.then(|| "2026-11-01".to_owned()),
+        ausfuehrungszeitpunkt: ablesung.then(|| "202611010815".to_owned()),
         ersatzwert: ersatz,
         ersatzwert_verfahren: ersatz.then(|| "Z88".to_owned()),
         ersatzwert_grund: ersatz.then(|| "Z74".to_owned()),
@@ -1258,6 +1259,10 @@ fn a_zaehlerstand_anfrage_is_answered_with_a_sendable_13017() {
                 assert!(text.contains(&format!("LOC+172+{MELO}")), "{text}");
                 assert!(text.contains(&format!("RFF+MG:{g}")), "{text}");
                 assert!(text.contains("DTM+9:20261101:102"), "{text}");
+                assert!(
+                    text.contains("DTM+60:202611010815?+00:303"),
+                    "the Gerätewechsel's Ausführungszeitpunkt:\n{text}"
+                );
                 assert!(text.contains("QTY+67:12345.000"), "{text}");
                 assert!(text.contains("STS+Z32++Z88"), "{text}");
             }

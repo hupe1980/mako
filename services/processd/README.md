@@ -57,7 +57,7 @@ cargo run -p processd --no-default-features --features nb-only   # one role only
 
 | Route | Purpose |
 |---|---|
-| `POST /webhook` | Inbound CloudEvent from `marktd` |
+| `POST /webhook` | Signed CloudEvent from this tenant’s `marktd`; PID claims must agree |
 | `GET /api/v1/decisions`, `/api/v1/queue` | Anmeldung STP decisions; approval queue |
 | `GET /api/v1/klaerfaelle` · `/{id}` | Open Klärfälle: cause, action, correction and due date from code tables; one with its history |
 | `POST /api/v1/klaerfaelle/{id}/assign` · `/resolve` · `/dispatch` | Take, close or „korrigieren & senden" a Klärfall, journaled against the principal |

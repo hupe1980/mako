@@ -16,6 +16,9 @@ pub async fn postgres(max_connections: u32) -> Database {
         let container = Postgres::default()
             .with_db_name(&database)
             .with_tag("17-alpine")
+            // Request a dynamic binding for PostgreSQL explicitly. PublishAllPorts
+            // can leave a running server without a host mapping.
+            .with_mapped_port(0, 5432.into())
             .start()
             .await
             .expect("start PostgreSQL");

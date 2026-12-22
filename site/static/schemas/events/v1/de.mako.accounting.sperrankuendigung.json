@@ -36,8 +36,9 @@
     "voraussichtliche_kosten_ct": {
       "$ref": "#/$defs/ExpectedCosts"
     },
-    "abwendungsvereinbarung_angebot_faellig": {
-      "type": "boolean"
+    "abwendungsvereinbarung": {
+      "$ref": "#/$defs/InstallmentTerms",
+      "description": "§ 41g Abs. 1 S. 2 EnWG: the letter carries the offer of an\nAbwendungsvereinbarung on these terms."
     }
   },
   "required": [
@@ -51,7 +52,7 @@
     "zustellung",
     "grund",
     "voraussichtliche_kosten_ct",
-    "abwendungsvereinbarung_angebot_faellig"
+    "abwendungsvereinbarung"
   ],
   "title": "SuspensionAnnounced",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -72,6 +73,36 @@
       "required": [
         "unterbrechung",
         "wiederherstellung"
+      ]
+    },
+    "InstallmentTerms": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "zinsfrei": {
+          "type": "boolean"
+        },
+        "min_laufzeit_monate": {
+          "type": "integer",
+          "format": "uint8",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "max_laufzeit_monate": {
+          "type": "integer",
+          "format": "uint8",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "weiterversorgung": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "zinsfrei",
+        "min_laufzeit_monate",
+        "max_laufzeit_monate",
+        "weiterversorgung"
       ]
     }
   },

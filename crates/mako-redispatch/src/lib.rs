@@ -101,9 +101,9 @@
 //! | [`ack_forward::statusanfrage`] | `redispatch-statusanfrage` | `StatusRequest_MarketDocument` |
 //! | [`ack_forward::kostenblatt`] | `redispatch-kostenblatt` | `Kostenblatt` |
 //!
-//! [`eiv`] holds the Einsatzverantwortliche's five workflows, registered by
+//! [`eiv`] holds the Einsatzverantwortliche's six workflows, registered by
 //! [`EivModule`]: `redispatch-eiv-planungsdaten`, `-nichtbeanspruchbarkeit`,
-//! `-stammdaten`, `-kostenblatt` and `-abruf`.
+//! `-stammdaten`, `-kostenblatt`, `-abruf` and `-eingang`.
 
 #![forbid(unsafe_code)]
 #![warn(clippy::pedantic)]
@@ -125,13 +125,14 @@ use mako_engine::{builder::EngineModule, pid_router::PidRouter, profile::Profile
 
 /// Engine module for the Einsatzverantwortliche of Redispatch 2.0 ([`eiv`]).
 ///
-/// Registers the five EIV workflows. It registers no Prüfidentifikator: every
+/// Registers the six EIV workflows. It registers no Prüfidentifikator: every
 /// document it exchanges is XML, routed by document type and `ReceiverRole`
 /// at the transport boundary.
 pub struct EivModule;
 
 impl EivModule {
-    /// The inbound document kinds the EIV receives by type: the activation.
+    /// The inbound document kinds the EIV receives by type: the activation,
+    /// and the documents that inform it ([`eiv::EingangsArt`]).
     ///
     /// Acknowledgements reach the EIV workflows by correlation, like the
     /// Netzbetreiber side's.
@@ -141,6 +142,14 @@ impl EivModule {
         router.register(
             RedispatchDocumentKind::Activation,
             eiv::abruf::WORKFLOW_NAME,
+        );
+        router.register(
+            RedispatchDocumentKind::PlannedResourceSchedule,
+            eiv::eingang::WORKFLOW_NAME,
+        );
+        router.register(
+            RedispatchDocumentKind::StatusRequest,
+            eiv::eingang::WORKFLOW_NAME,
         );
         router
     }
@@ -163,6 +172,7 @@ impl EngineModule for EivModule {
             WorkflowDriver::of::<eiv::StammdatenSendungWorkflow>(eiv::stammdaten::WORKFLOW_NAME),
             WorkflowDriver::of::<eiv::KostenblattSendungWorkflow>(eiv::kostenblatt::WORKFLOW_NAME),
             WorkflowDriver::of::<eiv::AbrufWorkflow>(eiv::abruf::WORKFLOW_NAME),
+            WorkflowDriver::of::<eiv::EingangWorkflow>(eiv::eingang::WORKFLOW_NAME),
         ]
     }
 

@@ -506,10 +506,12 @@ S. 15–16); Allgemeine Festlegungen V6.1d (01.04.2026) S. 50 (UNB DE0007), Kap.
 - UNB `NAD+MS` (sender) and `NAD+MR` (receiver) must use **identical** MP-IDs as the
   corresponding UNB DE0004/DE0010 sender/receiver fields (Allgemeine Festlegungen Kap. 2.13).
 
-#### Filename convention (Allgemeine Festlegungen V6.1d Kap. 2.12)
+#### Filename convention (Allgemeine Festlegungen V6.1d Kap. 2.12, S. 16)
 
-`<MsgType>_<SenderMPID>_<ReceiverMPID>_<YYMMDD>_<HHMM>_<Ref>.txt`
-(`.txt.gz` when compressed)
+`Nachrichtentyp_Anwendungsreferenz_von_an_yyyymmdd_DAR.txt` (`.txt.gz` when
+compressed): UNB DE0026, DE0004, DE0010 and DE0020; an empty
+Anwendungsreferenz leaves a double underscore (`UTILMD__9900…`).
+`mako_as4::uebertragungsdatei_name` writes it.
 
 #### Publication requirement (Allgemeine Festlegungen V6.1d Kap. 2.14)
 

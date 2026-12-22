@@ -54,11 +54,7 @@ fn edmd_config(cfg: toml::Value) -> edmd::config::Config {
         .expect("the demo configuration is an edmd one")
 }
 
-/// edmd restarts against its own database on a configuration without
-/// `[archive]`. Its Iceberg catalog lives in that database and outlives the
-/// process, while the in-memory warehouse the catalog's tables point into does
-/// not — so a catalog entry left from the last run names files that are gone,
-/// and the second start must not trip over it.
+/// A PostgreSQL-only deployment provisions no Iceberg metadata.
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn edmd_restarts_against_its_own_database() {
@@ -70,9 +66,43 @@ async fn edmd_restarts_against_its_own_database() {
             .await
             .expect("the first start builds");
     drop(first);
+    assert!(
+        sqlx::query_scalar::<_, bool>("SELECT to_regclass('iceberg_tables') IS NULL")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    );
     let _restarted = mako_service::build_for_test_on::<edmd::Edmd>(edmd_config(cfg), pool)
         .await
         .expect("a restart against the same database builds");
+}
+
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn a_failed_erasure_rolls_back_both_receipts() {
+    use axum::{body::Body, http::Request};
+    let (app, pool, _pg) = app().await.unwrap();
+    sqlx::query("DROP TABLE virtual_meter_configs CASCADE")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let request = Request::delete("/api/v1/gdpr/erasure/51238696012")
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"reason":"test"}"#))
+        .unwrap();
+    let (status, body) = call(app.clone(), request).await;
+    assert_eq!(status, 500, "{body}");
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM gdpr_deletions")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+    let request = Request::get("/api/v1/gdpr/erasures")
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = call(app, request).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body["erasures"].as_array().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -209,7 +239,7 @@ fn signed_event(
         "specversion": "1.0",
         "dataclassification": "confidential", "dataregulation": "GDPR", "datacategory": "standard",
         "type": ce_type,
-        "source": "/makod/test",
+        "source": mako_service::source("marktd","stadtwerke-musterstadt"),
         "id": uuid::Uuid::new_v4().to_string(),
         "subject": uuid::Uuid::new_v4().to_string(),
         "time": "2026-07-02T08:00:00Z",
@@ -254,10 +284,25 @@ pub(crate) async fn call(
 
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
-async fn the_router_builds_as_the_runner_mounts_it() {
-    let Some((_app, _pool, _pg)) = app().await else {
+async fn archive_status_reports_each_catalogue_table() {
+    let Some((app, _pool, _pg)) = app().await else {
         return;
     };
+    let (status, body) = call(
+        app,
+        axum::http::Request::get("/api/v1/archive/status")
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    let tables = body["tables"].as_array().unwrap();
+    assert_eq!(tables.len(), 3);
+    for table in tables {
+        assert!(table["watermark"].is_string());
+        assert!(table["healthy"].is_boolean());
+        assert!(table["watermark_lag_seconds"].is_null());
+    }
 }
 
 /// A database failure is this service's fault: the problem shape with an
@@ -1239,7 +1284,7 @@ async fn a_malo_update_refreshes_its_cached_bundesland() {
         let body = serde_json::json!({
             "dataclassification": "confidential", "dataregulation": "GDPR", "datacategory": "standard",
             "specversion": "1.0", "type": "de.mako.markt.malo.updated",
-            "source": "/marktd/test", "id": id,
+            "source": mako_service::source("marktd","stadtwerke-musterstadt"), "id": id,
             "subject": malo, "data": { "version": 1 },
         })
         .to_string();
@@ -1284,23 +1329,32 @@ async fn a_reading_order_names_the_role_that_ordered_it() {
     let Some((app, pool, _pg)) = app().await else {
         return;
     };
-    let as_role = |pid: u32, malo: &str, role: &str, ohne_antwort: bool| {
+    let nb_process = uuid::Uuid::new_v4();
+    let lf_process = uuid::Uuid::new_v4();
+    let as_role = |pid: u32,
+                   malo: &str,
+                   role: &str,
+                   ohne_antwort: bool,
+                   patch: Option<(&str, serde_json::Value)>| {
         let id = uuid::Uuid::new_v4().to_string();
-        let body = serde_json::json!({
+        let mut event = serde_json::json!({
             "specversion": "1.0",
             "dataclassification": "confidential", "dataregulation": "GDPR", "datacategory": "standard",
             "type": mako_events::mako::PROCESS_COMPLETED,
-            "source": "/makod/test",
+            "source": mako_service::source("marktd","stadtwerke-musterstadt"),
             "id": id,
-            "subject": uuid::Uuid::new_v4().to_string(),
+            "subject": if role == "NB" {nb_process} else {lf_process},
             "makopid": pid,
             "marktrole": role,
             "data": {
                 "pid": pid, "malo_id": malo, "process_date": "20270131",
                 "accepted": true, "outcome": "accepted", "ohne_antwort": ohne_antwort,
             },
-        })
-        .to_string();
+        });
+        if let Some((path, value)) = patch {
+            *event.pointer_mut(path).unwrap() = value;
+        }
+        let body = event.to_string();
         let ts = time::OffsetDateTime::now_utc().unix_timestamp();
         let mut request =
             axum::http::Request::post("/webhook").header("content-type", "application/json");
@@ -1326,11 +1380,53 @@ async fn a_reading_order_names_the_role_that_ordered_it() {
         }
     };
 
-    let (status, body) = call(app.clone(), as_role(55_007, "51238696012", "NB", true)).await;
-    assert!(status.is_success(), "{status}: {body}");
+    use serde_json::json;
+    for (field, value, expected) in [
+        (
+            "/source",
+            json!(mako_service::source("processd", "stadtwerke-musterstadt")),
+            401,
+        ),
+        ("/makopid", json!(4295022303_u64), 422),
+        ("/data/pid", json!(55008), 422),
+        ("/subject", json!("invalid"), 422),
+        ("/data/process_date", json!("20270230"), 422),
+        ("/data/malo_id", json!("invalid"), 422),
+        ("/marktrole", json!(""), 422),
+        ("/data/accepted", json!(null), 204),
+        ("/data/outcome", json!("rejected"), 204),
+    ] {
+        let (status, body) = call(
+            app.clone(),
+            as_role(55_007, "51238696012", "NB", true, Some((field, value))),
+        )
+        .await;
+        assert_eq!(status.as_u16(), expected, "{field}: {body}");
+    }
+    assert!(rolle("51238696012").await.is_none());
+    for _ in 0..2 {
+        let (status, body) = call(
+            app.clone(),
+            as_role(55_007, "51238696012", "NB", true, None),
+        )
+        .await;
+        assert!(status.is_success(), "{status}: {body}");
+    }
+    let (status, body) = call(
+        app.clone(),
+        as_role(
+            55_007,
+            "51238696012",
+            "NB",
+            true,
+            Some(("/data/process_date", json!("20270201"))),
+        ),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 409, "{body}");
     assert_eq!(rolle("51238696012").await.as_deref(), Some("NB"));
 
-    let (status, body) = call(app, as_role(55_008, "51238696781", "LF", false)).await;
+    let (status, body) = call(app, as_role(55_008, "51238696781", "LF", false, None)).await;
     assert!(status.is_success(), "{status}: {body}");
     assert_eq!(rolle("51238696781").await.as_deref(), Some("LF"));
 }

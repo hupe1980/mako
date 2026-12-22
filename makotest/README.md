@@ -35,7 +35,7 @@ report.is_sendable  # sender preflight for the entire interchange
 
 Read `finding.condition_causes` for the condition numbers behind an informational AHB finding.
 
-Run `makotest validate outbound.edi --on 2026-10-01 --for-sending` before dispatch. Use `--json` to see both verdicts and the rule and field behind each finding.
+Run `makotest validate outbound.edi --on 2026-10-01 --for-sending` before dispatch. Use `--json` to see both verdicts and the rule and field behind each finding. A malformed interchange exits with code 2 before either verdict.
 
 ```python
 def test_nb_bestaetigt(nb_sim, anmeldung):
@@ -96,6 +96,10 @@ The full reference — every builder, assertion, strategy and simulator, with th
 Fundstelle behind each rule — is
 [makotest in the mako documentation](https://hupe1980.github.io/mako/docs/reference/makotest/).
 
-Inspect a local folder with `makotest first-look ./archive`. The JSON report lists
-invalid files and pairs supported UTILMD requests with replies found in that folder.
-Delivery and deadline compliance require receipt evidence.
+Inspect a copy of an archive folder with `makotest first-look ./archive`: it names
+each faulty file, its counterparty and send date, what is wrong and what to do
+next (`--json` for a machine-readable report). It pairs supported UTILMD requests
+with replies found in that folder; delivery and deadline compliance require
+receipt evidence. `makotest archive ./demo --seed 7` writes a synthetic clean
+folder, the same folder with one fault of each class planted, and a manifest of
+what was planted.

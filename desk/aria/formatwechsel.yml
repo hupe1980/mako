@@ -1,0 +1,50 @@
+- main:
+  - 'button "Rolle: Netz. Rolle wechseln"': Netz
+  - button "Suchen oder Befehl ⌘K"
+  - heading "Formatwechsel prüfen" [level=1]
+  - text: Konsultationsfassung
+  - textbox "Konsultationsfassung":
+    - /placeholder: fv20270401
+    - text: fv20270401
+  - button "Vergleichen"
+  - heading "fv20270401" [level=2]
+  - paragraph: Zeitraum 18.10.2026 – 17.11.2026
+  - term: Geprüfte Nachrichten
+  - definition: "1"
+  - term: Betroffene Nachrichten
+  - definition: "1"
+  - term: Neue Regelbefunde
+  - definition: "2"
+  - list:
+    - listitem:
+      - strong: UTILMD
+      - text: · fv20261001 Quelle · UTILMD_AHB_Konsultation.pdf
+  - article:
+    - heading "UTILMD · 55001 · 1" [level=2]
+    - paragraph: Ausgang · 9900000000003 · 10.11.2026
+    - paragraph: Nachrichtenerzeugung · makod edifact_renderer (UTILMD)
+    - list:
+      - listitem:
+        - paragraph:
+          - text: NAD · Position 4 ·
+          - code: AHB-55001-00008-NAD-3055-CODE
+        - group: Details
+      - listitem:
+        - paragraph:
+          - text: NAD · Position 5 ·
+          - code: AHB-55001-00009-NAD-3055-CODE
+        - group: Details
+    - paragraph: UTILMD_9900357000004_9900000000003_261110_0700_1.txt
+  - heading "Unveränderter PID · Nachrichten" [level=2]
+  - term: "55002"
+  - definition: "1"
+  - heading "Außerhalb des Kandidaten · Interchanges" [level=2]
+  - term: MSCONS
+  - definition: "1"
+  - heading "Ungelesene Eingaben" [level=2]
+  - term: Komprimierte Dateien
+  - definition: "1"
+  - term: Dateien ohne verwertbaren Namen
+  - definition: "1"
+  - term: Nicht lesbare Dateien
+  - definition: "1"

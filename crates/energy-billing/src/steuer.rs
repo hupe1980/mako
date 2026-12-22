@@ -101,7 +101,7 @@ impl StromsteuerBefreiung {
 ///
 /// A reduction is not an exemption: the levy is still invoiced, at the rate the
 /// statute names. Treating either as an exemption drops a real tax line off the
-/// invoice — for Fahrstrom, 1,142 ct/kWh of it.
+/// invoice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum StromsteuerErmaessigung {
@@ -114,24 +114,23 @@ pub enum StromsteuerErmaessigung {
 }
 
 impl StromsteuerErmaessigung {
-    /// The statutory rate in ct/kWh.
-    #[must_use]
-    pub const fn rate_ct_per_kwh(self) -> Decimal {
-        match self {
-            // 11,42 EUR/MWh = 1,142 ct/kWh
-            Self::Fahrstrom => dec!(1.142),
-            // 0,50 EUR/MWh = 0,05 ct/kWh
-            Self::Landstrom => dec!(0.05),
-        }
-    }
-
-    /// The § reference to print on the invoice.
-    #[must_use]
-    pub const fn citation(self) -> &'static str {
-        match self {
-            Self::Fahrstrom => "§ 9 Abs. 2 StromStG",
-            Self::Landstrom => "§ 9 Abs. 3 StromStG",
-        }
+    /// The reduced rate of a calendar year, with the provision to print beside
+    /// it.
+    ///
+    /// § 9 fixes the rates, but § 16 Abs. 3 StromStG replaces the one for
+    /// Fahrstrom in 2027, so neither is a constant.
+    ///
+    /// # Errors
+    ///
+    /// A year whose law has not been read.
+    pub fn satz(self, year: i32) -> Result<(Decimal, &'static str), crate::RateRefusal> {
+        let zweck = match self {
+            Self::Fahrstrom => abgaben::ElectricityUse::RailOrTrolleybus,
+            Self::Landstrom => abgaben::ElectricityUse::ShorePower,
+        };
+        abgaben::electricity_tax(year, zweck)
+            .map(|rate| (rate.value, rate.law))
+            .map_err(|_| crate::RateRefusal::jahr_nicht_gelesen(self.label(), year))
     }
 
     /// The invoice line label.
@@ -151,7 +150,7 @@ impl StromsteuerErmaessigung {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "art", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum StromsteuerTarif {
-    /// Regelsteuersatz nach § 3 StromStG (2,05 ct/kWh since 01.04.2003).
+    /// The ordinary rate of the year ([`crate::stromsteuer_for_year`]).
     ///
     /// On a supply that would qualify for § 9 Abs. 1 Nr. 1–3, this is the
     /// operator's Verzicht nach § 9 Abs. 1b StromStG — irrevocable, by taxing
@@ -183,16 +182,6 @@ impl Default for StromsteuerTarif {
 }
 
 impl StromsteuerTarif {
-    /// The rate actually invoiced, given the standard rate for the period.
-    #[must_use]
-    pub fn rate_ct_per_kwh(&self, regelsatz_ct_per_kwh: Decimal) -> Decimal {
-        match self {
-            Self::Regel {} => regelsatz_ct_per_kwh,
-            Self::Befreiung { .. } | Self::Kleinanlage(_) => Decimal::ZERO,
-            Self::Ermaessigung { grund } => grund.rate_ct_per_kwh(),
-        }
-    }
-
     /// `true` when the supply carries no Stromsteuer at all.
     #[must_use]
     pub const fn is_befreit(&self) -> bool {
@@ -536,35 +525,25 @@ mod tests {
         assert!(gas(serde_json::json!({ "art": "REGEL", "satz": "0" })).is_err());
     }
 
+    /// § 16 Abs. 3 StromStG replaces the reduced rate for Fahrstrom in 2027;
+    /// Landstrom keeps its own. A constant would bill 1,142 ct/kWh in a year
+    /// that owes 0,1.
     #[test]
-    fn only_a_befreiung_zeroes_the_levy() {
-        let regel = dec!(2.05);
-        assert_eq!(StromsteuerTarif::Regel {}.rate_ct_per_kwh(regel), regel);
+    fn a_reduced_rate_follows_the_year() {
+        use StromsteuerErmaessigung::{Fahrstrom, Landstrom};
         assert_eq!(
-            StromsteuerTarif::Befreiung {
-                grund: StromsteuerBefreiung::Notstrom
-            }
-            .rate_ct_per_kwh(regel),
-            Decimal::ZERO
+            Fahrstrom.satz(2026),
+            Ok((dec!(1.142), "§ 9 Abs. 2 StromStG"))
         );
         assert_eq!(
-            StromsteuerTarif::Kleinanlage(dach(dec!(99))).rate_ct_per_kwh(regel),
-            Decimal::ZERO
+            Fahrstrom.satz(2027),
+            Ok((dec!(0.1), "§ 16 Abs. 3 StromStG"))
         );
         assert_eq!(
-            StromsteuerTarif::Ermaessigung {
-                grund: StromsteuerErmaessigung::Fahrstrom
-            }
-            .rate_ct_per_kwh(regel),
-            dec!(1.142)
+            Landstrom.satz(2027),
+            Ok((dec!(0.05), "§ 9 Abs. 3 StromStG"))
         );
-        assert_eq!(
-            StromsteuerTarif::Ermaessigung {
-                grund: StromsteuerErmaessigung::Landstrom
-            }
-            .rate_ct_per_kwh(regel),
-            dec!(0.05)
-        );
+        assert!(Fahrstrom.satz(2028).is_err());
     }
 
     /// A `Steuerentlastung` carries no rate at all — there is nothing on it

@@ -403,11 +403,7 @@ pub struct AccountingdConfig {
     /// [`Self::check_auth_posture`] refuses to start in.
     pub oidc: Option<mako_service::oidc::OidcConfig>,
 
-    /// Start without HTTP token verification and without inbound webhook
-    /// signing (dev/test only).
-    ///
-    /// Both doors into this daemon lead to the ledger and to personal data, so
-    /// the posture has to be asked for by name.
+    /// Permit local startup without credentials. Webhooks still require signatures.
     #[serde(default)]
     pub allow_insecure_no_auth: bool,
 }

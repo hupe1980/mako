@@ -5,8 +5,19 @@ Netzbetreiber and Lieferant. It stores meter readings — MSCONS delivered by
 the `marktd` webhook, direct iMSys/SMGW push, IoT, bulk and Kafka intake —
 validates and scores them, schedules reading orders (Ablesesteuerung) and
 serves register-projected series to billing, balancing and the API-Webdienste.
-Readings live in [`meterstore`](https://github.com/hupe1980/meterstore): a
-recent window in PostgreSQL, settled history in Apache Iceberg V2.
+[`meterstore`](https://github.com/hupe1980/meterstore) stores readings in
+PostgreSQL. Enable `[archive]` to move settled history to Apache Iceberg V2.
+One tenant-scoped catalogue maintains the three tables. Check each watermark
+and partition health at `GET /api/v1/archive/status`. Billing SQL sees only
+the authoritative interval table.
+
+For Strom quarter-hours, `fnn: true` selects the BDEW calendar and returns
+the MVE procedure for each Ersatzwert. Omit `bundesland` in that mode.
+Gaps and faulty readings publish together. If a slot changes, rescan the window.
+[Substitution options](https://hupe1980.github.io/mako/docs/services/edmd/#substitute-values)
+
+For [corrections](https://hupe1980.github.io/mako/docs/services/edmd/#corrections),
+send one unique `correction_id` UUID per interval and reuse it on an identical retry.
 
 For [Kafka ingest](https://hupe1980.github.io/mako/docs/services/edmd/#kafka-batch-ingest-head-end-systems), restrict topic writes to the head-end system. Set `message_hmac_secret` to verify each retained record before storage.
 
@@ -35,7 +46,7 @@ EDMD_CONFIG=deploy/demo/edmd.toml cargo run -p edmd -- --check-config
 
 | Route | Purpose |
 |---|---|
-| `POST /webhook` | inbound CloudEvents from `marktd` |
+| `POST /webhook` | signed `marktd` events with matching PIDs. A GPKE reading requires the process UUID, positive verdict, MaLo, role and date |
 | `POST /api/v1/meter-reads/{rlm,gas,iot}/{malo_id}`, `/{malo_id}/bulk`, `/{malo_id}/substitute` | direct ingest and Ersatzwerte |
 | `GET /api/v1/energy/{malo_id}` | the canonical register-projected series |
 | `GET /api/v1/lastgang/{malo_id}`, `/zeitreihe/{malo_id}`, `/billing-period/{malo_id}` | raw and billing reads |

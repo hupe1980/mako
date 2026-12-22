@@ -84,13 +84,7 @@ pub struct Config {
     /// `PUT /api/v1/mmma-preise/gas/{year}/{month}`.
     #[serde(default)]
     pub mmma_import: MmmaImportConfig,
-    /// Start without token verification AND without inbound webhook signing.
-    ///
-    /// Without `[oidc]` every request is admitted with synthetic dev claims,
-    /// and without `webhook.inbound_secret` the inbound events endpoint accepts
-    /// unsigned events that mutate VersorgungsStatus and the device registry.
-    /// Both postures must be asked for by name — startup refuses when either is
-    /// missing unless this flag is set.
+    /// Allow local startup without OIDC or a webhook key. Events still require signatures.
     #[serde(default)]
     pub allow_insecure_no_auth: bool,
 }

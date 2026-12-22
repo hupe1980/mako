@@ -14,12 +14,26 @@ pub const NAMESPACE: &str = "urn:iec62325.351:tc57wg16:451-5:statusrequestdocume
 /// Document type for `StatusRequest_MarketDocument`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum StatusRequestDocType {
-    /// Status request.
+    /// `A60` — status request for a position independently from a specific
+    /// process; in the Anwendungstabelle the Kommunikationstest
+    /// (StatusRequest FB 1.1 S. 3, AWT 1.1 S. 3).
     #[serde(rename = "A60")]
     StatusRequest,
-    /// Catalogue request.
+    /// `Z15` — Erreichbarkeitsinformation: the DP's Informationsmeldung über
+    /// die Änderung der Erreichbarkeit (StatusRequest FB 1.1 S. 3, AWT 1.1 S. 3).
     #[serde(rename = "Z15")]
-    CatalogueRequest,
+    Erreichbarkeitsinformation,
+}
+
+impl StatusRequestDocType {
+    /// The code as it stands on the wire.
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::StatusRequest => "A60",
+            Self::Erreichbarkeitsinformation => "Z15",
+        }
+    }
 }
 
 /// Sender role for `StatusRequest_MarketDocument`.

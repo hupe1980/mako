@@ -30,22 +30,22 @@
     },
     "events": [
       {
-        "event_id": "3572fd93-9713-4392-a377-f199b99c892e",
-        "stream_id": "process/7885ae60-036d-5632-82ec-8a6aec810656/2ac68a1a-4881-48ec-b43e-04b77d6f9736",
+        "event_id": "d242b042-6ab7-430c-bdea-08b520e46f34",
+        "stream_id": "process/7885ae60-036d-5632-82ec-8a6aec810656/493fd7ad-04c3-4887-9762-4c3d02eb9b9d",
         "sequence_number": 1,
-        "timestamp": "2026-12-13T20:25:48.758927Z",
+        "timestamp": "2026-12-22T07:42:39.065042Z",
         "deadlines": [
           {
-            "id": "3011ecba-2160-4abb-a168-d8440c259960",
+            "id": "132003c1-6915-47e6-833b-61f1672873ad",
             "label": "wim-geraeteubernahme-ordrsp-deadline",
             "due_at": "2026-04-17T23:59:59.999999999+02:00",
             "fired": false
           }
         ],
-        "correlation_id": "c76ca4b9-4eb5-4e78-89e2-3be1367577bd",
+        "correlation_id": "2369ab9a-3b28-48a2-bae1-42e6a4e18249",
         "causation_id": null,
-        "conversation_id": "237c780f-b16d-4ab0-826b-731c89fcbc3e",
-        "process_id": "2ac68a1a-4881-48ec-b43e-04b77d6f9736",
+        "conversation_id": "49f22899-1973-4b8d-b0b4-8f6f162ca6e8",
+        "process_id": "493fd7ad-04c3-4887-9762-4c3d02eb9b9d",
         "tenant_id": "7885ae60-036d-5632-82ec-8a6aec810656",
         "workflow_id": {
           "name": "wim-geraeteubernahme",
@@ -84,14 +84,14 @@
         }
       },
       {
-        "event_id": "c2af79bb-a3f7-4586-b54d-1d63f9e741d4",
-        "stream_id": "process/7885ae60-036d-5632-82ec-8a6aec810656/2ac68a1a-4881-48ec-b43e-04b77d6f9736",
+        "event_id": "39b75fac-ca03-4b43-8660-c9ed5043a4a2",
+        "stream_id": "process/7885ae60-036d-5632-82ec-8a6aec810656/493fd7ad-04c3-4887-9762-4c3d02eb9b9d",
         "sequence_number": 2,
-        "timestamp": "2026-12-13T20:25:48.758927Z",
-        "correlation_id": "c76ca4b9-4eb5-4e78-89e2-3be1367577bd",
+        "timestamp": "2026-12-22T07:42:39.065042Z",
+        "correlation_id": "2369ab9a-3b28-48a2-bae1-42e6a4e18249",
         "causation_id": null,
-        "conversation_id": "237c780f-b16d-4ab0-826b-731c89fcbc3e",
-        "process_id": "2ac68a1a-4881-48ec-b43e-04b77d6f9736",
+        "conversation_id": "49f22899-1973-4b8d-b0b4-8f6f162ca6e8",
+        "process_id": "493fd7ad-04c3-4887-9762-4c3d02eb9b9d",
         "tenant_id": "7885ae60-036d-5632-82ec-8a6aec810656",
         "workflow_id": {
           "name": "wim-geraeteubernahme",
@@ -153,7 +153,8 @@
         "message_ref": "MSG-001",
         "orders_nummer": "00017001",
         "content_digest": "082f232c9565fdc411ccbdbab57a7a6a8abbf9687a343afb159826f76704645a",
-        "sparte": "strom"
+        "sparte": "strom",
+        "nachlauf": {}
       }
     }
   },
@@ -184,14 +185,14 @@
     },
     "events": [
       {
-        "event_id": "498f9432-fbc9-48a3-9b98-5c1e85163b66",
-        "stream_id": "process/7885ae60-036d-5632-82ec-8a6aec810656/2ac68a1a-4881-48ec-b43e-04b77d6f9736",
+        "event_id": "6e7486eb-6e20-4ecb-bc65-615e1aed0d52",
+        "stream_id": "process/7885ae60-036d-5632-82ec-8a6aec810656/493fd7ad-04c3-4887-9762-4c3d02eb9b9d",
         "sequence_number": 3,
-        "timestamp": "2026-12-13T20:25:48.760092Z",
-        "correlation_id": "8452506e-b267-4dd1-bfb3-ca9e6448ee71",
+        "timestamp": "2026-12-22T07:42:39.066047Z",
+        "correlation_id": "a75aa3b4-f7de-4622-ad8c-35b90e724bfb",
         "causation_id": null,
-        "conversation_id": "2c595349-9c3f-4979-a2ff-f5ff1d9b38c1",
-        "process_id": "2ac68a1a-4881-48ec-b43e-04b77d6f9736",
+        "conversation_id": "ecc52a73-a9a0-45d3-a39d-a8510a5e7d31",
+        "process_id": "493fd7ad-04c3-4887-9762-4c3d02eb9b9d",
         "tenant_id": "7885ae60-036d-5632-82ec-8a6aec810656",
         "workflow_id": {
           "name": "wim-geraeteubernahme",
@@ -299,7 +300,8 @@
           "message_ref": "MSG-001",
           "orders_nummer": "00017001",
           "content_digest": "082f232c9565fdc411ccbdbab57a7a6a8abbf9687a343afb159826f76704645a",
-          "sparte": "strom"
+          "sparte": "strom",
+          "nachlauf": {}
         },
         "reason": "E_0247 Z32"
       }

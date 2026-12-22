@@ -303,8 +303,8 @@ where
         data: Box::new(data),
     };
     let fv = latest_format_version();
-    let out = W::handle(&Default::default(), cmd.clone())
-        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+    let out =
+        W::handle(&Default::default(), cmd.clone()).map_err(|e| DispatchError::Engine(e.into()))?;
     super::eog_stammdaten::refuse_what_the_gate_refuses(state, &fv, &out.outbox)?;
     let keys: Vec<_> = keys.iter().map(String::as_str).collect();
     let process_id = spawn_process::<W>(
@@ -492,8 +492,7 @@ where
         antwort: Box::new(answer),
     };
     dispatch_to_identity_in_version::<W, _>(state, identity, |current, fv| {
-        let out = W::handle(current, cmd.clone())
-            .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+        let out = W::handle(current, cmd.clone()).map_err(|e| DispatchError::Engine(e.into()))?;
         super::eog_stammdaten::refuse_what_the_gate_refuses(state, fv, &out.outbox)?;
         Ok(cmd)
     })

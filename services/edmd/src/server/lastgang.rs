@@ -30,14 +30,7 @@ pub(crate) struct LastgangParams {
     pub(crate) from: Option<String>,
     /// RFC 3339 end (inclusive). Defaults to now.
     pub(crate) to: Option<String>,
-    /// Bitemporal point-in-time query (RFC 3339).
-    ///
-    /// When set, the query returns the meter reads **as they were stored at this timestamp**,
-    /// not the current (potentially corrected) values. Enables § 147 Abs. 1 AO / § 146 Abs. 4 AO (GoBD) point-in-time
-    /// billing reconstruction: "what did we know at invoice date 2026-07-01T00:00:00Z?".
-    ///
-    /// Implementation: queries `meter_read_corrections` to find the state before any
-    /// corrections applied after `as_of`. When `None`, returns current (latest) values.
+    /// RFC 3339 cutoff for meterstore's `as_known_at` view. Omit for current values.
     as_of: Option<String>,
 }
 
@@ -656,6 +649,7 @@ pub(crate) struct SmgwTyp2Push {
         (status = 403, description = "Cedar refused the action", body = mako_service::ApiError),
         (status = 422, description = "Refused on its content", body = mako_service::ApiError),
         (status = 500, description = "Internal error, with an `error_id` the log carries", body = mako_service::ApiError),
+        (status = 503, description = "Storage busy; send the same delivery again", body = mako_service::ApiError),
     )
 )]
 pub(crate) async fn post_esa_typ2(

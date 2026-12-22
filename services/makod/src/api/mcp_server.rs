@@ -2464,6 +2464,8 @@ impl ServerHandler for MakodMcpHandler {
              `duplicate_process` → active process exists | \
              `process_not_found` → initiate first | \
              `role_not_configured` → instance not started with that Marktrolle | \
+             `invalid_state` → the process is not in the state the command needs | \
+             `command_rejected` → the workflow refuses this command now | \
              `engine_error` → internal error\n\
              \n\
              ## Prompts\n\
@@ -2808,8 +2810,14 @@ pub(crate) fn command_refusal(error: crate::commands_api::DispatchError) -> Call
         } => CallToolResult::structured_error(serde_json::json!(MarketSelection::new(
             ambiguous, candidates
         ))),
-        DispatchError::ReadingOrderMismatch { open_orders } => CallToolResult::structured_error(
-            serde_json::json!({"code":"reading_order_mismatch","open_orders":open_orders}),
+        DispatchError::OrderReferenceMismatch { open_orders } => CallToolResult::structured_error(
+            serde_json::json!({"code":"order_reference_mismatch","open_orders":open_orders}),
+        ),
+        DispatchError::AmbiguousProcess {
+            business_key,
+            count,
+        } => CallToolResult::structured_error(
+            serde_json::json!({"code":"ambiguous_process","business_key":business_key,"count":count}),
         ),
         other => CallToolResult::error(vec![ContentBlock::text(dispatch_error_to_string(other))]),
     }
@@ -2855,15 +2863,15 @@ pub(crate) fn dispatch_error_to_string(e: crate::commands_api::DispatchError) ->
                  Initiate via the corresponding anmelden command first."
             )
         }
-        DispatchError::ReadingOrderMismatch { open_orders } => {
-            format!("reading_order_mismatch: {}", serde_json::json!({"open_orders": open_orders}))
+        DispatchError::OrderReferenceMismatch { open_orders } => {
+            format!("order_reference_mismatch: {}", serde_json::json!({"open_orders": open_orders}))
         }
         DispatchError::AmbiguousProcess {
             business_key,
             count,
         } => {
             format!(
-                "ambiguous_process: {count} active processes for '{business_key}' — data integrity issue."
+                "ambiguous_process: {count} processes match '{business_key}'. Check the transaction reference."
             )
         }
         DispatchError::DuplicateProcess {
@@ -2875,7 +2883,15 @@ pub(crate) fn dispatch_error_to_string(e: crate::commands_api::DispatchError) ->
             )
         }
         DispatchError::Engine(e) => {
-            format!("engine_error: {e}")
+            use mako_engine::error::WorkflowError as W;
+            let code = match e.as_workflow_error() {
+                Some(W::InvalidState { .. }) => "invalid_state",
+                Some(W::CommandRejected { .. }) => "command_rejected",
+                Some(W::ValidationFailed { .. }) => "invalid_payload",
+                Some(W::NotImplemented { .. }) => "not_implemented",
+                _ => "engine_error",
+            };
+            format!("{code}: {e}")
         }
         DispatchError::NotImplemented(cmd) => {
             format!("not_implemented: Command '{cmd}' is registered but not yet dispatchable.")

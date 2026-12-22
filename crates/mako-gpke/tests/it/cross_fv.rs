@@ -208,6 +208,7 @@ async fn cross_fv_response_accepted_on_fv_start_process() {
                 enfg_grund: None,
                 stammdaten: mako_engine::payload::Stammdaten::default(),
             })),
+            produktpaket: None,
         },
         RunOptions::system(),
     )
@@ -420,6 +421,7 @@ async fn cross_fv_rejection_also_terminates_cleanly() {
                 enfg_grund: None,
                 stammdaten: mako_engine::payload::Stammdaten::default(),
             })),
+            produktpaket: None,
         },
         RunOptions::system(),
     )
@@ -570,6 +572,7 @@ async fn cross_fv_s2_2_response_accepted_on_s2_1_process() {
                 enfg_grund: None,
                 stammdaten: mako_engine::payload::Stammdaten::default(),
             })),
+            produktpaket: None,
         },
         RunOptions::system(),
     )

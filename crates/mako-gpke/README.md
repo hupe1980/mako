@@ -45,7 +45,7 @@ assert!(ctx.registered_workflows().contains(&mako_gpke::wechselprozesse::WORKFLO
 | Neuanlage | `neuanlage` | 55600/55601 → 55602–55605 |
 | Stammdatenänderung (GPKE Teil 4) | `stammdatenaenderung` | 55615–55694, 55109/55110; Rückmeldung A01/A02 |
 | Messwerte | `messwerte` | MSCONS 13005/13006/13015–13019/13025/13027 |
-| Datenabruf | `datenabruf`, `datenabruf-msb`, `anfrage-bestellung` | ORDERS 17004/17102/17113, ORDRSP 19007/19102/19114, UTILMD 55555 |
+| Datenabruf | `datenabruf`, `datenabruf-msb`, `anfrage-bestellung` | ORDERS 17004/17102/17113, ORDRSP 19007/19102/19114, MSCONS 13016–13019/13025 on a 17102, UTILMD 55555 |
 | Geschäftsdatenanfrage | `geschaeftsdatenanfrage` | ORDERS 17132 → UTILMD 55035/55095 (LF), 55060 (MSB), or ORDRSP 19101; replies quote the original ORDERS number and reverse its parties |
 | Allokationsliste | `allokationsliste` | Gas 17110/19110. Strom 13014 is independent except for the ÜNB’s April-format reply to 17114 (MSCONS AHB 3.1g and 3.2, ch. 10.3 p. 127) |
 | Konfiguration (GPKE Teil 3) | `konfiguration`, `konfiguration-aenderung` | ORDERS 17134/17135, 17118/17120–17123/17128–17131/17133; ORDRSP 19120/19121/19123/19124/19127/19130–19133 cite the issued order number and its parties |
@@ -53,6 +53,9 @@ assert!(ctx.registered_workflows().contains(&mako_gpke::wechselprozesse::WORKFLO
 | Netznutzungsabrechnung | `abrechnung`, `abrechnungsdaten` | INVOIC 31001/31002/31005/31006; 55156/55220/55614/55673/55675 → IFTSTA 21047 |
 | Berechnungsformel | `berechnungsformel` | UTILTS 25001 → 25010; market parties, original IDE and period IDs must match |
 | Kommunikationsdaten, Netzzustand | `partin`, `utilts` | PARTIN 37000–37006, UTILTS 25001/25004–25010 |
+
+Use `DatenabrufMsbState::outstanding_order()` for an unanswered request.
+It retains the original PID and parties after the Frist lapses.
 
 An Anmeldung's `ReceiveUtilmd` carries the `bilanzkreis` it registers into
 (UTILMD AHB Strom 2.2 Kap. 5.3), so `processd` can hold it against the

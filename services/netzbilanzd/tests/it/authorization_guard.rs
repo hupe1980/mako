@@ -28,12 +28,13 @@ const POLICY: &str = include_str!("../../policies/netzbilanzd.cedar");
 
 /// The modules the router mounts handlers from, as the path `daemon.rs` names
 /// them and the file under `src/` that defines them.
-const HANDLER_MODULES: [(&str, &str); 6] = [
+const HANDLER_MODULES: [(&str, &str); 7] = [
     ("handlers", "handlers.rs"),
     ("hydrogen", "hydrogen.rs"),
     ("autorun", "autorun.rs"),
     ("kostenblatt", "kostenblatt.rs"),
     ("ausfallarbeit_api", "ausfallarbeit_api.rs"),
+    ("bilanzausgleich_api", "bilanzausgleich_api.rs"),
     ("mabis::server", "mabis/server.rs"),
 ];
 
@@ -257,6 +258,7 @@ fn an_auditor_reads_the_export_and_dispatches_nothing() {
         "submit-kostenblatt",
         "compute-kostenblatt",
         "compute-verguetung",
+        "record-vorab-information",
         "trigger-mabis-run",
     ] {
         assert!(

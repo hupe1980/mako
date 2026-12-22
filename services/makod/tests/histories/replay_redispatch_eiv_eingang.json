@@ -1,0 +1,69 @@
+[
+  {
+    "workflow_id": {
+      "name": "redispatch-eiv-eingang",
+      "format_version": "FV2026-04-01"
+    },
+    "participant": 1,
+    "command": {
+      "Empfangen": {
+        "art": "prognoseguete_ergebnis",
+        "mrid": "PGP-1",
+        "sender": "9900000000010",
+        "empfaenger": "9900000000003",
+        "digest": "result",
+        "eingegangen_at": "2026-11-21T09:30:00Z"
+      }
+    },
+    "events": [
+      {
+        "event_id": "79b28467-f234-4672-a109-11408e6b3747",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/16803cf1-96fe-45de-93ed-15c516de961a",
+        "sequence_number": 1,
+        "timestamp": "2026-12-22T08:39:43.517726Z",
+        "correlation_id": "0391a6dc-c80f-4d57-ac4b-74a59fabc53f",
+        "causation_id": null,
+        "conversation_id": "cf29e795-be4e-427e-8746-fde230b3d5c1",
+        "process_id": "16803cf1-96fe-45de-93ed-15c516de961a",
+        "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
+        "workflow_id": {
+          "name": "redispatch-eiv-eingang",
+          "format_version": "FV2026-04-01"
+        },
+        "event_type": "EivEingangEmpfangen",
+        "schema_version": 1,
+        "payload": {
+          "type": "Empfangen",
+          "data": {
+            "art": "prognoseguete_ergebnis",
+            "mrid": "PGP-1",
+            "sender": "9900000000010",
+            "empfaenger": "9900000000003",
+            "digest": "result",
+            "eingegangen_at": "2026-11-21T09:30:00Z"
+          }
+        },
+        "verlauf": {
+          "richtung": "eingang",
+          "pid": null,
+          "message_ref": "PGP-1"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [],
+    "deadlines": [],
+    "state": {
+      "Empfangen": {
+        "art": "prognoseguete_ergebnis",
+        "mrid": "PGP-1",
+        "sender": "9900000000010",
+        "empfaenger": "9900000000003",
+        "digest": "result",
+        "eingegangen_at": "2026-11-21T09:30:00Z"
+      }
+    }
+  }
+]

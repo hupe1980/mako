@@ -18,8 +18,11 @@ import type {
 import { ServiceUnavailable } from "../data/mcp";
 import { Page } from "../design/Page";
 import { Notice, Panel } from "../design/Panel";
+import { Skeleton } from "../design/Skeleton";
+import { Status } from "../design/Status";
 import type { BusinessDate, Instant } from "../format/brands";
 import {
+  alsAchsentag,
   alsAchsenzeit,
   berlinAchsenzeit,
   berlinMitternacht,
@@ -52,9 +55,8 @@ function Fehler({
     <Notice
       tone={error instanceof RestAbgelehnt ? "refusal" : "failure"}
       title={error instanceof ServiceUnavailable ? nichtErreichbar(dienst) : t.lokation.abgelehnt}
-    >
-      {error instanceof Error ? error.message : String(error)}
-    </Notice>
+      raw={error instanceof Error ? error.message : String(error)}
+    />
   );
 }
 
@@ -73,9 +75,9 @@ function PanelKopf({ id, titel, rechts }: { id: string; titel: string; rechts?: 
 
 /** The status each band is drawn in: supplied, a fallback supply, or none. */
 const BAND: Record<string, string> = {
-  Beliefert: "bg-[color-mix(in_srgb,var(--accent)_16%,var(--surface))] border-accent text-text",
+  Beliefert: "bg-accent-fill border-accent text-text",
   Grundversorgung: "bg-info-fill border-info text-text",
-  Ersatzversorgung: "bg-soon-fill border-soon text-text",
+  Ersatzversorgung: "bg-info-fill border-info border-dotted text-text",
 };
 
 function Versorgung({ items }: { items: MarktdVersorgungsStatusHistoryResponse[] }) {
@@ -107,7 +109,7 @@ function Versorgung({ items }: { items: MarktdVersorgungsStatusHistoryResponse[]
                   key={v.id}
                   data-status={v.lieferstatus}
                   style={{ flexGrow: Math.max(tage, 1) }}
-                  className={`flex min-w-32 basis-0 flex-col gap-1 rounded-[10px] border-l-4 px-3 py-2 ${
+                  className={`flex min-w-32 basis-0 flex-col gap-1 rounded-control border-l-4 px-3 py-2 ${
                     BAND[v.lieferstatus] ?? "border-separator bg-fill text-text-2"
                   } ${angekuendigt ? "border-dashed" : ""}`}
                 >
@@ -147,7 +149,7 @@ function Versorgung({ items }: { items: MarktdVersorgungsStatusHistoryResponse[]
 // ── Messkonzept ─────────────────────────────────────────────────────────────
 
 const REIHE: Record<MarktdObjekttyp, number> = { MALO: 0, MELO: 1, NELO: 2, TR: 2, SR: 2 };
-const KNOTEN_B = 132;
+const KNOTEN_B = 152;
 const KNOTEN_H = 40;
 const ABSTAND_X = 24;
 const ABSTAND_Y = 64;
@@ -199,7 +201,7 @@ function Messkonzept({
           }
         />
         {b.lokationsbuendelcodes.length > 1 && (
-          <p className="m-0 px-6 pb-2 text-caption text-soon">{k.widerspruch}</p>
+          <p className="m-0 px-6 pb-2 text-caption text-critical">{k.widerspruch}</p>
         )}
         <div className="flex justify-center-safe overflow-x-auto px-6 pb-5">
           <svg
@@ -245,7 +247,7 @@ function Messkonzept({
                     rx={10}
                     className={
                       o.typ === "MALO" || o.id === knoten
-                        ? "fill-[color-mix(in_srgb,var(--accent)_14%,var(--surface))] stroke-accent"
+                        ? "fill-surface stroke-accent"
                         : "fill-surface stroke-separator"
                     }
                     strokeWidth={o.id === knoten ? 3 : 1.5}
@@ -281,9 +283,9 @@ function Messkonzept({
 // ── Messwerte ───────────────────────────────────────────────────────────────
 
 const ZUSTAND: Record<string, string> = {
-  gemessen: "bg-done",
-  ersatzwert: "bg-soon",
-  korrigiert: "bg-info",
+  gemessen: "bg-chart-1/60",
+  ersatzwert: "bg-chart-3",
+  korrigiert: "bg-chart-2",
   fehlt: "bg-critical",
 };
 
@@ -299,7 +301,7 @@ function Abdeckung({ a }: { a: EdmdAbdeckung }) {
             key={tag.tag}
             data-zustand={tag.zustand}
             title={`${formatTagKurz(tag.tag as BusinessDate)} · ${eintrag(k.tageszustand, tag.zustand)}`}
-            className={`h-7 min-w-[6px] flex-1 rounded-[3px] ${ZUSTAND[tag.zustand] ?? "bg-fill-strong"} ${tag.zustand === "gemessen" ? "opacity-60" : ""}`}
+            className={`h-7 min-w-[6px] flex-1 rounded-mark ${ZUSTAND[tag.zustand] ?? "bg-fill-strong"}`}
           >
             <span className="sr-only">
               {formatTagKurz(tag.tag as BusinessDate)} {eintrag(k.tageszustand, tag.zustand)}
@@ -312,7 +314,7 @@ function Abdeckung({ a }: { a: EdmdAbdeckung }) {
           <span key={z} className="inline-flex items-center gap-1.5">
             <span
               aria-hidden="true"
-              className={`inline-block size-2.5 rounded-[2px] ${ZUSTAND[z]}`}
+              className={`inline-block size-2.5 rounded-mark ${ZUSTAND[z]}`}
             />
             {k.tage(eintrag(k.tageszustand, z), `${a[z]}`)}
           </span>
@@ -327,6 +329,8 @@ function Abdeckung({ a }: { a: EdmdAbdeckung }) {
  * strings, turned into numbers for drawing only (`alsMesswert`). A browser
  * without a canvas (a test) draws nothing and says so.
  */
+const KWH = "kWh";
+
 function Lastgang({ m }: { m: EdmdMesswerte }) {
   const t = useT();
   const ref = useRef<HTMLDivElement>(null);
@@ -335,7 +339,13 @@ function Lastgang({ m }: { m: EdmdMesswerte }) {
     if (!el || m.readings.length === 0) return;
     const x = m.readings.map((r) => alsAchsenzeit(r.dtm_from as Instant));
     const y = m.readings.map((r) => alsMesswert(r.quantity_kwh));
-    const farbe = getComputedStyle(el).getPropertyValue("--accent").trim() || "#0b6e66";
+    // A canvas resolves neither a token nor `currentColor`: the element carries
+    // the three colours, and each drawing reads them as they are then.
+    const stil = getComputedStyle(el);
+    const schrift = stil.font;
+    const text = () => stil.color;
+    const linie = () => stil.borderTopColor;
+    const raster = { stroke: () => stil.borderBottomColor, width: 1 };
     let chart: uPlot | null = null;
     let weg = false;
     // uPlot is loaded with the chart, not with the page: it reads the window
@@ -350,8 +360,26 @@ function Lastgang({ m }: { m: EdmdMesswerte }) {
             legend: { show: false },
             cursor: { y: false },
             scales: { x: { time: true } },
-            axes: [{ stroke: "currentColor" }, { stroke: "currentColor", size: 56 }],
-            series: [{}, { stroke: farbe, width: 1.5, fill: `${farbe}22` }],
+            axes: [
+              {
+                stroke: text,
+                grid: raster,
+                ticks: raster,
+                font: schrift,
+                values: (_, tage) => tage.map(alsAchsentag),
+              },
+              {
+                stroke: text,
+                grid: raster,
+                ticks: raster,
+                size: 48,
+                font: schrift,
+                label: KWH,
+                labelFont: schrift,
+                labelSize: 18,
+              },
+            ],
+            series: [{}, { stroke: linie, width: 1.5 }],
             tzDate: (ts) => berlinAchsenzeit(ts, UPlot.tzDate),
           },
           [x, y],
@@ -361,15 +389,27 @@ function Lastgang({ m }: { m: EdmdMesswerte }) {
       .catch(() => {
         // No canvas or no window here (a test): the ribbon above still says it all.
       });
+    const neu = () => chart?.redraw(false);
+    const wahl = new MutationObserver(neu);
+    wahl.observe(document.documentElement, { attributeFilter: ["data-theme"] });
+    const system = window.matchMedia?.("(prefers-color-scheme: dark)");
+    system?.addEventListener("change", neu);
     return () => {
       weg = true;
+      wahl.disconnect();
+      system?.removeEventListener("change", neu);
       chart?.destroy();
     };
   }, [m]);
   if (m.readings.length === 0)
     return <p className="m-0 text-body text-text-2">{t.lokation.keineMesswerte}</p>;
   return (
-    <div ref={ref} aria-label={t.lokation.lastgang} role="img" className="w-full text-text-2" />
+    <div
+      ref={ref}
+      aria-label={t.lokation.lastgang}
+      role="img"
+      className="w-full border-t-chart-1 border-b-separator text-caption text-text-2"
+    />
   );
 }
 
@@ -452,7 +492,7 @@ export function KontoPanel({ malo }: { malo: string }) {
   });
   if (stand.isError || auszug.isError)
     return <Fehler error={stand.error ?? auszug.error} dienst="accountingd" />;
-  if (!stand.data || !auszug.data) return <div className="skeleton h-32" />;
+  if (!stand.data || !auszug.data) return <Skeleton className="h-32" />;
   return <Konto stand={stand.data} auszug={auszug.data} />;
 }
 
@@ -555,7 +595,7 @@ export function LokationView() {
           <Link
             to="/prozess"
             search={{ key: id }}
-            className="focus-ring rounded-[4px] text-accent underline underline-offset-2"
+            className="rounded-mark text-accent underline underline-offset-2"
           >
             {t.prozessAnsicht.titel}
           </Link>
@@ -567,17 +607,19 @@ export function LokationView() {
         <h1 className="m-0 mt-1 text-large-title font-semibold">
           {k.titel(id)}
           {aktuell && (
-            <span
-              className={`ml-3 inline-flex h-6 items-center rounded-full px-2.5 align-middle text-body font-semibold ${
+            <Status
+              gross
+              className="ml-3"
+              ton={
                 aktuell.lieferstatus === "Beliefert"
-                  ? "bg-done-fill text-done"
+                  ? "done"
                   : aktuell.lieferstatus === "Unbeliefert"
-                    ? "bg-critical-fill text-critical"
-                    : "bg-info-fill text-info"
-              }`}
+                    ? "critical"
+                    : "info"
+              }
             >
               {eintrag(k.lieferstatus, aktuell.lieferstatus)}
-            </span>
+            </Status>
           )}
         </h1>
         {fakten.length > 0 && (
@@ -668,7 +710,7 @@ export function LokationView() {
                 <Link
                   to="/anlage/$trId"
                   params={{ trId: a.tr_id }}
-                  className="focus-ring rounded-[4px] text-accent underline underline-offset-2"
+                  className="rounded-mark text-accent underline underline-offset-2"
                 >
                   {t.anlage.titel(
                     eintrag(t.anlage.erzeugungsart, a.erzeugungsart),

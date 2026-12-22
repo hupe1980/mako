@@ -80,9 +80,11 @@ async fn productd_for(gueltig_bis: OffsetDateTime, two_points: bool) -> String {
 }
 
 fn config(policy: &str, productd: &str) -> vertragd::config::VertragdConfig {
+    let key = super::inbound_marker::KEY;
     toml::from_str(&format!(
         r#"
         tenant       = "{TENANT}"
+        inbound_secret = "{key}"
         lf_mp_id     = "{TENANT}"
         processd_url = "http://127.0.0.1:1"
         accountingd_url = "http://127.0.0.1:1"
@@ -693,12 +695,21 @@ async fn under_mit_annahme_the_contract_exists_only_after_acceptance() {
     .await;
     let http = reqwest::Client::new();
     let docs = rechtsdokumente(&http, &base).await;
-    let (status, b) = post_order(&http, &base, Some("k-1"), &order(Uuid::new_v4(), &docs)).await;
+    let customer = super::dispatch_integration::make_kunde(&pool, TENANT).await;
+    let mut input = order(Uuid::new_v4(), &docs);
+    input["kunde"]["customer_id"] = json!(customer);
+    let (status, b) = post_order(&http, &base, Some("k-1"), &input).await;
     assert_eq!(status, 202, "{b}");
     assert_eq!(
         count(&pool, "SELECT count(*) FROM versorgungsvertraege").await,
         0
     );
+    assert!(matches!(
+        vertragd::pg::anonymize_kunde(&pool, customer, TENANT, "operator", Some("override"), true)
+            .await
+            .unwrap(),
+        vertragd::pg::gdpr::ErasureOutcome::PendingOrder
+    ));
     let id = b["bestellung_id"].as_str().unwrap();
     let r: Value = http
         .post(format!("{base}/api/v1/bestellungen/{id}/annehmen"))
@@ -1042,7 +1053,11 @@ async fn an_unaccepted_bestellung_closes_widerrufen() {
     .await;
     let http = reqwest::Client::new();
     let docs = rechtsdokumente(&http, &base).await;
-    let (_, b) = post_order(&http, &base, Some("k-1"), &order(Uuid::new_v4(), &docs)).await;
+    let customer = super::dispatch_integration::make_kunde(&pool, TENANT).await;
+    let mut input = order(Uuid::new_v4(), &docs);
+    input["kunde"]["customer_id"] = json!(customer);
+    let (status, b) = post_order(&http, &base, Some("k-1"), &input).await;
+    assert_eq!(status, 202, "{b}");
     let id = b["bestellung_id"].as_str().unwrap();
     let (status, r) = post_widerruf(
         &http,
@@ -1063,6 +1078,21 @@ async fn an_unaccepted_bestellung_closes_widerrufen() {
         count(&pool, "SELECT count(*) FROM versorgungsvertraege").await,
         0
     );
+    let export = vertragd::pg::gdpr_export(&pool, customer, TENANT)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(export.bestellnachweise.len(), 1);
+    assert_eq!(export.widerrufe.len(), 1);
+    assert!(matches!(
+        vertragd::pg::anonymize_kunde(&pool, customer, TENANT, "operator", None, false)
+            .await
+            .unwrap(),
+        vertragd::pg::gdpr::ErasureOutcome::Anonymized {
+            correspondence_until: Some(_),
+            ..
+        }
+    ));
 }
 
 /// The order answer names the Kunde, a second order for that Kunde concludes
@@ -1105,6 +1135,101 @@ async fn a_second_order_for_the_same_kunde_makes_no_second_kunde() {
     assert_eq!(refusal["code"], "kunde_unbekannt");
     assert_eq!(
         count(&pool, "SELECT COUNT(*) FROM versorgungsvertraege").await,
+        2
+    );
+
+    let id = Uuid::parse_str(customer_id).unwrap();
+    let export = vertragd::pg::gdpr_export(&pool, id, TENANT)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(export.bestellnachweise.len(), 2);
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM bestellungen WHERE auftrag ? 'kunde'"
+        )
+        .await,
+        0
+    );
+    let result =
+        vertragd::pg::anonymize_kunde(&pool, id, TENANT, "operator", Some("test override"), true)
+            .await
+            .unwrap();
+    let vertragd::pg::gdpr::ErasureOutcome::Anonymized {
+        correspondence_until: Some(until),
+        ..
+    } = result
+    else {
+        panic!("received orders remain in the evidence store")
+    };
+    assert_eq!(until.year(), mako_fristen::heute().year() + 6);
+    let audit: (String,time::Date) = sqlx::query_as(
+        "SELECT retention_basis,correspondence_until FROM anonymization_log WHERE tenant=$1 AND customer_id=$2"
+    ).bind(TENANT).bind(id).fetch_one(&pool).await.unwrap();
+    assert_eq!(
+        audit,
+        (vertragd::pg::gdpr::CORRESPONDENCE_BASIS.to_owned(), until)
+    );
+    let event: Value = sqlx::query_scalar("SELECT envelope FROM event_outbox WHERE ce_type=$1")
+        .bind(mako_events::vertrag::PARTY_ERASED)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        event["data"]["retained"],
+        json!([{
+            "category": "received-correspondence",
+            "basis": audit.0,
+            "until": audit.1.to_string(),
+        }])
+    );
+    assert_eq!(event["data"]["also_known_as"].as_array().unwrap().len(), 2);
+    assert!(event["data"].get("confirm_to").is_none());
+    super::capture_sales_events(&pool).await;
+    for (statement, code) in [
+        ("UPDATE anonymization_log SET requested_by='other'", "23001"),
+        ("DELETE FROM anonymization_log", "23001"),
+        ("INSERT INTO anonymization_log (tenant,customer_id,anonymized_fields,requested_by,correspondence_until)
+          SELECT tenant,customer_id,anonymized_fields,requested_by,correspondence_until FROM anonymization_log", "23514"),
+    ] {
+        let error = sqlx::query(statement).execute(&pool).await.unwrap_err();
+        assert_eq!(error.as_database_error().unwrap().code().as_deref(), Some(code));
+    }
+    // A later withdrawal extends the audited deadline once, even if all
+    // editable personal data is already gone.
+    sqlx::query("INSERT INTO widerrufe
+        (tenant,vertrag_id,kanal,abgesendet_am,eingegangen_am,erklaerung,frist_ende,erloeschen,rechtzeitig)
+        VALUES ($1,$2,'EMAIL',now(),now()+interval '1 year','{}',heute(),heute(),false)")
+        .bind(TENANT)
+        .bind(Uuid::parse_str(first["vertrag_id"].as_str().unwrap()).unwrap())
+        .execute(&pool).await.unwrap();
+    for _ in 0..2 {
+        let result = vertragd::pg::anonymize_kunde(&pool, id, TENANT, "operator", None, true)
+            .await
+            .unwrap();
+        assert!(
+            matches!(result, vertragd::pg::gdpr::ErasureOutcome::Anonymized {
+            correspondence_until: Some(date), ..
+        } if date.year() == until.year() + 1)
+        );
+    }
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM anonymization_log").await,
+        2
+    );
+    let dates: Vec<String> = sqlx::query_scalar(
+        "SELECT envelope #>> '{data,retained,0,until}' FROM event_outbox WHERE ce_type=$1 ORDER BY 1"
+    ).bind(mako_events::vertrag::PARTY_ERASED).fetch_all(&pool).await.unwrap();
+    assert_eq!(
+        dates,
+        [until.to_string(), format!("{}-12-31", until.year() + 1)]
+    );
+    let (status, refusal) = post_order(&http, &base, Some("k-d"), &second).await;
+    assert_eq!(status, 422);
+    assert_eq!(refusal["code"], "kunde_unbekannt");
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM bestellnachweise").await,
         2
     );
 }
@@ -1176,25 +1301,27 @@ async fn one_frozen_offer_tracks_each_supply_point_until_the_order_is_settled() 
                 json!({"process_id":process,"accepted":false,"outcome":"rejected","antwortcode":"A02","codeliste":"E_0622"})
             };
             let ce = json!({"dataclassification":"confidential", "datacategory":"standard", "dataregulation":"GDPR",
-        "specversion":"1.0","source":"/makod/test","id":cause,"type":mako_events::mako::PROCESS_COMPLETED,"data":data});
+        "specversion":"1.0","source":mako_service::source("marktd", TENANT),"id":cause,"type":mako_events::mako::PROCESS_COMPLETED,"data":data});
             for _ in 0..2 {
-                let res = http
-                    .post(format!("{base}/api/v1/events"))
-                    .json(&ce)
-                    .send()
-                    .await
-                    .unwrap();
+                let res = super::inbound_marker::signed_event(
+                    http.post(format!("{base}/api/v1/events")),
+                    &ce,
+                )
+                .send()
+                .await
+                .unwrap();
                 assert_eq!(res.status().as_u16(), 200, "{}", res.text().await.unwrap());
             }
             // A distinct delivery of the same market decision must not advance the order again.
             let mut repeated = ce.clone();
             repeated["id"] = json!(Uuid::new_v4());
-            let res = http
-                .post(format!("{base}/api/v1/events"))
-                .json(&repeated)
-                .send()
-                .await
-                .unwrap();
+            let res = super::inbound_marker::signed_event(
+                http.post(format!("{base}/api/v1/events")),
+                &repeated,
+            )
+            .send()
+            .await
+            .unwrap();
             assert_eq!(res.status().as_u16(), 200);
             let count: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM event_outbox WHERE envelope->>'causationid'=$1",

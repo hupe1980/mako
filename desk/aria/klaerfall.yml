@@ -1,0 +1,35 @@
+- main:
+  - 'button "Rolle: Lieferant. Rolle wechseln"': Lieferant
+  - button "Suchen oder Befehl ⌘K"
+  - navigation "Pfad":
+    - link "Klärfälle":
+      - /url: /heute?quelle=klaerfaelle
+    - text: UTILMD-LF-DEMO-94ad6c92286647b48aae62190f551472
+  - button "Falllink kopieren"
+  - heading "Ursache Z29 offen" [level=1]
+  - paragraph: Kein Wortlaut zur Ursache hinterlegt.
+  - list "Eckdaten":
+    - listitem:
+      - 'button "Quelle: ERC"': ERC
+    - listitem: Zuständige Rolle · Lieferant
+    - listitem: APERAK
+    - listitem:
+      - link "Prozess öffnen":
+        - /url: /prozess?key=d12e6327-3f0c-4041-bc97-496cb0a4cb23
+  - paragraph: Frist unbekannt
+  - region "Wartet auf deine Entscheidung":
+    - heading "Wartet auf deine Entscheidung" [level=2]
+    - button "Korrigieren & senden"
+    - radiogroup "Befehl":
+      - radio "Bestätigen (vorgeschlagen)" [checked]
+      - text: Bestätigen (vorgeschlagen)
+      - radio "Ablehnen"
+      - text: Ablehnen
+    - group: Aktionsdetails
+    - status
+  - region "Verlauf":
+    - heading "Verlauf" [level=2]
+    - list "Verlauf":
+      - listitem:
+        - text: 24.11.2026, 09:00 eröffnetautomatisch
+        - group: Befehlsdetails

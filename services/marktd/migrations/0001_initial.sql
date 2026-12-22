@@ -1035,6 +1035,7 @@ CREATE TABLE processed_events (
     sender       TEXT        NOT NULL,
     source       TEXT        NOT NULL,
     event_id     TEXT        NOT NULL,
+    body_digest BYTEA NOT NULL CHECK (octet_length(body_digest) = 32),
     processed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (tenant, sender, source, event_id)
 );

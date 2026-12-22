@@ -8,6 +8,7 @@ import type { DeadlineView, HistoryEntry } from "../data/gen/makod";
 import { call } from "../data/mcp";
 import { FristUhr } from "../design/FristUhr";
 import { Notice } from "../design/Panel";
+import { Skeleton } from "../design/Skeleton";
 import { antwortTeile } from "../format/antwort";
 import { formatCount } from "../format/count";
 import { formatBusinessDate, formatInstant } from "../format/date";
@@ -38,10 +39,8 @@ function Message({ entry, current }: { entry: HistoryEntry; current: boolean }) 
   const admission = entry.control_admission;
   return (
     <div
-      className={`rounded-[12px] border px-3 py-2 ${
-        eingang
-          ? "border-separator bg-surface"
-          : "border-[color-mix(in_srgb,var(--accent)_35%,transparent)] bg-[color-mix(in_srgb,var(--accent)_8%,transparent)]"
+      className={`rounded-control border px-3 py-2 ${
+        eingang ? "border-separator bg-surface" : "border-accent/30 bg-accent-fill"
       }`}
     >
       <p className="m-0 flex items-baseline gap-2 text-body">
@@ -114,7 +113,7 @@ function Message({ entry, current }: { entry: HistoryEntry; current: boolean }) 
       )}
       {(entry.receipt_key || !!entry.deadlines?.length) && (
         <details className="mt-1 text-caption text-text-2">
-          <summary className="focus-ring cursor-pointer">{t.verlauf.deadlineEvidence}</summary>
+          <summary className="cursor-pointer">{t.verlauf.deadlineEvidence}</summary>
           {entry.received_at && entry.receipt_key && (
             <p className="m-0 mt-1 break-all">
               {t.verlauf.receiptEvidence(
@@ -153,9 +152,9 @@ function Message({ entry, current }: { entry: HistoryEntry; current: boolean }) 
 function Dot({ tone }: { tone: "message" | "step" | "frist" }) {
   const look =
     tone === "message"
-      ? "size-3 bg-accent ring-4 ring-[color-mix(in_srgb,var(--accent)_18%,transparent)]"
+      ? "size-3 bg-accent ring-4 ring-accent-fill"
       : tone === "frist"
-        ? "size-3 border-2 border-soon bg-surface"
+        ? "size-3 border-2 border-text-2 bg-surface"
         : "size-2 bg-separator";
   return <span aria-hidden="true" className={`block rounded-full ${look}`} />;
 }
@@ -180,7 +179,7 @@ function Schritte({ steps }: { steps: HistoryEntry[] }) {
   const t = useT();
   return (
     <details className="group text-caption text-text-2">
-      <summary className="focus-ring cursor-default list-none rounded-[6px] [&::-webkit-details-marker]:hidden">
+      <summary className="cursor-default list-none rounded-item [&::-webkit-details-marker]:hidden">
         {t.verlauf.schritte(steps.length, formatCount(steps.length))}
       </summary>
       <ul className="m-0 mt-1 list-none p-0">
@@ -269,11 +268,9 @@ export function Verlauf({
       </div>
       {vorspann}
       {history.isError && (
-        <Notice tone="failure" title={t.verlauf.fehler}>
-          {history.error.message}
-        </Notice>
+        <Notice tone="failure" title={t.verlauf.fehler} raw={history.error.message} />
       )}
-      {history.isPending && <div className="skeleton h-24" />}
+      {history.isPending && <Skeleton className="h-24" />}
       {history.data && (
         <ol className="relative m-0 list-none p-0 before:absolute before:top-2 before:bottom-2 before:left-1/2 before:w-px before:-translate-x-1/2 before:bg-separator">
           {zeilen(eintraege).map((z) =>

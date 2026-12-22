@@ -2404,6 +2404,8 @@ pub(crate) mod rest {
             enfg_grundlage,
             enfg_grund,
             kunde,
+            // processd asks for no product beside the Bilanzkreis.
+            produktpaket: None,
         };
         let maengel = anmeldung.maengel();
         if !maengel.is_empty() {

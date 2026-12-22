@@ -8,7 +8,7 @@
 //! keeping the bytes. So the corpus is the operator's own interchange archive
 //! — the § 147 AO record kept beside makod (an AS4 gateway's archive, say) —
 //! one interchange per file, named per Allgemeine Festlegungen 6.1d Kap. 2.12
-//! `<MsgType>_<SenderMPID>_<ReceiverMPID>_<YYMMDD>_<HHMM>_<Ref>.txt`. The name
+//! (S. 16) `Nachrichtentyp_Anwendungsreferenz_von_an_yyyymmdd_DAR.txt`. The name
 //! gives the message type, the counterparty, the direction (the sender is one
 //! of the operator's own MP-IDs → `ausgang`) and the date the window bounds.
 //! A `.txt.gz` file and a file the convention does not name are counted as not
@@ -227,21 +227,28 @@ struct Archived {
 
 fn archived(name: &str) -> Option<Archived> {
     let stem = name.strip_suffix(".txt")?;
+    // The Anwendungsreferenz is empty for most types, which leaves a double
+    // underscore; the DAR is the remainder.
     let mut parts = stem.splitn(6, '_');
     let message_type = parts.next()?.to_ascii_uppercase();
+    let _anwendungsreferenz = parts.next()?;
     let sender = parts.next()?.to_owned();
     let receiver = parts.next()?.to_owned();
-    let yymmdd = parts.next()?;
-    let _hhmm = parts.next()?;
-    parts.next()?;
-    if yymmdd.len() != 6 || !yymmdd.bytes().all(|b| b.is_ascii_digit()) {
+    let yyyymmdd = parts.next()?;
+    let dar = parts.next()?;
+    if message_type.is_empty()
+        || sender.is_empty()
+        || receiver.is_empty()
+        || dar.is_empty()
+        || yyyymmdd.len() != 8
+        || !yyyymmdd.bytes().all(|b| b.is_ascii_digit())
+    {
         return None;
     }
-    let n = |r: std::ops::Range<usize>| yymmdd[r].parse::<u8>().ok();
     let date = time::Date::from_calendar_date(
-        2000 + i32::from(n(0..2)?),
-        time::Month::try_from(n(2..4)?).ok()?,
-        n(4..6)?,
+        yyyymmdd[0..4].parse().ok()?,
+        time::Month::try_from(yyyymmdd[4..6].parse::<u8>().ok()?).ok()?,
+        yyyymmdd[6..8].parse().ok()?,
     )
     .ok()?;
     Some(Archived {
@@ -788,7 +795,7 @@ mod tests {
             |file: &str, bytes: &[u8]| std::fs::write(archive.join(file), bytes).expect("write");
         // Outbound 55001, refused by the tightened candidate.
         put(
-            &format!("UTILMD_{OWN}_9900000000003_261110_0700_1.txt"),
+            &format!("UTILMD__{OWN}_9900000000003_20261110_1.txt"),
             &skeleton(55001),
         );
         // The message ends before the archive is truncated. Its verdict would
@@ -796,30 +803,27 @@ mod tests {
         let wire = skeleton(55001);
         let trailer = wire.windows(4).rposition(|w| w == b"UNZ+").unwrap();
         put(
-            &format!("UTILMD_{OWN}_9900000000003_261110_0700_6.txt"),
+            &format!("UTILMD__{OWN}_9900000000003_20261110_6.txt"),
             &wire[..trailer],
         );
         // Inbound 55002: a PID the candidate does not change.
         put(
-            &format!("UTILMD_9900000000003_{OWN}_261111_0800_2.txt"),
+            &format!("UTILMD__9900000000003_{OWN}_20261111_2.txt"),
             &skeleton(55002),
         );
         // Outside the window: not read at all.
         put(
-            &format!("UTILMD_{OWN}_9900000000003_261005_0700_3.txt"),
+            &format!("UTILMD__{OWN}_9900000000003_20261005_3.txt"),
             &skeleton(55001),
         );
         // Compressed and unnamed: counted, not read.
         put(
-            &format!("UTILMD_{OWN}_9900000000003_261112_0700_4.txt.gz"),
+            &format!("UTILMD__{OWN}_9900000000003_20261112_4.txt.gz"),
             b"\x1f\x8b",
         );
         put("notes.txt", b"");
         // A message type no candidate covers.
-        put(
-            &format!("MSCONS_9900000000003_{OWN}_261113_0700_5.txt"),
-            b"",
-        );
+        put(&format!("MSCONS__9900000000003_{OWN}_20261113_5.txt"), b"");
         let _ = name;
         let state = FormatImpactState {
             config: FormatImpactConfig {
@@ -842,7 +846,7 @@ mod tests {
         let files: BTreeSet<&str> = impact.refusals.iter().map(|r| r.file.as_str()).collect();
         assert_eq!(
             files,
-            [format!("UTILMD_{OWN}_9900000000003_261110_0700_1.txt").as_str()].into(),
+            [format!("UTILMD__{OWN}_9900000000003_20261110_1.txt").as_str()].into(),
             "{impact:#?}"
         );
         let row = &impact.refusals[0];
@@ -925,7 +929,7 @@ mod tests {
         let file = state
             .config
             .archive_dir
-            .join("UTILMD_9900000000003_4012345000023_261110_0700_9.txt");
+            .join("UTILMD__9900000000003_4012345000023_20261110_9.txt");
         std::fs::write(file, []).unwrap();
         let impact = get_format_impact(&state, "fv20270401", today()).unwrap();
         assert_eq!(impact.not_read["outside_deployment"], 1);
@@ -998,17 +1002,32 @@ mod tests {
 
     #[test]
     fn a_kap_2_12_file_name_names_the_interchange() {
+        // Allgemeine Festlegungen 6.1d Kap. 2.12, S. 16, the document's own examples.
+        let november = |day| time::Date::from_calendar_date(2026, time::Month::November, day);
         assert_eq!(
-            archived("UTILMD_9900357000004_9900000000003_261110_0700_ABC_1.txt"),
+            archived("UTILMD__9900357000004_9900000000003_20261110_A177.txt"),
             Some(Archived {
                 message_type: "UTILMD".into(),
                 sender: "9900357000004".into(),
                 receiver: "9900000000003".into(),
-                date: time::Date::from_calendar_date(2026, time::Month::November, 10)
-                    .expect("date"),
+                date: november(10).expect("date"),
             })
         );
-        assert_eq!(archived("UTILMD_1_2_261310_0700_1.txt"), None);
+        assert_eq!(
+            archived("MSCONS_TL_9900357000004_9900000000003_20261111_B31.txt")
+                .map(|a| (a.message_type, a.date)),
+            Some(("MSCONS".into(), november(11).expect("date")))
+        );
+        assert_eq!(archived("UTILMD__1_2_20261310_1.txt"), None);
+        assert_eq!(
+            archived("UTILMD_9900357000004_9900000000003_261110_0700_1.txt"),
+            None,
+            "the sender in the Anwendungsreferenz place is no Kap. 2.12 name"
+        );
+        assert_eq!(
+            archived("UTILMD__9900357000004_9900000000003_20261110_.txt"),
+            None
+        );
         assert_eq!(archived("readme.txt"), None);
     }
 }

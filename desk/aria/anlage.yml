@@ -1,0 +1,26 @@
+- main:
+  - 'button "Rolle: Netz. Rolle wechseln"': Netz
+  - button "Suchen oder Befehl ⌘K"
+  - heading "Photovoltaik · 9,8 kWp" [level=1]
+  - list "Eckdaten":
+    - listitem: TR-1
+    - listitem: MaLo 51238696012
+    - listitem: EEG 2023
+    - listitem: in Betrieb seit 01.05.2023
+    - listitem: MaStR SEE912345678901
+  - group "Förderende": 31.12.2043 Förderende
+  - region "Abrechnungen der letzten zwölf Monate":
+    - heading "Abrechnungen der letzten zwölf Monate" [level=2]
+    - list "Abrechnungen der letzten zwölf Monate":
+      - listitem:
+        - button "09/2026 88,40 € abgerechnet · ausgezahlt"
+      - listitem:
+        - button "10/2026 61,20 € angehalten"
+  - term: Vergütungsform
+  - definition: Einspeisevergütung
+  - term: Vergütungssatz
+  - definition: 8,11 ct/kWh
+  - term: Direktvermarktung
+  - definition: nein
+  - term: Zustand
+  - definition: in Betrieb

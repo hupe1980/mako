@@ -16703,7 +16703,7 @@
   "schema_version": 2,
   "source": {
     "file": "INVOIC_AHB_1.0a.pdf",
-    "pdftotext": "26.10.0",
+    "pdftotext": "26.12.0",
     "sha256": "a0a0c4ef6203bfa52b9b8ae8e4df148fe35033c38ee3c12d8669a99fd57c7391",
     "title": "INVOIC AHB 1.0a"
   }

@@ -1315,10 +1315,7 @@ mod tests {
         let id =
             mako_service::webhook::verify_request(Some(b"marktd-inbound-secret"), &headers, &body)
                 .expect("marktd's verifier admits the signature");
-        assert_eq!(
-            id.as_ref().map(mako_service::webhook::WebhookId::as_str),
-            Some(key.as_str())
-        );
+        assert_eq!(id.as_str(), key.as_str());
         let inbound: marktd::events::InboundMakoEvent =
             serde_json::from_slice(&body).expect("marktd's ingest reads the body");
         assert_eq!(inbound.extensions.traceparent.as_deref(), Some(trace));

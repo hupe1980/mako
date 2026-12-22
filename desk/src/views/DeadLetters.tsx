@@ -58,7 +58,7 @@ export function DeadLettersView() {
       titel: d.details,
       zelle: (z) => (
         <details className="text-caption text-text-2">
-          <summary className="focus-ring w-fit cursor-pointer">{d.details}</summary>
+          <summary className="w-fit cursor-pointer">{d.details}</summary>
           <p className="break-words">{z.reason_detail}</p>
           <code>{z.reason_code ?? z.reason_label}</code>
         </details>
@@ -74,9 +74,8 @@ export function DeadLettersView() {
           title={
             q.error instanceof ServiceUnavailable ? nichtErreichbar(q.error.service) : d.fehler
           }
-        >
-          {q.error.message}
-        </Notice>
+          raw={q.error.message}
+        />
       )}
 
       {q.data && rows.length === 0 && (

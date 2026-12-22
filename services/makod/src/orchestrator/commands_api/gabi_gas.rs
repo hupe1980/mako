@@ -535,7 +535,7 @@ pub(super) fn cmd_gabi_allokationsliste_abonnieren<'a>(
         let fv = latest_format_version();
         let planned =
             GpkeAllokationslisteWorkflow::handle(&AllokationslisteState::New, command.clone())
-                .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+                .map_err(|e| DispatchError::Engine(e.into()))?;
         super::eog_stammdaten::refuse_what_the_gate_refuses(state, &fv, &planned.outbox)?;
         let _guard = crate::ingest_dispatcher::business_key_locks()
             .acquire(&key)
@@ -639,7 +639,7 @@ async fn dispatch_gabi_allokationsliste_ablehnung(
         move |current, fv| {
             use mako_engine::workflow::Workflow as _;
             let out = GaBiGasMmmaWorkflow::handle(current, cmd.clone())
-                .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+                .map_err(|e| DispatchError::Engine(e.into()))?;
             super::eog_stammdaten::refuse_what_the_gate_refuses(state, fv, &out.outbox)?;
             Ok(cmd)
         },

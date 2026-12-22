@@ -67,9 +67,22 @@ script (`allowScripts` in `package.json`).
 - **A list that opens entries is a `ListDetail`** (`src/design/ListDetail.tsx`)
   of `ListRow`s: ↑ ↓ select, ↵ opens into the detail, esc returns to the row,
   the selection in the address; one pane at a phone's width.
-- **Design tokens are the only place a colour, size, radius or duration is
-  written** (`src/design/tokens.css`). A new control appears in
-  `/dev/gallery` in every state, in light and dark.
+- **The design is the stack's.** `src/design/stack.css` and
+  `src/design/Icon.tsx` are copied whole from the umbrella's `design/`, stamp
+  and all, and never edited here; its `design/README.md` is the rulebook.
+  `src/design/tokens.css` holds only what the Desk adds, and redefines no
+  stack token (`stack.test.ts`). A component names a token: `lint/gestaltung.grit`
+  refuses a raw colour, duration, type size or radius, and a written-out
+  `aria-label`. To take a new state, copy both files again.
+- **A new control appears in `/dev/gallery` in every state.** The gallery
+  shows light beside dark, `?kontrast=mehr` raises the contrast.
+- **A new route gets a line in `scripts/routen.ts`** with an address the
+  recorded answers fill. `npm run zugang` scans each one and the gallery with
+  axe in light, dark and more contrast, and fails on one violation or on a
+  route without a line; `npm run aria` compares its accessibility tree.
+- **The focus ring is the stack's, on every focusable element.** Nothing sets
+  `outline-none` on a control; a row in a clipped list pulls the ring inside
+  with `data-[focus-visible]:-outline-offset-3`.
 - **Every word addresses the operator as „du"**: short, verbs first
   („Prüf die Schreibweise"). `src/i18n/i18n.test.tsx` refuses a formal „Sie"
   or „Ihr" in `de.ts`.
@@ -86,20 +99,22 @@ held by `cargo xtask check-desk` or a test:
    `title`, an optional one-line `subtitle`, an optional `trailing` action. A
    view sets no width of its own (`max-w-*`, `mx-auto` are refused) — a
    paragraph that needs a line length takes `.measure`.
-2. **Type.** The macOS ramp in `design/tokens.css`: `text-large-title`
+2. **Type.** The ramp in `design/stack.css`: `text-large-title`
    (page title), `text-title2` (a card's or detail's head), `text-headline`
    (a section head, a row's first line), `text-body`, `text-callout`,
    `text-caption`. Regular and `font-semibold` only; no all-caps, no
    tracking, no `text-[NNpx]`. A secondary label is sentence case in
    `text-text-2`. Mono is for EDIFACT, segment text and config paths; an ID
    is system font with tabular figures.
-3. **Status.** Tinted text on its own fill — `bg-critical-fill text-critical`,
-   `soon` (a Frist is near, nothing else), `info` (in progress), `done`. A
-   solid fill is the one primary `Button`'s.
+3. **Status.** `design/Status.tsx`: the word, its icon and its tint together —
+   `critical` (refused, failed, overdue), `soon` (a Frist is near, nothing
+   else), `info` (in progress), `done`. A solid fill is the one primary
+   `Button`'s. A chart's series take `chart-1` … `chart-6`, never a status.
 4. **Codes.** A status or enum a service returns goes through its catalogue
    table (`src/app/codes.ts`, `eintrag(…)`); a tool's refusal renders through
    `design/Refusal.tsx` — the catalogue's sentence for the `code`, the
-   service's text under „Details", one action.
+   service's text under „Details", one action. A read that failed is a
+   `Notice` with the service's text in `raw`; one under way is a `Skeleton`.
 5. **The assistant follows the work.** Hinweise and the Fragen composer sit
    below the view's content, the Hinweise folded to one line; a model's text
    is upright, set off by a 2px `--ai` rule and the sparkle only.

@@ -240,6 +240,15 @@ export type NetzbilanzdComparisonBasis =
       };
     };
 /**
+ * A version with the adjustments that prove it.
+ */
+export type NetzbilanzdQuartalNachweis = NetzbilanzdQuartalVersion1 & {
+  /**
+   * The adjustments the figures were formed from.
+   */
+  anpassungen: {}[];
+};
+/**
  * `config` or `api`.
  */
 export type NetzbilanzdOwner = "config" | "api";
@@ -5591,7 +5600,7 @@ export interface Api {
               [k: string]: unknown | undefined;
             };
             content: {
-              "application/json": unknown;
+              "application/json": EdmdArchiveStatus;
             };
           };
           401: {
@@ -5945,6 +5954,14 @@ export interface Api {
               "application/json": EdmdApiError;
             };
           };
+          503: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": EdmdApiError;
+            };
+          };
         };
       };
     };
@@ -6194,6 +6211,14 @@ export interface Api {
             };
           };
           500: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": EdmdApiError;
+            };
+          };
+          503: {
             headers: {
               [k: string]: unknown | undefined;
             };
@@ -6691,6 +6716,14 @@ export interface Api {
               "application/json": EdmdApiError;
             };
           };
+          503: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": EdmdApiError;
+            };
+          };
         };
       };
     };
@@ -6771,6 +6804,14 @@ export interface Api {
               "application/json": EdmdApiError;
             };
           };
+          503: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": EdmdApiError;
+            };
+          };
         };
       };
     };
@@ -6828,6 +6869,14 @@ export interface Api {
             };
           };
           422: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": EdmdApiError;
+            };
+          };
+          503: {
             headers: {
               [k: string]: unknown | undefined;
             };
@@ -6915,6 +6964,14 @@ export interface Api {
               "application/json": EdmdApiError;
             };
           };
+          503: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": EdmdApiError;
+            };
+          };
         };
       };
     };
@@ -6927,11 +6984,19 @@ export interface Api {
         };
         requestBody: {
           content: {
-            "application/json": unknown;
+            "application/json": EdmdSubstituteRequest;
           };
         };
         responses: {
           200: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": unknown;
+            };
+          };
+          201: {
             headers: {
               [k: string]: unknown | undefined;
             };
@@ -6964,6 +7029,14 @@ export interface Api {
             };
           };
           422: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": EdmdApiError;
+            };
+          };
+          503: {
             headers: {
               [k: string]: unknown | undefined;
             };
@@ -7567,6 +7640,14 @@ export interface Api {
             };
           };
           500: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": EdmdApiError;
+            };
+          };
+          503: {
             headers: {
               [k: string]: unknown | undefined;
             };
@@ -9057,6 +9138,14 @@ export interface Api {
             };
           };
           500: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": EdmdApiError;
+            };
+          };
+          503: {
             headers: {
               [k: string]: unknown | undefined;
             };
@@ -18630,6 +18719,50 @@ export interface Api {
         };
       };
     };
+    "/svc/netzbilanzd/api/v1/redispatch/aufwendungsersatz/compute": {
+      post: {
+        parameters: {};
+        requestBody: {
+          content: {
+            "application/json": NetzbilanzdAufwendungsersatzRequest;
+          };
+        };
+        responses: {
+          200: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": unknown;
+            };
+          };
+          400: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdApiError;
+            };
+          };
+          403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdApiError;
+            };
+          };
+          422: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdApiError;
+            };
+          };
+        };
+      };
+    };
     "/svc/netzbilanzd/api/v1/redispatch/ausfallarbeit/compare": {
       post: {
         parameters: {};
@@ -18829,6 +18962,46 @@ export interface Api {
             };
             content: {
               "application/json": NetzbilanzdApiError;
+            };
+          };
+          403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdApiError;
+            };
+          };
+          422: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdApiError;
+            };
+          };
+        };
+      };
+    };
+    "/svc/netzbilanzd/api/v1/redispatch/kostenanerkennung/{year}/compute": {
+      post: {
+        parameters: {
+          path: {
+            year: number;
+          };
+        };
+        requestBody: {
+          content: {
+            "application/json": NetzbilanzdKostenanerkennungRequest;
+          };
+        };
+        responses: {
+          200: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": unknown;
             };
           };
           403: {
@@ -19075,6 +19248,112 @@ export interface Api {
             };
             content: {
               "application/json": unknown;
+            };
+          };
+          403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdApiError;
+            };
+          };
+          422: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdApiError;
+            };
+          };
+        };
+      };
+    };
+    "/svc/netzbilanzd/api/v1/redispatch/vorab-information": {
+      get: {
+        parameters: {};
+        responses: {
+          200: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdQuartalVersion[];
+            };
+          };
+          403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdApiError;
+            };
+          };
+        };
+      };
+    };
+    "/svc/netzbilanzd/api/v1/redispatch/vorab-information/{year}/{quarter}": {
+      get: {
+        parameters: {
+          path: {
+            year: number;
+            quarter: number;
+          };
+        };
+        responses: {
+          200: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdQuartalNachweis[];
+            };
+          };
+          403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdApiError;
+            };
+          };
+          404: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdApiError;
+            };
+          };
+        };
+      };
+      put: {
+        parameters: {
+          path: {
+            year: number;
+            quarter: number;
+          };
+        };
+        requestBody: {
+          content: {
+            "application/json": NetzbilanzdQuartalRequest;
+          };
+        };
+        responses: {
+          200: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdQuartalVersion;
+            };
+          };
+          400: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdApiError;
             };
           };
           403: {
@@ -27360,6 +27639,8 @@ export interface Api {
       "edmd.AblesehindernisEintrag": EdmdAblesehindernisEintrag;
       "edmd.AllocationTrace": EdmdAllocationTrace;
       "edmd.ApiError": EdmdApiError;
+      "edmd.ArchiveStatus": EdmdArchiveStatus;
+      "edmd.ArchiveTable": EdmdArchiveTable;
       "edmd.Delivery": EdmdDelivery;
       "edmd.DeliveryFilter": EdmdDeliveryFilter;
       "edmd.DeliveryStatus": EdmdDeliveryStatus2;
@@ -27385,6 +27666,7 @@ export interface Api {
       "edmd.Replayed": EdmdReplayed;
       "edmd.RotateSecret": EdmdRotateSecret;
       "edmd.SecretRotated": EdmdSecretRotated;
+      "edmd.SubstituteRequest": EdmdSubstituteRequest;
       "edmd.Tag": EdmdTag;
       "edmd.Tageszustand": EdmdTageszustand;
       "edmd.TestDelivery": EdmdTestDelivery;
@@ -27463,6 +27745,7 @@ export interface Api {
       "makod.MarketSelection": MakodMarketSelection1;
       "makod.MessageResult": MakodMessageResult;
       "makod.MessageStatus": MakodMessageStatus1;
+      "makod.OrderReference": MakodOrderReference;
       "makod.PartnerResponse": MakodPartnerResponse;
       "makod.PidChange": MakodPidChange;
       "makod.Probe": MakodProbe;
@@ -27558,6 +27841,7 @@ export interface Api {
       "marktd.Zuordnung": MarktdZuordnung;
       "marktd.Zuordnungsstatus": MarktdZuordnungsstatus;
       "netzbilanzd.ApiError": NetzbilanzdApiError;
+      "netzbilanzd.AufwendungsersatzRequest": NetzbilanzdAufwendungsersatzRequest;
       "netzbilanzd.Balance": NetzbilanzdBalance;
       "netzbilanzd.CompareRequest": NetzbilanzdCompareRequest;
       "netzbilanzd.CompareResponse": NetzbilanzdCompareResponse;
@@ -27572,6 +27856,7 @@ export interface Api {
       "netzbilanzd.EndpointUpdate": NetzbilanzdEndpointUpdate;
       "netzbilanzd.Figure": NetzbilanzdFigure;
       "netzbilanzd.ImportFile": NetzbilanzdImportFile;
+      "netzbilanzd.KostenanerkennungRequest": NetzbilanzdKostenanerkennungRequest;
       "netzbilanzd.LocationRequest": NetzbilanzdLocationRequest;
       "netzbilanzd.LocationResponse": NetzbilanzdLocationResponse;
       "netzbilanzd.LocationTr": NetzbilanzdLocationTr;
@@ -27586,6 +27871,9 @@ export interface Api {
       "netzbilanzd.Parties": NetzbilanzdParties1;
       "netzbilanzd.Party": NetzbilanzdParty2;
       "netzbilanzd.Period": NetzbilanzdPeriod;
+      "netzbilanzd.QuartalNachweis": NetzbilanzdQuartalNachweis;
+      "netzbilanzd.QuartalRequest": NetzbilanzdQuartalRequest;
+      "netzbilanzd.QuartalVersion": NetzbilanzdQuartalVersion;
       "netzbilanzd.Receipt": NetzbilanzdReceipt;
       "netzbilanzd.RemadvData": NetzbilanzdRemadvData;
       "netzbilanzd.RemadvDecision": NetzbilanzdRemadvDecision;
@@ -29577,6 +29865,20 @@ export interface EdmdApiError {
   upstream?: string;
   [k: string]: unknown | undefined;
 }
+export interface EdmdArchiveStatus {
+  backend: string;
+  cold_tier_enabled: boolean;
+  tables: EdmdArchiveTable[];
+}
+export interface EdmdArchiveTable {
+  healthy: boolean;
+  hot_partitions: number;
+  invariant_violations: number;
+  partitions_ahead: number;
+  table: string;
+  watermark: string;
+  watermark_lag_seconds?: number | null;
+}
 /**
  * The corrections recorded for a Marktlokation in a window, newest first.
  */
@@ -29693,6 +29995,91 @@ export interface EdmdGdprErasureRequest {
    * Human-readable reason for erasure (required for the audit trail).
    */
   reason: string;
+}
+/**
+ * Request body for `POST /api/v1/meter-reads/{malo_id}/substitute`.
+ *
+ * The selected calculation chooses a method for each gap.
+ */
+export interface EdmdSubstituteRequest {
+  /**
+   * The Bundesland whose statutory holidays decide the day class
+   * (`BE`, `NW`, `DE-BY`, …).
+   *
+   * A holiday is compared with Sundays, and holidays differ by Land.
+   * Absent, the Land cached for the MaLo from `marktd` (`malo_bundesland`);
+   * with neither the request is refused — guessing one would compare a
+   * Bavarian Fronleichnam with ordinary Thursdays.
+   */
+  bundesland?: string | null;
+  /**
+   * The whole gap window is a confirmed supply interruption, filled with
+   * zeros (MeteringCode 2006 A7.1.2.2). Only for an outage that was
+   * established, never for a gap nobody explained.
+   */
+  confirmed_outage?: boolean;
+  /**
+   * Use the VDE FNN chain for Strom quarter-hours with the BDEW calendar.
+   * Omit `bundesland` in this mode. Defaults to MeteringCode.
+   */
+  fnn?: boolean;
+  /**
+   * Gap start (UTC, RFC3339).
+   */
+  gap_from: string;
+  /**
+   * Gap end (UTC, RFC3339). Not in the future: a substitute stands in for a
+   * value that should already have arrived.
+   */
+  gap_to: string;
+  /**
+   * Fill gaps longer than two hours with the last measured value (`Z93`)
+   * instead of the Vergleichswert. Gas only — the MIG codes `Z93` for gas
+   * alone — and refused for any other Sparte.
+   */
+  hold?: boolean;
+  /**
+   * OBIS register the gap belongs to.
+   *
+   * Omit it and the measuring point's **dominant energy register** — the one
+   * carrying the most intervals in the window — is substituted, and the
+   * Ersatzwert is filed under that register. It is worth naming explicitly on
+   * a multi-register point: the reference data, the occupied-slot guard and
+   * the interpolation brackets are all read from the one register the value
+   * is written to, and "dominant" is a guess about which one the caller meant.
+   */
+  obis_code?: string | null;
+  /**
+   * Operator ID for audit trail.
+   */
+  operator_id?: string | null;
+  /**
+   * How far back to read reference data, in days (default: 7).
+   *
+   * The Vergleichswert averages the same slot on the previous **three** days
+   * of the gap's day class (Werktag, Samstag, Sonn-/Feiertag), so the window
+   * has to reach back far enough to hold three of them — a week holds three
+   * Werktage, but only one Saturday. It also supplies the measured values an
+   * interpolation is bracketed by.
+   */
+  prior_days?: number | null;
+  /**
+   * Why a substitute is required — **required**.
+   *
+   * One of the 28 `STS+Z40` Gründe der Ersatzwertbildung (MSCONS MIG 2.5),
+   * by name (`NO_ACCESS`) or by market code (`Z74`). The list is closed and
+   * carries no catch-all, so an unstated reason cannot be defaulted: it would
+   * put an invented one into a § 147 Abs. 1 AO audit trail and onto the
+   * `STS+Z40` of the MSCONS that later carries the value.
+   */
+  reason: string;
+  /**
+   * `STROM` · `GAS` · `WAERME` · `WASSER`. Determines the `unit` the
+   * substitute is stored in — a substituted water gap is m³, not kWh. Read
+   * only when the register has no stored read to take it from; with
+   * neither, the request is refused.
+   */
+  sparte?: string | null;
 }
 /**
  * The quality verdict over a window, recomputed from the version-resolved
@@ -30381,6 +30768,10 @@ export interface EinsdAnlageRow {
   updated_at: Instant;
   ursprungs_inbetriebnahme?: BusinessDate | null;
   veraeusserungsform_notification_sent_at?: Instant | null;
+  /**
+   * § 100 Abs. 7 EEG 2023 — a claim to the Einspeisevergütung on 31.12.2020.
+   */
+  verguetungsanspruch_ende_2020?: boolean | null;
   verguetungsform: string;
   verguetungssatz_ct: Decimal;
   /**
@@ -30536,7 +30927,8 @@ export interface EinsdSect54NachweisRequest {
 export interface EinsdStromsteuerbefreiungRequest {
   /**
    * The exemption granted, in ct/kWh. Capped at the §3 StromStG full rate of
-   * 2,05 ct/kWh — an exemption cannot exceed the tax it exempts from.
+   * 2,05 ct/kWh, and in each month at that year's rate (0,1 ct/kWh in 2027):
+   * an exemption cannot exceed the tax it exempts from.
    */
   befreiung_ct_kwh: Decimal;
   effective_from: string;
@@ -30635,8 +31027,8 @@ export interface EinsdSettleTriggerRequest {
    */
   einspeisemenge_kwh?: Decimal | null;
   /**
-   * Override EPEX monthly average ct/kWh (only for DIREKTVERMARKTUNG /
-   * POST_EEG_SPOT).  When absent, the value stored in `epex_monthly_prices`
+   * Override EPEX monthly average ct/kWh (only for DIREKTVERMARKTUNG on the
+   * Monatsmarktwert).  When absent, the value stored in `epex_monthly_prices`
    * is used automatically.
    */
   epex_avg_ct_kwh?: Decimal | null;
@@ -31968,7 +32360,17 @@ export interface MakodProbeSegment {
  */
 export interface MakodMarketSelection {
   code: string;
+  open_orders?: MakodOrderReference[];
   open_references: MakodMarketReference[];
+}
+/**
+ * The address of an ORDERS the recipient can answer.
+ */
+export interface MakodOrderReference {
+  document: string;
+  orders_pid: number;
+  receiver_mp_id: string;
+  sender_mp_id: string;
 }
 /**
  * The document, transaction and addressed parties of the original message.
@@ -34123,6 +34525,21 @@ export interface NetzbilanzdParty1 {
    */
   partnerRole: string;
 }
+/**
+ * The quarter hours of one plant to settle.
+ */
+export interface NetzbilanzdAufwendungsersatzRequest {
+  /**
+   * `am_verteilernetz`, `bilanzieller_ausgleich_durch_vnb`,
+   * `vermarktung_durch_uenb`, `nur_bahnstromnetz`: the facts of Tenorziffer 1.
+   */
+  anwendungsbereich: {};
+  /**
+   * `beginn`, `ausfallarbeit_kwh`, `intraday` (`index`, `eur_mwh`) and
+   * `rebap_eur_mwh` per quarter hour.
+   */
+  viertelstunden: {}[];
+}
 export interface NetzbilanzdCompareRequest {
   basis: NetzbilanzdComparisonBasis;
   /**
@@ -34229,6 +34646,100 @@ export interface NetzbilanzdSplitRequest {
   key: string;
   value: string;
   weights: string[];
+}
+/**
+ * What the year paid.
+ */
+export interface NetzbilanzdKostenanerkennungRequest {
+  /**
+   * The Aufwendungsersatz paid for the year in EUR, signed.
+   */
+  aufwendungsersatz_eur: string;
+}
+/**
+ * One recorded version of a quarter's figures.
+ */
+export interface NetzbilanzdQuartalVersion {
+  /**
+   * Ausfallarbeit of the VNB's own measures in MWh.
+   */
+  ausfallarbeit_mwh: string;
+  /**
+   * When the version was recorded.
+   */
+  erfasst_am: Instant;
+  /**
+   * Calendar year.
+   */
+  jahr: number;
+  /**
+   * Quarter, 1–4.
+   */
+  quartal: number;
+  /**
+   * Of that, with a timely Vorab-Information.
+   */
+  rechtzeitig_mwh: string;
+  /**
+   * The last day to publish them (YYYY-MM-DD).
+   */
+  veroeffentlichung_bis: string;
+  /**
+   * 10 GWh or more: the figures must be published.
+   */
+  veroeffentlichungspflichtig: boolean;
+  /**
+   * 1 for the first figures, counted up by each correction.
+   */
+  version: number;
+}
+/**
+ * One recorded version of a quarter's figures.
+ */
+export interface NetzbilanzdQuartalVersion1 {
+  /**
+   * Ausfallarbeit of the VNB's own measures in MWh.
+   */
+  ausfallarbeit_mwh: string;
+  /**
+   * When the version was recorded.
+   */
+  erfasst_am: Instant;
+  /**
+   * Calendar year.
+   */
+  jahr: number;
+  /**
+   * Quarter, 1–4.
+   */
+  quartal: number;
+  /**
+   * Of that, with a timely Vorab-Information.
+   */
+  rechtzeitig_mwh: string;
+  /**
+   * The last day to publish them (YYYY-MM-DD).
+   */
+  veroeffentlichung_bis: string;
+  /**
+   * 10 GWh or more: the figures must be published.
+   */
+  veroeffentlichungspflichtig: boolean;
+  /**
+   * 1 for the first figures, counted up by each correction.
+   */
+  version: number;
+}
+/**
+ * The adjustments of a quarter, and those adjoining it.
+ */
+export interface NetzbilanzdQuartalRequest {
+  /**
+   * `tr_id`, `von`, `bis`, `ausfallarbeit_kwh`,
+   * `vom_vorgelagerten_nb_angefordert` and `vorab_informationen` (when each
+   * notice reached the operator) per adjustment.
+   */
+  anpassungen: {}[];
 }
 /**
  * How many deliveries a replay queued.
@@ -37232,6 +37743,7 @@ export interface MakodMarketParty2 {
  */
 export interface MakodMarketSelection1 {
   code: string;
+  open_orders?: MakodOrderReference[];
   open_references: MakodMarketReference[];
 }
 /**

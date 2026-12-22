@@ -117,7 +117,7 @@ export function WarumAntwort({
               {onNochmal && (
                 <AriaButton
                   onPress={onNochmal}
-                  className="focus-ring h-7 rounded-full border border-ai-border bg-surface px-3 text-body text-text data-[hovered]:bg-fill"
+                  className="h-7 rounded-full border border-ai-border bg-surface px-3 text-body text-text data-[hovered]:bg-fill"
                 >
                   {f.nochmal}
                 </AriaButton>

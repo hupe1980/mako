@@ -2978,7 +2978,8 @@ pub async fn list_ankuendigung_candidates(
 }
 
 /// Record the Sperrankündigung and the concrete planned disconnection date
-/// (`geplantes_sperrdatum` = today + 8 Werktage, computed by the caller).
+/// (`geplantes_sperrdatum` = today + 8 Werktage, computed by the caller). The
+/// letter carries the § 41g Abs. 1 S. 2 offer, so it is recorded with it.
 ///
 /// Takes an executor so the caller can commit it in the **same transaction** as
 /// the `de.mako.accounting.sperrankuendigung` outbox row (persist-before-dispatch).
@@ -2990,7 +2991,8 @@ pub async fn mark_sperrankuendigung(
 ) -> anyhow::Result<Option<Uuid>> {
     sqlx::query_scalar(
         "WITH issued AS (
-            UPDATE dunning_cases SET sperrankuendigung_at=now(), geplantes_sperrdatum=$3
+            UPDATE dunning_cases SET sperrankuendigung_at=now(), geplantes_sperrdatum=$3,
+                abwendung_angeboten_at=COALESCE(abwendung_angeboten_at, now())
             WHERE id=$1 AND tenant=$2 AND resolved_at IS NULL AND sperrankuendigung_at IS NULL
             RETURNING id, tenant, sperrankuendigung_at
          ) INSERT INTO dunning_notices(case_id, tenant, kind, queued_at)
@@ -3139,8 +3141,8 @@ pub async fn mark_entsperrauftrag_dispatched(
 /// § 41g Abs. 1 S. 2 EnWG — record that the Abwendungsvereinbarung offer went out.
 ///
 /// The Grundversorger owes the offer within one week of a demand made after the
-/// Androhung, and in any case no later than the Ankündigung. Recording it is what
-/// makes the obligation auditable; the offer itself travels on
+/// Androhung, and in any case no later than the Ankündigung, which carries it
+/// ([`mark_sperrankuendigung`]). This records an earlier one, travelling on
 /// `de.mako.accounting.abwendung.angeboten`.
 ///
 /// Returns `false` when the case does not exist or an offer was already recorded.

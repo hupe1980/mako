@@ -11,7 +11,7 @@
 //! | `TenantElectricity` | Vergütung + `kwh × mieter_zuschlag_ct / 100` | §21 Abs. 3 EEG 2023 |
 //! | `MarketPremium` | `max(0, AW − Marktwert) × kwh / 100` | §23a EEG + Anlage 1 |
 //! | `MarketPremium` + `TariffSource::Auction` | same formula, AW from BNetzA tender | §§22a,28 EEG 2023 |
-//! | `PostEeg` | `kwh × EPEX / 100` (§23b cap: 10 ct; configurable floor) | §21 EEG (post-Förderung) |
+//! | `PostEeg` | `kwh × (min(Jahresmarktwert, 10 ct) − published deduction) / 100` | § 23b, § 53 Abs. 4 EEG 2023 |
 //! | `Eigenverbrauch` | EUR 0 (no feed-in remuneration) | — |
 //! | `KwkSurcharge` | `eligible_kwh × rate / 100` (Vollbenutzungsstunden-Grenze) | §§7, 8 KWKG |
 //! | `FlexibilityPremium` | Vergütung + `kwh × flex_praemie_ct / 100` | §50b EEG 2023 (bestehende Anlagen) |
@@ -52,6 +52,7 @@
 //! ```
 #![forbid(unsafe_code)]
 
+pub mod ausgefoerdert;
 pub mod aw_reductions;
 pub mod biomasse;
 pub mod bridge;
@@ -85,6 +86,7 @@ pub mod zusammenfassung;
 /// here; it just belongs to the domain crate rather than the engine.
 pub type EuroAmount = billing::Amount<5>;
 
+pub use ausgefoerdert::{AusgefoerderteAnlage, KeineWeitergabe, Weitergabe};
 pub use aw_reductions::{AwReductionApplied, AwReductionContext, Sect54SolarReduction};
 pub use biomasse::{
     Zuschlag39, bemessungsleistung_stunden, sect39i_hoechstanteil, sect39i_mehrdeutig,
@@ -123,11 +125,10 @@ pub use technology::{
     RepoweringScope,
 };
 pub use version::{
-    BIOMASSEPAKET_GENEHMIGT_AB, Beihilfegenehmigung, BeihilfegenehmigungUngueltig,
-    Beihilferegelung, Beihilfevorbehalt, EEG2023_BEIHILFEGENEHMIGUNG_BIS, EegGesetz, Fassung,
-    GenehmigungImZeitraum, InvalidEegGesetz, LETZTE_TABELLIERTE_INBETRIEBNAHME,
-    SECT44B_ABS1_S3_GENEHMIGT_AB, SECT50A_GENEHMIGT_AB, SECT100_ABS47_GENEHMIGT_AB,
-    Sect101Abs2Fassung, beihilfevorbehalt, genehmigungen_pruefen, sect44b_quote_anwendbar,
+    Anspruch, BIOMASSEPAKET_GENEHMIGT_AB, Beihilfegenehmigung, BeihilfegenehmigungUngueltig,
+    Beihilfevorbehalt, EegGesetz, Fassung, GenehmigungImZeitraum, InvalidEegGesetz,
+    LETZTE_TABELLIERTE_INBETRIEBNAHME, SECT44B_ABS1_S3_GENEHMIGT_AB, SECT50A_GENEHMIGT_AB,
+    SECT100_ABS47_GENEHMIGT_AB, Sect101Abs2Fassung, beihilfevorbehalt, sect44b_quote_anwendbar,
     sect50a_zuschlag_eur_kw_jahr, sect51b_im_zeitraum, sect100_abs37_kohorte,
     sect100_abs47_anwendbar, sect100_abs47_anwendbar_ab, sect101_abs2_fassung,
 };

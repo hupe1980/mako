@@ -71,10 +71,6 @@ const OHNE_KOMMANDO: &[(&str, &str)] = &[
         "redispatch-aktivierung",
         "the ACR / AAR answers and the Kaskade to the ANB have no door",
     ),
-    (
-        "wim-geraeteubernahme",
-        "the MSBA's ORDRSP 19015 / 19016 (`DispatchAntwort`) has no door",
-    ),
 ];
 
 /// Every workflow the production modules route a PID to, under every role.

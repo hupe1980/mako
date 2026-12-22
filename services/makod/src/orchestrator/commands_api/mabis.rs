@@ -396,7 +396,7 @@ pub(super) async fn dispatch_mabis_summenzeitreihe_uebermitteln(
         }),
     };
     let planned = MabisBillingWorkflow::handle(&Default::default(), command.clone())
-        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+        .map_err(|e| DispatchError::Engine(e.into()))?;
     super::eog_stammdaten::refuse_what_the_gate_refuses(state, &fv, &planned.outbox)?;
     let correlation = CorrelationEntry {
         tenant_id: state.tenant_id,
@@ -674,7 +674,7 @@ async fn dispatch_list_answer(
         move |current, fv| {
             use mako_engine::workflow::Workflow as _;
             let outcome = MabisListenabgleichWorkflow::handle(current, cmd.clone())
-                .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+                .map_err(|e| DispatchError::Engine(e.into()))?;
             super::eog_stammdaten::refuse_what_the_gate_refuses(state, fv, &outcome.outbox)?;
             Ok(cmd)
         },
@@ -942,7 +942,7 @@ async fn issue_order(
         &Default::default(),
         command.clone(),
     )
-    .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+    .map_err(|e| DispatchError::Engine(e.into()))?;
     let fv = latest_format_version();
     super::eog_stammdaten::refuse_what_the_gate_refuses(state, &fv, &planned.outbox)?;
     let process_id = spawn_process::<MabisAnforderungWorkflow>(
@@ -1075,7 +1075,7 @@ pub(super) async fn dispatch_mabis_liste_senden(
         &mako_mabis::ListenabgleichState::New,
         command.clone(),
     )
-    .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+    .map_err(|e| DispatchError::Engine(e.into()))?;
     let fv = latest_format_version();
     if super::probe::halt(&fv, &geplant.outbox) {
         return Err(DispatchError::Geprobt);
@@ -1312,6 +1312,118 @@ async fn issue_profile(
         cmd,
         &[],
         &[&key],
+    )
+    .await?;
+    Ok(DispatchOutcome::Spawned { process_id })
+}
+
+pub(super) fn cmd_mabis_zuordnungsermaechtigung_uebermitteln<'a>(
+    state: &'a CommandsApiState,
+    payload: &'a serde_json::Value,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<DispatchOutcome, DispatchError>> + Send + 'a>,
+> {
+    Box::pin(send_zuordnungsermaechtigung(state, payload))
+}
+
+/// The BKV sends its Zuordnungsermächtigung 55071 / 55072 to the NB
+/// (BK6-24-174 Anlage 3 (MaBiS) Kap. 10.2 / 10.3): built from the (ZRT, BG,
+/// BK, LF) key and the day, checked against its AHB column before anything is
+/// written, and finished once queued — no Antwort follows.
+async fn send_zuordnungsermaechtigung(
+    state: &CommandsApiState,
+    payload: &serde_json::Value,
+) -> Result<DispatchOutcome, DispatchError> {
+    use mako_engine::workflow::Workflow as _;
+    use mako_mabis::{
+        BilanzierungsgebietId, BilanzkreisId, MabisZpLifecycleWorkflow, ZpLifecycleCommand,
+        ZpLifecycleState, ZpVorgang, Zuordnungsermaechtigung, zp_lifecycle::WORKFLOW_NAME,
+        zp_lifecycle::ZpRequestReference,
+    };
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Request {
+        /// `aktivierung` (55071) or `deaktivierung` (55072).
+        vorgang: ZpVorgang,
+        /// MP-ID of the NB.
+        nb_mp_id: String,
+        /// MP-ID of the Lieferant ermächtigt.
+        lf_mp_id: String,
+        bilanzkreis: String,
+        bilanzierungsgebiet: String,
+        zeitreihentyp: String,
+        /// The German day the Ermächtigung begins or ends, `YYYY-MM-DD`.
+        datum: String,
+        /// `BGM` DE 1004; generated when absent.
+        #[serde(default)]
+        dokumentennummer: Option<String>,
+    }
+    let body: Request = mako_service::json::from_value(payload.clone())
+        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+    let invalid = |msg: String| DispatchError::InvalidPayload(msg);
+    let ermaechtigung = Zuordnungsermaechtigung {
+        lf: MarktpartnerCode::new(body.lf_mp_id.trim()),
+        bilanzkreis: BilanzkreisId::new(body.bilanzkreis.trim())
+            .map_err(|e| invalid(format!("\"bilanzkreis\": {e}")))?,
+        bilanzierungsgebiet: BilanzierungsgebietId::new(body.bilanzierungsgebiet.trim())
+            .map_err(|e| invalid(format!("\"bilanzierungsgebiet\": {e}")))?,
+        zeitreihentyp: body.zeitreihentyp.trim().to_owned(),
+        datum: time::Date::parse(
+            body.datum.trim(),
+            time::macros::format_description!("[year]-[month]-[day]"),
+        )
+        .map_err(|e| invalid(format!("\"datum\" must be YYYY-MM-DD: {e}")))?,
+    };
+    if ermaechtigung.lf.as_str().is_empty() || body.nb_mp_id.trim().is_empty() {
+        return Err(invalid("\"lf_mp_id\" and \"nb_mp_id\" are required".into()));
+    }
+    let sender = MarktpartnerCode::new(super::geschaeftsdatenanfrage::issuing_party(
+        state,
+        &["BKV"],
+        None,
+    )?);
+    let dokument = match body.dokumentennummer.as_deref().map(str::trim) {
+        Some(n) if n.is_empty() || n.chars().count() > 35 => {
+            return Err(invalid(
+                "\"dokumentennummer\" must be BGM DE 1004's an..35".into(),
+            ));
+        }
+        Some(n) => n.to_owned(),
+        None => format!("ZE{}", uuid::Uuid::new_v4().simple()),
+    };
+    let message_ref = MessageRef::new(uuid::Uuid::new_v4().simple().to_string());
+    // The NB keys its process on the BKV and the `IDE+24` Vorgangsnummer
+    // (`zuordnungsermaechtigung::geschaeftsschluessel`); the BKV's own uses
+    // the same shape.
+    let key = format!(
+        "zuordnungsermaechtigung|{}|{}",
+        sender.as_str(),
+        message_ref.as_str()
+    );
+    let command = ZpLifecycleCommand::SendZuordnungsermaechtigung {
+        vorgang: body.vorgang,
+        ermaechtigung,
+        sender: sender.clone(),
+        empfaenger: MarktpartnerCode::new(body.nb_mp_id.trim()),
+        original: ZpRequestReference {
+            document: dokument,
+            transaction: message_ref.as_str().to_owned(),
+            related_point: None,
+        },
+        heute: mako_fristen::heute(),
+        message_ref,
+    };
+    let fv = latest_format_version();
+    let geplant = MabisZpLifecycleWorkflow::handle(&ZpLifecycleState::New, command.clone())
+        .map_err(|e| DispatchError::Engine(e.into()))?;
+    super::eog_stammdaten::refuse_what_the_gate_refuses(state, &fv, &geplant.outbox)?;
+    let process_id = spawn_process::<MabisZpLifecycleWorkflow>(
+        &state.store,
+        state.tenant_id,
+        WorkflowId::new(WORKFLOW_NAME, fv),
+        command,
+        &[],
+        &[key.as_str()],
     )
     .await?;
     Ok(DispatchOutcome::Spawned { process_id })

@@ -588,7 +588,7 @@ test-accountingd-db:
 check-esales repo="../esales" stack="../open-utility-stack":
     python3 services/vertragd/tools/check_esales.py "{{repo}}" "{{stack}}"
 
-# Exercise the pinned Konto bill assembler against billingd's synthetic charges.
+# Verify bills, concurrent corrections and site bindings against Konto. Add --postgres for the payout check.
 check-konto-bills repo="../konto" *options:
     cargo test --locked -p billingd --all-features --lib rating::tests::
     python3 services/billingd/tools/check_konto_bills.py "{{repo}}" {{options}}
@@ -664,7 +664,7 @@ test-invoicd-db:
 [group('database')]
 test-netzbilanzd-db:
     cargo test -p netzbilanzd --test it -- --include-ignored --test-threads=1 \
-        invoice_drafts_pg:: mabis::schema_pg:: hydrogen_pg::
+        invoice_drafts_pg:: mabis::schema_pg:: hydrogen_pg:: bilanzausgleich_pg::
 
 # The shared transactional outbox: atomicity with the caller's write, the retry
 # schedule and the dead-letter hand-off. Every service that emits depends on it.
@@ -1437,11 +1437,11 @@ desk-screenshots:
 desk-budgets:
     cd desk && npm run budgets
 
-# axe-core over the assistant's trail, receipt, pill and ⌘K action panel, light
-# and dark, under reduced motion, each reached from the keyboard. Needs
-# Playwright's Chromium, so it is not part of `desk-check`.
+# axe-core over every route and the component gallery, in light, dark and more
+# contrast, under reduced motion, plus the keyboard paths. Needs Playwright's
+# Chromium, so it is not part of `desk-check`.
 #
-# The assistant's surfaces scanned for access in a browser
+# Every Desk route scanned for access in a browser
 [group('desk')]
 desk-axe:
     cd desk && npm run zugang

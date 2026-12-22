@@ -229,8 +229,8 @@ pub struct KeinEnfgPosten {
 ///
 /// # Errors
 ///
-/// [`KeinEnfgPosten`] for `POST_EEG_SPOT` and `GGV`, whose payment basis is not
-/// cited — reporting their payments under § 19 Abs. 1 would claim a
+/// [`KeinEnfgPosten`] for `GGV`, whose payment basis is not cited — reporting
+/// its payments under § 19 Abs. 1 would claim a
 /// reimbursement the settlement may not rest on.
 pub fn zuordnung(model: SettlementModel) -> Result<EnfgZuordnung, KeinEnfgPosten> {
     use EnfgPosten::{Eeg19Abs1, Eeg50, KwkgStrom};
@@ -245,7 +245,10 @@ pub fn zuordnung(model: SettlementModel) -> Result<EnfgZuordnung, KeinEnfgPosten
         | M::UnentgeltlicheAbnahme
         | M::Direktvermarktung
         | M::Ausschreibung
-        | M::Mieterstrom => Ok(EnfgZuordnung::Ein(Eeg19Abs1)),
+        | M::Mieterstrom
+        // § 21 Abs. 1 Satz 1 Nr. 4: the Einspeisevergütung of an ausgeförderte
+        // Anlage, priced by § 23b and § 53 Abs. 4.
+        | M::PostEegSpot => Ok(EnfgZuordnung::Ein(Eeg19Abs1)),
         M::Flexibilitaet => Ok(EnfgZuordnung::Geteilt {
             grundanspruch: Eeg19Abs1,
             flexibilitaet: Eeg50,
@@ -259,17 +262,6 @@ pub fn zuordnung(model: SettlementModel) -> Result<EnfgZuordnung, KeinEnfgPosten
         M::SonstigeDirektvermarktung => Ok(EnfgZuordnung::Keine {
             grund: "§ 21b Abs. 1 Nr. 4 EEG 2023 sonstige Direktvermarktung nach § 21a: the \
                     plant is paid on the market, not by the Netzbetreiber",
-        }),
-        // § 23b EEG 2023 prices an ausgeförderte Anlage's Einspeisevergütung
-        // (§ 19 Abs. 1 Nr. 2 i.V.m. § 21 Abs. 1 Satz 1 Nr. 4) at the Jahresmarktwert,
-        // capped at 10 ct/kWh, and § 53 Abs. 4 deducts the ÜNB-published value
-        // from it. The model settles on the monthly EPEX average without that
-        // deduction, so whether its payment is the § 19 claim is not established.
-        M::PostEegSpot => Err(KeinEnfgPosten {
-            model: model.token(),
-            grund: "the payment is not reconciled with § 23b and § 53 Abs. 4 EEG 2023 \
-                    (Jahresmarktwert less the § 51 Abs. 1 Nr. 4 Buchst. b EnFG value), so it \
-                    is not shown to be the § 19 Abs. 1 Nr. 2 claim",
         }),
         // § 21b Abs. 1 EEG 2023 lists four Veräußerungsformen and the GGV
         // (§ 42b EnWG) is none of them, so the token does not say which § 19
@@ -358,11 +350,17 @@ mod tests {
     }
 
     #[test]
-    fn post_eeg_spot_and_ggv_refuse_until_their_basis_is_cited() {
-        for m in [SettlementModel::PostEegSpot, SettlementModel::Ggv] {
-            let err = zuordnung(m).expect_err(m.token());
-            assert_eq!(err.model, m.token());
-        }
+    fn ggv_refuses_until_its_basis_is_cited() {
+        let err = zuordnung(SettlementModel::Ggv).expect_err("no § 19 claim is cited");
+        assert_eq!(err.model, SettlementModel::Ggv.token());
+    }
+
+    #[test]
+    fn the_payment_after_support_is_an_einspeiseverguetung() {
+        assert_eq!(
+            zuordnung(SettlementModel::PostEegSpot).unwrap(),
+            EnfgZuordnung::Ein(EnfgPosten::Eeg19Abs1)
+        );
     }
 
     /// Every model has an answer — a head, „none", or a refusal naming itself.

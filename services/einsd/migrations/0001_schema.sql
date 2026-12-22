@@ -163,7 +163,7 @@ CREATE TABLE eeg_anlagen (
         'MIETERSTROM',               -- §21 Abs. 3 Mieterstromzuschlag
         'GGV',                       -- §42b EnWG gemeinschaftliche Gebäudeversorgung
         'EIGENVERBRAUCH',            -- keine Netzeinspeisung, keine Zahlung
-        'POST_EEG_SPOT',             -- nach Förderende: Marktwert
+        'POST_EEG_SPOT',             -- § 23b EEG 2023: nach Förderende
         'KWKG_ZUSCHLAG',             -- §7 KWKG KWK-Zuschlag
         'FLEXIBILITAET',             -- §50b Flexibilitätsprämie (Bestandsanlagen)
         'FLEXIBILITAET_ZUSCHLAG'     -- §50a Flexibilitätszuschlag (Neuanlagen)
@@ -371,6 +371,13 @@ CREATE TABLE eeg_anlagen (
     -- §51 Abs. 2 Nr. 1: the sub-100-kW exemption runs only "für Zeiträume vor
     -- dem Einbau eines intelligenten Messsystems". NULL = not yet rolled out.
     imesys_rollout_datum       DATE,
+    -- § 100 Abs. 7 EEG 2023: the payment after support is owed to a plant that
+    -- had a claim to the Einspeisevergütung on 31.12.2020. NULL = not recorded,
+    -- which POST_EEG_SPOT refuses.
+    verguetungsanspruch_ende_2020 BOOLEAN,
+    CONSTRAINT ausgefoerdert_anspruch CHECK (
+        settlement_model <> 'POST_EEG_SPOT' OR verguetungsanspruch_ende_2020 IS TRUE
+    ),
     pilot_wind_basis TEXT CONSTRAINT pilot_wind_technology CHECK (
         (erzeugungsart = 'WIND_ONSHORE' AND pilot_wind_basis IN ('ONSHORE_PROTOTYPE', 'ONSHORE_RESEARCH'))
         OR (erzeugungsart = 'WIND_OFFSHORE' AND pilot_wind_basis = 'OFFSHORE_PILOT')
@@ -550,8 +557,8 @@ CREATE TABLE settlement_receipts (
     bo4e_version                TEXT        NOT NULL DEFAULT '202607.1.0',
     -- 'jahreskontingent_erschoepft' is § 8 Abs. 4 KWKG (the calendar year's
     -- Vollbenutzungsstunden are used up; the Förderung resumes in January);
-    -- 'gehalten' is [policy] beihilfe_politik = 'halten' (computed, not paid —
-    -- no Gutschrift, no payout event — until an approval covers the period).
+    -- 'gehalten' is § 104 Abs. 1 EEG 2027 (no Gutschrift and no payout event
+    -- until a recorded state-aid approval covers the period).
     -- No status says paid: the payout is accountingd's (`eeg_payout_orders`).
     -- Pinned both ways to `pg::RECEIPT_STATUSES` (`schema_code_guard`).
     status                      TEXT        NOT NULL DEFAULT 'calculated'
@@ -562,11 +569,6 @@ CREATE TABLE settlement_receipts (
     -- Active | Reduced | Suspended | PostEeg | Ended (at time of settlement)
     settlement_state            TEXT,
     error_detail                TEXT,
-    -- {key, value, quelle} of the operator policy the result branched on
-    -- (beihilfe_politik for a payment made under, or held for, the
-    -- Beihilfevorbehalt); NULL where no policy was consulted.
-    policy_json                 JSONB,
-
     -- Correction chain support (§ 147 AO / GoBD)
     is_correction               BOOLEAN     NOT NULL DEFAULT false,
     correction_of               UUID,       -- FK to original receipt.id
@@ -1240,7 +1242,7 @@ CREATE TABLE eeg_stromsteuerbefreiungen (
 
 COMMENT ON TABLE eeg_stromsteuerbefreiungen IS
     '§53c EEG 2023: per-kWh Stromsteuerbefreiung granted for grid-transited '
-    'electricity. Capped at the §3 StromStG full rate of 2,05 ct/kWh.';
+    'electricity. Settlement caps it at the Stromsteuer of the supply year.';
 
 CREATE INDEX stromsteuer_tr_id ON eeg_stromsteuerbefreiungen (tr_id, tenant, effective_from DESC);
 

@@ -1,0 +1,44 @@
+- main:
+  - 'button "Rolle: Lieferant. Rolle wechseln"': Lieferant
+  - button "Suchen oder Befehl ⌘K"
+  - text: EM
+  - heading "Erika Mustermann" [level=1]
+  - paragraph: K-10001 · Privatkunde · Haushaltskunde
+  - region "Lieferstellen 2":
+    - heading "Lieferstellen 2" [level=2]
+    - list:
+      - listitem:
+        - text: Hauptstraße 1 Strom · Vertrag V-2026-0042
+        - link "51238696012 beliefert seit 01.01.2026 — Prozesse öffnen":
+          - /url: /prozess?key=51238696012
+          - text: 51238696012 beliefert seit 01.01.2026
+      - listitem:
+        - text: Gartenweg 7 Strom · Vertrag V-2025-0817
+        - link "41203768152 beendet zum 31.12.2025 — Prozesse öffnen":
+          - /url: /prozess?key=41203768152
+          - text: 41203768152 beendet zum 31.12.2025
+  - region "Konto der Lieferstelle 51238696012":
+    - region "Konto":
+      - heading "Konto" [level=2]
+      - text: 42,10 €
+      - paragraph: offen · Abschlag 89,00 €
+      - list "Kontoauszug, die jüngste Buchung zuerst":
+        - listitem: 01.11.2026 AbschlagAB-2026-11 89,00 € 42,10 €
+        - listitem: 15.10.2026 ZahlungSEPA 2026-10-15 -89,00 € -46,90 €
+        - listitem: 02.10.2026 RechnungR-2026-0042 42,10 € 42,10 €
+        - listitem: 01.10.2026 AbschlagAB-2026-10 89,00 € 0,00 €
+  - region "Konto der Lieferstelle 41203768152":
+    - region "Konto":
+      - heading "Konto" [level=2]
+      - text: 0,00 €
+      - paragraph: ausgeglichen · Abschlag 0,00 €
+      - list "Kontoauszug, die jüngste Buchung zuerst"
+  - region "Fragen":
+    - textbox "Frage an den Assistenten":
+      - /placeholder: Frag den Assistenten …  ⌘J
+    - button "Fragen" [disabled]
+    - paragraph: KI-Assistent · claude-sonnet-5 · anthropic · nur Lesezugriff
+    - button "Was ist bei diesem Kunden offen?"
+    - button "Wie steht die Anmeldung?"
+    - button "Welche Frist läuft zuerst ab?"
+  - paragraph: Stammdaten aus der Kundenverwaltung · eine Lieferstelle öffnet ihre Prozesse

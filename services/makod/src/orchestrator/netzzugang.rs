@@ -305,7 +305,7 @@ mod tests {
             .expect("the receiver's own verifier accepts what was sent");
         // The id is the message id, so an ERP deduplicating on `webhook-id`
         // deduplicates on the thing makod already calls the message.
-        assert!(verified.is_some(), "webhook-id must be present");
+        assert!(!verified.as_str().is_empty(), "webhook-id must be present");
         assert!(
             mako_service::webhook::verify_request(Some(b"other-secret"), &headers, &body).is_err(),
             "a different secret must not verify"

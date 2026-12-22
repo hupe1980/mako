@@ -249,6 +249,8 @@ async fn vertragd_keeps_its_own_contract() {
             OPERATOR,
             "--refused-token",
             REFUSED,
+            "--tenant",
+            TENANT,
             "--inbound-secret",
             INBOUND,
             "--listen",

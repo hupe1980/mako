@@ -209,6 +209,7 @@ fn a_strom_activation_reaches_processd_with_its_grund() {
             enfg_grundlage: req.enfg_grundlage.expect("enfg_grundlage"),
             enfg_grund: req.enfg_grund,
             kunde: req.kunde.expect("kunde"),
+            produktpaket: None,
         };
         assert!(
             door.maengel().is_empty(),

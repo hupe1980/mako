@@ -50,6 +50,19 @@ pub enum StatusKind {
 }
 
 impl StatusKind {
+    fn parse_word(word: &str) -> Option<Self> {
+        Some(match word {
+            "Muss" => Self::Muss,
+            "Soll" => Self::Soll,
+            "Kann" => Self::Kann,
+            "X" => Self::X,
+            "M" => Self::M,
+            "S" => Self::S,
+            "K" => Self::K,
+            _ => return None,
+        })
+    }
+
     /// Whether the receiver may reject on this status's condition.
     ///
     /// Only `Muss`/`M`/`X` conditions are checkable from the message; a
@@ -93,16 +106,7 @@ impl Status {
     pub fn parse(text: &str) -> Option<Self> {
         let mut it = text.split_whitespace();
         let word = it.next()?;
-        let kind = match word {
-            "Muss" => StatusKind::Muss,
-            "Soll" => StatusKind::Soll,
-            "Kann" => StatusKind::Kann,
-            "X" => StatusKind::X,
-            "M" => StatusKind::M,
-            "S" => StatusKind::S,
-            "K" => StatusKind::K,
-            _ => return None,
-        };
+        let kind = StatusKind::parse_word(word)?;
         let rest: Vec<&str> = it.collect();
         let expr = if rest.is_empty() {
             None
@@ -121,7 +125,8 @@ pub enum Expr {
     /// Juxtaposition — `[931] [494]`. Allgemeine Festlegungen 6.1d Kap. 6.4.6:
     /// „Zwischen Formatbedingungen und Voraussetzungen wird kein Operator
     /// genutzt“, and the Formatbedingung applies when the Voraussetzungen
-    /// right of it are met. It binds tighter than `∧`, so the `[901]` of
+    /// right of it are met. It binds tighter than `∧` (leading formats before a
+    /// choice excepted, see [`Expr::parse`]), so the `[901]` of
     /// `[2] ∧ ([3] ∨ [4])[901] ∧ [555]` attaches to the bracketed group.
     Then(Vec<Expr>),
     /// `∧` — all.
@@ -245,10 +250,18 @@ impl Expr {
     /// Parse an expression of bracketed Bedingungen joined by `∧`, `∨`, `⊻`,
     /// by juxtaposition, and grouped by parentheses.
     ///
-    /// Juxtaposition binds tighter than the three operators. Mixed operators
-    /// group left to right; Allgemeine Festlegungen 6.1d Kap. 6.4.6 requires
-    /// parentheses there („ist eine Gewichtung durch Nutzung runder Klammern
-    /// vorgegeben“).
+    /// Juxtaposition binds tighter than the three operators, except after
+    /// leading Formatbedingungen: „Folgen nach Formatbedingungen weitere
+    /// Voraussetzungen, dann sind die Formatbedingungen immer dann anzuwenden,
+    /// wenn die genannten Voraussetzungen erfüllt sind“ (Allgemeine
+    /// Festlegungen 6.1d Kap. 6.4.6, S. 61). So `[914] ∧ [937] [127] ⊻ [128]`
+    /// is `([914] ∧ [937]) ([127] ⊻ [128])`; attached to `[127]` alone, the
+    /// formats would never be checked, because `[128]` states none.
+    ///
+    /// Mixed operators group left to right. Kap. 6.4.6 (S. 60) states no order
+    /// among them and requires parentheses („ist eine Gewichtung durch Nutzung
+    /// runder Klammern () vorgegeben“); the published expressions that lack
+    /// them where it matters are pinned by a test.
     ///
     /// # Errors
     ///
@@ -443,28 +456,30 @@ fn precedence(e: &Expr) -> u8 {
 
 impl fmt::Display for Expr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fn operand(f: &mut fmt::Formatter<'_>, e: &Expr) -> fmt::Result {
-            if precedence(e) < 2 {
+        fn operand(f: &mut fmt::Formatter<'_>, e: &Expr, floor: u8) -> fmt::Result {
+            if precedence(e) < floor {
                 write!(f, "({e})")
             } else {
                 write!(f, "{e}")
             }
         }
-        fn join(f: &mut fmt::Formatter<'_>, v: &[Expr], op: &str) -> fmt::Result {
+        fn join(f: &mut fmt::Formatter<'_>, v: &[Expr], op: &str, floor: u8) -> fmt::Result {
             for (i, e) in v.iter().enumerate() {
                 if i > 0 {
                     write!(f, "{op}")?;
                 }
-                operand(f, e)?;
+                operand(f, e, floor)?;
             }
             Ok(())
         }
         match self {
             Expr::Cond(c) => write!(f, "[{c}]"),
-            Expr::Then(v) => join(f, v, " "),
-            Expr::And(v) => join(f, v, " ∧ "),
-            Expr::Or(v) => join(f, v, " ∨ "),
-            Expr::Xor(v) => join(f, v, " ⊻ "),
+            Expr::Then(v) => join(f, v, " ", 2),
+            Expr::And(v) => join(f, v, " ∧ ", 2),
+            // A format bundled with one alternative is bracketed there, or it
+            // would read as applying to all of them.
+            Expr::Or(v) => join(f, v, " ∨ ", 3),
+            Expr::Xor(v) => join(f, v, " ⊻ ", 3),
         }
     }
 }
@@ -564,15 +579,90 @@ fn parse_juxtaposition(toks: &[Tok], pos: &mut usize) -> Result<Expr, ExprError>
 }
 
 fn parse_chain(toks: &[Tok], pos: &mut usize) -> Result<Expr, ExprError> {
-    let mut acc = parse_juxtaposition(toks, pos)?;
+    // The first operand that is more than a format, and whether it is
+    // bracketed: „Gelten Formatbedingungen nur dann, wenn gewisse
+    // Voraussetzungen erfüllt sind, dann stehen die Formatbedingungen vor
+    // diesen Voraussetzungen und werden gemeinsam durch die Nutzung runder
+    // Klammern gebündelt“ (S. 61), so `([931] [60]) ⊻ [61]` keeps its format
+    // on `[60]`.
+    let mut bracketed = vec![toks.get(*pos) == Some(&Tok::Open)];
+    let mut operands = vec![parse_juxtaposition(toks, pos)?];
+    let mut operators = Vec::new();
     while let Some(op) = toks
         .get(*pos)
         .filter(|t| matches!(t, Tok::And | Tok::Or | Tok::Xor))
-        .cloned()
     {
         *pos += 1;
-        let rhs = parse_juxtaposition(toks, pos)?;
-        acc = match (op, acc) {
+        operators.push(op.clone());
+        bracketed.push(toks.get(*pos) == Some(&Tok::Open));
+        operands.push(parse_juxtaposition(toks, pos)?);
+    }
+    let formats = split_leading_formats(&mut operands, &mut operators, &bracketed);
+    let chain = group_left(operands, operators);
+    Ok(match formats {
+        Some(formats) => Expr::Then(vec![formats, chain]),
+        None => chain,
+    })
+}
+
+/// Take the Formatbedingungen that stand before a run of Voraussetzungen off
+/// the chain — `[914] ∧ [937]` of `[914] ∧ [937] [127] ⊻ [128]`.
+///
+/// Only where a later operand is a choice and none of them brings a format of
+/// its own: `[931] [1] ⊻ [932] [2]` pairs each format with its Voraussetzung,
+/// and under `∧` alone the two groupings are the same statement.
+fn split_leading_formats(
+    operands: &mut Vec<Expr>,
+    operators: &mut Vec<Tok>,
+    bracketed: &[bool],
+) -> Option<Expr> {
+    fn is_format(e: &Expr) -> bool {
+        matches!(e, Expr::Cond(id) if ConditionKind::of(id) == ConditionKind::Format)
+    }
+    fn cites_format(e: &Expr) -> bool {
+        e.cited()
+            .iter()
+            .any(|id| ConditionKind::of(id) == ConditionKind::Format)
+    }
+    let first = operands.iter().position(|e| !is_format(e))?;
+    let Expr::Then(items) = &operands[first] else {
+        return None;
+    };
+    let own = items.iter().position(|e| !is_format(e))?;
+    if own == 0
+        || bracketed[first]
+        || operators[..first].iter().any(|op| *op != Tok::And)
+        || operators[first..].iter().all(|op| *op == Tok::And)
+        || items[own..]
+            .iter()
+            .chain(&operands[first + 1..])
+            .any(cites_format)
+    {
+        return None;
+    }
+    let mut formats: Vec<Expr> = operands.drain(..first).collect();
+    operators.drain(..first);
+    if let Expr::Then(items) = &mut operands[0] {
+        formats.extend(items.drain(..own));
+        if items.len() == 1 {
+            operands[0] = items.remove(0);
+        }
+    }
+    Some(if formats.len() == 1 {
+        formats.remove(0)
+    } else {
+        Expr::And(formats)
+    })
+}
+
+/// Join operands left to right, a run of one operator into one node.
+fn group_left(operands: Vec<Expr>, operators: Vec<Tok>) -> Expr {
+    let mut operands = operands.into_iter();
+    let first = operands.next().expect("a chain has an operand");
+    operators
+        .into_iter()
+        .zip(operands)
+        .fold(first, |acc, (op, rhs)| match (op, acc) {
             (Tok::And, Expr::And(mut v)) => {
                 v.push(rhs);
                 Expr::And(v)
@@ -583,14 +673,12 @@ fn parse_chain(toks: &[Tok], pos: &mut usize) -> Result<Expr, ExprError> {
                 Expr::Or(v)
             }
             (Tok::Or, a) => Expr::Or(vec![a, rhs]),
-            (Tok::Xor, Expr::Xor(mut v)) => {
+            (_, Expr::Xor(mut v)) => {
                 v.push(rhs);
                 Expr::Xor(v)
             }
             (_, a) => Expr::Xor(vec![a, rhs]),
-        };
-    }
-    Ok(acc)
+        })
 }
 
 /// The value of a Bedingung.
@@ -2138,23 +2226,12 @@ impl Voraussetzung {
         }
         // The chain: every qualified segment the clause names, in the order it
         // names them. A single one is the ordinary presence test.
-        let (patterns, alternatives) = segment_chain(&words, ti)?;
+        let (mut patterns, alternatives) = segment_chain(&words, ti)?;
         let pattern = patterns.first()?.clone();
-        // Repetition: „mehr als einmal/zweimal/dreimal/viermal vorhanden".
-        if let Some(i) = lower.find("mehr als ") {
-            let n = lower[i + 9..].split_whitespace().next().unwrap_or("");
-            let more_than = match n {
-                "einmal" => 1,
-                "zweimal" | "zwei" => 2,
-                "dreimal" | "drei" => 3,
-                "viermal" | "vier" => 4,
-                _ => return None,
-            };
-            return Some(Self::Count {
-                scope,
-                pattern,
-                more_than,
-            });
+        match repetition(&lower, &scope, &pattern) {
+            Repetition::Count(v) => return Some(v),
+            Repetition::Unreadable => return None,
+            Repetition::None => {}
         }
         if lower.contains("mal vorhanden") && !lower.contains("einmal vorhanden") {
             return None;
@@ -2181,12 +2258,78 @@ impl Voraussetzung {
                 negate,
             });
         }
+        if !alternatives {
+            attach_named_cav_code(&words, &mut patterns);
+        }
         Some(Self::Present {
             scope,
             patterns,
             alternatives,
             negate,
         })
+    }
+}
+
+/// What a clause says about how often its segment occurs.
+enum Repetition {
+    /// It states no repetition.
+    None,
+    /// „mehr als n-mal" / „fünfmal vorhanden", read.
+    Count(Voraussetzung),
+    /// It names a count that does not read.
+    Unreadable,
+}
+
+/// Read a „mehr als n-mal" / „fünfmal vorhanden" clause.
+fn repetition(lower: &str, scope: &Scope, pattern: &SegmentPattern) -> Repetition {
+    let count = |more_than| {
+        Repetition::Count(Voraussetzung::Count {
+            scope: scope.clone(),
+            pattern: pattern.clone(),
+            more_than,
+        })
+    };
+    // The AHB breaks a word at its hyphen („mehr als drei- mal", UTILMD AHB
+    // Strom 2.2 Bedingung [69]), so the halves are joined first.
+    if let Some(i) = lower.find("mehr als ") {
+        let rest = lower[i + 9..].replace("- ", "");
+        return match rest.split_whitespace().next().unwrap_or("") {
+            "einmal" => count(1),
+            "zweimal" | "zwei" => count(2),
+            "dreimal" | "drei" => count(3),
+            "viermal" | "vier" => count(4),
+            _ => Repetition::Unreadable,
+        };
+    }
+    // „fünfmal vorhanden" (Bedingung [70]: the fifth Strom `SEQ+ZH0`, the
+    // fifth Gas `CCI+Z19`) reads as „mehr als viermal": both places are capped
+    // at five, so a sixth is refused by the Wiederholbarkeit.
+    if lower.contains(" fünfmal vorhanden") {
+        return count(4);
+    }
+    Repetition::None
+}
+
+/// „… CCI+Z66/CAV+ZH9 (…) der Code 9991000002933 (…) vorhanden" (Bedingung
+/// [67]) names the code the path's `CAV` carries in DE 7110, its fourth
+/// component. Dropped, the path reads „any Produkteigenschaft", and every
+/// Paket with one would switch the Marktlokation group off.
+fn attach_named_cav_code(words: &[&str], patterns: &mut [SegmentPattern]) {
+    let Some(last) = patterns.last_mut().filter(|p| p.tag == "CAV") else {
+        return;
+    };
+    let code = words
+        .windows(2)
+        .filter(|w| w[0].eq_ignore_ascii_case("code"))
+        .map(|w| w[1].trim_matches(|c: char| !c.is_ascii_alphanumeric()))
+        .find(|c| {
+            !c.is_empty()
+                && c.chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+        });
+    if let (Some(code), Some(first)) = (code, last.elements.first_mut()) {
+        first.resize(4, None);
+        first[3] = Some(vec![code.to_owned()]);
     }
 }
 
@@ -2324,6 +2467,145 @@ mod tests {
         let e = Expr::parse("[5] ∨ [930][6]").unwrap();
         let Expr::Or(v) = &e else { panic!("{e}") };
         assert!(matches!(v[1], Expr::Then(_)), "{e}");
+    }
+
+    /// Kap. 6.4.6: formats standing before Voraussetzungen apply whenever those
+    /// are met, so a choice among them does not lift the format off a branch.
+    #[test]
+    fn leading_formats_apply_to_every_voraussetzung_after_them() {
+        use super::super::formatbedingung::violations;
+        for (text, grouped) in [
+            (
+                "[914] ∧ [937] [127] ⊻ [128]",
+                "([914] ∧ [937]) ([127] ⊻ [128])",
+            ),
+            (
+                "[950] ([32] ∧ [33]) ⊻ [141]",
+                "[950] (([32] ∧ [33]) ⊻ [141])",
+            ),
+            ("[931] [1] ⊻ [932] [2]", "([931] [1]) ⊻ ([932] [2])"),
+            ("([931][60]) ⊻ [61]", "([931] [60]) ⊻ [61]"),
+            ("[931] [1] ∧ [2]", "[931] [1] ∧ [2]"),
+            ("[UB2] ∧ [209] ⊻ [44]", "([UB2] ∧ [209]) ⊻ [44]"),
+        ] {
+            let e = Expr::parse(text).unwrap();
+            assert_eq!(e.to_string(), grouped, "{text}");
+            assert_eq!(Expr::parse(grouped), Ok(e), "{grouped} reads back");
+        }
+        let e = Expr::parse("[914] ∧ [937] [127] ⊻ [128]").unwrap();
+        for (value, refused) in [("3", false), ("0", true), ("1.5", true)] {
+            assert_eq!(!violations(&e, value, '.').is_empty(), refused, "{value}");
+        }
+    }
+
+    /// Whether the chain at `pos` cites a Voraussetzung or a Paket, and whether
+    /// it or a chain inside it joins such operands by different operators.
+    fn needs_weighting(toks: &[Tok], pos: &mut usize) -> (bool, bool) {
+        let (mut found, mut any) = (false, false);
+        let (mut operand, mut pending, mut joining) = (false, Vec::new(), Vec::new());
+        while let Some(tok) = toks.get(*pos) {
+            *pos += 1;
+            match tok {
+                Tok::Cond(id) => operand |= Expr::Cond(id.clone()).gates(),
+                Tok::Open => {
+                    let (gates, inner) = needs_weighting(toks, pos);
+                    operand |= gates;
+                    found |= inner;
+                }
+                Tok::Close => break,
+                op => {
+                    if operand {
+                        joining.append(&mut pending);
+                        any = true;
+                    }
+                    if any {
+                        pending.push(op.clone());
+                    }
+                    operand = false;
+                }
+            }
+        }
+        if operand {
+            joining.append(&mut pending);
+        }
+        (
+            any || operand,
+            found || joining.iter().any(|op| *op != joining[0]),
+        )
+    }
+
+    /// An expression that mixes operators without the parentheses Kap. 6.4.6
+    /// requires has no published reading, so each one shipped is a decision.
+    ///
+    /// The one there is: ORDERS AHB 1.1a prints `(([6] ⊻ [7]) ∧ ([2] ∧ [18]) ⊻
+    /// [19])` for PID 17102, and the next edition, 1.1b, drops the `[6] ⊻ [7]`
+    /// and leaves `[19]` standing alone — the left-to-right reading.
+    #[test]
+    fn every_shipped_expression_that_lacks_weighting_is_known() {
+        fn strings<'a>(v: &'a serde_json::Value, out: &mut Vec<&'a str>) {
+            match v {
+                serde_json::Value::Object(m) => m.values().for_each(|v| strings(v, out)),
+                serde_json::Value::Array(a) => a.iter().for_each(|v| strings(v, out)),
+                serde_json::Value::String(s) => out.push(s),
+                _ => {}
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("profiles");
+        let read = |path: std::path::PathBuf| -> serde_json::Value {
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+        };
+        let sources = read(root.join("sources.json"));
+        let mut checked = 0;
+        let mut unweighted = Vec::new();
+        for profile in sources["profiles"].as_object().unwrap().keys() {
+            let ahb = read(root.join(profile).join("ahb.json"));
+            let mut texts = Vec::new();
+            strings(&ahb["anwendungsfaelle"], &mut texts);
+            strings(&ahb["packages"], &mut texts);
+            for text in texts {
+                let expression = text.split_once(' ').map_or(text, |(word, rest)| {
+                    if StatusKind::parse_word(word).is_some() {
+                        rest
+                    } else {
+                        text
+                    }
+                });
+                if !expression.contains('[') || Expr::parse(expression).is_err() {
+                    continue;
+                }
+                checked += 1;
+                if needs_weighting(&lex(expression).unwrap(), &mut 0).1 {
+                    unweighted.push((profile.as_str(), expression.to_owned()));
+                }
+            }
+        }
+        assert!(checked > 20_000, "only {checked} expressions read");
+        let known = "([950] [521] ∧ ([21] ⊻ [24] ⊻ [51] ⊻ ([18] ∧ [493] ∧ [6]))) ⊻ \
+                     ([951] [522] ∧ (([6] ⊻ [7]) ∧ ([2] ∧ [18]) ⊻ [19])) ⊻ \
+                     ([950] [523] ∧ [492] ∧ [51])";
+        assert_eq!(unweighted, [("orders/fv20260401", known.to_owned())]);
+    }
+
+    /// „genau nur eine Bedingung“ (Kap. 6.4.6) is a statement about the whole
+    /// `⊻` chain, not the parity a pairwise evaluation gives for three.
+    #[test]
+    fn a_chain_of_exclusive_choices_admits_exactly_one() {
+        let e = Expr::parse("[46] ⊻ [47] ⊻ [48]").unwrap();
+        for (met, expected) in [
+            (&["47"][..], Truth::True),
+            (&["46", "47"], Truth::False),
+            (&["46", "47", "48"], Truth::False),
+            (&[], Truth::False),
+        ] {
+            let value = |id: &str| {
+                if met.contains(&id) {
+                    Truth::True
+                } else {
+                    Truth::False
+                }
+            };
+            assert_eq!(e.eval(&mut answers(value)), Ok(expected), "{met:?}");
+        }
     }
 
     #[test]
@@ -2572,6 +2854,25 @@ mod tests {
         );
         let v = Voraussetzung::parse("Wenn SG8 SEQ+ZH0 (Priorisierung erforderliches Produktpaket) mehr als einmal vorhanden").unwrap();
         assert!(matches!(v, Voraussetzung::Count { more_than: 1, .. }));
+        let v = Voraussetzung::parse(
+            "Wenn SG8 SEQ+ ZH0 (Priorisierung erforderliches Produktpaket) mehr als drei- mal vorhanden",
+        )
+        .unwrap();
+        assert!(matches!(v, Voraussetzung::Count { more_than: 3, .. }));
+        let v = Voraussetzung::parse(
+            "Wenn in keinem SG8 SEQ+Z79 (Bestandteil eine Produktpakets) CCI+Z66/CAV+ZH9 (Produkteigenschaft/ Code der Produkteigenschaft) der Code 9991000002933 (Ruhende Marktlokation ausprägen) vorhanden ist.",
+        )
+        .unwrap();
+        assert!(
+            matches!(v, Voraussetzung::Present { ref patterns, negate: true, .. }
+                if patterns.last().is_some_and(|p| p.elements[0][3] == Some(vec!["9991000002933".to_owned()]))),
+            "{v:?}"
+        );
+        let v = Voraussetzung::parse(
+            "Wenn SG8 SEQ+ ZH0 (Priorisierung erforderliches Produktpaket) fünfmal vorhanden",
+        )
+        .unwrap();
+        assert!(matches!(v, Voraussetzung::Count { more_than: 4, .. }));
         let v =
             Voraussetzung::parse("Wenn kein SG6 RFF+Z47 (Verwendungszeitraum) vorhanden").unwrap();
         assert!(matches!(v, Voraussetzung::Present { negate: true, .. }));

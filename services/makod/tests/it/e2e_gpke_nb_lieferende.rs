@@ -950,7 +950,9 @@ async fn the_lieferbeginn_meldepflichten_ride_the_abmeldeanfrage() {
         .await
         .expect_err("wrong origin");
         assert!(
-            matches!(&error, makod::commands_api::DispatchError::InvalidPayload(reason) if reason.contains("originating")),
+            error
+                .refused_payload()
+                .is_some_and(|reason| reason.contains("originating")),
             "{error:?}"
         );
     }

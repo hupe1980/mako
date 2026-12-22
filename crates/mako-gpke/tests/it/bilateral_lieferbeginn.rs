@@ -207,6 +207,7 @@ async fn bilateral_lieferbeginn_strom_happy_path() {
             enfg_grund: None,
             stammdaten: mako_engine::payload::Stammdaten::default(),
         })),
+        produktpaket: None,
     };
 
     // Inspect outbox via the pure Workflow::handle — no store required.
@@ -502,6 +503,7 @@ async fn bilateral_lieferbeginn_rejection_path() {
                 enfg_grund: None,
                 stammdaten: mako_engine::payload::Stammdaten::default(),
             })),
+            produktpaket: None,
         },
         RunOptions::system(),
     )
@@ -635,6 +637,7 @@ async fn bilateral_antwortfrist_deadline_fires_on_timeout() {
                 enfg_grund: None,
                 stammdaten: mako_engine::payload::Stammdaten::default(),
             })),
+            produktpaket: None,
         },
         RunOptions::system(),
     )

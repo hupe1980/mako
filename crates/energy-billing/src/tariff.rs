@@ -39,6 +39,8 @@
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
+use crate::price_clause::PriceClause;
+
 // ── ISO date serde helper ─────────────────────────────────────────────────────
 
 mod date_option_serde {
@@ -146,56 +148,6 @@ pub struct BlockTierInput {
     pub preis_ct_per_kwh: Decimal,
 }
 
-// ── IndexedPriceConfig ────────────────────────────────────────────────────────
-
-/// Indexed price for B2B contracts (§41 EnWG Sonderkundenvertrag).
-///
-/// Effective = base_ct + spread_ct + (index_value × factor_ct_per_unit).
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct IndexedPriceConfig {
-    /// Fixed base component of the effective price (ct/kWh).
-    pub base_ct_per_kwh: Decimal,
-    /// Supplier spread added to the base (ct/kWh).
-    pub spread_ct_per_kwh: Decimal,
-    /// Index name printed in the Arbeitspreis line (e.g. a Phelix Base or TTF series).
-    pub index_name: String,
-    /// Index value for the billed period, in the index's own unit; `None` until it has arrived.
-    pub index_value: Option<Decimal>,
-    /// ct/kWh added per unit of `index_value`.
-    pub factor_ct_per_unit: Decimal,
-}
-
-impl IndexedPriceConfig {
-    /// The effective Arbeitspreis in ct/kWh: `base + spread + index_value × factor`.
-    ///
-    /// `None` while `index_value` is unset — no price can be formed then.
-    #[must_use]
-    pub fn effective_ct_per_kwh(&self) -> Option<Decimal> {
-        let idx = self.index_value?;
-        Some(self.base_ct_per_kwh + self.spread_ct_per_kwh + idx * self.factor_ct_per_unit)
-    }
-
-    /// Arbeitspreis line text, stating the formula with its figures, or that the index value is missing.
-    #[must_use]
-    pub fn position_description(&self) -> String {
-        match self.index_value {
-            Some(v) => format!(
-                "Arbeitspreis {} ({:.4} + {:.4} + {:.4}\u{d7}{:.4}\u{202f}ct/kWh)",
-                self.index_name,
-                self.base_ct_per_kwh,
-                self.spread_ct_per_kwh,
-                self.factor_ct_per_unit,
-                v,
-            ),
-            None => format!(
-                "Arbeitspreis {} (Indexwert nicht verf\u{fc}gbar)",
-                self.index_name
-            ),
-        }
-    }
-}
-
 // ── Per-category product structs ──────────────────────────────────────────────
 
 /// STROM electricity product.
@@ -231,9 +183,11 @@ pub struct ElectricityProduct {
     /// Block/graduated tariff tiers. Overrides arbeitspreis_ct_per_kwh when set.
     #[serde(default)]
     pub block_tiers: Option<Vec<BlockTierInput>>,
-    /// B2B indexed price (Phelix Base, EEX etc.) — §41 EnWG Sonderkundenvertrag.
+    /// Work price tied to indices (Phelix Base, EEX etc.) — §41 EnWG
+    /// Sonderkundenvertrag. The agreed price: it precedes every other work price,
+    /// and an unresolved clause refuses the invoice.
     #[serde(default)]
-    pub indexed_price: Option<IndexedPriceConfig>,
+    pub indexed_price: Option<PriceClause>,
     /// Saisontarif bands; the band containing the period's first month replaces the Eintarif Arbeitspreis.
     #[serde(default)]
     pub seasonal_prices: Option<Vec<SeasonalPriceOverride>>,
@@ -391,9 +345,11 @@ pub struct GasProduct {
     /// RLM demand charge (ct/kW/month) for large gas customers. §41 EnWG.
     #[serde(default)]
     pub gas_leistungspreis_ct_per_kw_month: Option<Decimal>,
-    /// B2B indexed gas price (TTF, NCG, GASPOOL) — §41 EnWG Sonderkundenvertrag.
+    /// Work price in ct/kWh_Hs tied to indices (TTF etc.) — §41 EnWG
+    /// Sonderkundenvertrag. Precedes every other work price, and an unresolved
+    /// clause refuses the invoice.
     #[serde(default)]
-    pub gas_indexed_price: Option<IndexedPriceConfig>,
+    pub gas_indexed_price: Option<PriceClause>,
     /// Saisontarif bands; the band containing the period's first month replaces `gas_arbeitspreis_ct_per_kwh_hs`.
     #[serde(default)]
     pub seasonal_prices: Option<Vec<SeasonalPriceOverride>>,
@@ -451,15 +407,17 @@ pub struct HeatProduct {
     /// Monthly capacity charge alternative (EUR/kW/month).
     #[serde(default)]
     pub waerme_leistungspreis_eur_per_kw_month: Option<Decimal>,
-    /// Arbeitspreis in ct/kWh; `waerme_indexed_price`, once its index value is known, takes precedence.
+    /// Arbeitspreis in ct/kWh; not billed where the product carries `waerme_indexed_price`.
     #[serde(default)]
     pub waerme_arbeitspreis_ct_per_kwh: Option<Decimal>,
-    /// AVBFernwärmeV §24 Abs. 4 Preisänderungsklausel — the Arbeitspreis is
-    /// index-linked (fuel/wage/market indices). When set it resolves the effective
-    /// Arbeitspreis and takes precedence over the static `waerme_arbeitspreis_ct_per_kwh`.
+    /// The agreed Preisänderungsklausel, held to § 24 Abs. 4 AVBFernwärmeV
+    /// ([`PriceClause::validate_district_heating`]). It is the agreed price:
+    /// an unresolved clause refuses the invoice, whatever static price stands
+    /// beside it.
     #[serde(default)]
-    pub waerme_indexed_price: Option<IndexedPriceConfig>,
-    /// Wärmeplanungsgesetz §14 renewable share (0.0–1.0). Mandatory disclosure.
+    pub waerme_indexed_price: Option<PriceClause>,
+    /// Renewable share of the delivered heat in percent (`35` = 35 %), printed on
+    /// the bill as part of the energy mix § 5 Abs. 1 Nr. 2 a) FFVAV asks for.
     ///
     /// Disclosure only — it does **not** change the VAT rate. District heating is
     /// standard-rated (19 %); the 7 % on gas/Fernwärme was the temporary §28 Abs. 5/6
@@ -470,13 +428,12 @@ pub struct HeatProduct {
     /// CO₂ cost passed through on the heat supply, in ct/kWh_th.
     ///
     /// **CO2KostAufG § 3** obliges the supplier to state the CO₂ cost it
-    /// actually bore on a Wärmelieferung, and § 5 makes that statement part of
-    /// the Abrechnung. The rate is *not* the gas BEHG rate: the heat generator's
+    /// actually bore on a Wärmelieferung. The rate is *not* the gas BEHG rate: the heat generator's
     /// fuel mix and conversion losses sit between the two, so it is a property
     /// of the heat product and the operator states it.
     ///
     /// `None` leaves the position off. `Some(0)` is how a fully renewable
-    /// network says it bears none, and still prints the § 5 statement.
+    /// network says it bears none.
     #[serde(default)]
     pub waerme_co2_kosten_ct_per_kwh: Option<Decimal>,
     /// Specific CO₂ emissions of the delivered heat in g/kWh — the
@@ -872,6 +829,27 @@ impl Product {
             Self::Energiedienstleistung(_) => "ENERGIEDIENSTLEISTUNG",
             Self::Sharing(_) => "SHARING",
         }
+    }
+
+    /// The days inside the period on which a price clause forms a new price, for
+    /// a caller that bills the parts from a meter reading each.
+    ///
+    /// Empty for district heating: § 24 Abs. 3 AVBFernwärmeV apportions by time
+    /// *and* seasonal use, which a split by days does not do, so the engine
+    /// refuses such a period and names the dates.
+    #[must_use]
+    pub fn price_adjustments_inside(&self, from: time::Date, to: time::Date) -> Vec<time::Date> {
+        let clause = match self {
+            Self::Strom(p) => &p.indexed_price,
+            Self::Waermepumpe(p) | Self::Wallbox(p) => &p.base.indexed_price,
+            Self::Sharing(p) => &p.electricity.indexed_price,
+            Self::Gas(p) => &p.gas_indexed_price,
+            _ => return Vec::new(),
+        };
+        clause
+            .as_ref()
+            .map(|c| c.adjustments_inside(from, to))
+            .unwrap_or_default()
     }
 
     /// Product code from productd (for ERP routing / audit trail).

@@ -39,6 +39,7 @@ async fn unavailable_marktd() -> (String, Arc<Mutex<Vec<String>>>) {
 async fn processd(pool: sqlx::PgPool, marktd: &str) -> String {
     let cfg: processd::config::Config = serde_json::from_value(serde_json::json!({
         "allow_insecure_no_auth": true,
+        "webhook":{"inbound_secret":"dev-processd-webhook-secret"},
         "http": {},
         "database": { "url": "postgres://unused/processd" },
         "identity": { "tenant": OWN, "nb_mp_ids": [OWN], "verbundene_lieferanten": [] },
@@ -63,7 +64,7 @@ fn initiated(process: &str, pid: u32, data: serde_json::Value) -> serde_json::Va
     serde_json::json!({
         "specversion": "1.0",
         "id": format!("evt-{process}"),
-        "source": "makod",
+        "source": mako_service::source("marktd",OWN),
         "dataclassification": "confidential", "dataregulation": "GDPR", "datacategory": "standard",
         "type": mako_events::mako::PROCESS_INITIATED,
         "subject": process,
@@ -74,9 +75,21 @@ fn initiated(process: &str, pid: u32, data: serde_json::Value) -> serde_json::Va
 }
 
 async fn post(base: &str, event: &serde_json::Value) -> reqwest::StatusCode {
-    reqwest::Client::new()
-        .post(format!("{base}/webhook"))
-        .json(event)
+    let body = serde_json::to_vec(event).unwrap();
+    let mut request = reqwest::Client::new().post(format!("{base}/webhook"));
+    for (header, value) in mako_service::webhook::configured_headers(
+        "dev-processd-webhook-secret",
+        event["id"].as_str().unwrap(),
+        OffsetDateTime::now_utc().unix_timestamp(),
+        &body,
+    )
+    .unwrap()
+    {
+        request = request.header(header, value);
+    }
+    request
+        .header("content-type", "application/json")
+        .body(body)
         .send()
         .await
         .expect("webhook reachable")
@@ -110,6 +123,18 @@ async fn one_sperrauftrag_delivery_projects_and_queues() {
         }),
     );
 
+    let mut foreign = event.clone();
+    foreign["source"] = mako_service::source("edmd", OWN).into();
+    assert_eq!(
+        post(&base, &foreign).await,
+        reqwest::StatusCode::UNAUTHORIZED
+    );
+    let mut conflict = event.clone();
+    conflict["data"]["pid"] = serde_json::json!(17116);
+    assert_eq!(
+        post(&base, &conflict).await,
+        reqwest::StatusCode::UNPROCESSABLE_ENTITY
+    );
     event["time"] = serde_json::Value::Null;
     assert_eq!(post(&base, &event).await, reqwest::StatusCode::BAD_REQUEST);
     assert_eq!(projected_pid(&pool, process).await, None);

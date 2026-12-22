@@ -15,6 +15,14 @@ xtask = "run --package xtask --"
 [env]
 PYO3_PYTHON = { value = ".venv/bin/python", relative = true, force = false }
 
+# An unoptimised build polls makod's ingest-and-dispatch futures through frames
+# several times their release size, and the deepest paths (a wMSB receipt that
+# resumes a process and fires its Frist) pass the 2 MiB a spawned thread gets by
+# default. Every thread std or Tokio spawns without an explicit size reads this,
+# so it covers a test and a `just dev` debug binary alike; a release build never
+# comes near it.
+RUST_MIN_STACK = { value = "8388608", force = false }
+
 # Opt-in faster linker for Linux (uncomment after installing `mold`). macOS's
 # default `ld-prime` is already fast; there the link cost is debug info, which
 # `[profile.dev]` in the workspace manifest trims.

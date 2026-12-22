@@ -18,7 +18,7 @@
 //! | INV-7 | §52 Pflichtzahlung is always non-negative | §52 EEG 2023 |
 //! | INV-8 | `settlement_eur` is `None` iff status is `NoData`/`PriceMissing` | model contract |
 //! | INV-9 | TenantElectricity never returns negative EUR | §21 Abs. 3 EEG |
-//! | INV-10 | PostEeg with `price_floor >= 0` returns non-negative | §21 EEG post-Förderung |
+//! | INV-10 | The payment after support lies between 0 and 10 ct/kWh | § 23b EEG 2023 |
 //!
 //! Run: `cargo test -p eeg-billing --test prop_tests`
 
@@ -45,11 +45,6 @@ fn arb_rate_ct() -> impl Strategy<Value = Decimal> {
 /// EPEX price in ct/kWh (–10 – 200 ct; covers extreme negative-price scenarios).
 fn arb_epex_ct() -> impl Strategy<Value = Decimal> {
     (-1000i64..=20000i64).prop_map(|n| Decimal::new(n, 2))
-}
-
-/// Non-negative EPEX price (0 – 200 ct).
-fn arb_epex_ct_nonneg() -> impl Strategy<Value = Decimal> {
-    (0i64..=20000i64).prop_map(|n| Decimal::new(n, 2))
 }
 
 /// Installed capacity kW (1 kW – 500 MW, integer).
@@ -386,35 +381,33 @@ proptest! {
     }
 }
 
-// ── INV-10: PostEeg with non-negative floor is non-negative ───────────────────
+// ── INV-10: the payment after support lies between 0 and 10 ct/kWh ─────────────
 
 proptest! {
-    /// **INV-10** — §21 EEG post-Förderung: when `price_floor >= 0`,
-    /// the settlement result is always ≥ 0 EUR.
-    ///
-    /// Even when EPEX is deeply negative, the `price_floor` prevents
-    /// the plant operator from paying more than the floor implies.
+    /// **INV-10** — § 23b EEG 2023: whatever the Jahresmarktwert, the rate is
+    /// never negative and never above 10 ct/kWh.
     #[test]
-    fn inv10_post_eeg_with_nonneg_floor_is_nonneg(
-        kwh   in arb_kwh(),
-        epex  in arb_epex_ct(),        // may be negative
-        floor in arb_epex_ct_nonneg(), // always ≥ 0
+    fn inv10_the_payment_after_support_is_bounded(
+        kwh in arb_kwh(),
+        jahresmarktwert in arb_epex_ct(), // may be negative
     ) {
+        let weitergabe = eeg_billing::AusgefoerderteAnlage {
+            inbetriebnahme: time::macros::date!(2005 - 06 - 01),
+            leistung_kw: Decimal::from(5),
+            erzeugungsart: eeg_billing::ErzeugungsArt::SolarAufdach,
+            verguetungsanspruch_ende_2020: Some(true),
+            imesys_seit: None,
+        }
+        .weitergabe(time::macros::date!(2026 - 03 - 01), jahresmarktwert)
+        .expect("the plant has the claim");
+        let satz = weitergabe.satz_ct;
+        prop_assert!(satz >= Decimal::ZERO && satz < Decimal::from(10), "{satz}");
         let out = calculate_settlement(&SettleInput {
-            scheme: SettlementScheme::PostEeg {
-                price_floor: Some(floor),
-            },
+            scheme: SettlementScheme::PostEeg { weitergabe: Some(weitergabe) },
             einspeisemenge_kwh: Some(kwh),
-            marktwert_ct_kwh: Some(epex),
             ..SettleInput::default()
         });
-
-        if let Some(eur) = out.settlement_eur {
-            prop_assert!(
-                eur >= Decimal::ZERO,
-                "PostEeg with floor={floor} returned negative EUR {eur} (epex={epex})"
-            );
-        }
+        prop_assert!(out.settlement_eur.is_some_and(|e| e >= Decimal::ZERO));
     }
 }
 

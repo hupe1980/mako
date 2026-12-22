@@ -86,7 +86,7 @@ pub struct CloudEvent<E = serde_json::Map<String, Value>> {
 /// Attributes emitted directly by the envelope. Extension keys must never
 /// collide with these — a collision makes `#[serde(flatten)]` emit the key
 /// twice, which any receiver rejects with a "duplicate field" parse error.
-const RESERVED_ATTRS: [&str; 13] = [
+const RESERVED_ATTRS: [&str; 14] = [
     "specversion",
     "id",
     "source",
@@ -96,6 +96,7 @@ const RESERVED_ATTRS: [&str; 13] = [
     "datacontenttype",
     "dataschema",
     "data",
+    "data_base64",
     "partitionkey",
     "dataclassification",
     "dataregulation",
@@ -1064,8 +1065,10 @@ mod publish_tests {
         assert_eq!(headers["content-type"], "application/cloudevents+json");
         assert_eq!(body.as_ref(), expected_body);
         assert_eq!(
-            crate::webhook::verify_request(Some(b"secret"), headers, body),
-            Ok(Some(crate::webhook::WebhookId(ce.id.clone())))
+            crate::webhook::verify_request(Some(b"secret"), headers, body)
+                .unwrap()
+                .as_str(),
+            ce.id
         );
         assert!(crate::webhook::verify_request(Some(b"other"), headers, body).is_err());
     }

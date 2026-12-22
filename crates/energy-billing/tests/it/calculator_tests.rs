@@ -493,50 +493,6 @@ fn waerme_leistungspreis_adds_to_brutto() {
     );
 }
 
-/// AVBFernwärmeV §24 Abs. 4: an index-linked Arbeitspreis resolves the effective
-/// ct/kWh and overrides the static one, and the position states that legal basis.
-#[test]
-fn waerme_preisgleitklausel_resolves_and_overrides_static_arbeitspreis() {
-    // base 8 + spread 4 = 12 ct/kWh effective, overriding the static 6.
-    let t = j(
-        r#"{"category":"WAERME","waerme_grundpreis_eur_per_month":"0",
-            "waerme_arbeitspreis_ct_per_kwh":"6",
-            "waerme_indexed_price":{"base_ct_per_kwh":"8","spread_ct_per_kwh":"4",
-                "index_name":"Fernwärme-Index","index_value":"1","factor_ct_per_unit":"0"}}"#,
-    );
-    let m = WaermeMeterInput {
-        kwh_waerme: dec!(100),
-        spitzenleistung_kw: None,
-        months: Some(dec!(1)),
-    };
-    let r = bill(
-        &t,
-        Quantities {
-            heat: Some(m),
-            ..Default::default()
-        },
-    );
-    let ap = r
-        .positions
-        .iter()
-        .find(|p| p.description.contains("Arbeitspreis Fernwärme"))
-        .expect("Fernwärme Arbeitspreis position");
-    // 100 kWh × 12 ct = 12.00 EUR net (not 6.00 from the static price).
-    assert_eq!(
-        HalfAwayFromZero.round(ap.net_eur, 2),
-        dec!(12.00),
-        "indexed price wins"
-    );
-    assert!(
-        ap.trace
-            .regulatory_basis
-            .iter()
-            .any(|b| b.contains("AVBFernwärmeV")),
-        "position must cite the Preisänderungsklausel, got: {:?}",
-        ap.trace.regulatory_basis
-    );
-}
-
 /// A contractual Sofortbonus is a Preisnachlass (§17 UStG Entgeltminderung): it is
 /// credited as a negative Bonus position that lowers the net and thus the MwSt.
 #[test]
@@ -3412,150 +3368,6 @@ fn heat_positions_carry_7pct_applicable_tax_rate() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// Indexed Prices (§41 EnWG Sonderkundenvertrag)
-// ═══════════════════════════════════════════════════════════════════════════
-
-/// Gas indexed to TTF: effective price = base + spread + TTF × factor
-#[test]
-fn gas_indexed_price_ttf_computes_correctly() {
-    use serde_json::json;
-
-    // TTF at 35 EUR/MWh; conversion 0.1 EUR/MWh → ct/kWh
-    // Effective price = 0.5 + 0.3 + 35.0 × 0.1 = 4.3 ct/kWh
-    let tariff: Product = serde_json::from_value(json!({
-        "category": "GAS",
-        "gas_indexed_price": {
-            "base_ct_per_kwh": "0.5",
-            "spread_ct_per_kwh": "0.3",
-            "index_name": "TTF_Front_Month",
-            "index_value": "35.0",
-            "factor_ct_per_unit": "0.1"
-        }
-    }))
-    .unwrap();
-
-    let quantities = Quantities {
-        gas: Some(energy_billing::GasMeterInput {
-            kwh_hs: Some(dec!(1000)),
-            ..Default::default()
-        }),
-        ..Default::default()
-    };
-    let invoice = bill(&tariff, quantities);
-    invoice.assert_valid();
-
-    // Find the indexed gas arbeitspreis position
-    let gas_ap = invoice
-        .positions
-        .iter()
-        .filter(|p| p.has_tag("indexed_price"))
-        .collect::<Vec<_>>();
-    assert_eq!(gas_ap.len(), 1, "Exactly one indexed Arbeitspreis position");
-    assert!(
-        gas_ap[0].description.contains("TTF"),
-        "Position must mention index name"
-    );
-
-    // 1000 kWh × 4.3 ct / 100 = 43 EUR netto (before levies)
-    let expected_ct = dec!(0.5) + dec!(0.3) + dec!(35.0) * dec!(0.1); // = 4.3 ct/kWh
-    assert_eq!(expected_ct, dec!(4.3));
-    let expected_netto_gas_ap = dec!(1000) * expected_ct / dec!(100);
-    assert_eq!(
-        gas_ap[0].net_eur, expected_netto_gas_ap,
-        "Indexed gas arbeitspreis net: {}",
-        gas_ap[0].net_eur
-    );
-}
-
-/// When index_value is absent, indexed price falls back to static arbeitspreis.
-#[test]
-fn gas_indexed_price_falls_back_when_no_index_value() {
-    use serde_json::json;
-
-    // No index_value provided → fallback to gas_arbeitspreis_ct_per_kwh
-    let tariff: Product = serde_json::from_value(json!({
-        "category": "GAS",
-        "gas_arbeitspreis_ct_per_kwh_hs": "8.0",
-        "gas_indexed_price": {
-            "base_ct_per_kwh": "0.5",
-            "spread_ct_per_kwh": "0.3",
-            "index_name": "TTF_Front_Month",
-            "factor_ct_per_unit": "0.1"
-            // No index_value
-        }
-    }))
-    .unwrap();
-
-    let quantities = Quantities {
-        gas: Some(energy_billing::GasMeterInput {
-            kwh_hs: Some(dec!(500)),
-            ..Default::default()
-        }),
-        ..Default::default()
-    };
-    let invoice = bill(&tariff, quantities);
-    invoice.assert_valid();
-
-    // Should use 8.0 ct/kWh fallback
-    let gas_ap: Vec<_> = invoice
-        .positions
-        .iter()
-        .filter(|p| p.has_tag("gas") && p.category == energy_billing::PositionCategory::Commodity)
-        .collect();
-    // The fallback price 8.0 ct × 500 kWh = 40 EUR
-    let ap_total: rust_decimal::Decimal = gas_ap.iter().map(|p| p.net_eur).sum();
-    assert_eq!(
-        ap_total,
-        dec!(40.0),
-        "Fallback gas arbeitspreis: {ap_total}"
-    );
-}
-
-/// Indexed electricity (Phelix Base) via `indexed_price` config.
-#[test]
-fn electricity_indexed_price_phelix_computes_correctly() {
-    use serde_json::json;
-
-    // Phelix Base at 80 EUR/MWh → 8.0 ct/kWh + 0.5 base + 0.2 spread = 8.7 ct/kWh
-    let tariff: Product = serde_json::from_value(json!({
-        "category": "STROM",
-        "indexed_price": {
-            "base_ct_per_kwh": "0.5",
-            "spread_ct_per_kwh": "0.2",
-            "index_name": "Phelix_Base",
-            "index_value": "80.0",
-            "factor_ct_per_unit": "0.1"
-        }
-    }))
-    .unwrap();
-
-    let quantities = Quantities {
-        electricity: Some(MeterInput {
-            arbeitsmenge_kwh: dec!(200),
-            ..Default::default()
-        }),
-        ..Default::default()
-    };
-    let invoice = bill(&tariff, quantities);
-    invoice.assert_valid();
-
-    let indexed_ap: Vec<_> = invoice
-        .positions
-        .iter()
-        .filter(|p| p.has_tag("indexed_price"))
-        .collect();
-    assert_eq!(indexed_ap.len(), 1, "One indexed electricity AP position");
-
-    // 200 kWh × 8.7 ct / 100 = 17.4 EUR
-    let expected = dec!(200) * (dec!(0.5) + dec!(0.2) + dec!(80.0) * dec!(0.1)) / dec!(100);
-    assert_eq!(
-        indexed_ap[0].net_eur, expected,
-        "Indexed electricity net: {}",
-        indexed_ap[0].net_eur
-    );
-}
-
-// ═══════════════════════════════════════════════════════════════════════════
 // District heating VAT — standard-rated (no permanent reduced rate)
 // ═══════════════════════════════════════════════════════════════════════════
 
@@ -3571,7 +3383,7 @@ fn fernwaerme_is_standard_rated_by_default() {
     let tariff: Product = serde_json::from_value(json!({
         "category": "WAERME",
         "waerme_arbeitspreis_ct_per_kwh": "12.0",
-        "waerme_erneuerbar_anteil_pct": "0.8"   // disclosure only — must NOT reduce VAT
+        "waerme_erneuerbar_anteil_pct": "80"   // disclosure only — must NOT reduce VAT
     }))
     .unwrap();
 
@@ -6179,7 +5991,20 @@ fn fernwaerme_passes_through_its_co2_cost_and_states_the_emissions() {
         .expect("CO₂ position");
     assert_eq!(HalfAwayFromZero.round(co2.net_eur, 2), dec!(9.00)); // 1000 × 0,9 ct
     assert_eq!(co2.legal_basis.as_deref(), Some("CO2KostAufG § 3"));
-    assert!(r.positions.iter().any(|p| p.has_tag("erneuerbar_anteil")));
+    let anteil = r
+        .positions
+        .iter()
+        .find(|p| p.has_tag("erneuerbar_anteil"))
+        .expect("renewable share");
+    assert!(
+        anteil.description.ends_with("35\u{202f}%"),
+        "{}",
+        anteil.description
+    );
+    assert_eq!(
+        anteil.legal_basis.as_deref(),
+        Some("§ 5 Abs. 1 Nr. 2 a) FFVAV")
+    );
 
     // The four informational items § 3 Abs. 1 requires beside the cost.
     for nr in [1, 3, 4, 5] {
@@ -6309,10 +6134,10 @@ fn a_gas_invoice_discloses_the_section_4_price_not_the_auction_point() {
 /// refused: from 2027 the figure is the UBA's publication (§ 4 Abs. 2), and an
 /// invoice that states its CO₂ cost without it cannot state the Preisbestandteil.
 #[test]
-fn a_2027_gas_period_without_a_recorded_section_4_price_is_refused() {
+fn a_gas_period_without_a_recorded_section_4_price_is_refused() {
     let tariff = j(r#"{"category":"GAS","gas_grundpreis_ct_per_day":"0",
              "gas_arbeitspreis_ct_per_kwh_hs":"7.5"}"#);
-    let (from, to) = (date!(2027 - 01 - 01), date!(2027 - 01 - 31));
+    let (from, to) = (date!(2028 - 01 - 01), date!(2028 - 01 - 31));
     let rates = RegulatoryRates {
         behg_gas_ct_per_kwh: Ok(dec!(60) * dec!(0.18139464) / dec!(10)),
         ..rates_2026()
@@ -6333,11 +6158,11 @@ fn a_2027_gas_period_without_a_recorded_section_4_price_is_refused() {
                 ..Default::default()
             },
         )
-        .expect_err("no § 4 price for 2027 is recorded");
+        .expect_err("no § 4 price for 2028 is recorded");
     match err {
         energy_billing::EngineError::RateRefused(r) => {
             assert_eq!(r.satz, "CO2KostAufG");
-            assert_eq!(r.jahr, 2027);
+            assert_eq!(r.jahr, 2028);
         }
         other => panic!("expected a CO2KostAufG refusal, got {other}"),
     }
@@ -6385,51 +6210,6 @@ fn fernwaerme_discloses_the_section_4_price_and_refuses_a_year_boundary() {
     assert!(
         matches!(&err, energy_billing::EngineError::RateRefused(r) if r.satz == "CO2KostAufG"),
         "{err}"
-    );
-}
-
-/// An indexed B2B tariff whose index value has not arrived cannot be priced.
-/// Adding no Arbeitspreis position and billing the Grundpreis alone is the exact
-/// silent-zero shape `KEIN_ARBEITSPREIS` exists to refuse — and the presence of
-/// the *config* is not the presence of a price.
-#[test]
-fn an_indexed_tariff_without_its_index_value_is_refused() {
-    let tariff = j(r#"{"category":"STROM","grundpreis_ct_per_day":"30",
-             "indexed_price":{"base_ct_per_kwh":"5","spread_ct_per_kwh":"1",
-                              "index_name":"Phelix Base","factor_ct_per_unit":"0.1"}}"#);
-    let (f, t) = period();
-    let err = tariff
-        .build_engine(&no_grid(), &rates_2026())
-        .bill(ctx_for(f, t), &elec(dec!(500)))
-        .expect_err("no index value, no price");
-    let msg = format!("{err:?}");
-    assert!(msg.contains("INDEXWERT_FEHLT"), "got {msg}");
-}
-
-/// With the index value present the indexed price is what gets billed — even
-/// when a static Arbeitspreis is also configured. Resolving to the static one
-/// would bill a price the contract does not contain.
-#[test]
-fn an_indexed_tariff_outranks_the_static_arbeitspreis() {
-    let tariff = j(r#"{"category":"STROM","arbeitspreis_ct_per_kwh":"30",
-             "indexed_price":{"base_ct_per_kwh":"5","spread_ct_per_kwh":"1",
-                              "index_name":"Phelix Base","index_value":"80",
-                              "factor_ct_per_unit":"0.1"}}"#);
-    let r = bill(&tariff, elec(dec!(1000)));
-    let ap = r
-        .positions
-        .iter()
-        .find(|p| p.has_tag("indexed_price"))
-        .expect("indexed Arbeitspreis");
-    // 5 + 1 + 80 × 0.1 = 14 ct/kWh
-    assert_eq!(HalfAwayFromZero.round(ap.net_eur, 2), dec!(140.00));
-    assert_eq!(
-        r.positions
-            .iter()
-            .filter(|p| p.has_tag("arbeitspreis"))
-            .count(),
-        1,
-        "exactly one Arbeitspreis reaches the invoice"
     );
 }
 

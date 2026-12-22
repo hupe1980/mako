@@ -360,7 +360,7 @@ pub(super) async fn dispatch_geli_eog_anmelden(
             &mako_geli_gas::GasSupplierChangeState::New,
             domain_cmd.clone(),
         )
-        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+        .map_err(|e| DispatchError::Engine(e.into()))?;
         super::eog_stammdaten::refuse_what_the_gate_refuses(
             state,
             &latest_format_version(),
@@ -540,7 +540,7 @@ async fn dispatch_geli_beendigung_zuordnung_anfragen(
             &mako_geli_gas::GasSupplierChangeState::New,
             domain_cmd.clone(),
         )
-        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+        .map_err(|e| DispatchError::Engine(e.into()))?;
         super::eog_stammdaten::refuse_what_the_gate_refuses(
             state,
             &latest_format_version(),
@@ -751,7 +751,7 @@ pub(super) async fn dispatch_geli_gas_stornierung_initiieren(
     );
     let command = GeliGasLfAnmeldungCommand::RequestCancellation { document };
     let out = GeliGasLfAnmeldungWorkflow::handle(&original, command.clone())
-        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+        .map_err(|e| DispatchError::Engine(e.into()))?;
     super::eog_stammdaten::refuse_what_the_gate_refuses(
         state,
         &parent.workflow_id.format_version,
@@ -986,7 +986,7 @@ async fn spawn_geli_lf_anmeldung(
             &mako_geli_gas::GeliGasLfAnmeldungState::New,
             domain_cmd.clone(),
         )
-        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+        .map_err(|e| DispatchError::Engine(e.into()))?;
         super::eog_stammdaten::refuse_what_the_gate_refuses(
             state,
             &latest_format_version(),
@@ -1323,7 +1323,7 @@ pub(super) async fn dispatch_geli_gas_antwort(
             if confirmation {
                 use mako_engine::workflow::Workflow as _;
                 let out = GeliGasSupplierChangeWorkflow::handle(current, cmd.clone())
-                    .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+                    .map_err(|e| DispatchError::Engine(e.into()))?;
                 super::eog_stammdaten::refuse_what_the_gate_refuses(state, fv, &out.outbox)?;
             }
             Ok(cmd)
@@ -1637,7 +1637,7 @@ pub(super) async fn dispatch_geli_eog_antwort(
                 stammdaten,
             };
             let out = GeliGasSupplierChangeWorkflow::handle(current, cmd.clone())
-                .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+                .map_err(|e| DispatchError::Engine(e.into()))?;
             super::eog_stammdaten::refuse_what_the_gate_refuses(state, fv, &out.outbox)?;
             Ok(cmd)
         },
@@ -1826,7 +1826,7 @@ pub(super) fn cmd_geli_zuordnung_aufheben<'a>(
                 |current, fv| {
                     let cmd = GasSupplierChangeCommand::SendAufhebungen;
                     let output = GeliGasSupplierChangeWorkflow::handle(current, cmd.clone())
-                        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+                        .map_err(|e| DispatchError::Engine(e.into()))?;
                     super::eog_stammdaten::refuse_what_the_gate_refuses(s, fv, &output.outbox)?;
                     Ok(cmd)
                 },
@@ -1895,7 +1895,7 @@ async fn dispatch_geli_zuordnungsmeldung(
                 use mako_engine::workflow::Workflow as _;
                 let cmd = GasSupplierChangeCommand::SendeMeldung(Box::new(domain_cmd));
                 let out = GeliGasSupplierChangeWorkflow::handle(current, cmd.clone())
-                    .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+                    .map_err(|e| DispatchError::Engine(e.into()))?;
                 super::eog_stammdaten::refuse_what_the_gate_refuses(state, fv, &out.outbox)?;
                 Ok(cmd)
             },
@@ -2486,7 +2486,7 @@ async fn dispatch_geli_stammdaten_anfrage_antwort(
                 stammdaten,
             };
             let out = GeliGasStammdatenaenderungWorkflow::handle(current, cmd.clone())
-                .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+                .map_err(|e| DispatchError::Engine(e.into()))?;
             super::eog_stammdaten::refuse_what_the_gate_refuses(state, fv, &out.outbox)?;
             Ok(cmd)
         },
@@ -2611,7 +2611,7 @@ async fn dispatch_geli_stammdaten_aenderung_antwort(
             }
             let cmd = mako_geli_gas::GasStammdatenCommand::SendAntwort { antwort_code };
             let out = GeliGasStammdatenaenderungWorkflow::handle(current, cmd.clone())
-                .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+                .map_err(|e| DispatchError::Engine(e.into()))?;
             super::eog_stammdaten::refuse_what_the_gate_refuses(state, fv, &out.outbox)?;
             Ok(cmd)
         },
@@ -2850,7 +2850,7 @@ async fn dispatch_geli_stammdaten_aenderung_senden(
             &GasStammdatenState::New,
             domain_cmd.clone(),
         )
-        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+        .map_err(|e| DispatchError::Engine(e.into()))?;
         super::eog_stammdaten::refuse_what_the_gate_refuses(
             state,
             &latest_format_version(),
@@ -2996,7 +2996,7 @@ async fn issue_electricity_metering_point_request(
     };
     let fv = latest_format_version();
     let output = GeliGasDatenabrufWorkflow::handle(&Default::default(), command.clone())
-        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+        .map_err(|e| DispatchError::Engine(e.into()))?;
     super::eog_stammdaten::refuse_what_the_gate_refuses(state, &fv, &output.outbox)?;
     let due = mako_fristen::antwort::FristShape::EndOfWerktag(
         mako_fristen::antwort::GESCHAEFTSDATENANFRAGE_WERKTAGE,

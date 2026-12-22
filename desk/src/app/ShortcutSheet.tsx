@@ -18,7 +18,7 @@ export function ShortcutSheet({
       isOpen={open}
       onOpenChange={onOpenChange}
       isDismissable
-      className="fixed inset-0 z-50 bg-black/20"
+      className="fixed schleier inset-0 z-50 bg-scrim"
     >
       <Modal className="mx-auto mt-[16vh] w-[min(420px,calc(100vw-32px))] outline-none">
         <Dialog className="squircle rounded-panel bg-surface-raised p-5 shadow-popover outline-none">

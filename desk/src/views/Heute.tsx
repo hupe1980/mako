@@ -13,6 +13,7 @@ import { Icon } from "../design/Icon";
 import { Kbd } from "../design/Kbd";
 import { Page } from "../design/Page";
 import { EmptyState, Notice, Panel } from "../design/Panel";
+import { Skeleton } from "../design/Skeleton";
 import type { BusinessDate } from "../format/brands";
 import { formatCount } from "../format/count";
 import { epochMs, formatBusinessDate, formatInstantDay } from "../format/date";
@@ -95,7 +96,7 @@ function VorschlagZeile({ a, befund }: { a: Answer; befund?: string | undefined 
     if (a.status !== "running") return null;
     return (
       <p className="m-0 flex items-center gap-2 text-caption text-ai">
-        <Icon name="sparkle" size={12} className="animate-pulse" />
+        <Icon name="sparkle" size={12} className="motion-safe:animate-pulse" />
         {t.heute.bereitetVor}
       </p>
     );
@@ -118,7 +119,7 @@ function VorschlagZeile({ a, befund }: { a: Answer; befund?: string | undefined 
         <span>{v.begruendung}</span>
         {!v.belegt && (
           <span className="ml-2 inline-flex items-center gap-1 align-middle text-caption font-semibold text-info">
-            <Icon name="warn" size={11} />
+            <Icon name="info" size={12} />
             {t.heute.nichtBelegt}
           </span>
         )}
@@ -177,7 +178,7 @@ function Zeile({
     <li data-quelle={e.quelle} className="@container border-b border-separator last:border-b-0">
       <div
         data-aktiv={aktiv}
-        className="group relative flex items-start hover:bg-fill data-[aktiv=true]:bg-[color-mix(in_srgb,var(--accent)_9%,transparent)]"
+        className="group relative flex items-start hover:bg-fill data-[aktiv=true]:bg-accent-fill"
       >
         {/* The row in hand: a bar in the accent, not only a fill. */}
         <span
@@ -198,7 +199,7 @@ function Zeile({
             if (ding) onOeffnen(offen ? null : e.id);
             else if (e.ziel) router.navigate(e.ziel);
           }}
-          className="focus-ring flex min-w-0 flex-1 cursor-default flex-col items-start gap-1 @md:flex-row @md:gap-4 border-0 bg-transparent py-2.5 pl-5 text-left outline-none"
+          className="flex min-w-0 flex-1 cursor-default flex-col items-start gap-1 @md:flex-row @md:gap-4 border-0 bg-transparent py-2.5 pl-5 text-left"
         >
           <span className="w-full min-w-0 @md:flex-1">
             <span className="flex items-center gap-1.5 text-headline text-text">
@@ -238,7 +239,7 @@ function Zeile({
               excludeFromTabOrder={!aktiv}
               aria-expanded={warum}
               aria-keyshortcuts="?"
-              className={`focus-ring inline-flex h-6 items-center gap-1 rounded-full px-2 text-caption text-ai transition-opacity data-[hovered]:bg-ai-fill ${warum ? "bg-ai-fill opacity-100" : "opacity-0 group-hover:opacity-100 group-data-[aktiv=true]:opacity-100 data-[focus-visible]:opacity-100"}`}
+              className={`inline-flex h-6 items-center gap-1 rounded-full px-2 text-caption text-ai transition-opacity data-[hovered]:bg-ai-fill ${warum ? "bg-ai-fill opacity-100" : "opacity-0 group-hover:opacity-100 group-data-[aktiv=true]:opacity-100 data-[focus-visible]:opacity-100"}`}
             >
               <Icon name="sparkle" size={11} />
               {t.heute.warum}
@@ -248,7 +249,7 @@ function Zeile({
       </div>
       {warum && anker && (
         <div className="px-5 pb-3">
-          <Suspense fallback={<div className="skeleton h-12" />}>
+          <Suspense fallback={<Skeleton className="h-12" />}>
             <Warum anker={anker} />
           </Suspense>
         </div>
@@ -336,7 +337,7 @@ function Arbeitsvorrat({ staende, agent }: { staende: Stand[]; agent: string | n
               <li key={s.quelle} className="border-b border-separator last:border-b-0">
                 <Link
                   {...zielVon(s.quelle)}
-                  className="focus-ring flex items-center gap-4 px-5 py-2.5 text-text no-underline hover:bg-fill"
+                  className="flex items-center gap-4 px-5 py-2.5 text-text no-underline hover:bg-fill"
                 >
                   <span className="min-w-0 flex-1">
                     <span className="block text-headline">{s.label}</span>
@@ -362,7 +363,7 @@ function Arbeitsvorrat({ staende, agent }: { staende: Stand[]; agent: string | n
                 </Link>
                 {billing && s.discovery && !s.fehler && (
                   <details className="mx-5 mb-2 text-callout text-text-2">
-                    <summary className="focus-ring min-h-8 w-fit cursor-pointer content-center rounded-control py-1 text-accent">
+                    <summary className="min-h-8 w-fit cursor-pointer content-center rounded-control py-1 text-accent">
                       {t.billingWatch.runDetails}
                     </summary>
                     <ul className="my-2 list-none space-y-1 p-0">
@@ -500,7 +501,7 @@ function InboxPage({ titleRef }: { titleRef: RefObject<HTMLHeadingElement | null
     <Link
       to="/heute"
       search={{ quelle: "anmeldungen", nach: quelle.weiter }}
-      className="focus-ring rounded-control text-accent underline"
+      className="rounded-control text-accent underline"
     >
       {k.nextPage}
     </Link>
@@ -532,7 +533,7 @@ function InboxPage({ titleRef }: { titleRef: RefObject<HTMLHeadingElement | null
           <Link
             to="/heute"
             search={{}}
-            className="focus-ring rounded-[4px] text-accent underline underline-offset-2"
+            className="rounded-mark text-accent underline underline-offset-2"
           >
             {k.alleQuellen}
           </Link>
@@ -543,7 +544,7 @@ function InboxPage({ titleRef }: { titleRef: RefObject<HTMLHeadingElement | null
       {quelle?.fehler && (
         <Notice tone="failure" title={k.registrationReadFailed}>
           <details>
-            <summary className="focus-ring cursor-pointer">{t.refusal.details}</summary>
+            <summary className="cursor-pointer">{t.refusal.details}</summary>
             {quelle.fehler}
           </details>
         </Notice>
@@ -561,7 +562,7 @@ function InboxPage({ titleRef }: { titleRef: RefObject<HTMLHeadingElement | null
             <Link
               to="/heute"
               search={{ ...(nur && { quelle: nur }), ...(page > 2 && { seite: page - 1 }) }}
-              className="focus-ring rounded-control text-accent underline"
+              className="rounded-control text-accent underline"
             >
               {k.previousPage}
             </Link>
@@ -570,7 +571,7 @@ function InboxPage({ titleRef }: { titleRef: RefObject<HTMLHeadingElement | null
             <Link
               to="/heute"
               search={{ ...(nur && { quelle: nur }), seite: page + 1 }}
-              className="focus-ring rounded-control text-accent underline"
+              className="rounded-control text-accent underline"
             >
               {k.nextPage}
             </Link>
@@ -584,7 +585,7 @@ function InboxPage({ titleRef }: { titleRef: RefObject<HTMLHeadingElement | null
             <Link
               to="/heute"
               search={{ quelle: "anmeldungen" }}
-              className="focus-ring rounded-control text-accent underline"
+              className="rounded-control text-accent underline"
             >
               {k.firstPage}
             </Link>

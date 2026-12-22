@@ -134,6 +134,12 @@ const SITES: &[Site] = &[
         reason: "`#![warn(clippy::pedantic)]` minus nine categories the crate does not adopt, not all of which fire today",
     },
     Site {
+        path: "services/makod/src/orchestrator/commands_api/types.rs",
+        count: 1,
+        why: Why::Target,
+        reason: "`DispatchError::refused_payload` is read by the library's tests and never by the binary target, which compiles the same module",
+    },
+    Site {
         path: "services/makod/src/orchestrator/ingest_dispatcher/mod.rs",
         count: 1,
         why: Why::Target,

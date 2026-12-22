@@ -10,7 +10,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.58.0"
+    "version": "0.59.0"
   },
   "paths": {
     "/api/v1/billing/audit": {
@@ -1701,6 +1701,66 @@
         }
       }
     },
+    "/api/v1/redispatch/aufwendungsersatz/compute": {
+      "post": {
+        "tags": [
+          "redispatch"
+        ],
+        "summary": "`POST /api/v1/redispatch/aufwendungsersatz/compute`",
+        "description": "Stateless. A positive `betrag_eur` is owed to the Anlagenbetreiber, a\nnegative one to the VNB.\n\n# Errors\n\n`422` outside the Festlegung's scope or period, and for a missing price.",
+        "operationId": "post_aufwendungsersatz",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AufwendungsersatzRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The payment and its quarter hours",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "400": {
+            "description": "Too many quarter hours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cedar refused the action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The settlement is refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/redispatch/ausfallarbeit/compare": {
       "post": {
         "tags": [
@@ -1996,6 +2056,68 @@
           },
           "422": {
             "description": "Input refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/redispatch/kostenanerkennung/{year}/compute": {
+      "post": {
+        "tags": [
+          "redispatch"
+        ],
+        "summary": "`POST /api/v1/redispatch/kostenanerkennung/{year}/compute`",
+        "description": "# Errors\n\n`422` when a quarter of the year is not recorded, or outside 2027–2031.",
+        "operationId": "post_kostenanerkennung",
+        "parameters": [
+          {
+            "name": "year",
+            "in": "path",
+            "description": "Calendar year, 2027 to 2031",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KostenanerkennungRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Tolerance, Selbstbehalt and recognised cost",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "403": {
+            "description": "Cedar refused the action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A quarter is missing",
             "content": {
               "application/json": {
                 "schema": {
@@ -2400,6 +2522,190 @@
           },
           "422": {
             "description": "The inputs are refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/redispatch/vorab-information": {
+      "get": {
+        "tags": [
+          "redispatch"
+        ],
+        "summary": "`GET /api/v1/redispatch/vorab-information`",
+        "description": "Every version of every quarter, newest quarter first: the published values\nand their corrections with their dates.\n\n# Errors\n\n`403` when Cedar refuses the read.",
+        "operationId": "list_quartale",
+        "responses": {
+          "200": {
+            "description": "The recorded versions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/QuartalVersion"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cedar refused the action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/redispatch/vorab-information/{year}/{quarter}": {
+      "get": {
+        "tags": [
+          "redispatch"
+        ],
+        "summary": "`GET /api/v1/redispatch/vorab-information/{year}/{quarter}`",
+        "description": "The quarter's versions, each with its adjustments: the proof the\nRegulierungsbehörde may ask for.\n\n# Errors\n\n`404` when nothing is recorded for the quarter.",
+        "operationId": "get_quartal",
+        "parameters": [
+          {
+            "name": "year",
+            "in": "path",
+            "description": "Calendar year",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "quarter",
+            "in": "path",
+            "description": "Quarter, 1 to 4",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The versions with their adjustments",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/QuartalNachweis"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cedar refused the action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Nothing recorded for the quarter",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "redispatch"
+        ],
+        "summary": "`PUT /api/v1/redispatch/vorab-information/{year}/{quarter}`",
+        "description": "Forms and records the quarter's figures. Different adjustments make a new\nversion; the same ones return the recorded version.\n\n# Errors\n\n`422` before the quarter has ended and for refused adjustments.",
+        "operationId": "put_quartal",
+        "parameters": [
+          {
+            "name": "year",
+            "in": "path",
+            "description": "Calendar year, 2027 to 2031",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "quarter",
+            "in": "path",
+            "description": "Quarter, 1 to 4",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QuartalRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The recorded version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuartalVersion"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Too many adjustments",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cedar refused the action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The figures are refused",
             "content": {
               "application/json": {
                 "schema": {
@@ -3073,6 +3379,28 @@
         },
         "additionalProperties": true
       },
+      "AufwendungsersatzRequest": {
+        "type": "object",
+        "description": "The quarter hours of one plant to settle.",
+        "required": [
+          "anwendungsbereich",
+          "viertelstunden"
+        ],
+        "properties": {
+          "anwendungsbereich": {
+            "type": "object",
+            "description": "`am_verteilernetz`, `bilanzieller_ausgleich_durch_vnb`,\n`vermarktung_durch_uenb`, `nur_bahnstromnetz`: the facts of Tenorziffer 1."
+          },
+          "viertelstunden": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "`beginn`, `ausfallarbeit_kwh`, `intraday` (`index`, `eur_mwh`) and\n`rebap_eur_mwh` per quarter hour."
+          }
+        },
+        "additionalProperties": false
+      },
       "Balance": {
         "type": "object",
         "description": "BALANCING v0.9 data with quantities retained as decimal text.",
@@ -3547,6 +3875,20 @@
           "document": {
             "type": "string",
             "description": "Original JSON text preserves exact numeric quantities across the browser boundary."
+          }
+        },
+        "additionalProperties": false
+      },
+      "KostenanerkennungRequest": {
+        "type": "object",
+        "description": "What the year paid.",
+        "required": [
+          "aufwendungsersatz_eur"
+        ],
+        "properties": {
+          "aufwendungsersatz_eur": {
+            "type": "string",
+            "description": "The Aufwendungsersatz paid for the year in EUR, signed."
           }
         },
         "additionalProperties": false
@@ -4071,6 +4413,99 @@
           }
         },
         "additionalProperties": false
+      },
+      "QuartalNachweis": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/QuartalVersion",
+            "description": "The figures."
+          },
+          {
+            "type": "object",
+            "required": [
+              "anpassungen"
+            ],
+            "properties": {
+              "anpassungen": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                },
+                "description": "The adjustments the figures were formed from."
+              }
+            }
+          }
+        ],
+        "description": "A version with the adjustments that prove it."
+      },
+      "QuartalRequest": {
+        "type": "object",
+        "description": "The adjustments of a quarter, and those adjoining it.",
+        "required": [
+          "anpassungen"
+        ],
+        "properties": {
+          "anpassungen": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "`tr_id`, `von`, `bis`, `ausfallarbeit_kwh`,\n`vom_vorgelagerten_nb_angefordert` and `vorab_informationen` (when each\nnotice reached the operator) per adjustment."
+          }
+        },
+        "additionalProperties": false
+      },
+      "QuartalVersion": {
+        "type": "object",
+        "description": "One recorded version of a quarter's figures.",
+        "required": [
+          "jahr",
+          "quartal",
+          "version",
+          "erfasst_am",
+          "ausfallarbeit_mwh",
+          "rechtzeitig_mwh",
+          "veroeffentlichungspflichtig",
+          "veroeffentlichung_bis"
+        ],
+        "properties": {
+          "ausfallarbeit_mwh": {
+            "type": "string",
+            "description": "Ausfallarbeit of the VNB's own measures in MWh."
+          },
+          "erfasst_am": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the version was recorded."
+          },
+          "jahr": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Calendar year."
+          },
+          "quartal": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Quarter, 1–4."
+          },
+          "rechtzeitig_mwh": {
+            "type": "string",
+            "description": "Of that, with a timely Vorab-Information."
+          },
+          "veroeffentlichung_bis": {
+            "type": "string",
+            "description": "The last day to publish them (YYYY-MM-DD)."
+          },
+          "veroeffentlichungspflichtig": {
+            "type": "boolean",
+            "description": "10 GWh or more: the figures must be published."
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1 for the first figures, counted up by each correction."
+          }
+        }
       },
       "Receipt": {
         "type": "object",

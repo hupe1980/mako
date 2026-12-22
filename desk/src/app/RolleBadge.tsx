@@ -1,4 +1,5 @@
 import { Button, Menu, MenuItem, MenuTrigger, Popover } from "react-aria-components";
+import { Icon } from "../design/Icon";
 import { Kbd } from "../design/Kbd";
 import { useT } from "../i18n";
 import { ROLLEN, type Rolle, useRolle } from "./rollen";
@@ -16,7 +17,7 @@ export function RolleBadge() {
   const { rolle, held, wear } = useRolle();
   const label = ROLLEN[rolle].label;
   const look =
-    "inline-flex h-7 items-center gap-2 rounded-full bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] px-3 text-body font-semibold text-accent";
+    "inline-flex h-7 items-center gap-2 rounded-full bg-accent-fill px-3 text-body font-semibold text-accent";
 
   if (held.length < 2) {
     return (
@@ -28,12 +29,10 @@ export function RolleBadge() {
   }
   return (
     <MenuTrigger>
-      <Button aria-label={t.rolleBadge.knopf(label)} className={`focus-ring ${look}`}>
+      <Button aria-label={t.rolleBadge.knopf(label)} className={look}>
         <Dot rolle={rolle} />
         {label}
-        <span aria-hidden="true" className="text-caption opacity-70">
-          ▾
-        </span>
+        <Icon name="chevron" size={12} className="rotate-90" />
       </Button>
       <Popover
         offset={6}
@@ -51,7 +50,7 @@ export function RolleBadge() {
               key={r}
               id={r}
               textValue={ROLLEN[r].label}
-              className="flex cursor-default items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-body text-text outline-none data-[focused]:bg-accent data-[focused]:text-on-accent"
+              className="flex cursor-default items-center gap-2 rounded-item px-2.5 py-1.5 text-body text-text outline-none data-[focused]:bg-accent data-[focused]:text-text-on-accent"
             >
               <Dot rolle={r} />
               <span className="flex-1">

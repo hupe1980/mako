@@ -22,6 +22,12 @@
     "erased_at": {
       "type": "string",
       "format": "date-time"
+    },
+    "retained": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/RetainedCorrespondence"
+      }
     }
   },
   "required": [
@@ -78,6 +84,28 @@
         "kind",
         "scheme",
         "id"
+      ]
+    },
+    "RetainedCorrespondence": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "category": {
+          "type": "string",
+          "const": "received-correspondence"
+        },
+        "basis": {
+          "type": "string"
+        },
+        "until": {
+          "type": "string",
+          "format": "date"
+        }
+      },
+      "required": [
+        "category",
+        "basis",
+        "until"
       ]
     }
   },

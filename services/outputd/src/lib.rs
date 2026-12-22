@@ -17,6 +17,7 @@
 //!
 //! | Module | Purpose |
 //! |---|---|
+//! | `aufbewahrung` | The daily retention sweep of issued documents past their § 147 AO period |
 //! | `config` | TOML + env configuration |
 //! | `document` | Renderer sandbox, ZUGFeRD carrier, publish gates, view contracts |
 //! | `delivery` | Issued documents, the channels they go out on, and the evidence |
@@ -30,9 +31,10 @@
 //! preview, a re-print, or a caller with its own archive.
 //! `POST /documents/issue/{kind}` is the same render **recorded and queued**, which is
 //! what makes two regulated questions answerable: reproduce the invoice exactly
-//! as issued (§ 14 Abs. 1 UStG, § 147 AO — eight years, unverändert), and show
+//! as issued (§ 14b Abs. 1 UStG, § 147 Abs. 1 Nr. 4, Abs. 3 AO — eight years, unverändert), and show
 //! that the § 41f EnWG notice actually reached the customer. See `delivery`.
 
+pub mod aufbewahrung;
 pub mod config;
 pub mod daemon;
 pub mod delivery;

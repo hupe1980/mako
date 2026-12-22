@@ -78,6 +78,85 @@ impl PolicyDecl {
     }
 }
 
+/// A service's `pub const AUFBEWAHRUNG: &[(&str, Klasse)]` — the tables its
+/// retention sweep deletes from, each with the § 147 Abs. 3 AO class of its
+/// floor, and so the keys of `[policy] aufbewahrung_zusatz_jahre`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetentionDecl {
+    /// The service directory under `services/`.
+    pub service: String,
+    /// The declaring file, workspace-relative.
+    pub file: String,
+    /// The 1-based line of the `const`.
+    pub line: usize,
+    /// `(table, Klasse variant)` in declaration order.
+    pub tables: Vec<(String, String)>,
+}
+
+impl RetentionDecl {
+    /// The docs anchor every service documents the setting under.
+    #[must_use]
+    pub fn doc(&self) -> String {
+        format!("@/docs/services/{}.md#policy-aufbewahrung", self.service)
+    }
+}
+
+/// The class a `Klasse::…` variant names.
+#[must_use]
+pub fn klasse(variant: &str) -> Option<mako_fristen::aufbewahrung::Klasse> {
+    use mako_fristen::aufbewahrung::Klasse;
+    match variant {
+        "Buch" => Some(Klasse::Buch),
+        "Buchungsbeleg" => Some(Klasse::Buchungsbeleg),
+        "Geschaeftsbrief" => Some(Klasse::Geschaeftsbrief),
+        _ => None,
+    }
+}
+
+/// The `AUFBEWAHRUNG` declaration in one source file, if any.
+#[must_use]
+pub fn parse_retention(service: &str, file: &str, src: &str) -> Option<RetentionDecl> {
+    let lines: Vec<&str> = src.lines().collect();
+    let start = lines.iter().position(|l| {
+        l.trim_start()
+            .starts_with("pub const AUFBEWAHRUNG: &[(&str, Klasse)]")
+    })?;
+    let mut tables = Vec::new();
+    let body = lines[start..].join("\n");
+    let body = &body[body.find("= &[")? + 4..];
+    let body = &body[..body.find("];")?];
+    let mut rest = body;
+    while let Some((table, after)) = literal(rest) {
+        let variant: String = after
+            .split_once("Klasse::")
+            .map(|(_, v)| {
+                v.chars()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_')
+                    .collect()
+            })
+            .unwrap_or_default();
+        tables.push((table, variant));
+        rest = after.split_once(')').map_or("", |(_, r)| r);
+    }
+    Some(RetentionDecl {
+        service: service.to_owned(),
+        file: file.to_owned(),
+        line: start + 1,
+        tables,
+    })
+}
+
+/// Every `AUFBEWAHRUNG` declaration under `services/*/src`, by service.
+#[must_use]
+pub fn collect_retention(root: &Path) -> Vec<RetentionDecl> {
+    let mut out = Vec::new();
+    for (service, rel, src) in service_sources(root) {
+        out.extend(parse_retention(&service, &rel, &src));
+    }
+    out.sort_by(|a, b| a.service.cmp(&b.service));
+    out
+}
+
 /// The first string literal in `s`, with `\"` unescaped.
 fn literal(s: &str) -> Option<(String, &str)> {
     let start = s.find('"')?;
@@ -231,9 +310,9 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Every declaration under `services/*/src`, ordered by service, then key.
-#[must_use]
-pub fn collect(root: &Path) -> Vec<PolicyDecl> {
+/// `(service, workspace-relative file, source)` for every `.rs` under
+/// `services/*/src`.
+fn service_sources(root: &Path) -> Vec<(String, String, String)> {
     let mut out = Vec::new();
     let Ok(services) = std::fs::read_dir(root.join("services")) else {
         return out;
@@ -256,8 +335,18 @@ pub fn collect(root: &Path) -> Vec<PolicyDecl> {
                 .unwrap_or(&f)
                 .to_string_lossy()
                 .replace('\\', "/");
-            out.extend(parse_source(&name, &rel, &src));
+            out.push((name.clone(), rel, src));
         }
+    }
+    out
+}
+
+/// Every declaration under `services/*/src`, ordered by service, then key.
+#[must_use]
+pub fn collect(root: &Path) -> Vec<PolicyDecl> {
+    let mut out = Vec::new();
+    for (service, rel, src) in service_sources(root) {
+        out.extend(parse_source(&service, &rel, &src));
     }
     out.sort_by(|a, b| (&a.service, &a.key).cmp(&(&b.service, &b.key)));
     out
@@ -269,7 +358,7 @@ fn cell(s: &str) -> String {
 
 /// The page.
 #[must_use]
-pub fn render(decls: &[PolicyDecl]) -> String {
+pub fn render(decls: &[PolicyDecl], retention: &[RetentionDecl]) -> String {
     let mut s = String::from(
         "+++
 title = \"Operator policy\"
@@ -316,6 +405,31 @@ setting changes only by editing the config and restarting.
             "| `{}` | `{}` | {} | {} | [{}]({}) |\n",
             d.service, d.key, default, options, d.service, d.doc
         ));
+    }
+    if !retention.is_empty() {
+        s.push_str(
+            "\n## Retention {#retention}\n\nA retention sweep deletes a table's rows once they pass the \
+             floor of their § 147 Abs. 3 AO class, counted from the end of the year the row \
+             started (Abs. 4); where a table's rows differ in class, the longest is shown. \
+             `[policy] aufbewahrung_zusatz_jahre.<table>` adds whole years (default `0`) and can \
+             never shorten the floor; a key naming no swept table refuses the start.\n\n\
+             | Service | Key | Floor | Source | Documented at |\n|---|---|---|---|---|\n",
+        );
+        for r in retention {
+            for (table, variant) in &r.tables {
+                let (jahre, quelle) = klasse(variant).map_or_else(
+                    || (format!("?{variant}"), String::new()),
+                    |k| (format!("{} years", k.jahre()), k.quelle().to_owned()),
+                );
+                s.push_str(&format!(
+                    "| `{}` | `aufbewahrung_zusatz_jahre.{table}` | {jahre} | {} | [{}]({}) |\n",
+                    r.service,
+                    cell(&quelle),
+                    r.service,
+                    r.doc()
+                ));
+            }
+        }
     }
     let reviews: Vec<&PolicyDecl> = decls.iter().filter(|d| d.review_by.is_some()).collect();
     if !reviews.is_empty() {
@@ -389,7 +503,7 @@ pub fn run(root: &Path, args: &[String]) -> bool {
         println!("policy-inventory: wrote {} settings to {out}", decls.len());
         return true;
     }
-    let page = render(&decls);
+    let page = render(&decls, &collect_retention(root));
     let path = root.join(PAGE);
     if args.iter().any(|a| a == "--check") {
         let current = std::fs::read_to_string(&path).unwrap_or_default();
@@ -469,6 +583,24 @@ mako_service::policy_choice! {
 "#;
 
     #[test]
+    fn a_retention_declaration_is_read_and_rendered() {
+        let src = "pub const AUFBEWAHRUNG: &[(&str, Klasse)] = &[\n    (\"widerrufe\", Klasse::Geschaeftsbrief),\n    (\"documents\", Klasse::Buchungsbeleg),\n];\n";
+        let r = parse_retention("x", "services/x/src/aufbewahrung.rs", src).unwrap();
+        assert_eq!(
+            r.tables,
+            [
+                ("widerrufe".to_owned(), "Geschaeftsbrief".to_owned()),
+                ("documents".to_owned(), "Buchungsbeleg".to_owned())
+            ]
+        );
+        let page = render(&[], &[r]);
+        assert!(
+            page.contains("| `x` | `aufbewahrung_zusatz_jahre.documents` | 8 years |"),
+            "{page}"
+        );
+    }
+
+    #[test]
     fn a_declaration_is_read_with_every_part() {
         let d = parse_source("x", "services/x/src/config.rs", SRC);
         assert_eq!(d.len(), 1);
@@ -483,7 +615,7 @@ mako_service::policy_choice! {
         );
         assert_eq!(d.options.len(), 2);
         assert_eq!(d.options[0].quelle, "Quelle A, S. \"1\"");
-        let page = render(std::slice::from_ref(d));
+        let page = render(std::slice::from_ref(d), &[]);
         assert!(
             page.contains("| `x` | `politik` | `nein` — cannot be taken back |"),
             "{page}"

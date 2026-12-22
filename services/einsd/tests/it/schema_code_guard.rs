@@ -675,7 +675,6 @@ fn the_mcp_prompts_do_not_teach_refuted_rules() {
             "sect. 25 EEG 2023 sanctions",
             "§25 is Beginn/Dauer/Beendigung des Anspruchs, not a sanction",
         ),
-        ("§23b", "POST_EEG_SPOT has no §23b 10-ct cap"),
     ] {
         assert!(
             !prompts.contains(needle),

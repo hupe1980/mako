@@ -3,6 +3,7 @@
 //! binary, so a file per binary multiplies link time and disk by the file count.
 
 mod authorization_guard;
+mod bilanzausgleich_pg;
 mod demo_config;
 mod documented_examples;
 mod hydrogen_pg;

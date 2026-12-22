@@ -19,7 +19,7 @@ import { usePersona } from "./persona";
 import { ROLLEN, useRolle } from "./rollen";
 
 const ITEM =
-  "flex cursor-default items-center gap-2.5 rounded-[7px] px-2.5 py-1.5 text-body text-text outline-none data-[focused]:bg-accent data-[focused]:text-on-accent";
+  "flex cursor-default items-center gap-2.5 rounded-item px-2.5 py-1.5 text-body text-text outline-none data-[focused]:bg-accent data-[focused]:text-text-on-accent";
 
 const APPEARANCES: [Appearance, (k: Katalog["konto"]) => string][] = [
   ["system", (k) => k.system],
@@ -47,7 +47,7 @@ export function AccountMenu({ onShortcuts }: { onShortcuts: () => void }) {
     <MenuTrigger>
       <Button
         aria-label={t.konto.knopf(name)}
-        className="focus-ring flex h-10 w-full items-center gap-2.5 rounded-[8px] px-2 text-left data-[hovered]:bg-fill data-[pressed]:bg-fill-strong"
+        className="flex h-10 w-full items-center gap-2.5 rounded-item px-2 text-left data-[hovered]:bg-fill data-[pressed]:bg-fill-strong"
       >
         <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-fill-strong text-caption font-semibold text-text">
           {identity ? (

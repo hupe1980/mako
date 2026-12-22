@@ -115,15 +115,117 @@ pub struct Assessment {
     pub window_from: OffsetDateTime,
 }
 
-/// Assess delivery for every measuring point that has data in the window.
-///
-/// One cross-MaLo aggregate over meterstore's version-resolved relation, which
-/// spans both tiers — a point whose recent history has already settled into the
-/// cold tier is still visible. Only billable qualities count: a window full of
-/// `FAULTY` intervals is not a delivered window, and reporting it as covered
-/// would hide exactly the case § 40a Abs. 2 EnWG exists for — a period whose
-/// actual consumption cannot be determined, which may only be billed on a
-/// labelled Schätzung, never on the FAULTY rows themselves.
+/// Include one preceding window so a channel can fall completely silent.
+fn window_bounds(
+    now: OffsetDateTime,
+    days: i64,
+) -> anyhow::Result<(OffsetDateTime, OffsetDateTime)> {
+    anyhow::ensure!(days > 0, "coverage_window_days must be positive");
+    let end = metering::time::calendar::to_berlin(crate::calendar::as_timestamp(now)?);
+    let span = metering::jiff::Span::new().try_days(days)?;
+    let start = end.checked_sub(span)?;
+    let roster = start.checked_sub(span)?;
+    Ok((
+        crate::calendar::as_time(start.timestamp()),
+        crate::calendar::as_time(roster.timestamp()),
+    ))
+}
+
+#[derive(Default)]
+struct Delivery {
+    last_end: Option<OffsetDateTime>,
+    interval_count: i64,
+    coverage_pct: f64,
+}
+
+/// Meterstore counts expected slots on the balancing calendar. The last usable
+/// timestamp is needed separately to time and resolve silence incidents.
+async fn deliveries(
+    store: &meterstore::MeterStore,
+    tenant: &str,
+    from: OffsetDateTime,
+    to: OffsetDateTime,
+    since: OffsetDateTime,
+    typ2: bool,
+) -> anyhow::Result<BTreeMap<String, Delivery>> {
+    use crate::calendar::as_timestamp;
+    let tenant = datafusion::scalar::ScalarValue::Utf8(Some(tenant.to_owned()));
+    let channels = store
+        .completeness(as_timestamp(from)?, as_timestamp(to)?)
+        .seen_since(as_timestamp(since)?)
+        .column_eq(crate::store::TENANT_COL, tenant.clone())?
+        .run()
+        .await?;
+    let mut result = BTreeMap::<String, Delivery>::new();
+    for channel in channels {
+        let key = if typ2 {
+            let order = channel
+                .identity
+                .iter()
+                .find(|(k, _)| k == "bestellung_ref")
+                .ok_or_else(|| anyhow::anyhow!("Typ-2 channel lacks order identity"))?;
+            format!("{}|{}|{}", channel.malo_id, channel.obis_code, order.1)
+        } else {
+            channel.malo_id.clone()
+        };
+        let point = result.entry(key).or_default();
+        let usable = if typ2 {
+            channel.actual
+        } else {
+            channel.actual.saturating_sub(channel.not_billable)
+        };
+        point.interval_count += i64::try_from(usable)?;
+        if channel.is_measurable() {
+            // Surplus on another day cannot fill a gap. A point is delivering
+            // when its best register is covered, independent of slower registers.
+            let covered = channel.expected.saturating_sub(channel.missing).min(usable);
+            let pct = 100.0 * covered as f64 / channel.expected as f64;
+            point.coverage_pct = point.coverage_pct.max(pct);
+        }
+    }
+    let (keys, quality) = if typ2 {
+        ("malo_id, obis_code, bestellung_ref", "")
+    } else {
+        ("malo_id", "AND quality NOT IN ('FAULTY','UNKNOWN')")
+    };
+    let sql = format!(
+        r#"SELECT {keys}, MAX("to") AS last_end FROM "{}"
+        WHERE tenant = $1 AND "from" >= $2 AND "from" < $3 {quality} GROUP BY {keys}"#,
+        store.resolved_table()
+    );
+    let rows = store
+        .query_with_params(
+            &sql,
+            vec![
+                tenant,
+                crate::server::ts_param(since),
+                crate::server::ts_param(to),
+            ],
+        )
+        .await?
+        .to_json()?;
+    for row in rows {
+        let key = if typ2 {
+            format!(
+                "{}|{}|{}",
+                row["malo_id"].as_str().unwrap_or_default(),
+                row["obis_code"].as_str().unwrap_or_default(),
+                row["bestellung_ref"].as_str().unwrap_or_default()
+            )
+        } else {
+            row["malo_id"].as_str().unwrap_or_default().to_owned()
+        };
+        if let Some(point) = result.get_mut(&key) {
+            point.last_end = Some(
+                json_timestamp(&row["last_end"])
+                    .ok_or_else(|| anyhow::anyhow!("invalid delivery timestamp"))?,
+            );
+        }
+    }
+    Ok(result)
+}
+
+/// Assess current and recently silent measuring points across both tiers.
 ///
 /// # Errors
 ///
@@ -134,101 +236,14 @@ pub async fn assess_delivery(
     cfg: &SurveillanceConfig,
     now: OffsetDateTime,
 ) -> anyhow::Result<Assessment> {
-    let window_from = now - time::Duration::days(cfg.coverage_window_days);
-    let store = repo.store();
-
-    // `from`/`to` are SQL reserved words, hence quoted. The tenant and the bounds
-    // travel as bound parameters so no value reaches the SQL text.
-    //
-    // The grouping is per **register**, not per MaLo. Coverage is a duration
-    // ratio, and a measuring point reporting three registers spans the window
-    // three times over: grouped by `malo_id` alone the ratio ran to 300 %, the
-    // clamp to 100 % swallowed it, and no multi-register point could ever fall
-    // below `min_coverage_pct`. Under-coverage was undetectable for exactly the
-    // prosumer and dual-tariff meters most likely to deliver partially.
-    let sql = format!(
-        r#"SELECT "malo_id",
-                  "obis_code",
-                  MAX("to")   AS last_interval_end,
-                  COUNT(*)    AS interval_count,
-                  SUM(EXTRACT(EPOCH FROM ("to" - "from"))) AS covered_seconds
-             FROM "{table}"
-            WHERE "tenant" = $1
-              AND "from" >= $2
-              AND "quality" NOT IN ('FAULTY', 'UNKNOWN')
-            GROUP BY "malo_id", "obis_code""#,
-        table = store.resolved_table(),
-    );
-
-    let rows = store
-        .query_with_params(
-            &sql,
-            vec![
-                datafusion::scalar::ScalarValue::Utf8(Some(tenant.to_owned())),
-                crate::server::ts_param(window_from),
-            ],
-        )
-        .await
-        .map_err(|e| anyhow::anyhow!("delivery surveillance scan: {e}"))?
-        .to_json()
-        .map_err(|e| anyhow::anyhow!("delivery surveillance decode: {e}"))?;
-
-    let window_seconds = (now - window_from).whole_seconds().max(1) as f64;
-
-    // Fold the per-register rows back onto the measuring point.
-    //
-    // Coverage is the **best-covered** register, not the sum and not the worst.
-    // The question a sweep asks is whether the point is still delivering, and a
-    // point whose Lastgang is complete is delivering even if some secondary
-    // register reports monthly — taking the worst would raise a finding for
-    // every one of them.
-    struct Point {
-        last_interval_end: OffsetDateTime,
-        interval_count: i64,
-        coverage_pct: f64,
-    }
-    let mut points: BTreeMap<String, Point> = BTreeMap::new();
-    for row in &rows {
-        let Some(malo_id) = row.get("malo_id").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        let last_interval_end = row
-            .get("last_interval_end")
-            .and_then(json_timestamp)
-            .unwrap_or(window_from);
-        let interval_count = row
-            .get("interval_count")
-            .and_then(serde_json::Value::as_i64)
-            .unwrap_or(0);
-        let covered_seconds = row
-            .get("covered_seconds")
-            .and_then(json_number)
-            .unwrap_or(0.0);
-        // Coverage is the share of the window actually spanned by one register's
-        // intervals, so it is resolution-independent: a point that switched from
-        // quarter-hours to hours has fewer intervals but the same coverage, and
-        // is not a finding. An interval count alone would report every such point.
-        let coverage_pct = (covered_seconds / window_seconds * 100.0).clamp(0.0, 100.0);
-        points
-            .entry(malo_id.to_owned())
-            .and_modify(|p| {
-                p.last_interval_end = p.last_interval_end.max(last_interval_end);
-                p.interval_count += interval_count;
-                p.coverage_pct = p.coverage_pct.max(coverage_pct);
-            })
-            .or_insert(Point {
-                last_interval_end,
-                interval_count,
-                coverage_pct,
-            });
-    }
-
+    let (window_from, since) = window_bounds(now, cfg.coverage_window_days)?;
+    let points = deliveries(repo.store(), tenant, window_from, now, since, false).await?;
     let points_scanned = points.len();
     let mut findings = Vec::new();
     let mut delivering = Vec::new();
 
     for (malo_id, p) in points {
-        let hours_silent = (now - p.last_interval_end).whole_hours();
+        let hours_silent = (now - p.last_end.unwrap_or(since)).whole_hours().max(0);
         let state = if hours_silent >= cfg.silent_after_hours {
             Some(DeliveryState::Silent)
         } else if p.coverage_pct < cfg.min_coverage_pct {
@@ -237,14 +252,16 @@ pub async fn assess_delivery(
             None
         };
         let Some(state) = state else {
-            delivering.push((malo_id, p.last_interval_end));
+            if let Some(end) = p.last_end {
+                delivering.push((malo_id, end));
+            }
             continue;
         };
 
         findings.push(DeliveryFinding {
             malo_id,
             state,
-            last_interval_end: Some(p.last_interval_end),
+            last_interval_end: p.last_end,
             hours_silent,
             coverage_pct: p.coverage_pct,
             interval_count: p.interval_count,
@@ -281,19 +298,6 @@ fn json_timestamp(v: &serde_json::Value) -> Option<OffsetDateTime> {
                 .ok()
                 .map(time::PrimitiveDateTime::assume_utc)
         })
-}
-
-/// A JSON number that may have been rendered as a string (DataFusion renders
-/// decimal aggregates that way).
-fn json_number(v: &serde_json::Value) -> Option<f64> {
-    v.as_f64().or_else(|| {
-        v.as_str()
-            .and_then(|s| s.parse::<Decimal>().ok())
-            .and_then(|d| {
-                use rust_decimal::prelude::ToPrimitive as _;
-                d.to_f64()
-            })
-    })
 }
 
 /// Run one surveillance sweep: assess, reconcile against the register, emit on
@@ -585,10 +589,14 @@ mod tests {
     }
 
     #[test]
-    fn decimal_aggregates_render_as_strings_and_still_parse() {
-        assert_eq!(json_number(&serde_json::json!("604800.0")), Some(604_800.0));
-        assert_eq!(json_number(&serde_json::json!(604_800.0)), Some(604_800.0));
-        assert_eq!(json_number(&serde_json::json!(null)), None);
+    fn coverage_windows_follow_berlin_clock_changes() {
+        for (end, hours) in [
+            (time::macros::datetime!(2026-03-29 22:00 UTC), 23),
+            (time::macros::datetime!(2026-10-25 23:00 UTC), 25),
+        ] {
+            let (start, _) = window_bounds(end, 1).unwrap();
+            assert_eq!((end - start).whole_hours(), hours);
+        }
     }
 }
 
@@ -802,82 +810,27 @@ pub async fn assess_typ2_delivery(
     now: OffsetDateTime,
     thresholds: &Typ2Thresholds,
 ) -> anyhow::Result<Assessment> {
-    let window_from = now - time::Duration::days(cfg.coverage_window_days);
-    let store = typ2.store();
-
-    let sql = format!(
-        r#"SELECT "malo_id",
-                  "obis_code",
-                  "bestellung_ref",
-                  MAX("to")   AS last_interval_end,
-                  COUNT(*)    AS interval_count
-             FROM "{table}"
-            WHERE "tenant" = $1
-              AND "from" >= $2
-            GROUP BY "malo_id", "obis_code", "bestellung_ref""#,
-        table = store.resolved_table(),
-    );
-
-    let rows: Vec<serde_json::Value> = store
-        .query_with_params(
-            &sql,
-            vec![
-                datafusion::scalar::ScalarValue::Utf8(Some(tenant.to_owned())),
-                crate::server::ts_param(window_from),
-            ],
-        )
-        .await
-        .map_err(|e| anyhow::anyhow!("ESA Typ-2 surveillance scan: {e}"))?
-        .to_json()
-        .map_err(|e| anyhow::anyhow!("ESA Typ-2 surveillance decode: {e}"))?;
-
+    let (window_from, since) = window_bounds(now, cfg.coverage_window_days)?;
+    let subscriptions = deliveries(typ2.store(), tenant, window_from, now, since, true).await?;
     let mut findings = Vec::new();
     let mut delivering = Vec::new();
-    let scanned = rows.len();
-    for row in rows {
-        let malo_id = row
-            .get("malo_id")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        if malo_id.is_empty() {
-            continue;
-        }
-        let obis = row
-            .get("obis_code")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        let last_end = row.get("last_interval_end").and_then(json_timestamp);
-        let hours_silent = last_end.map_or(i64::MAX, |t| (now - t).whole_hours());
-        let bestellung_ref = row
-            .get("bestellung_ref")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        // **The threshold comes from the ordered Messprodukt.** The Codeliste
-        // publishes a cadence per product and they differ by a factor of
-        // several; one flat setting alerts late on the Rohdaten products, which
-        // are exactly the ones an ESA's own downstream service depends on.
-        if hours_silent < thresholds.for_subscription(&bestellung_ref) {
-            if let Some(end) = last_end {
-                delivering.push((format!("{malo_id}|{obis}|{bestellung_ref}"), end));
+    let scanned = subscriptions.len();
+    for (key, point) in subscriptions {
+        let order = key.splitn(3, '|').nth(2).unwrap_or_default();
+        let hours_silent = (now - point.last_end.unwrap_or(since)).whole_hours().max(0);
+        if hours_silent < thresholds.for_subscription(order) {
+            if let Some(end) = point.last_end {
+                delivering.push((key, end));
             }
             continue;
         }
         findings.push(DeliveryFinding {
-            // Packed `Meldepunkt|OBIS|Bestellnummer`; the sweep unpacks it for
-            // the register row and the event. The finding keeps the Meldepunkt
-            // first so the two sweeps report alike.
-            malo_id: format!("{malo_id}|{obis}|{bestellung_ref}"),
+            malo_id: key,
             state: DeliveryState::Silent,
-            last_interval_end: last_end,
+            last_interval_end: point.last_end,
             hours_silent,
-            coverage_pct: 0.0,
-            interval_count: row
-                .get("interval_count")
-                .and_then(serde_json::Value::as_i64)
-                .unwrap_or(0),
+            coverage_pct: point.coverage_pct,
+            interval_count: point.interval_count,
         });
     }
     Ok(Assessment {
@@ -1048,7 +1001,7 @@ pub async fn run_typ2_surveillance_sweep(
     // Size the silence threshold per subscription before assessing: the
     // Codeliste publishes a cadence per Messprodukt, and `marktd` is what maps
     // a Belegnummer to the product that was ordered under it.
-    let window_start = scanned_at - time::Duration::days(cfg.coverage_window_days);
+    let (_, window_start) = window_bounds(scanned_at, cfg.coverage_window_days)?;
     let refs = typ2_subscription_refs(typ2, tenant, window_start).await;
     let thresholds = resolve_typ2_thresholds(marktd, &refs, cfg.typ2_silent_after_hours).await;
 

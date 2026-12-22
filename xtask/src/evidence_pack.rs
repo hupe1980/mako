@@ -595,7 +595,7 @@ test result: ok. 2 passed; 0 failed; 0 ignored
         .unwrap();
         std::fs::write(
             inputs.join("policy-inventory.json"),
-            r#"[{"service":"einsd","key":"beihilfe_politik","default":"verweigern","options":[{"name":"verweigern","quelle":"BT-Drs. 21/7867 S. 248"}]}]"#,
+            r#"[{"service":"einsd","key":"sect52_aufrechnung","default":"gesondert","options":[{"name":"gesondert","quelle":"§ 52 Abs. 6 Satz 1 EEG 2023"}]}]"#,
         )
         .unwrap();
         (root, inputs)
@@ -727,7 +727,7 @@ test result: ok. 2 passed; 0 failed; 0 ignored
         assert_eq!(p["policy_defaults"]["status"], MEASURED);
         assert_eq!(
             p["policy_defaults"]["settings"][0]["key"],
-            "beihilfe_politik"
+            "sect52_aufrechnung"
         );
         p.as_object_mut().unwrap().remove("policy_defaults");
         assert!(

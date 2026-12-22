@@ -62,7 +62,7 @@ per PID). Saturdays, Sundays and public holidays are not Werktage; 24.12. and
 | **GPKE Sperrung/Entsperrung (NB)** | ⚡ | `mako-gpke` `gpke-sperrung` | ORDERS 17115/17117 → ORDRSP 19116/19117 | ORDRSP 1. WT nach dem ÜT · Ausführung 6 WT · IFTSTA 1 WT nach Abschluss | BK6-24-174 Teil 2 Kap. 3.5 |
 | **GPKE Sperrung/Entsperrung (LF-Sicht)** | ⚡ | `mako-gpke` `gpke-sperrung-lf` | ORDERS 17115/17117 (out) · ORDCHG 39000 (out) · ORDRSP 19116/19117 · 19128/19129 · IFTSTA 21039 | Vorlauf 6 WT (nicht termingebunden) / 12 WT (termingebunden) | BK6-24-174 Teil 2 Kap. 3.5 |
 | **GPKE Abrechnung (INVOIC)** | ⚡ | `mako-gpke` `gpke-abrechnung` | INVOIC 31001/31002/31005/31006; REMADV; COMDIS | zum Zahlungsziel (`SG8 DTM+265`) | BK6-24-174 Teil 2 Kap. 3.3 |
-| **GPKE Datenabruf** | ⚡ | `mako-gpke` `gpke-datenabruf` (`gpke.datenabruf.anfordern` sends 17004, `gpke.readings.request` sends 17102, `gpke.readings.complain` sends 17113) · `gpke-datenabruf-msb` (MSB side, `gpke.datenabruf.ablehnen` out of `E_0442` / `E_0219`–`E_0225` / `E_0226`–`E_0230`; `gpke.datenabruf.werte-senden` answers a 17102 for Lastgangdaten or Zählerstände) | ORDERS 17004/17102/17113 → ORDRSP rejection 19007/19102/19114 · MSCONS 13017/13018/13025 on a 17102 | **1 WT** on 17102 (GPKE Teil 4 Kap. 3.2 Nr. 4) · Ablehnung **2 WT** on 17004, **3 WT** on 17113 (WiM Teil 2 Kap. 2.6.3/2.7.3 Nr. 2) — the values themselves follow „Darstellung der zu übermittelnden Werte" | GPKE Teil 4 · WiM Teil 2 Kap. 2.6/2.7 |
+| **GPKE Datenabruf** | ⚡ | `mako-gpke` `gpke-datenabruf` (`gpke.datenabruf.anfordern` sends 17004, `gpke.readings.request` sends 17102, `gpke.readings.complain` sends 17113) · `gpke-datenabruf-msb` (MSB side, `gpke.datenabruf.ablehnen` out of `E_0442` / `E_0219`–`E_0225` / `E_0226`–`E_0230`; `gpke.datenabruf.werte-senden` answers a 17102 for Lastgangdaten, Zählerstände or the Energiemenge) | ORDERS 17004/17102/17113 → ORDRSP rejection 19007/19102/19114 · MSCONS 13016/13017/13018/13019/13025 on a 17102 | **1 WT** on 17102 (GPKE Teil 4 Kap. 3.2 Nr. 4) · Ablehnung **2 WT** on 17004, **3 WT** on 17113 (WiM Teil 2 Kap. 2.6.3/2.7.3 Nr. 2) — the values themselves follow „Darstellung der zu übermittelnden Werte" | GPKE Teil 4 · WiM Teil 2 Kap. 2.6/2.7 |
 | **GPKE Geschäftsdatenanfrage** | ⚡ | `mako-gpke` `gpke-geschaeftsdatenanfrage` | ORDERS 17132 → UTILMD 55035/55095/55060 · ORDRSP 19101 | **1 WT** (NB antwortet) | BK6-22-024 Anlage 1d Teil 4 Kap. 3.2 |
 | **GPKE Anfrage Bestellung (55555)** | ⚡ | `mako-gpke` `gpke-anfrage-bestellung` | UTILMD 55555 | nicht quantifiziert | BK6-22-024 Anlage 1d (GPKE Teil 4) |
 | **GPKE Allokationsliste Strom** | ⚡ | `mako-gpke` `gpke-allokationsliste` | ORDERS 17110/17114 · ORDRSP 19110/19115 · MSCONS 13014 | nicht quantifiziert | BK6-24-174 |
@@ -429,7 +429,8 @@ from `gpke-konfiguration`; the receiving MSB runs the receiving side of
 `gpke.configuration.order` issues a checked ORDERS. The requester matches the
 ORDRSP’s SG1 RFF+ON to the order number, checks that the market parties are
 reversed and reads the decision from SG2 AJT. A 19133 reports the processing
-status. The recipient answers its own copy with `gpke.konfiguration.beantworten`.
+status. The recipient supplies the original ORDERS PID, parties and document number
+in `order` for `gpke.konfiguration.beantworten`.
 Both copies retain the original sender, recipient and BGM number (ORDRSP AHB
 1.1b ch. 4.4–4.7, pp. 23–42 and ch. 4.16, pp. 65–67).
 

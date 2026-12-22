@@ -708,7 +708,9 @@ async fn gas_information_queues_once_for_its_original_application_reference() {
         .await
         .expect_err("unmatched application");
         assert!(
-            matches!(&error, makod::commands_api::DispatchError::InvalidPayload(reason) if reason.contains("originating Anmeldung")),
+            error
+                .refused_payload()
+                .is_some_and(|reason| reason.contains("originating Anmeldung")),
             "{error:?}"
         );
         assert_eq!(c.store.load(&stream).await.unwrap().len(), before);
@@ -756,7 +758,9 @@ async fn gas_information_queues_once_for_its_original_application_reference() {
         .await
         .expect_err("conflicting replay");
     assert!(
-        matches!(&error, makod::commands_api::DispatchError::InvalidPayload(reason) if reason.contains("different notice")),
+        error
+            .refused_payload()
+            .is_some_and(|reason| reason.contains("different notice")),
         "{error:?}"
     );
     let pending = OutboxStore::pending(

@@ -121,6 +121,7 @@ impl<S: ScenarioStore> MockLfn<S> {
                         enfg_grund: None,
                         stammdaten: mako_engine::payload::Stammdaten::default(),
                     })),
+                    produktpaket: None,
                 },
                 RunOptions::system(),
             )

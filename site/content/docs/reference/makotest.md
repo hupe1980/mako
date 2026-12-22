@@ -115,15 +115,44 @@ $ makotest codes --pid 55001        # what a counterparty may answer with
 $ makotest versions
 ```
 
-Run `makotest first-look ./archive` for a local JSON report over the regular
-files directly in a directory. Each interchange uses its UNB preparation date
-for profile selection. Supply `--on YYYY-MM-DD` to select one profile date,
-including for bare messages. Each transaction of a paired GPKE or GeLi Gas
-UTILMD request is matched by answer PID, Nachrichtenfunktion, Sparte, reversed envelope parties and
-`RFF+TN`. Multiple matches are ambiguous. A missing reply means none was
-identified in this folder. Receipt time and lateness remain unknown.
-Exit 1 identifies invalid files or a request without a matching reply,
-2 an empty or inconclusive inspection, and 0 a clean inspection.
+Run `makotest first-look ./archive` on a copy of an archive folder. It reads
+every file under it, subfolders and `.gz` included, skips hidden files and
+links, and prints a report grouped by what to do: each problem names the file,
+sender, receiver and send date, the finding with the segment as written, and
+one line saying what to do next. `--json` prints the same report as JSON.
+
+| Kind | Problem or undecided | Meaning |
+|---|---|---|
+| `unreadable` | problem | the interchange does not parse; the parser's reason is shown |
+| `format_version` | problem | the message is written in an edition that is no longer in force on its send date |
+| `rule` | problem | a MIG, AHB or format rule fails, check digits included |
+| `duplicate` | problem | the same bytes under two names |
+| `reused_reference` | problem | one interchange reference on two different interchanges |
+| `missing_reply` | problem | a UTILMD request without a matching reply in this folder |
+| `no_edition` | undecided | this build has no edition for that message type and date |
+| `undated`, `unidentified` | undecided | a bare message with no envelope to date it, or a message no AHB column applies to |
+| `ambiguous_reply` | undecided | more than one reply matches |
+
+Each interchange is judged on its UNB preparation date; `--on YYYY-MM-DD` sets
+one date for all, which a bare message needs. A GPKE or GeLi Gas UTILMD request
+is paired with its reply by answer PID, Nachrichtenfunktion, Sparte, reversed
+envelope parties and `RFF+TN`. A missing reply means none is in this folder:
+receipt times are not in an archive, so no Frist is judged. Exit **1** means
+problems, **2** an empty folder or undecided files, **0** a clean folder.
+
+`makotest archive ./demo --seed 7` writes two synthetic archive folders and a
+`manifest.json` to try that on: `clean/`, which first-look passes, and
+`faulty/`, the same folder with each fault class of `generators.FAULTS` planted
+exactly once — a wrong MaLo check digit, a broken segment, a missing reply, a
+duplicate and a message in a superseded edition — and the manifest says which
+file carries which. The same seed writes the same bytes. File names follow
+Allgemeine Festlegungen 6.1d Kap. 2.12. `ArchiveGenerator(seed)` is the same
+generator from Python (`clean()`, `faulty()`, `coverage()`, `write(target)`).
+It writes only what this build has profiles for: from 01.04.2025 for ORDCHG
+and UTILTS, 01.10.2025 for APERAK, IFTSTA, PRICAT, QUOTES, REQOTE and UTILMD,
+01.01.2026 for CONTRL and INSRPT, 01.04.2026 for the rest. Older files of a
+real archive are reported as undecided, not judged. IFTSTA 21037 and 21038 are
+left out, because their messages carry no Prüfidentifikator.
 
 `makotest validate` exits **0** when the interchange passes receiver validation
 and each message has an applied AHB column. Add `--for-sending` to require the
@@ -454,6 +483,11 @@ code — so it cannot contradict it.
 
 `release_for(message_type, on, sparte)`, `releases(message_type)` and
 `format_versions()` expose what the build can validate against.
+`build_skeleton(message_type, sender, receiver, on=..., pruefidentifikator=...)`
+returns the profile's own minimal message for one AHB column, which validates
+as it stands. An edition the build does not carry raises `LookupError`, with
+`message_type`, `release` and `on` as attributes, from it and from
+`validate_edifact` alike.
 
 Building and validation are **separate steps**, so a test can construct a
 knowingly invalid message and assert that the right rule rejects it.
@@ -477,7 +511,7 @@ assert_edifact_valid(wire, on="2026-04-01")
 assert_rule_fires(bad, "SEM-UTILMD-LOKATIONS-ID", on="2026-04-01")
 ```
 
-The report covers the envelope and every message. On a multi-message
+A missing or inconsistent UNT or UNZ raises `ValueError`. The CLI exits with code 2 and writes the diagnostic to stderr. A valid envelope yields a report for every message. On a multi-message
 interchange, read `report.messages[i]` for the PID and findings.
 
 `rules_applied` records whether the selected profile applied an AHB column to
@@ -1028,7 +1062,7 @@ type checker sees. A test pins it against the compiled module in both directions
 makotest covers the Rust core (identifiers, the Werktag calendar and Berlin-day
 arithmetic, the published answer-Frist table, Prüfidentifikator and release
 introspection, the AHB answer table, the Entscheidungsbaum Codelisten, EDIFACT
-build + interchange + validation, the CloudEvents catalog), the EPEX and Lastgang generators, the Marktpartner /
+build + interchange + validation, the CloudEvents catalog), the EPEX, Lastgang and archive generators, the Marktpartner /
 BIKO / iMSys simulators, hypothesis strategies, domain assertions, the pytest plugin and the
 `makotest` CLI.
 

@@ -126,18 +126,14 @@ pub enum SettlementScheme {
         mieter_zuschlag_ct: Option<Decimal>,
     },
 
-    /// §21 EEG post-Förderung — plant fed in at **market spot reference price**.
+    /// § 23b EEG 2023 — the payment for an **ausgeförderte Anlage**.
     ///
-    /// Formula: `kwh × marktwert_ct_kwh / 100` (no floor; negative EPEX → plant pays).
-    /// §23b EEG 2023 cap: market price capped at 10 ct/kWh for ausgeförderte Anlagen.
-    ///
-    /// `marktwert_ct_kwh` (context field on `SettleInput`) provides the EPEX spot price.
+    /// Formula: `kwh × satz_ct / 100`, the rate from
+    /// [`AusgefoerderteAnlage::weitergabe`](crate::AusgefoerderteAnlage::weitergabe).
     PostEeg {
-        /// Optional price floor in ct/kWh. Contract-defined; not a statutory rule.
-        /// `None` = full market exposure.
-        /// `Some(0)` = operator cannot be charged for negative EPEX.
-        /// `Some(x)` = contract-defined minimum (e.g. bilateral agreement).
-        price_floor: Option<Decimal>,
+        /// `None` while the Jahresmarktwert is missing: the period is
+        /// `PriceMissing`, not zero.
+        weitergabe: Option<crate::Weitergabe>,
     },
 
     /// § 7 KWKG — **KWK-Zuschlag** for combined heat-and-power plants.
@@ -210,7 +206,7 @@ impl SettlementScheme {
     /// Returns `true` for schemes that require a market reference price (`marktwert_ct_kwh`).
     #[must_use]
     pub fn requires_marktwert(&self) -> bool {
-        matches!(self, Self::MarketPremium { .. } | Self::PostEeg { .. })
+        matches!(self, Self::MarketPremium { .. })
     }
 
     /// Returns `true` for schemes that pay remuneration based on feed-in kWh.
@@ -247,7 +243,7 @@ impl SettlementScheme {
         )
     }
 
-    /// Return the `verguetungssatz_ct` for schemes that have a fixed tariff rate.
+    /// The rate in ct/kWh the plant is paid for fed-in electricity.
     /// Returns `None` for market-based or capacity-based schemes.
     #[must_use]
     pub fn verguetungssatz_ct(&self) -> Option<Decimal> {
@@ -263,6 +259,7 @@ impl SettlementScheme {
             | Self::FlexibilityPremium {
                 verguetungssatz_ct, ..
             } => Some(*verguetungssatz_ct),
+            Self::PostEeg { weitergabe } => weitergabe.as_ref().map(|w| w.satz_ct),
             _ => None,
         }
     }

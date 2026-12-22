@@ -325,15 +325,15 @@ pub(crate) fn market_order_event<P: MarketFact>(
     cause: &str,
     fact: P,
 ) -> anyhow::Result<CloudEvent> {
-    let input: crate::bestellung::BestellungInput = serde_json::from_value(order.auftrag.clone())?;
+    let points = order.items()?;
     let by_item: std::collections::HashMap<_, _> = components
         .iter()
         .filter_map(|k| k.order_item_id.as_deref().map(|id| (id, k)))
         .collect();
     let mut open = false;
     let mut delivered = 0;
-    let mut items = Vec::with_capacity(input.items.len());
-    for point in input.items {
+    let mut items = Vec::with_capacity(points.len());
+    for point in points {
         let component = by_item
             .get(point.id.as_str())
             .ok_or_else(|| anyhow::anyhow!("ordered item has no contract component"))?;

@@ -34,9 +34,9 @@ import { useVorschlaege } from "../inbox/quellen";
 import { Fragen, VorschlagKarte } from "./Fragen";
 
 const WAHL =
-  "focus-ring flex h-9 cursor-default items-center rounded-control border border-separator px-4 text-body text-text-2 data-[disabled]:opacity-40 data-[hovered]:bg-fill data-[selected]:border-accent data-[selected]:bg-[color-mix(in_srgb,var(--accent)_10%,transparent)] data-[selected]:text-accent";
+  "flex h-9 cursor-default items-center rounded-control border border-separator px-4 text-body text-text-2 data-[disabled]:opacity-40 data-[hovered]:bg-fill data-[selected]:border-accent data-[selected]:bg-accent-fill data-[selected]:text-accent";
 const PRIMAER =
-  "focus-ring h-9 rounded-control bg-accent px-4 text-body font-semibold text-on-accent data-[disabled]:opacity-40";
+  "h-9 rounded-control bg-accent px-4 text-body font-semibold text-text-on-accent data-[disabled]:opacity-40";
 
 /** The service's answer to a decision it did not take, in its words. */
 function Fehler({ error, dienst }: { error: unknown; dienst: "invoicd" | "billingd" }) {
@@ -220,7 +220,7 @@ export function DisputEntscheiden({
                 <TextArea
                   rows={2}
                   maxLength={512}
-                  className="focus-ring rounded-control border border-separator bg-surface px-3 py-2 text-body text-text outline-none"
+                  className="rounded-control border border-separator bg-surface px-3 py-2 text-body text-text"
                 />
               </TextField>
             )}
@@ -308,7 +308,7 @@ export function PruefpostenEntscheiden({ r, onDone }: { r: Pruefposten; onDone: 
         <Link
           to="/rechnung/$id"
           params={{ id: r.id }}
-          className="focus-ring rounded-[4px] text-accent underline underline-offset-2"
+          className="rounded-mark text-accent underline underline-offset-2"
         >
           {t.nachrechnen.oeffnen}
         </Link>
@@ -458,7 +458,7 @@ export function GehaltenEntscheiden({ g, onDone }: { g: GehalteneRechnung; onDon
                   <TextArea
                     rows={2}
                     maxLength={512}
-                    className="focus-ring rounded-control border border-separator bg-surface px-3 py-2 text-body text-text outline-none"
+                    className="rounded-control border border-separator bg-surface px-3 py-2 text-body text-text"
                   />
                 </TextField>
               )}

@@ -88,9 +88,9 @@ class TestReport:
         assert report.messages[0].is_sendable and not report.messages[1].is_sendable
 
     def test_missing_trailer_prevents_sending_a_clean_message(self, anmeldung):
-        report = validate_edifact(anmeldung[: anmeldung.rindex(b"UNZ")], ON)
-        assert report.messages[0].is_sendable
-        assert not report.envelope.is_structurally_valid and not report.is_sendable
+        assert validate_edifact(anmeldung, ON).is_sendable
+        with pytest.raises(ValueError, match="UNZ"):
+            validate_edifact(anmeldung[: anmeldung.rindex(b"UNZ")], ON)
 
     def test_a_single_answer_is_refused_for_a_multi_message_interchange(self):
         """One PID cannot speak for two messages, so it raises instead of guessing."""

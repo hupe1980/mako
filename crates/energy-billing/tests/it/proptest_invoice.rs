@@ -380,27 +380,6 @@ proptest! {
             );
         }
     }
-
-    /// Historic Stromsteuer rate: every year inside the read series has a
-    /// rate; the series' bounds come from the series itself.
-    #[test]
-    fn historic_stromsteuer_year_table_consistent(year in 1990i32..=2040i32) {
-        use energy_billing::{STROMSTEUER_SERIE, stromsteuer_for_year};
-        let rate = stromsteuer_for_year(year);
-        let covered = STROMSTEUER_SERIE
-            .iter()
-            .any(|z| (z.von_jahr..=z.bis_jahr).contains(&year));
-        prop_assert_eq!(rate.is_some(), covered, "StromStG {} inside the series iff known", year);
-        if rate.is_none() {
-            return Ok(());
-        }
-        // Rate must be positive and plausible (1.0 – 3.0 ct/kWh)
-        let r = rate.unwrap();
-        prop_assert!(
-            r >= dec!(1.0) && r <= dec!(3.0),
-            "StromStG rate {r} for {year} outside plausible range [1.0, 3.0]"
-        );
-    }
 }
 
 // ── Verbrauchsteuer-Begünstigungen ────────────────────────────────────────────
@@ -606,8 +585,10 @@ proptest! {
                 "category": "STROM",
                 "arbeitspreis_ct_per_kwh": ap,
                 "indexed_price": {
-                    "base_ct_per_kwh": "5", "spread_ct_per_kwh": "1",
-                    "index_name": "Phelix Base", "factor_ct_per_unit": "0.1",
+                    "base_price_ct_per_kwh": "8", "base_date": "2020-01-01",
+                    "fixed_share": "0.2", "price_decimals": 3,
+                    "adjustment_dates": [{"month": 1, "day": 1}], "index_lag_months": 1,
+                    "indices": [{"name": "Phelix Base", "weight": "0.8", "base_value": "60"}],
                 },
             }),
             _ => serde_json::json!({

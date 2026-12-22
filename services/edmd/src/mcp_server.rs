@@ -247,6 +247,10 @@ pub struct TriggerSubstitutionParams {
     /// the same slot on the previous three days of the gap's day class, so the
     /// window has to hold three of them.
     pub prior_days: Option<u32>,
+    /// Use the VDE FNN chain for Strom quarter-hours with the BDEW calendar.
+    /// Omit `bundesland` in this mode. Defaults to MeteringCode.
+    #[serde(default)]
+    pub fnn: bool,
     /// The Bundesland whose holidays decide the day class (`BE`, `NW`,
     /// `DE-BY`, …). Absent, the Land cached for the MaLo from `marktd`; with
     /// neither, refused.
@@ -1073,7 +1077,7 @@ POST the returned text to agentd POST /api/v1/rag/ingest with source=msb-{malo_i
     }
 
     #[tool(
-        description = "Generate and store § 60 Abs. 1 MsbG Ersatzwerte (substitute values) for a gap window. The method follows MeteringCode 2006: gaps up to 2 h are interpolated (Z92), longer ones take the Vergleichswert of the same slot on comparable days (ZJ2 Strom, Z95 Gas); `hold` (gas only, Z93) and `confirmed_outage` (zeros) are opt-in. A slot no rule can fill is refused, never invented. Requires `reason` (STS+Z40); `bundesland` (holidays decide the day class) defaults to the Land cached for the MaLo from marktd and is refused when neither is known. Never overwrites a billable reading; every substitute is logged to substitute_value_log (§ 147 Abs. 1 AO / § 146 Abs. 4 AO (GoBD) audit trail). Runs the same core as POST /api/v1/meter-reads/{malo_id}/substitute.",
+        description = "Fill missing or rejected slots of a register. MeteringCode uses the supplied or cached Bundesland. For Strom quarter-hours set fnn=true and omit bundesland to use the BDEW calendar and return MVE procedure IDs. Use confirmed_outage only for a verified interruption. Billable readings are preserved.",
         meta = mako_service::mcp::approval_meta(),
         annotations(
             read_only_hint = false,
@@ -1090,6 +1094,7 @@ POST the returned text to agentd POST /api/v1/rag/ingest with source=msb-{malo_i
             gap_from: p.gap_from,
             gap_to: p.gap_to,
             prior_days: p.prior_days,
+            fnn: p.fnn,
             bundesland: p.bundesland,
             hold: p.hold,
             confirmed_outage: p.confirmed_outage,

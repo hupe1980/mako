@@ -39,8 +39,7 @@ pub struct AgentdConfig {
     pub http: mako_service::config::HttpConfig,
     /// Operator tenant identifier.
     pub tenant: String,
-    /// Permit unauthenticated API and unsigned inbound webhooks for local development.
-    ///
+    /// Allow local startup without credentials. Webhooks still require signatures.
     /// Production startup fails closed without OIDC and inbound Standard
     /// Webhooks verification unless this flag is set explicitly.
     #[serde(default)]
@@ -134,11 +133,7 @@ pub struct AgentdConfig {
     /// key exists to prevent, delivered on a schedule.
     pub admission_retention_days: Option<u32>,
 
-    /// HMAC-SHA256 secret for verifying **inbound** CloudEvent webhook signatures.
-    /// When set, `POST /webhook` verifies the Standard Webhooks headers through
-    /// `mako_service::webhook::verify_request`, which also refuses a stale
-    /// `webhook-timestamp`.
-    /// When absent, all inbound webhooks are accepted (dev mode only — logs a WARNING).
+    /// Standard Webhooks key for `POST /webhook`. Omit to refuse all deliveries.
     pub inbound_hmac_secret: Option<SecretString>,
 
     /// How often the sweeper ticks, in seconds (default: 60).
@@ -731,10 +726,13 @@ impl AgentdConfig {
             ).bereich(Bereich::Zugriff));
         }
         if !self.allow_insecure_no_auth && self.inbound_hmac_secret.is_none() {
-            out.push(Befund::blockiert(
-                "inbound_hmac_secret",
-                "refusing to start without inbound_hmac_secret: unsigned CloudEvents could spend model budget and open operator tasks. Configure inbound_hmac_secret or set allow_insecure_no_auth = true (dev only).",
-            ).bereich(Bereich::Zugriff));
+            out.push(
+                Befund::blockiert(
+                    "inbound_hmac_secret",
+                    "Configure inbound_hmac_secret to receive CloudEvents on POST /webhook.",
+                )
+                .bereich(Bereich::Zugriff),
+            );
         }
         if self.vorschlaege.automatisch && self.vorschlaege.intervall_secs == 0 {
             out.push(Befund::blockiert(

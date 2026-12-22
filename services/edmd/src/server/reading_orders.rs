@@ -354,6 +354,7 @@ pub(crate) async fn get_reading_order(
         (status = 404, description = "Not found", body = mako_service::ApiError),
         (status = 422, description = "Refused on its content", body = mako_service::ApiError),
         (status = 500, description = "Internal error, with an `error_id` the log carries", body = mako_service::ApiError),
+        (status = 503, description = "Storage busy; send the same delivery again", body = mako_service::ApiError),
     )
 )]
 pub(crate) async fn complete_reading_order(
@@ -501,6 +502,7 @@ pub(crate) async fn complete_reading_order(
             // An Ablesung is an operator entry, whoever physically took it.
             source: IngestionSource::Manual,
             sender_mp_id: None,
+            mscons_pid: None,
             push_session: None,
             ablesung_herkunft: None,
         };

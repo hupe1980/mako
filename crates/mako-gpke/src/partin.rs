@@ -37,18 +37,26 @@ use mako_engine::{
 /// Stable workflow name for the PARTIN Kommunikationsdaten workflow.
 pub const WORKFLOW_NAME: &str = "gpke-partin";
 
-/// PARTIN Prüfidentifikatoren for Strom market participants.
+/// PARTIN Prüfidentifikatoren for Strom market participants — each names the
+/// role whose Kommunikationsdaten it carries (Anwendungsübersicht der
+/// Prüfidentifikatoren 4.0, lfd. Nr. 25780–26040).
 ///
-/// - 37000: LF sends own communication data (inbound when NB/MSB receives from LF)
-/// - 37001: NB sends communication data to LF (LF receives)
-/// - 37002: MSB sends its communication data to NB, LF, ÜNB, MSB or ESA
-/// - 37003: MSBN sends communication data (multi-party)
-/// - 37004: MSBA sends communication data (multi-party)
-/// - 37005: ÜNB sends communication data to LF (LF receives)
-/// - 37006: ESA Strom sends communication data (registers the Energieserviceanbieter)
+/// - 37000: Kommunikationsdaten des LF
+/// - 37001: Kommunikationsdaten des NB
+/// - 37002: Kommunikationsdaten des MSB
+/// - 37003: Kommunikationsdaten des BKV
+/// - 37004: Kommunikationsdaten des BIKO
+/// - 37005: Kommunikationsdaten des ÜNB
+/// - 37006: Kommunikationsdaten des ESA
 ///
 /// Gas PARTIN PIDs (37008–37014) are owned by `mako-geli-gas` (`geli-gas-partin`).
 pub const PARTIN_STROM_PIDS: &[u32] = &[37000, 37001, 37002, 37003, 37004, 37005, 37006];
+
+/// The PARTIN a Bilanzkreisverantwortlicher receives: the NB's 37001, the
+/// BIKO's 37004 and the ÜNB's 37005 (Anwendungsübersicht der
+/// Prüfidentifikatoren 4.0, lfd. Nr. 25850, 25970, 26010). Its own 37003 it
+/// sends.
+pub const BKV_EMPFANG_PIDS: &[u32] = &[37001, 37004, 37005];
 
 // ── Domain data ───────────────────────────────────────────────────────────────
 

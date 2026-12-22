@@ -207,12 +207,17 @@ pub enum DispatchOutcome {
     },
 }
 
-/// The ORDERS fields that select a Datenabruf at the answering MSB.
-#[derive(Debug, Serialize)]
-pub struct ReadingOrderReference {
-    pub anfragender_mp_id: rubo4e::identifiers::MarktpartnerId,
-    pub msb_mp_id: rubo4e::identifiers::MarktpartnerId,
-    pub dokumentennummer: String,
+/// The address of an ORDERS the recipient can answer.
+#[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OrderReference {
+    #[schemars(with = "String", regex(pattern = "^[0-9]{13}$"))]
+    #[schema(value_type = String)]
+    pub sender_mp_id: rubo4e::identifiers::MarktpartnerId,
+    #[schemars(with = "String", regex(pattern = "^[0-9]{13}$"))]
+    #[schema(value_type = String)]
+    pub receiver_mp_id: rubo4e::identifiers::MarktpartnerId,
+    pub document: String,
     pub orders_pid: u32,
 }
 
@@ -221,6 +226,8 @@ pub struct ReadingOrderReference {
 pub struct MarketSelection {
     pub code: &'static str,
     pub open_references: Vec<mako_service::market_reference::MarketReference>,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub open_orders: Vec<OrderReference>,
 }
 
 impl MarketSelection {
@@ -236,6 +243,7 @@ impl MarketSelection {
                 "market_reference_not_found"
             },
             open_references: candidates,
+            open_orders: Vec::new(),
         }
     }
 }
@@ -275,10 +283,8 @@ pub enum DispatchError {
     },
     /// Several processes share the supplied key and require a more specific selector.
     AmbiguousProcess { business_key: String, count: usize },
-    /// Open orders for the exact sender, document and answering MSB.
-    ReadingOrderMismatch {
-        open_orders: Vec<ReadingOrderReference>,
-    },
+    /// Open orders for the exact sender, document and answering party.
+    OrderReferenceMismatch { open_orders: Vec<OrderReference> },
     /// Authorized open transactions at the addressed location.
     MarketReferenceMismatch {
         ambiguous: bool,
@@ -420,6 +426,27 @@ impl std::fmt::Display for CommandError {
             Self::RoleNotConfigured => f.write_str(
                 "role_not_configured: this instance is not configured for that marktrolle",
             ),
+        }
+    }
+}
+
+impl DispatchError {
+    /// The text of a refusal of what the caller sent — a malformed payload or a
+    /// command the workflow refuses — each of which the door answers with 422.
+    #[must_use]
+    #[allow(
+        dead_code,
+        reason = "the makod binary compiles this module again; the tests are its callers"
+    )]
+    pub fn refused_payload(&self) -> Option<String> {
+        use mako_engine::error::WorkflowError as W;
+        match self {
+            Self::InvalidPayload(m) => Some(m.clone()),
+            Self::Engine(e) => match e.as_workflow_error()? {
+                W::CommandRejected { .. } | W::ValidationFailed { .. } => Some(e.to_string()),
+                _ => None,
+            },
+            _ => None,
         }
     }
 }

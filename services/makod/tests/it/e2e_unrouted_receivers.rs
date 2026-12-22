@@ -641,7 +641,14 @@ async fn a_55194_resumes_the_msb_gas_anfrage_it_answers() {
             .contains("BGM+Z14+GDA-17104-1")
     );
     let wire = set_element(&skeleton(55_194), "RFF+AAV:", "GDA-17104-1");
+    let reference = format!("RFF+Z19:{point}'");
+    let duplicate = wire.replacen(&reference, &reference.repeat(2), 1);
+    let incomplete = wire.replacen("SEQ+ZF3", "SEQ+ZF3'SEQ+ZF3", 1);
+    let empty = wire.replacen(&reference, &format!("RFF+Z19'{reference}"), 1);
     for changed in [
+        redispatch_segment_count(&duplicate),
+        redispatch_segment_count(&incomplete),
+        redispatch_segment_count(&empty),
         wire.replace("STS+7++ZY5", "STS+7++ZY4"),
         wire.replace("SEQ+ZF3", "SEQ+Z78"),
         wire.replace(NB_MP, LF_GAS_MP),

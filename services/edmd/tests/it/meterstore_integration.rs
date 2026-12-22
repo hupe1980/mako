@@ -90,16 +90,19 @@ async fn registry_rotation_preserves_only_the_owning_tenants_suppression() {
     use metering::prelude::Timestamp;
     let (_pool, url, warehouse, _container, _dir) = boot().await;
     let open = async |tenant: &str, keys: Vec<Vec<u8>>| {
-        let (reads, typ2, zsg, _cold) = build_stores(
+        let (catalog, _cold) = build_stores(
             tenant,
             &url,
-            &warehouse,
+            Some(&warehouse),
             TieringConfig::default(),
             &WarehouseAuth::default(),
             &keys,
         )
         .await
         .unwrap();
+        let reads = catalog.table(edmd::store::READS_TABLE).unwrap().clone();
+        let typ2 = catalog.table(edmd::store::TYP2_TABLE).unwrap().clone();
+        let zsg = catalog.table(edmd::store::ZSG_TABLE).unwrap().clone();
         for table in [&reads, &typ2, &zsg] {
             assert_eq!(table.subject_registry().unwrap().namespace(), tenant);
         }
@@ -154,27 +157,31 @@ pub(crate) async fn setup() -> (
     tempfile::TempDir,
 ) {
     let (pool, url, warehouse_uri, container, warehouse) = boot().await;
-    // Builds both tables (reads + Typ-2) over one shared catalog/session; this
-    // helper exercises the authoritative reads store.
-    let (reads_store, _typ2_store, zsg_store, _cold) = build_stores(
-        "9910000000010",
-        &url,
-        &warehouse_uri,
+    let repo = tenant_repo(&pool, &url, &warehouse_uri, "9910000000010").await;
+    (repo, pool, container, warehouse)
+}
+
+async fn tenant_repo(
+    pool: &sqlx::PgPool,
+    url: &str,
+    warehouse_uri: &str,
+    tenant: &str,
+) -> MeterStoreTimeSeriesRepository {
+    let (catalog, _cold) = build_stores(
+        tenant,
+        url,
+        Some(warehouse_uri),
         TieringConfig::default(),
         &WarehouseAuth::default(),
         &test_erasure_keys(),
     )
     .await
     .expect("build meterstore tiers");
-
-    (
-        MeterStoreTimeSeriesRepository::new(reads_store, zsg_store, pool.clone())
-            .with_own_operator(Some(OWN_MSB))
-            .expect("own MSB"),
-        pool,
-        container,
-        warehouse,
-    )
+    let reads_store = catalog.isolated(edmd::store::READS_TABLE).await.unwrap();
+    let zsg_store = catalog.table(edmd::store::ZSG_TABLE).unwrap().clone();
+    MeterStoreTimeSeriesRepository::new(reads_store, zsg_store, pool.clone())
+        .with_own_operator(Some(OWN_MSB))
+        .expect("own MSB")
 }
 
 /// A 33-character Zählpunktbezeichnung, for the ZSG point table whose merge key
@@ -307,16 +314,19 @@ async fn reads_and_typ2_share_a_catalog_but_stay_isolated() {
     // The point of two tables is isolation: an ESA Typ-2 value must never surface
     // in a billing read, and vice versa.
     let (pool, url, warehouse_uri, _pg, _wh) = boot().await;
-    let (reads_store, typ2_store, zsg_store, _cold) = build_stores(
+    let (catalog, _cold) = build_stores(
         "9910000000010",
         &url,
-        &warehouse_uri,
+        Some(&warehouse_uri),
         TieringConfig::default(),
         &WarehouseAuth::default(),
         &test_erasure_keys(),
     )
     .await
     .expect("build meterstore tiers");
+    let reads_store = catalog.table(edmd::store::READS_TABLE).unwrap().clone();
+    let typ2_store = catalog.table(edmd::store::TYP2_TABLE).unwrap().clone();
+    let zsg_store = catalog.table(edmd::store::ZSG_TABLE).unwrap().clone();
     let reads = MeterStoreTimeSeriesRepository::new(reads_store, zsg_store, pool.clone())
         .with_own_operator(Some(OWN_MSB))
         .expect("own MSB");
@@ -661,28 +671,55 @@ async fn correction_supersedes_value_and_writes_audit_row() {
         .await
         .expect("store original");
 
-    let ids = repo
-        .store_corrections(
-            "9910000000010",
-            &[CorrectionRecord {
-                malo_id: "51238696012".to_owned(),
-                obis_code: Some("1-0:1.8.0".to_owned()),
-                dtm_from: t,
-                dtm_to: t + Duration::minutes(15),
-                original_kwh: kwh("3.5"),
-                original_quality: QualityFlag::Measured,
-                corrected_kwh: kwh("4.0"),
-                corrected_quality: QualityFlag::Corrected,
-                reason: "meter re-read".to_owned(),
-                source: CorrectionSource::Operator,
-                corrected_by: Some("ops-1".to_owned()),
-                process_id: None,
-                pid: None,
-            }],
-        )
+    let correction = CorrectionRecord {
+        correction_id: None,
+        malo_id: "51238696012".to_owned(),
+        obis_code: Some("1-0:1.8.0".to_owned()),
+        dtm_from: t,
+        dtm_to: t + Duration::minutes(15),
+        original_kwh: kwh("3.5"),
+        original_quality: QualityFlag::Measured,
+        corrected_kwh: kwh("4.0"),
+        corrected_quality: QualityFlag::Corrected,
+        reason: "meter re-read".to_owned(),
+        source: CorrectionSource::Operator,
+        corrected_by: Some("ops-1".to_owned()),
+        process_id: None,
+        pid: None,
+    };
+    // A rejected audit insert must also roll back the new hot-tier version.
+    sqlx::query("ALTER TABLE meter_read_corrections ADD CONSTRAINT refuse_audit CHECK (false)")
+        .execute(&pool)
         .await
-        .expect("store correction");
+        .unwrap();
+    repo.store_corrections("9910000000010", std::slice::from_ref(&correction))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        repo.query(&window("51238696012", t)).await.unwrap()[0].quantity_kwh,
+        kwh("3.5")
+    );
+    sqlx::query("ALTER TABLE meter_read_corrections DROP CONSTRAINT refuse_audit")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let ids = repo
+        .store_corrections("9910000000010", &[correction])
+        .await
+        .unwrap();
     assert_eq!(ids.len(), 1, "one correction id returned");
+
+    let deliveries = repo
+        .store()
+        .series("51238696012".parse::<metering::MaloId>().unwrap())
+        .unwrap()
+        .collect_deliveries()
+        .await
+        .unwrap();
+    assert!(deliveries.iter().any(|d| matches!(&d.series.source,
+        meterstore::delivery::MeasurementSource::RetroactiveCorrection { correction_ref, corrected_by }
+        if correction_ref == &ids[0].to_string() && corrected_by == "ops-1"
+    )));
 
     // The § 60 Abs. 6 immutable audit row was written.
     let audit_rows: i64 =
@@ -722,6 +759,23 @@ async fn ingest_overwrite_audit_row_covers_the_full_interval() {
     // Same interval, newer transaction time, different value → overwrites.
     let mut second = read("51238696012", t, "9.0", Sparte::Strom, "1-0:1.8.0");
     second.valid_from_tx = Some(OffsetDateTime::now_utc());
+    sqlx::query("ALTER TABLE meter_read_corrections ADD CONSTRAINT refuse_delivery CHECK (false)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(
+        repo.store_reads(validated(vec![second.clone()]))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        repo.query(&window("51238696012", t)).await.unwrap()[0].quantity_kwh,
+        kwh("3.5")
+    );
+    sqlx::query("ALTER TABLE meter_read_corrections DROP CONSTRAINT refuse_delivery")
+        .execute(&pool)
+        .await
+        .unwrap();
     repo.store_reads(validated(vec![second]))
         .await
         .expect("store overwrite");
@@ -906,7 +960,17 @@ async fn an_erased_identifier_cannot_be_registered_again() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL + filesystem Iceberg warehouse)"]
 async fn reads_are_scoped_to_their_tenant() {
-    let (repo, _pool, _pg, _wh) = setup().await;
+    let (pool, url, warehouse, _pg, _wh) = boot().await;
+    let repo = tenant_repo(&pool, &url, &warehouse, "9910000000010").await;
+    let other = tenant_repo(&pool, &url, &warehouse, "9920000000002").await;
+    for name in [edmd::store::TYP2_TABLE, edmd::store::ZSG_TABLE] {
+        assert!(
+            repo.store()
+                .query(&format!("SELECT * FROM {name}"))
+                .await
+                .is_err()
+        );
+    }
     let t = OffsetDateTime::now_utc() - Duration::days(1);
 
     // The SAME MaLo under two tenants, one interval each.
@@ -917,7 +981,11 @@ async fn reads_are_scoped_to_their_tenant() {
     repo.store_reads(validated(vec![alpha]))
         .await
         .expect("store alpha");
-    repo.store_reads(validated(vec![beta]))
+    repo.store_reads(validated(vec![beta.clone()]))
+        .await
+        .expect_err("foreign write");
+    other
+        .store_reads(validated(vec![beta]))
         .await
         .expect("store beta");
 
@@ -941,7 +1009,8 @@ async fn reads_are_scoped_to_their_tenant() {
         "no cross-tenant merge (would be 3.5+9.9) and not beta's 9.9"
     );
 
-    let b = repo.query(&q("9920000000002")).await.expect("query beta");
+    assert!(repo.query(&q("9920000000002")).await.unwrap().is_empty());
+    let b = other.query(&q("9920000000002")).await.expect("query beta");
     assert_eq!(b.len(), 1);
     assert_eq!(b[0].quantity_kwh, kwh("9.9"));
 }
@@ -1011,6 +1080,7 @@ async fn a_long_gap_takes_the_vergleichswert_of_comparable_days() {
     .expect("store the measured slot inside the gap");
 
     let req = SubstituteRequest {
+        fnn: false,
         gap_from: gap_from.format(&Rfc3339).expect("rfc3339"),
         gap_to: gap_to.format(&Rfc3339).expect("rfc3339"),
         prior_days: Some(7),
@@ -1078,8 +1148,8 @@ async fn a_long_gap_takes_the_vergleichswert_of_comparable_days() {
 
     // § 147 Abs. 1 AO / § 146 Abs. 4 AO (GoBD): one audit row per substituted interval, and none for the
     // slot that was left alone.
-    let logged: Vec<(OffsetDateTime, String)> = sqlx::query_as(
-        "SELECT dtm_from, method FROM substitute_value_log
+    let logged: Vec<OffsetDateTime> = sqlx::query_scalar(
+        "SELECT dtm_from FROM substitute_value_log
           WHERE malo_id = $1 AND tenant = $2 ORDER BY dtm_from",
     )
     .bind(malo)
@@ -1094,12 +1164,25 @@ async fn a_long_gap_takes_the_vergleichswert_of_comparable_days() {
         "nineteen substituted slots must each leave an audit row, and the measured \
          slot none — got {logged:?}"
     );
+    let deliveries = repo
+        .store()
+        .series(malo.parse::<metering::MaloId>().unwrap())
+        .unwrap()
+        .collect_deliveries()
+        .await
+        .unwrap();
+    let generated = deliveries
+        .iter()
+        .filter(|d| {
+            matches!(&d.series.source,
+                meterstore::delivery::MeasurementSource::AutoSubstitute { method, reason, .. }
+                if method.as_str() == "VERGLEICHSWERT" && reason.as_str() == "NO_ACCESS"
+            )
+        })
+        .count();
+    assert_eq!(generated, logged.len());
     assert!(
-        logged.iter().all(|(_, m)| m == "VERGLEICHSWERT"),
-        "the audit row must name the method that actually ran: {logged:?}"
-    );
-    assert!(
-        logged.iter().all(|(t, _)| *t != measured_slot),
+        !logged.contains(&measured_slot),
         "the untouched measured slot must not appear in the audit log"
     );
     let laender: Vec<String> = sqlx::query_scalar(
@@ -1157,10 +1240,11 @@ async fn a_short_gap_interpolates_between_its_real_brackets() {
     let gap_from = t0 + Duration::minutes(15);
     let gap_to = t0 + Duration::minutes(45);
     let req = SubstituteRequest {
+        fnn: true,
         gap_from: gap_from.format(&Rfc3339).expect("rfc3339"),
         gap_to: gap_to.format(&Rfc3339).expect("rfc3339"),
         prior_days: Some(7),
-        bundesland: Some("BE".to_owned()),
+        bundesland: None,
         hold: false,
         confirmed_outage: false,
         operator_id: Some("TEST-OPERATOR".to_owned()),
@@ -1205,8 +1289,8 @@ async fn a_short_gap_interpolates_between_its_real_brackets() {
 
     // Nothing outside the requested window was written: the run-up slot the
     // handler walks for its opening bracket is bracket, not product.
-    let logged: Vec<(OffsetDateTime, String)> = sqlx::query_as(
-        "SELECT dtm_from, method FROM substitute_value_log
+    let logged: Vec<OffsetDateTime> = sqlx::query_scalar(
+        "SELECT dtm_from FROM substitute_value_log
           WHERE malo_id = $1 AND tenant = $2 ORDER BY dtm_from",
     )
     .bind(malo)
@@ -1219,10 +1303,23 @@ async fn a_short_gap_interpolates_between_its_real_brackets() {
         2,
         "exactly the two requested slots leave audit rows — got {logged:?}"
     );
-    assert!(
-        logged.iter().all(|(_, m)| m == "INTERPOLATION"),
-        "the audit row must name the method that actually ran: {logged:?}"
-    );
+    let deliveries = repo
+        .store()
+        .series(malo.parse::<metering::MaloId>().unwrap())
+        .unwrap()
+        .collect_deliveries()
+        .await
+        .unwrap();
+    let generated = deliveries
+        .iter()
+        .filter(|d| {
+            matches!(&d.series.source,
+                meterstore::delivery::MeasurementSource::AutoSubstitute { method, reason, procedure: Some(metering::vee::substitute::Procedure::Interpolation) }
+                if method.as_str() == "INTERPOLATION" && reason.as_str() == "NO_ACCESS"
+            )
+        })
+        .count();
+    assert_eq!(generated, logged.len());
 }
 
 /// A Liefermonat is a **Berlin** calendar period, not a UTC one.
@@ -1370,6 +1467,16 @@ async fn a_periods_quality_is_its_worst_contributor_by_severity_rank() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL + filesystem Iceberg warehouse)"]
 async fn a_faulty_slot_is_a_gap_a_substitute_may_fill() {
+    mixed_substitution(false).await;
+}
+
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL + filesystem Iceberg warehouse)"]
+async fn archived_substitution_commits_gaps_and_replacements_together() {
+    mixed_substitution(true).await;
+}
+
+async fn mixed_substitution(archive: bool) {
     use edmd::server::{SubstituteRequest, run_substitute_values};
     use time::format_description::well_known::Rfc3339;
 
@@ -1392,9 +1499,8 @@ async fn a_faulty_slot_is_a_gap_a_substitute_may_fill() {
         .await
         .expect("store prior week");
 
-    // The window is not empty: every slot in it carries a FAULTY row. Nothing
-    // here is a measurement, so every slot is substitutable.
-    let faulty: Vec<MeterRead> = (0..10)
+    // Nine replacements and one empty slot must commit or roll back together.
+    let faulty: Vec<MeterRead> = (0..9)
         .map(|n| {
             let mut r = read(
                 malo,
@@ -1404,14 +1510,24 @@ async fn a_faulty_slot_is_a_gap_a_substitute_may_fill() {
                 obis,
             );
             r.quality = QualityFlag::Faulty;
+            r.mscons_version = Some(20_260_801_120_000);
             r
         })
         .collect();
     repo.store_reads(validated(faulty))
         .await
         .expect("store the faulty window");
+    if archive {
+        repo.store()
+            .admin()
+            .archive(meter_instant(gap_from + Duration::days(8)), 12)
+            .await
+            .unwrap();
+        assert!(repo.store().watermark().await.unwrap().get() > meter_instant(gap_to));
+    }
 
     let req = SubstituteRequest {
+        fnn: false,
         gap_from: gap_from.format(&Rfc3339).expect("rfc3339"),
         gap_to: gap_to.format(&Rfc3339).expect("rfc3339"),
         prior_days: Some(7),
@@ -1423,16 +1539,50 @@ async fn a_faulty_slot_is_a_gap_a_substitute_may_fill() {
         reason: "METERING_EQUIPMENT_FAULT".to_owned(),
         obis_code: Some(obis.to_owned()),
     };
+    sqlx::query("ALTER TABLE substitute_value_log ADD CONSTRAINT refuse_substitute CHECK (false)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(
+        !run_substitute_values(&repo, "9910000000010", malo, &req)
+            .await
+            .status()
+            .is_success()
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM meter_read_corrections")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        0
+    );
+    let current = repo
+        .query(&TimeSeriesQuery {
+            from: gap_from,
+            to: gap_to,
+            ..window(malo, gap_from)
+        })
+        .await
+        .unwrap();
+    assert_eq!(current.len(), 9);
+    assert!(current.iter().all(|r| r.quality == QualityFlag::Faulty));
+    sqlx::query("ALTER TABLE substitute_value_log DROP CONSTRAINT refuse_substitute")
+        .execute(&pool)
+        .await
+        .unwrap();
     let status = run_substitute_values(&repo, "9910000000010", malo, &req)
         .await
         .status();
+    assert_eq!(status.as_u16(), 201);
     assert_eq!(
-        status.as_u16(),
-        201,
-        "a window full of FAULTY readings is exactly what a § 60 Abs. 1 substitute \
-         is for — it must not answer `generated_count: 0`"
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM meter_read_corrections WHERE source='AUTO_SUBSTITUTE'"
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        9
     );
-
     let stored = repo
         .query(&TimeSeriesQuery {
             malo_id: malo.to_owned(),
@@ -1545,6 +1695,7 @@ async fn a_correction_invalidates_the_cached_billing_period() {
     repo.store_corrections(
         "9910000000010",
         &[CorrectionRecord {
+            correction_id: None,
             malo_id: "51238696012".to_owned(),
             obis_code: Some("1-0:1.8.0".to_owned()),
             dtm_from: t,
@@ -1800,6 +1951,63 @@ async fn a_gas_reading_is_stored_in_its_billing_unit() {
 
 // ── Delivery surveillance ─────────────────────────────────────────────────────
 
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL + filesystem Iceberg warehouse)"]
+async fn surveillance_counts_billable_slots_on_a_short_berlin_day() {
+    use edmd::config::SurveillanceConfig;
+    use edmd::surveillance::{DeliveryState, assess_delivery};
+    use time::macros::datetime;
+
+    let (repo, _pool, _pg, _wh) = setup().await;
+    let start = datetime!(2026-03-28 23:00 UTC);
+    let end = datetime!(2026-03-29 22:00 UTC);
+    let mut slots: Vec<_> = (0..92)
+        .map(|i| {
+            read(
+                "51238696012",
+                start + Duration::minutes(i * 15),
+                "1.0",
+                Sparte::Strom,
+                "1-1:1.29.0",
+            )
+        })
+        .collect();
+    slots[12].quality = QualityFlag::Faulty;
+    repo.store_reads(validated(slots)).await.unwrap();
+    let cfg = SurveillanceConfig {
+        coverage_window_days: 1,
+        min_coverage_pct: 100.0,
+        silent_after_hours: 12,
+        ..Default::default()
+    };
+    let report = assess_delivery(&repo, "9910000000010", &cfg, end)
+        .await
+        .unwrap();
+    assert_eq!(report.window_from, start);
+    let [point] = report.findings.as_slice() else {
+        panic!("expected one short register")
+    };
+    assert_eq!(point.state, DeliveryState::UnderCovered);
+    assert_eq!(point.interval_count, 91);
+    assert!((point.coverage_pct - 9100.0 / 92.0).abs() < 0.0001);
+    let ribbon = edmd::reads::coverage(
+        &repo,
+        "9910000000010",
+        "51238696012",
+        "2026-03-29",
+        "2026-03-29",
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(ribbon.fehlt, 1);
+    let silent = assess_delivery(&repo, "9910000000010", &cfg, end + Duration::days(1))
+        .await
+        .unwrap();
+    assert_eq!(silent.findings[0].state, DeliveryState::Silent);
+    assert_eq!(silent.findings[0].last_interval_end, Some(end));
+}
+
 /// A measuring point that stops delivering is found, reported once, and closed
 /// when it comes back.
 ///
@@ -1949,7 +2157,7 @@ async fn surveillance_does_not_cross_tenants() {
     other.tenant = "9910000000002".to_owned();
     repo.store_reads(validated(vec![other]))
         .await
-        .expect("store other tenant's stale read");
+        .expect_err("the scoped store refuses a foreign write");
 
     let report = run_surveillance_sweep(&repo, &cfg, "9910000000010")
         .await
@@ -2041,16 +2249,19 @@ async fn an_empty_surveillance_scan_resolves_nothing() {
     use edmd::surveillance::{run_surveillance_sweep, run_typ2_surveillance_sweep};
 
     let (pool, url, warehouse_uri, _pg, _wh) = boot().await;
-    let (reads_store, typ2_store, zsg_store, _cold) = build_stores(
+    let (catalog, _cold) = build_stores(
         "9910000000010",
         &url,
-        &warehouse_uri,
+        Some(&warehouse_uri),
         TieringConfig::default(),
         &WarehouseAuth::default(),
         &test_erasure_keys(),
     )
     .await
     .expect("build meterstore tiers");
+    let reads_store = catalog.table(edmd::store::READS_TABLE).unwrap().clone();
+    let typ2_store = catalog.table(edmd::store::TYP2_TABLE).unwrap().clone();
+    let zsg_store = catalog.table(edmd::store::ZSG_TABLE).unwrap().clone();
     let repo = MeterStoreTimeSeriesRepository::new(reads_store, zsg_store, pool.clone())
         .with_own_operator(Some(OWN_MSB))
         .expect("own MSB");
@@ -2105,16 +2316,17 @@ async fn a_silent_typ2_subscription_is_resolved_only_on_a_later_interval() {
     use edmd::surveillance::run_typ2_surveillance_sweep;
 
     let (pool, url, warehouse_uri, _pg, _wh) = boot().await;
-    let (_reads_store, typ2_store, _zsg_store, _cold) = build_stores(
+    let (catalog, _cold) = build_stores(
         "9910000000010",
         &url,
-        &warehouse_uri,
+        Some(&warehouse_uri),
         TieringConfig::default(),
         &WarehouseAuth::default(),
         &test_erasure_keys(),
     )
     .await
     .expect("build meterstore tiers");
+    let typ2_store = catalog.table(edmd::store::TYP2_TABLE).unwrap().clone();
     let typ2 = MeterStoreTyp2Repository::new(typ2_store)
         .with_own_operator(Some(OWN_MSB))
         .expect("own MSB");
@@ -2359,6 +2571,7 @@ async fn a_correction_supersedes_a_reading_that_carried_an_mscons_version() {
     repo.store_corrections(
         "9910000000010",
         &[CorrectionRecord {
+            correction_id: None,
             malo_id: "51238696012".to_owned(),
             obis_code: Some("1-0:1.8.0".to_owned()),
             dtm_from: t,
@@ -2404,7 +2617,7 @@ async fn a_correction_supersedes_a_reading_that_carried_an_mscons_version() {
 /// the unusable measurement is exactly the one likely to carry a stated version.
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL + filesystem Iceberg warehouse)"]
-async fn an_ersatzwert_displaces_a_faulty_reading_that_carried_an_mscons_version() {
+async fn an_ersatzwert_without_provenance_cannot_displace_a_versioned_reading() {
     let (repo, _pool, _pg, _wh) = setup().await;
     let t = submicrosecond_start();
 
@@ -2420,16 +2633,9 @@ async fn an_ersatzwert_displaces_a_faulty_reading_that_carried_an_mscons_version
     ersatz.source = IngestionSource::AutoSubstitute;
     repo.store_reads(validated(vec![ersatz]))
         .await
-        .expect("store Ersatzwert");
-
+        .expect_err("a substitute must name its method and reason");
     let reads = repo.query(&window("51238696012", t)).await.expect("query");
-    assert_eq!(reads.len(), 1);
-    assert_eq!(
-        reads[0].quality,
-        QualityFlag::Substituted,
-        "the Ersatzwert must replace the FAULTY reading it was generated for"
-    );
-    assert_eq!(reads[0].quantity_kwh, kwh("2.75"));
+    assert_eq!(reads[0].quality, QualityFlag::Faulty);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2536,6 +2742,7 @@ async fn a_feed_in_reading_does_not_block_substituting_the_consumption_register(
         .expect("store the feed-in window");
 
     let req = SubstituteRequest {
+        fnn: false,
         gap_from: gap_from.format(&Rfc3339).expect("rfc3339"),
         gap_to: gap_to.format(&Rfc3339).expect("rfc3339"),
         prior_days: Some(7),
@@ -2745,6 +2952,7 @@ async fn a_substitute_is_filed_under_the_register_it_fills() {
         .expect("store the NT window");
 
     let req = SubstituteRequest {
+        fnn: false,
         gap_from: gap_from.format(&Rfc3339).expect("rfc3339"),
         gap_to: gap_to.format(&Rfc3339).expect("rfc3339"),
         prior_days: Some(7),
@@ -2814,16 +3022,18 @@ async fn a_substitute_is_filed_under_the_register_it_fills() {
 #[ignore = "requires Docker (testcontainers PostgreSQL + filesystem Iceberg warehouse)"]
 async fn erasure_unlinks_the_esa_typ2_store_as_well() {
     let (pool, url, warehouse_uri, _pg, _wh) = boot().await;
-    let (reads_store, typ2_store, _zsg_store, _cold) = build_stores(
+    let (catalog, _cold) = build_stores(
         "9910000000010",
         &url,
-        &warehouse_uri,
+        Some(&warehouse_uri),
         TieringConfig::default(),
         &WarehouseAuth::default(),
         &test_erasure_keys(),
     )
     .await
     .expect("build meterstore tiers");
+    let reads_store = catalog.table(edmd::store::READS_TABLE).unwrap().clone();
+    let typ2_store = catalog.table(edmd::store::TYP2_TABLE).unwrap().clone();
     let typ2 = MeterStoreTyp2Repository::new(typ2_store)
         .with_own_operator(Some(OWN_MSB))
         .expect("own MSB");
@@ -2923,6 +3133,7 @@ async fn a_zaehlerstandsgang_differences_into_a_lastgang() {
         tenant: tenant.to_owned(),
         source: IngestionSource::DirectPush,
         sender_mp_id: Some("9900000000003".to_owned()),
+        mscons_pid: None,
         push_session: Some("ZSG-TEST-1".to_owned()),
         ablesung_herkunft: None,
     })
@@ -2981,6 +3192,7 @@ async fn a_billing_period_reports_its_opening_and_closing_zaehlerstand() {
         tenant: tenant.to_owned(),
         source: IngestionSource::DirectPush,
         sender_mp_id: None,
+        mscons_pid: None,
         push_session: None,
         ablesung_herkunft: None,
     };
@@ -3063,6 +3275,7 @@ async fn erasure_unlinks_the_zaehlerstandsgang() {
         tenant: tenant.to_owned(),
         source: IngestionSource::DirectPush,
         sender_mp_id: None,
+        mscons_pid: None,
         push_session: None,
         ablesung_herkunft: None,
     }])
@@ -3166,6 +3379,7 @@ async fn a_completed_ablesung_reaches_the_reading_store() {
             tenant: tenant.to_owned(),
             source: IngestionSource::Manual,
             sender_mp_id: None,
+            mscons_pid: None,
             push_session: None,
             ablesung_herkunft: None,
         }])
@@ -3406,6 +3620,7 @@ async fn a_gas_zaehlerstand_round_trips_unconverted() {
         tenant: tenant.to_owned(),
         source: IngestionSource::DirectPush,
         sender_mp_id: None,
+        mscons_pid: None,
         push_session: None,
         ablesung_herkunft: None,
     }])
@@ -3445,16 +3660,17 @@ async fn a_gas_zaehlerstand_round_trips_unconverted() {
 #[ignore = "requires Docker (testcontainers PostgreSQL + filesystem Iceberg warehouse)"]
 async fn both_kapitel_46_delivery_paths_reach_the_typ2_store() {
     let (_pool, url, warehouse_uri, _pg, _wh) = boot().await;
-    let (_reads_store, typ2_store, _zsg_store, _cold) = build_stores(
+    let (catalog, _cold) = build_stores(
         "9910000000010",
         &url,
-        &warehouse_uri,
+        Some(&warehouse_uri),
         TieringConfig::default(),
         &WarehouseAuth::default(),
         &test_erasure_keys(),
     )
     .await
     .expect("build meterstore tiers");
+    let typ2_store = catalog.table(edmd::store::TYP2_TABLE).unwrap().clone();
     let typ2 = MeterStoreTyp2Repository::new(typ2_store)
         .with_own_operator(Some(OWN_MSB))
         .expect("own MSB");
@@ -3488,7 +3704,7 @@ async fn both_kapitel_46_delivery_paths_reach_the_typ2_store() {
         // 4.6.2 — straight from the iMS over SM-PKI.
         typ2_read(
             Typ2DeliveryPath::SmgwDirect,
-            "1-1:2.29.0",
+            "1-1:1.29.0",
             "ESABE0000000002",
             "2.5",
         ),
@@ -3507,7 +3723,7 @@ async fn both_kapitel_46_delivery_paths_reach_the_typ2_store() {
         .find(|r| r.delivery_path == Typ2DeliveryPath::SmgwDirect)
         .expect("the SMGW delivery reads back as one");
     assert_eq!(smgw.bestellung_ref.as_deref(), Some("ESABE0000000002"));
-    assert_eq!(smgw.obis_code.as_deref(), Some("1-1:2.29.0"));
+    assert_eq!(smgw.obis_code.as_deref(), Some("1-1:1.29.0"));
 
     let backend = got
         .iter()
@@ -3700,6 +3916,7 @@ async fn a_substitution_runs_on_the_cached_bundesland() {
         .expect("store prior week");
 
     let req = SubstituteRequest {
+        fnn: false,
         gap_from: gap_from.format(&Rfc3339).expect("rfc3339"),
         gap_to: gap_to.format(&Rfc3339).expect("rfc3339"),
         prior_days: Some(7),
@@ -3885,6 +4102,7 @@ async fn settlement_refuses_partial_tier_and_precision_corrections() {
         meter_instant(hot)
     );
     let change = |r: &MeterRead| CorrectionRecord {
+        correction_id: Some(uuid::Uuid::new_v4()),
         malo_id: r.malo_id.clone(),
         obis_code: r.obis_code.clone(),
         dtm_from: r.dtm_from,
@@ -3957,6 +4175,38 @@ async fn settlement_refuses_partial_tier_and_precision_corrections() {
             .store_corrections("9910000000010", std::slice::from_ref(correction))
             .await
             .unwrap();
+        assert_eq!(ids, vec![correction.correction_id.unwrap()]);
+        for _ in 0..2 {
+            assert_eq!(
+                repo.store_corrections("9910000000010", std::slice::from_ref(correction))
+                    .await
+                    .unwrap(),
+                ids
+            );
+        }
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM meter_read_corrections WHERE correction_id=$1"
+            )
+            .bind(ids[0])
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+            1
+        );
+        let mut other = correction.clone();
+        other.corrected_by = Some("different operator".into());
+        assert!(
+            repo.store_corrections("9910000000010", std::slice::from_ref(&other))
+                .await
+                .is_err()
+        );
+        other.correction_id = Some(uuid::Uuid::new_v4());
+        assert!(
+            repo.store_corrections("9910000000010", &[other])
+                .await
+                .is_err()
+        );
         assert_eq!(ids.len(), 1);
         assert_eq!(
             repo.query(&window(&correction.malo_id, correction.dtm_from))
@@ -3964,6 +4214,27 @@ async fn settlement_refuses_partial_tier_and_precision_corrections() {
                 .unwrap()[0]
                 .quantity_kwh,
             correction.corrected_kwh
+        );
+        let mut next = correction.clone();
+        next.correction_id = Some(uuid::Uuid::new_v4());
+        next.original_kwh = correction.corrected_kwh;
+        next.original_quality = correction.corrected_quality;
+        next.corrected_kwh = kwh("4");
+        repo.store_corrections("9910000000010", &[next])
+            .await
+            .unwrap();
+        assert_eq!(
+            repo.store_corrections("9910000000010", std::slice::from_ref(correction))
+                .await
+                .unwrap(),
+            ids
+        );
+        assert_eq!(
+            repo.query(&window(&correction.malo_id, correction.dtm_from))
+                .await
+                .unwrap()[0]
+                .quantity_kwh,
+            kwh("4")
         );
     }
 }
@@ -3982,10 +4253,11 @@ async fn settlement_register_batch_keeps_each_tenant_and_balancing_month_and_rej
         read_at: t,
         zaehlerstand: kwh("123.12345"),
         quality: QualityFlag::Measured,
-        tenant: "one".into(),
+        tenant: "9910000000010".into(),
         sparte: Sparte::Strom,
         source: IngestionSource::Manual,
         sender_mp_id: Some(OWN_MSB.into()),
+        mscons_pid: None,
         push_session: None,
         ablesung_herkunft: None,
     };
@@ -3996,7 +4268,7 @@ async fn settlement_register_batch_keeps_each_tenant_and_balancing_month_and_rej
     let mut january = one.clone();
     january.read_at += Duration::minutes(15);
     january.zaehlerstand = kwh("124.00001");
-    let mut bad = two.clone();
+    let mut bad = one.clone();
     bad.zaehlerstand = kwh("456.123456");
     let err = repo
         .store_readings(&[one.clone(), january.clone(), bad])
@@ -4006,7 +4278,10 @@ async fn settlement_register_batch_keeps_each_tenant_and_balancing_month_and_rej
         matches!(err, edmd::domain::EdmError::Rejected {constraint:Some(ref name),..} if name=="quantity_precision"),
         "{err}"
     );
-    for tenant in ["one", "two"] {
+    repo.store_readings(&[one.clone(), two.clone()])
+        .await
+        .expect_err("mixed tenants");
+    for tenant in ["9910000000010", "two"] {
         assert!(
             repo.readings(&one.malo_id, t, january.read_at, tenant)
                 .await
@@ -4015,13 +4290,13 @@ async fn settlement_register_batch_keeps_each_tenant_and_balancing_month_and_rej
         );
     }
     assert_eq!(
-        repo.store_readings(&[two.clone(), january.clone(), one.clone()])
+        repo.store_readings(&[january.clone(), one.clone()])
             .await
             .unwrap(),
-        3
+        2
     );
     let a = repo
-        .readings(&one.malo_id, t, january.read_at, "one")
+        .readings(&one.malo_id, t, january.read_at, "9910000000010")
         .await
         .unwrap();
     let b = repo
@@ -4031,11 +4306,18 @@ async fn settlement_register_batch_keeps_each_tenant_and_balancing_month_and_rej
     assert_eq!(a.len(), 2);
     assert_eq!(a[0].zaehlerstand, one.zaehlerstand);
     assert_eq!(a[1].zaehlerstand, january.zaehlerstand);
-    assert_eq!(b.len(), 1);
-    assert_eq!(b[0].zaehlerstand, two.zaehlerstand);
-    assert_eq!(b[0].source, two.source);
+    assert!(b.is_empty());
+    let typed = repo
+        .zsg_store()
+        .readings(one.malo_id.parse::<metering::MaloId>().unwrap())
+        .unwrap()
+        .deliveries()
+        .await
+        .unwrap();
+    assert!(!typed.is_empty());
+    assert!(typed.iter().all(|d| matches!(&d.source, meterstore::delivery::MeasurementSource::ManualEntry { operator_id, .. } if operator_id == OWN_MSB)));
     let epochs: i64 = sqlx::query_scalar(
-        "SELECT count(DISTINCT subject_ref) FROM meter_readings_versions WHERE tenant = 'one'",
+        "SELECT count(DISTINCT subject_ref) FROM meter_readings_versions WHERE tenant = '9910000000010'",
     )
     .fetch_one(repo.pool())
     .await
@@ -4047,16 +4329,17 @@ async fn settlement_register_batch_keeps_each_tenant_and_balancing_month_and_rej
 #[ignore = "requires Docker (testcontainers PostgreSQL + filesystem Iceberg warehouse)"]
 async fn settlement_typ2_keeps_the_subscription_and_transport_for_each_interval() {
     let (_, url, warehouse_uri, _pg, _wh) = boot().await;
-    let (_, store, _, _) = build_stores(
+    let (catalog, _cold) = build_stores(
         "9910000000010",
         &url,
-        &warehouse_uri,
+        Some(&warehouse_uri),
         TieringConfig::default(),
         &WarehouseAuth::default(),
         &test_erasure_keys(),
     )
     .await
     .unwrap();
+    let store = catalog.table(edmd::store::TYP2_TABLE).unwrap().clone();
     let typ2 = MeterStoreTyp2Repository::new(store);
     let t = time::macros::datetime!(2026-07-20 12:00 UTC);
     let one = Typ2Read {
@@ -4103,6 +4386,10 @@ async fn settlement_typ2_keeps_the_subscription_and_transport_for_each_interval(
             conflict.bestellung_ref = None;
         }
         let err = typ2.store_typ2_reads(&[conflict]).await.unwrap_err();
+        if !mutate_path {
+            assert!(err.to_string().contains("bestellung_ref"), "{err}");
+            continue;
+        }
         assert!(
             matches!(err, edmd::domain::EdmError::Rejected {constraint:Some(ref name),..} if name=="version_identifies_one_assertion"),
             "{err}"
@@ -4121,4 +4408,90 @@ async fn settlement_typ2_keeps_the_subscription_and_transport_for_each_interval(
 
 fn meter_instant(at: OffsetDateTime) -> metering::prelude::Timestamp {
     metering::prelude::Timestamp::from_nanosecond(at.unix_timestamp_nanos()).unwrap()
+}
+
+/// A late delivery's audit row and § 60 Abs. 1 MsbG obligation exist exactly once
+/// whenever its reading is current: when the PostgreSQL transaction after the
+/// cold append fails, the resend — answered `Duplicate` by meterstore —
+/// completes them, and a further resend adds nothing. Without the repair the
+/// reading is current with neither row, and no later delivery brings them back.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL + filesystem Iceberg warehouse)"]
+async fn a_late_delivery_completes_its_effects_on_the_resend() {
+    let (repo, pool, _pg, _wh) = setup().await;
+    let at = time::macros::datetime!(2026-07-20 00:00 UTC);
+    let mut original = read("51238696012", at, "2.12345", Sparte::Strom, "1-0:1.8.0");
+    original.mscons_version = Some(20_260_720_000_000);
+    repo.store_reads(validated(vec![original.clone()]))
+        .await
+        .unwrap();
+    repo.store()
+        .admin()
+        .archive(meter_instant(at + Duration::DAY + Duration::weeks(1)), 4)
+        .await
+        .unwrap();
+    assert!(repo.store().watermark().await.unwrap().get() > meter_instant(at));
+
+    let mut estimate = original.clone();
+    estimate.quantity_kwh = kwh("2.5");
+    estimate.quality = QualityFlag::Estimated;
+    estimate.mscons_version = Some(20_260_720_000_001);
+
+    sqlx::query(
+        "CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS \
+         $$BEGIN RAISE EXCEPTION 'second transaction fails'; END$$",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER refuse BEFORE INSERT ON estimated_read_confirmations \
+         FOR EACH ROW EXECUTE FUNCTION refuse()",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    repo.store_reads(validated(vec![estimate.clone()]))
+        .await
+        .expect_err("the second transaction fails");
+    let current = repo.query(&window("51238696012", at)).await.unwrap();
+    assert_eq!(
+        current[0].quality,
+        QualityFlag::Estimated,
+        "the cold append committed"
+    );
+
+    let counts = || {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_as::<_, (i64, i64)>(
+                "SELECT (SELECT count(*) FROM meter_read_corrections WHERE malo_id = '51238696012'), \
+                        (SELECT count(*) FROM estimated_read_confirmations WHERE malo_id = '51238696012')",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    assert_eq!(counts().await, (0, 0));
+
+    sqlx::query("DROP TRIGGER refuse ON estimated_read_confirmations")
+        .execute(&pool)
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        repo.store_reads(validated(vec![estimate.clone()]))
+            .await
+            .unwrap();
+        assert_eq!(counts().await, (1, 1));
+    }
+    let (original_kwh, original_quality): (Decimal, String) = sqlx::query_as(
+        "SELECT original_kwh, original_quality FROM meter_read_corrections \
+         WHERE malo_id = '51238696012'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(original_kwh, kwh("2.12345"));
+    assert_eq!(original_quality, "MEASURED");
 }

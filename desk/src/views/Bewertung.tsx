@@ -7,7 +7,7 @@ import { Icon } from "../design/Icon";
 import { useT } from "../i18n";
 
 const TOGGLE =
-  "focus-ring inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-caption " +
+  "inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-caption" +
   "data-[hovered]:bg-fill disabled:opacity-50";
 
 type Stand = "offen" | "gehalten" | "gespeichert" | { fehler: string };
@@ -60,7 +60,7 @@ export function Bewertung({ run, initial }: { run: string; initial?: boolean | n
   }
 
   const toggle = (an: boolean) =>
-    `${TOGGLE} ${an ? "border-ai bg-[color-mix(in_srgb,var(--ai)_12%,transparent)] text-ai" : "border-ai-border text-text-2"}`;
+    `${TOGGLE} ${an ? "border-ai bg-ai-fill text-ai" : "border-ai-border text-text-2"}`;
 
   return (
     <fieldset className="m-0 flex flex-wrap items-center gap-2 border-0 p-0">
@@ -91,7 +91,7 @@ export function Bewertung({ run, initial }: { run: string; initial?: boolean | n
             <Input
               placeholder={b.wasFehltePlatzhalter}
               maxLength={500}
-              className="focus-ring h-7 w-full rounded-full border border-ai-border bg-surface px-3 text-caption text-text outline-none"
+              className="h-7 w-full rounded-full border border-ai-border bg-surface px-3 text-caption text-text"
             />
           </TextField>
         </form>

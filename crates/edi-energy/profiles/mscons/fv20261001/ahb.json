@@ -22109,7 +22109,7 @@
   "schema_version": 2,
   "source": {
     "file": "MSCONS_AHB_3.2.pdf",
-    "pdftotext": "26.10.0",
+    "pdftotext": "26.12.0",
     "sha256": "e6f93364ddf4a0414f421ca652d2c0e0f6c89a1e8f4a5c89533f25b6a3c850ed",
     "title": "MSCONS AHB 3.2"
   }

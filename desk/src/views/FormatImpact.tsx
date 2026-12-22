@@ -5,7 +5,9 @@ import { type Antwort, lesen, RestAbgelehnt } from "../data/api/lesen";
 import { ServiceUnavailable } from "../data/mcp";
 import { Button } from "../design/Button";
 import { Page } from "../design/Page";
+import { Notice, Panel } from "../design/Panel";
 import type { BusinessDate } from "../format/brands";
+import { formatCount } from "../format/count";
 import { formatBusinessDate } from "../format/date";
 import { useT } from "../i18n";
 
@@ -30,79 +32,104 @@ export function ImpactReport({ data }: { data: Antwort<typeof path> }) {
     else messages.set(key, [row]);
   }
   return (
-    <section className="flex flex-col gap-4">
-      <p>
-        {data.fv} · {t.period} {formatBusinessDate(data.window.from as BusinessDate)} –{" "}
-        {formatBusinessDate(data.window.to as BusinessDate)}
-      </p>
-      {data.candidates.map((c) => (
-        <div key={c.message_type}>
-          <strong>{c.message_type}</strong> · {c.against}
-          {c.sources.map((s) => (
-            <p key={s.file}>
-              {t.source} · {s.file}
-            </p>
-          ))}
+    <div className="flex flex-col gap-5">
+      <Panel className="flex flex-col gap-4 p-5">
+        <div>
+          <h2 className="m-0 text-title2 font-semibold">{data.fv}</h2>
+          <p className="m-0 mt-0.5 text-body text-text-2">
+            {t.period} {formatBusinessDate(data.window.from as BusinessDate)} –{" "}
+            {formatBusinessDate(data.window.to as BusinessDate)}
+          </p>
         </div>
-      ))}
-      {data.revalidated === 0 && <p role="status">{t.noCoverage}</p>}
-      <dl className="grid gap-3 sm:grid-cols-3">
-        {(
-          [
-            [t.assessed, data.revalidated],
-            [t.affected, data.affected_messages],
-            [t.findings, data.refusals.length],
-          ] as const
-        ).map(([label, count]) => (
-          <div key={label}>
-            <dt>{label}</dt>
-            <dd className="text-title font-semibold">{count}</dd>
-          </div>
-        ))}
-      </dl>
+        {data.revalidated === 0 && (
+          <p role="status" className="m-0 text-body font-semibold">
+            {t.noCoverage}
+          </p>
+        )}
+        <dl className="m-0 grid gap-3 sm:grid-cols-3">
+          {(
+            [
+              [t.assessed, data.revalidated],
+              [t.affected, data.affected_messages],
+              [t.findings, data.refusals.length],
+            ] as const
+          ).map(([label, count]) => (
+            <div key={label} className="flex flex-col-reverse gap-0.5">
+              <dt className="text-callout text-text-2">{label}</dt>
+              <dd className="num m-0 text-title1 font-semibold">{formatCount(count)}</dd>
+            </div>
+          ))}
+        </dl>
+        <ul className="m-0 flex list-none flex-col gap-1 border-t border-separator p-0 pt-3 text-body text-text-2">
+          {data.candidates.map((c) => (
+            <li key={c.message_type}>
+              <strong className="font-semibold text-text">{c.message_type}</strong> · {c.against}
+              {c.sources.map((s) => (
+                <span key={s.file} className="block text-callout">
+                  {t.source} · {s.file}
+                </span>
+              ))}
+            </li>
+          ))}
+        </ul>
+      </Panel>
       {Array.from(messages, ([key, rows]) => {
         const r = rows[0];
         return (
-          <article key={key} className="border-t border-separator py-3">
-            <h2>
-              {r.message_type} · {r.pid} · {r.message_ref}
-            </h2>
-            <p>
-              {r.richtung === "ausgang" ? t.outbound : t.inbound} · {r.counterparty} ·{" "}
-              {formatBusinessDate(r.date as BusinessDate)}
-            </p>
-            {r.builder && (
-              <p>
-                {t.builder} · {r.builder}
-              </p>
-            )}
-            <ul>
-              {rows.map((row) => (
-                <li key={JSON.stringify([row.rule_id, row.segment_position, row.message])}>
-                  <p>
-                    {row.segment} · {t.position} {row.segment_position} · <code>{row.rule_id}</code>
+          <article key={key}>
+            <Panel className="flex flex-col gap-3 p-5">
+              <div>
+                <h2 className="m-0 text-headline">
+                  {r.message_type} · {r.pid} · {r.message_ref}
+                </h2>
+                <p className="m-0 mt-0.5 text-body text-text-2">
+                  {r.richtung === "ausgang" ? t.outbound : t.inbound} · {r.counterparty} ·{" "}
+                  {formatBusinessDate(r.date as BusinessDate)}
+                </p>
+                {r.builder && (
+                  <p className="m-0 text-callout text-text-2">
+                    {t.builder} · {r.builder}
                   </p>
-                  <details>
-                    <summary>{t.details}</summary>
-                    <p>{row.message}</p>
-                    <p>{row.rule_status.join(" · ")}</p>
-                  </details>
-                </li>
-              ))}
-            </ul>
-            <p>{r.file}</p>
+                )}
+              </div>
+              <ul className="m-0 flex list-none flex-col p-0">
+                {rows.map((row) => (
+                  <li
+                    key={JSON.stringify([row.rule_id, row.segment_position, row.message])}
+                    className="border-t border-separator py-2"
+                  >
+                    <p className="m-0 text-body">
+                      <span className="font-semibold">{row.segment}</span> · {t.position}{" "}
+                      {row.segment_position} ·{" "}
+                      <code className="text-callout break-all">{row.rule_id}</code>
+                    </p>
+                    <details className="mt-1 text-callout text-text-2">
+                      <summary className="w-fit cursor-pointer rounded-mark py-1">
+                        {t.details}
+                      </summary>
+                      <p className="m-0">{row.message}</p>
+                      <p className="m-0">{row.rule_status.join(" · ")}</p>
+                    </details>
+                  </li>
+                ))}
+              </ul>
+              <p className="m-0 text-caption break-all text-text-2">{r.file}</p>
+            </Panel>
           </article>
         );
       })}
       {data.pid_changes.length > 0 && (
-        <section>
-          <h2>{t.pidChanges}</h2>
-          {data.pid_changes.map((p) => (
-            <p key={JSON.stringify([p.file, p.pid, p.change, p.counterparty])}>
-              {p.pid} · {p.change === "added" ? t.added : t.removed} · {p.file}
-            </p>
-          ))}
-        </section>
+        <Panel className="p-5">
+          <h2 className="m-0 mb-2 text-headline">{t.pidChanges}</h2>
+          <ul className="m-0 flex list-none flex-col gap-1 p-0 text-body">
+            {data.pid_changes.map((p) => (
+              <li key={JSON.stringify([p.file, p.pid, p.change, p.counterparty])}>
+                {p.pid} · {p.change === "added" ? t.added : t.removed}
+                <span className="text-text-2"> · {p.file}</span>
+              </li>
+            ))}
+          </ul>
+        </Panel>
       )}
       {(
         [
@@ -113,23 +140,28 @@ export function ImpactReport({ data }: { data: Antwort<typeof path> }) {
       ).map(
         ([label, counts]) =>
           Object.keys(counts).length > 0 && (
-            <section key={label}>
-              <h2>{label}</h2>
-              <dl>
+            <Panel key={label} className="p-5">
+              <h2 className="m-0 mb-2 text-headline">{label}</h2>
+              <dl className="m-0 flex flex-col">
                 {Object.entries(counts).map(([key, count]) => {
                   const reason = label === t.unread ? reasons.find((r) => r === key) : undefined;
                   return (
-                    <div key={key} className="flex gap-2">
+                    <div
+                      key={key}
+                      className="flex justify-between gap-3 border-t border-separator py-1.5 text-body first:border-t-0"
+                    >
                       <dt>{reason ? t[reason] : key}</dt>
-                      <dd>{count}</dd>
+                      <dd className="num m-0 font-semibold">
+                        {count !== undefined && formatCount(count)}
+                      </dd>
                     </div>
                   );
                 })}
               </dl>
-            </section>
+            </Panel>
           ),
       )}
-    </section>
+    </div>
   );
 }
 
@@ -156,29 +188,41 @@ export function FormatImpactView() {
           else setFv(next);
         }}
       >
-        <label>
+        <label className="flex flex-col gap-1 text-callout text-text-2">
           {t.candidate}
           <input
             required
             value={input}
             placeholder={t.example}
             onChange={(e) => setInput(e.target.value)}
-            className="focus-ring block rounded-control border border-separator p-2"
+            className="h-9 rounded-control border border-separator bg-surface px-3 text-body text-text placeholder:text-text-2"
           />
         </label>
-        <Button type="submit" isDisabled={!input.trim() || q.isFetching}>
+        <Button
+          type="submit"
+          variant="primary"
+          className="h-9"
+          isDisabled={!input.trim() || q.isFetching}
+        >
           {t.compare}
         </Button>
       </form>
-      {q.isFetching && <p role="status">{t.loading}</p>}
-      {q.isError ? (
-        <p role="alert">
-          {error instanceof RestAbgelehnt && error.status === 403
-            ? t.denied
-            : error instanceof RestAbgelehnt && error.code === "format_impact_not_configured"
-              ? t.unconfigured
-              : t.unavailable}
+      {q.isFetching && (
+        <p role="status" className="m-0 text-body text-text-2">
+          {t.loading}
         </p>
+      )}
+      {q.isError ? (
+        <Notice
+          tone="refusal"
+          title={
+            error instanceof RestAbgelehnt && error.status === 403
+              ? t.denied
+              : error instanceof RestAbgelehnt && error.code === "format_impact_not_configured"
+                ? t.unconfigured
+                : t.unavailable
+          }
+        />
       ) : (
         q.data && <ImpactReport data={q.data} />
       )}

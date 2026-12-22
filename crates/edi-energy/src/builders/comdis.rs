@@ -355,7 +355,7 @@ impl ComdisBuilder<Set, Set> {
         }
         let wire = String::from_utf8(edifact::segments_to_bytes(&segments).map_err(Error::write)?)
             .map_err(|e| Error::Serialize(e.to_string()))?;
-        edifact::Charset::UnoC
+        edifact::Encoding::from(edifact::Charset::UnoC)
             .encode(&wire)
             .map_err(|e| Error::Serialize(e.to_string()))?;
         Ok(ValidatedInvoiceCorrectness {

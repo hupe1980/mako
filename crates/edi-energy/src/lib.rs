@@ -106,8 +106,8 @@ pub use report::{EdiEnergyReport, RuleOrigin};
 
 // Re-export `edifact` types users may need
 pub use edifact::{
-    EdifactDeserialize, EdifactSerialize, ReaderConfig, ValidationIssue, ValidationReport,
-    ValidationSeverity,
+    EdifactDeserialize, EdifactSerialize, ReaderConfig, SyntaxVersion, ValidationIssue,
+    ValidationReport, ValidationSeverity,
 };
 // ValidationIssueSummary is unconditionally available.
 // serde::Serialize is available on the type when the `serde` feature is enabled.

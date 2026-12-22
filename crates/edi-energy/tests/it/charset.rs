@@ -50,8 +50,53 @@ fn a_conformant_unoc_interchange_with_umlauts_parses() {
     );
 }
 
-/// `UNOY` is UTF-8, and ASCII payloads are unaffected — the zero-copy path must
-/// keep working for the interchanges the repertoire logic does not touch.
+#[test]
+fn explicit_utf8_keeps_unoc_umlauts_on_both_input_paths() {
+    let utf8 = FIXTURE
+        .iter()
+        .copied()
+        .map(char::from)
+        .collect::<String>()
+        .replacen("UNOC:3", "UNOC:4::7", 1)
+        .replacen("261001:0700", "20261001:0700", 1);
+    let parser = edi_energy::Parser::new();
+    let bytes = edi_energy::parse(utf8.as_bytes()).unwrap();
+    let full = parser.parse_interchange_full(utf8.as_bytes()).unwrap();
+    for message in [&bytes, &full.messages[0].message] {
+        assert!(
+            message
+                .segments()
+                .iter()
+                .any(|s| s.elements.iter().any(|e| e
+                    .components
+                    .iter()
+                    .any(|(value, _)| value.contains("Prüfidentifikator"))))
+        );
+    }
+}
+
+#[test]
+fn utf8_does_not_expand_the_declared_repertoire() {
+    let parser = edi_energy::Parser::new();
+    for (syntax, value) in [("UNOC:4::7", "€"), ("UNOA:4", "Acme")] {
+        let wire = format!(
+            "UNB+{syntax}+S+R+20261001:0700+IC1'UNH+1+APERAK:D:07B:UN:2.2'FTX+AAI+++{value}'UNT+3+1'UNZ+1+IC1'"
+        );
+        let Err(edi_energy::Error::Repertoire(issue)) =
+            parser.parse_interchange_full(wire.as_bytes())
+        else {
+            panic!("expected a repertoire finding for {syntax}");
+        };
+        assert_eq!(issue.error_code(), Some("E038"));
+        assert_eq!(issue.segment_tag.as_deref(), Some("FTX"));
+        assert!(matches!(
+            parser.parse_interchange_buffered(wire.as_bytes()),
+            Err(edi_energy::Error::Repertoire(_))
+        ));
+    }
+}
+
+/// ASCII payloads round-trip without transcoding.
 #[test]
 fn ascii_payloads_are_unaffected() {
     let decoded: String = FIXTURE.iter().map(|&b| b as char).collect();

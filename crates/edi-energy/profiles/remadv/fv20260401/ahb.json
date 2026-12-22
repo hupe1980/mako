@@ -3030,7 +3030,7 @@
   "schema_version": 2,
   "source": {
     "file": "REMADV_AHB_1.0a.pdf",
-    "pdftotext": "26.10.0",
+    "pdftotext": "26.12.0",
     "sha256": "a0e23c0a6af6d48c308511fa5c6be65b227e7cb98409c9bc341915de99f7cd64",
     "title": "REMADV AHB 1.0a"
   }

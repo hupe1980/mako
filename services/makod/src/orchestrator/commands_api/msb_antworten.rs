@@ -156,7 +156,7 @@ async fn dispatch_gpke_anfrage_sperrung_antwort(
         move |current, fv| {
             use mako_engine::workflow::Workflow as _;
             let out = GpkeSperrungMsbWorkflow::handle(current, cmd.clone())
-                .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+                .map_err(|e| DispatchError::Engine(e.into()))?;
             super::eog_stammdaten::refuse_what_the_gate_refuses(state, fv, &out.outbox)?;
             Ok(cmd)
         },
@@ -224,7 +224,7 @@ async fn dispatch_geli_anfrage_sperrung_antwort(
         move |current, fv| {
             use mako_engine::workflow::Workflow as _;
             let out = GeliGasSperrungMsbWorkflow::handle(current, cmd.clone())
-                .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+                .map_err(|e| DispatchError::Engine(e.into()))?;
             super::eog_stammdaten::refuse_what_the_gate_refuses(state, fv, &out.outbox)?;
             Ok(cmd)
         },
@@ -312,7 +312,7 @@ async fn dispatch_wim_technik_aenderung_antwort(
                 ));
             }
             let out = WimTechnikAenderungWorkflow::handle(current, cmd.clone())
-                .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+                .map_err(|e| DispatchError::Engine(e.into()))?;
             super::eog_stammdaten::refuse_what_the_gate_refuses(state, fv, &out.outbox)?;
             Ok(cmd)
         },
@@ -371,7 +371,7 @@ pub(super) async fn dispatch_wim_execution(
         WORKFLOW_NAME,
         move |current, fv| {
             let out = WimTechnikAenderungWorkflow::handle(current, command.clone())
-                .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+                .map_err(|e| DispatchError::Engine(e.into()))?;
             for entry in &out.outbox {
                 let findings = super::eog_stammdaten::edifact_findings_for_roles(
                     state,
@@ -406,27 +406,46 @@ pub(super) async fn dispatch_wim_execution(
 // A sender and BGM can address distinct orders at different MSBs or under different PIDs.
 async fn reading_order(
     state: &CommandsApiState,
-    requester: &rubo4e::identifiers::MarktpartnerId,
-    receiver: Option<&rubo4e::identifiers::MarktpartnerId>,
-    document: &str,
-    orders_pid: Option<u32>,
+    order: &OrderReference,
+    eligible: &[u32],
 ) -> Result<mako_engine::ids::ProcessIdentity, DispatchError> {
-    use mako_gpke::datenabruf_msb::{
-        DatenabrufMsbState, GpkeDatenabrufMsbWorkflow, WORKFLOW_NAME, anfrage_key,
-    };
+    use mako_gpke::datenabruf_msb::{GpkeDatenabrufMsbWorkflow, WORKFLOW_NAME, anfrage_key};
 
     let own = answering_strom_msb(state)?;
-    if receiver.is_some_and(|id| id.as_ref() != own) {
+    if order.receiver_mp_id.as_ref() != own {
         return Err(DispatchError::InvalidPayload(
-            "msb_mp_id does not match the answering MSB".into(),
+            "receiver_mp_id does not match the answering MSB".into(),
         ));
     }
-    if document.is_empty() || document.trim() != document {
+    let key = anfrage_key(order.sender_mp_id.as_ref(), &order.document);
+    select_order::<GpkeDatenabrufMsbWorkflow>(state, order, key, WORKFLOW_NAME, |current| {
+        let (pid, anfrage) = current.outstanding_order()?;
+        if !eligible.contains(&pid.as_u32()) {
+            return None;
+        }
+        Some((
+            pid.as_u32(),
+            anfrage.anfragender.as_str(),
+            anfrage.empfaenger.as_str(),
+            &anfrage.dokumentennummer,
+        ))
+    })
+    .await
+}
+
+// The index finds candidates. Only the live obligation authorizes an answer.
+pub(super) async fn select_order<W: mako_engine::workflow::Workflow>(
+    state: &CommandsApiState,
+    order: &OrderReference,
+    key: String,
+    workflow_name: &'static str,
+    open: impl Fn(&W::State) -> Option<(u32, &str, &str, &str)>,
+) -> Result<mako_engine::ids::ProcessIdentity, DispatchError> {
+    if order.document.is_empty() || order.document.trim() != order.document {
         return Err(DispatchError::InvalidPayload(
-            "supply the exact dokumentennummer".into(),
+            "supply the exact order.document".into(),
         ));
     }
-    let key = anfrage_key(requester.as_ref(), document);
     let mut candidates = Vec::new();
     for identity in state
         .store
@@ -434,62 +453,51 @@ async fn reading_order(
         .lookup_correlated(state.tenant_id, &key)
         .await?
     {
-        if identity.workflow_id.name.as_ref() != WORKFLOW_NAME {
+        if identity.workflow_id.name.as_ref() != workflow_name {
             continue;
         }
-        let process = mako_engine::process::Process::<GpkeDatenabrufMsbWorkflow, _>::from_identity(
+        let process = mako_engine::process::Process::<W, _>::from_identity(
             state.store.clone(),
             identity.clone(),
         );
-        if let DatenabrufMsbState::Offen { pid, anfrage } = process.state().await?
-            && anfrage.empfaenger.as_str() == own
-            && anfrage.anfragender.as_str() == requester.as_ref()
-            && anfrage.dokumentennummer == document
+        if let Some((pid, sender, receiver, document)) = open(&process.state().await?)
+            && sender == order.sender_mp_id.as_ref()
+            && receiver == order.receiver_mp_id.as_ref()
+            && document == order.document
         {
-            candidates.push((pid.as_u32(), identity));
+            candidates.push((pid, identity));
         }
     }
     if candidates.is_empty() {
         return Err(DispatchError::ProcessNotFound {
             business_key: key,
-            workflow_name: WORKFLOW_NAME,
+            workflow_name,
         });
     }
     let mut matches = candidates
         .iter()
-        .filter(|(pid, _)| orders_pid.is_none_or(|wanted| wanted == *pid));
+        .filter(|(pid, _)| order.orders_pid == *pid);
     if let Some((_, identity)) = matches.next()
         && matches.next().is_none()
     {
         return Ok(identity.clone());
     }
-    let msb = rubo4e::identifiers::MarktpartnerId::new(own)
-        .map_err(|e| DispatchError::InvalidPayload(format!("invalid answering MSB: {e}")))?;
     candidates.sort_unstable_by_key(|(pid, _)| *pid);
     let open_orders = candidates
         .into_iter()
-        .map(|(orders_pid, _)| ReadingOrderReference {
-            anfragender_mp_id: requester.clone(),
-            msb_mp_id: msb.clone(),
-            dokumentennummer: document.into(),
+        .map(|(orders_pid, _)| OrderReference {
             orders_pid,
+            ..order.clone()
         })
         .collect();
-    Err(DispatchError::ReadingOrderMismatch { open_orders })
+    Err(DispatchError::OrderReferenceMismatch { open_orders })
 }
 
 /// Body of `gpke.datenabruf.ablehnen`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DatenabrufAblehnungBody {
-    #[serde(default, deserialize_with = "super::present_selector")]
-    orders_pid: Option<u32>,
-    #[serde(default, deserialize_with = "super::present_selector")]
-    msb_mp_id: Option<rubo4e::identifiers::MarktpartnerId>,
-    /// MP-ID of the Anfragender — the ORDERS' `NAD+MS`.
-    anfragender_mp_id: rubo4e::identifiers::MarktpartnerId,
-    /// The ORDERS' `BGM` DE 1004.
-    dokumentennummer: String,
+    order: OrderReference,
     /// The tree the code is read from (`E_0442`, `E_0219`–`E_0222`, `E_0225`,
     /// `E_0226`–`E_0230`), as the ORDERS' PID admits it.
     codeliste: String,
@@ -517,14 +525,8 @@ async fn dispatch_gpke_datenabruf_ablehnung(
 ) -> Result<DispatchOutcome, DispatchError> {
     use mako_gpke::datenabruf_msb::{DatenabrufMsbCommand, GpkeDatenabrufMsbWorkflow};
     let body: DatenabrufAblehnungBody = parse_body(payload)?;
-    let identity = reading_order(
-        state,
-        &body.anfragender_mp_id,
-        body.msb_mp_id.as_ref(),
-        &body.dokumentennummer,
-        body.orders_pid,
-    )
-    .await?;
+    let identity =
+        reading_order(state, &body.order, mako_gpke::datenabruf_msb::ORDERS_PIDS).await?;
     let ansprechpartner = body
         .ansprechpartner
         .map(|a| serde_json::to_value(a).map_err(|e| DispatchError::InvalidPayload(e.to_string())))
@@ -541,7 +543,7 @@ async fn dispatch_gpke_datenabruf_ablehnung(
         move |current, fv| {
             use mako_engine::workflow::Workflow as _;
             let out = GpkeDatenabrufMsbWorkflow::handle(current, cmd.clone())
-                .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+                .map_err(|e| DispatchError::Engine(e.into()))?;
             for pending in &out.outbox {
                 if pending.payload["pid"].as_u64() == Some(19114)
                     && let Some(expected) = state
@@ -567,21 +569,15 @@ async fn dispatch_gpke_datenabruf_ablehnung(
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DatenabrufWerteBody {
-    #[serde(default, deserialize_with = "super::present_selector")]
-    orders_pid: Option<u32>,
-    #[serde(default, deserialize_with = "super::present_selector")]
-    msb_mp_id: Option<rubo4e::identifiers::MarktpartnerId>,
-    /// MP-ID of the Anfragender — the ORDERS' `NAD+MS`.
-    anfragender_mp_id: rubo4e::identifiers::MarktpartnerId,
-    /// The ORDERS' `BGM` DE 1004.
-    dokumentennummer: String,
+    order: OrderReference,
     /// A Lastgang Anfrage's interval values, each with `quantity_kwh`,
     /// `dtm_from`, `dtm_to` (`CCYYMMDDHHMM+00`), `obis_code` and, for a
     /// substitute value, `ersatzwert`.
     #[serde(default)]
     werte: Vec<mako_engine::payload::MsconsRead>,
     /// A Zählerstand Anfrage's Stände (MSCONS 13017), each with `obis_code`,
-    /// `quantity`, `gueltig` (the day), optionally `ablesedatum`, and for a
+    /// `quantity`, `gueltig` (the day), optionally `ablesedatum`, after a
+    /// Gerätewechsel `ausfuehrungszeitpunkt` (`CCYYMMDDHHMM` UTC), and for a
     /// substitute value `ersatzwert` with `ersatzwert_verfahren` and
     /// `ersatzwert_grund`.
     #[serde(default)]
@@ -592,6 +588,19 @@ struct DatenabrufWerteBody {
     /// 13017: the iMS Konfigurations-ID (`SG7 RFF+AGK`), instead of the Zähler.
     #[serde(default)]
     konfigurations_id: Option<String>,
+    /// An Energiemenge Anfrage's quantity (`IMD++Z35` on MSCONS 13019,
+    /// `BGM+Z28` on 13016): `quantity`, the Messperiode `from`/`to`
+    /// (`CCYYMMDDHHMM+00`), optionally `unit`, `obis` and an `ersatzwert`.
+    #[serde(default)]
+    energiemenge: Option<mako_engine::payload::MsconsWert>,
+    /// 13016: one or two Leistungsmaxima, each with `quantity` and its
+    /// Leistungsperiode `period`.
+    #[serde(default)]
+    leistungsmaxima: Vec<mako_engine::payload::MsconsWert>,
+    /// 13019: the two Messklassifizierungen — the start (`Z36`/`Z38`) and the
+    /// end (`Z37`/`Z39`).
+    #[serde(default)]
+    messklassifizierung: Vec<String>,
 }
 
 pub(super) fn cmd_gpke_datenabruf_werte_senden<'a>(
@@ -604,9 +613,9 @@ pub(super) fn cmd_gpke_datenabruf_werte_senden<'a>(
 }
 
 /// The MSB answers an Anfrage von Werten 17102 with the Lastgang it asked
-/// for, on the MSCONS `datenabruf_msb::werte_pid` names, or with the
-/// Zählerstände on MSCONS 13017; the rendered MSCONS passes the gate before
-/// anything is written.
+/// for, on the MSCONS `datenabruf_msb::werte_pid` names, with the
+/// Zählerstände on MSCONS 13017, or with the Energiemenge on 13019 / 13016;
+/// the rendered MSCONS passes the gate before anything is written.
 async fn dispatch_gpke_datenabruf_werte(
     state: &CommandsApiState,
     payload: &serde_json::Value,
@@ -615,14 +624,43 @@ async fn dispatch_gpke_datenabruf_werte(
     let body: DatenabrufWerteBody = parse_body(payload)?;
     let identity = reading_order(
         state,
-        &body.anfragender_mp_id,
-        body.msb_mp_id.as_ref(),
-        &body.dokumentennummer,
-        body.orders_pid,
+        &body.order,
+        &[mako_gpke::datenabruf_msb::ANFRAGE_WERTE_PID],
     )
     .await?;
     let message_ref = MessageRef::new(uuid::Uuid::new_v4().simple().to_string());
-    let cmd = if body.zaehlerstaende.is_empty() {
+    let answers = [
+        !body.werte.is_empty(),
+        !body.zaehlerstaende.is_empty(),
+        body.energiemenge.is_some(),
+    ];
+    if answers.iter().filter(|given| **given).count() > 1 {
+        return Err(DispatchError::InvalidPayload(
+            "a body carries one answer: \"werte\" (Lastgang), \"zaehlerstaende\" (MSCONS \
+             13017) or \"energiemenge\" (MSCONS 13019 / 13016)"
+                .into(),
+        ));
+    }
+    if body.energiemenge.is_none()
+        && (!body.leistungsmaxima.is_empty() || !body.messklassifizierung.is_empty())
+    {
+        return Err(DispatchError::InvalidPayload(
+            "\"leistungsmaxima\" / \"messklassifizierung\" belong to \"energiemenge\"".into(),
+        ));
+    }
+    let cmd = if let Some(arbeit) = body.energiemenge {
+        if body.geraetenummer.is_some() || body.konfigurations_id.is_some() {
+            return Err(DispatchError::InvalidPayload(
+                "\"geraetenummer\" / \"konfigurations_id\" belong to \"zaehlerstaende\"".into(),
+            ));
+        }
+        DatenabrufMsbCommand::SendEnergiemenge {
+            arbeit,
+            leistungsmaxima: body.leistungsmaxima,
+            messklassifizierung: body.messklassifizierung,
+            message_ref,
+        }
+    } else if body.zaehlerstaende.is_empty() {
         if body.geraetenummer.is_some() || body.konfigurations_id.is_some() {
             return Err(DispatchError::InvalidPayload(
                 "\"geraetenummer\" / \"konfigurations_id\" belong to \"zaehlerstaende\"".into(),
@@ -633,13 +671,6 @@ async fn dispatch_gpke_datenabruf_werte(
             message_ref,
         }
     } else {
-        if !body.werte.is_empty() {
-            return Err(DispatchError::InvalidPayload(
-                "a body carries \"werte\" (Lastgang) or \"zaehlerstaende\" (MSCONS 13017), \
-                 not both"
-                    .into(),
-            ));
-        }
         DatenabrufMsbCommand::SendZaehlerstaende {
             geraetenummer: body.geraetenummer,
             konfigurations_id: body.konfigurations_id,
@@ -655,7 +686,7 @@ async fn dispatch_gpke_datenabruf_werte(
     .state()
     .await?;
     let out = GpkeDatenabrufMsbWorkflow::handle(&current, cmd.clone())
-        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+        .map_err(|e| DispatchError::Engine(e.into()))?;
     let mut keys = Vec::new();
     super::eog_stammdaten::inspect_gate(
         state,
@@ -820,7 +851,7 @@ async fn issue_configuration_order(
         gesendet_am: time::OffsetDateTime::now_utc(),
     };
     let output = GpkeKonfigurationAenderungWorkflow::handle(&Default::default(), command.clone())
-        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+        .map_err(|e| DispatchError::Engine(e.into()))?;
     super::eog_stammdaten::refuse_what_the_gate_refuses(state, &fv, &output.outbox)?;
     let process_id = spawn_process::<GpkeKonfigurationAenderungWorkflow>(
         &state.store,
@@ -840,10 +871,7 @@ async fn issue_configuration_order(
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct KonfigurationAntwortBody {
-    /// MP-ID of the ORDERS' sender — its `NAD+MS`.
-    absender_mp_id: String,
-    /// The ORDERS' `BGM` DE 1004.
-    dokumentennummer: String,
+    order: OrderReference,
     /// The tree the answer's column admits for the party answered.
     codeliste: String,
     /// The code.
@@ -890,13 +918,30 @@ async fn dispatch_gpke_konfiguration_antwort(
         } else {
             roles
         },
-        None,
+        Some(&body.order.receiver_mp_id),
     )?;
-    let key = auftrag_key(
-        required(&body.absender_mp_id, "absender_mp_id")?,
-        own,
-        required(&body.dokumentennummer, "dokumentennummer")?,
-    );
+    let key = auftrag_key(body.order.sender_mp_id.as_ref(), own, &body.order.document);
+    let identity = select_order::<GpkeKonfigurationAenderungWorkflow>(
+        state,
+        &body.order,
+        key,
+        KONFIGURATION_AENDERUNG_WORKFLOW_NAME,
+        |current| {
+            let mako_gpke::KonfigurationAenderungState::AuftragEingegangen { pid, auftrag } =
+                current.offen()
+            else {
+                return None;
+            };
+            mako_gpke::konfiguration_aenderung::antwort_auf(pid.as_u32(), &auftrag.bgm)?;
+            Some((
+                pid.as_u32(),
+                auftrag.absender.as_str(),
+                auftrag.empfaenger.as_str(),
+                &auftrag.dokumentennummer,
+            ))
+        },
+    )
+    .await?;
     let cmd = KonfigurationAenderungCommand::SendAntwort {
         codeliste: required(&body.codeliste, "codeliste")?.to_owned(),
         antwortcode: required(&body.antwortcode, "antwortcode")?.to_owned(),
@@ -904,14 +949,13 @@ async fn dispatch_gpke_konfiguration_antwort(
         freitext: body.freitext,
         message_ref: MessageRef::new(uuid::Uuid::new_v4().simple().to_string()),
     };
-    dispatch_to_process_in_version::<GpkeKonfigurationAenderungWorkflow, _>(
+    dispatch_to_identity_in_version::<GpkeKonfigurationAenderungWorkflow, _>(
         state,
-        &key,
-        KONFIGURATION_AENDERUNG_WORKFLOW_NAME,
+        identity,
         move |current, fv| {
             use mako_engine::workflow::Workflow as _;
             let out = GpkeKonfigurationAenderungWorkflow::handle(current, cmd.clone())
-                .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+                .map_err(|e| DispatchError::Engine(e.into()))?;
             super::eog_stammdaten::refuse_what_the_gate_refuses(state, fv, &out.outbox)?;
             Ok(cmd)
         },
@@ -1010,7 +1054,7 @@ async fn dispatch_gpke_datenabruf_anforderung(
     {
         use mako_engine::workflow::Workflow as _;
         let out = GpkeDatenabrufWorkflow::handle(&Default::default(), command.clone())
-            .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+            .map_err(|e| DispatchError::Engine(e.into()))?;
         super::eog_stammdaten::refuse_what_the_gate_refuses(
             state,
             &latest_format_version(),
@@ -1185,7 +1229,7 @@ async fn dispatch_wim_technik_aenderung_bestellung(
     {
         use mako_engine::workflow::Workflow as _;
         let out = WimTechnikAenderungWorkflow::handle(&Default::default(), command.clone())
-            .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+            .map_err(|e| DispatchError::Engine(e.into()))?;
         super::eog_stammdaten::refuse_what_the_gate_refuses(
             state,
             &latest_format_version(),
@@ -1360,6 +1404,148 @@ pub(super) fn cmd_wim_geraeteuebernahme_bestellen<'a>(
     })
 }
 
+/// Body of `wim.geraeteausbau.erfassen`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AusbauErfassenBody {
+    /// MP-ID of the MSBA the 17009 went to.
+    msba_mp_id: String,
+    /// `BGM` DE 1004 of the confirmed 17009.
+    absicht: String,
+    /// `strom` or `gas`.
+    sparte: String,
+    /// The instant the old devices were removed (RFC 3339).
+    #[serde(with = "time::serde::rfc3339")]
+    ausgebaut_am: time::OffsetDateTime,
+}
+
+/// Body of `wim.geraeteausbau.melden` and `wim.geraeteausbau.zaehlerstand-gemeldet`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AusbauNachrichtBody {
+    /// MP-ID of the MSBA the 17009 went to.
+    msba_mp_id: String,
+    /// `BGM` DE 1004 of the confirmed 17009.
+    absicht: String,
+    /// `strom` or `gas`.
+    sparte: String,
+    /// `BGM` DE 1004 of the message sent; generated for the 21036 when absent.
+    #[serde(default)]
+    dokumentennummer: Option<String>,
+}
+
+/// The MSBN's own 17009 process, addressed by the key it was spawned under.
+async fn absicht_identity(
+    state: &CommandsApiState,
+    msba: &str,
+    absicht: &str,
+    sector: mako_engine::types::Sparte,
+) -> Result<mako_engine::ids::ProcessIdentity, DispatchError> {
+    use mako_wim::geraeteubernahme_msbn::{ABSICHT_PID, MsbnAuftrag, WORKFLOW_NAME};
+    let msbn = state
+        .parties
+        .sender_mp_id_for_orders_pid(ABSICHT_PID, Some(sector))
+        .ok_or_else(|| {
+            DispatchError::InvalidPayload(format!("no incoming MSB is configured for {sector}"))
+        })?;
+    let auftrag = MsbnAuftrag {
+        pid: Pruefidentifikator::new(ABSICHT_PID)
+            .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?,
+        msbn: MarktpartnerCode::new(msbn),
+        msba: MarktpartnerCode::new(required(msba, "msba_mp_id")?),
+        dokumentennummer: required(absicht, "absicht")?.to_owned(),
+    };
+    let key = crate::orchestrator::market_reference::msbn_order(&auftrag).key("");
+    super::find_identity(state, &key, WORKFLOW_NAME).await
+}
+
+/// MSBN: record when the old devices came out. Arms the 21036 window (3. WT)
+/// and the Zählerstand window (WiM Teil 1 Kap. 3.1.2 Nr. 5–6, S. 47–48; AWH
+/// WiM Gas 2.0 Kap. 4.1.2 Nr. 5–6, S. 50).
+pub(super) fn cmd_wim_geraeteausbau_erfassen<'a>(
+    s: &'a CommandsApiState,
+    p: &'a serde_json::Value,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<DispatchOutcome, DispatchError>> + Send + 'a>,
+> {
+    Box::pin(async move {
+        use mako_wim::geraeteubernahme_msbn::{MsbnCommand, WimGeraeteubernahmeMsbnWorkflow};
+        let body: AusbauErfassenBody = parse_body(p)?;
+        let identity =
+            absicht_identity(s, &body.msba_mp_id, &body.absicht, sparte(&body.sparte)?).await?;
+        super::dispatch_to_identity::<WimGeraeteubernahmeMsbnWorkflow, _>(s, identity, &[], || {
+            MsbnCommand::ErfasseAusbau {
+                removed_at: body.ausgebaut_am,
+            }
+        })
+        .await
+    })
+}
+
+/// MSBN: send the IFTSTA 21036 to the MSBA; the rendered message passes the
+/// gate before anything is written.
+pub(super) fn cmd_wim_geraeteausbau_melden<'a>(
+    s: &'a CommandsApiState,
+    p: &'a serde_json::Value,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<DispatchOutcome, DispatchError>> + Send + 'a>,
+> {
+    Box::pin(async move {
+        use mako_engine::workflow::Workflow as _;
+        use mako_wim::geraeteubernahme_msbn::{MsbnCommand, WimGeraeteubernahmeMsbnWorkflow};
+        let body: AusbauNachrichtBody = parse_body(p)?;
+        let identity =
+            absicht_identity(s, &body.msba_mp_id, &body.absicht, sparte(&body.sparte)?).await?;
+        let command = MsbnCommand::MeldeAusbau {
+            dokumentennummer: dokumentennummer(body.dokumentennummer.as_deref(), "GAB")?,
+        };
+        let current = mako_engine::process::Process::<
+            WimGeraeteubernahmeMsbnWorkflow,
+            Arc<mako_engine::store_slatedb::SlateDbStore>,
+        >::from_identity(Arc::clone(&s.store), identity.clone())
+        .state()
+        .await?;
+        let out = WimGeraeteubernahmeMsbnWorkflow::handle(&current, command.clone())
+            .map_err(|e| DispatchError::Engine(e.into()))?;
+        super::eog_stammdaten::refuse_what_the_gate_refuses(
+            s,
+            &identity.workflow_id.format_version,
+            &out.outbox,
+        )?;
+        super::dispatch_to_identity::<WimGeraeteubernahmeMsbnWorkflow, _>(s, identity, &[], || {
+            command
+        })
+        .await
+    })
+}
+
+/// MSBN: record the Zählerstand MSCONS (13017 Strom, 13002 Gas) sent to the
+/// MSBA, which closes its window.
+pub(super) fn cmd_wim_geraeteausbau_zaehlerstand_gemeldet<'a>(
+    s: &'a CommandsApiState,
+    p: &'a serde_json::Value,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<DispatchOutcome, DispatchError>> + Send + 'a>,
+> {
+    Box::pin(async move {
+        use mako_wim::geraeteubernahme_msbn::{MsbnCommand, WimGeraeteubernahmeMsbnWorkflow};
+        let body: AusbauNachrichtBody = parse_body(p)?;
+        let nummer = required(
+            body.dokumentennummer.as_deref().unwrap_or_default(),
+            "dokumentennummer",
+        )?
+        .to_owned();
+        let identity =
+            absicht_identity(s, &body.msba_mp_id, &body.absicht, sparte(&body.sparte)?).await?;
+        super::dispatch_to_identity::<WimGeraeteubernahmeMsbnWorkflow, _>(s, identity, &[], || {
+            MsbnCommand::ZaehlerstandGemeldet {
+                dokumentennummer: nummer,
+            }
+        })
+        .await
+    })
+}
+
 /// The MSBN sends its ORDERS and opens the process the MSBA's ORDRSP resumes
 /// by `SG1 RFF+ON`; the rendered ORDERS passes the gate before anything is
 /// written.
@@ -1428,7 +1614,7 @@ async fn send_msbn_auftrag(
     {
         use mako_engine::workflow::Workflow as _;
         let out = WimGeraeteubernahmeMsbnWorkflow::handle(&Default::default(), command.clone())
-            .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+            .map_err(|e| DispatchError::Engine(e.into()))?;
         super::eog_stammdaten::refuse_what_the_gate_refuses(
             state,
             &latest_format_version(),
@@ -1541,7 +1727,7 @@ pub(super) fn cmd_reading_complaint<'a>(
             sent_at: time::OffsetDateTime::now_utc(),
         };
         let out = GpkeDatenabrufWorkflow::handle(&Default::default(), cmd.clone())
-            .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+            .map_err(|e| DispatchError::Engine(e.into()))?;
         super::eog_stammdaten::refuse_what_the_gate_refuses(state, &fv, &out.outbox)?;
         let process_id = spawn_process::<GpkeDatenabrufWorkflow>(
             &state.store,
@@ -1553,5 +1739,115 @@ pub(super) fn cmd_reading_complaint<'a>(
         )
         .await?;
         Ok(DispatchOutcome::Spawned { process_id })
+    })
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GeraeteuebernahmeAntwortBody {
+    /// The MSBN that sent the ORDERS.
+    msbn_mp_id: String,
+    /// 17009 (Gerätewechselabsicht) or 17001 (Bestellung).
+    pid: u32,
+    /// The ORDERS' `BGM` DE 1004, echoed in the answer's `SG1 RFF+ON`.
+    dokumentennummer: String,
+    /// `SG2 AJT` DE 4465 out of the column's Entscheidungsbaum; its Cluster
+    /// picks Zustimmung or Ablehnung.
+    antwort_code: String,
+    #[serde(default)]
+    bemerkung: Option<String>,
+    /// `SG6 CTA`/`COM` — Muss on 19001 and 19002.
+    #[serde(default)]
+    ansprechpartner: Option<mako_wim::geraeteubernahme::Ansprechpartner>,
+    /// `SG3 NAD+Z22` — Muss on a 19015 with `ZB5`.
+    #[serde(default)]
+    lieferadresse: Option<mako_wim::geraeteubernahme::Lieferadresse>,
+    /// `SG3 NAD+VY` — Muss on a 19016 with `Z07`.
+    #[serde(default)]
+    eigentuemer_mp_id: Option<String>,
+}
+
+/// MSBA: answer a received ORDERS 17009 (19015/19016) or 17001 (19001/19002)
+/// out of its Entscheidungsbaum (WiM Teil 1 Kap. 3.1.2 Nr. 2, S. 46; ORDRSP
+/// AHB 1.1b Kap. 4.9–4.10, S. 44–48); the rendered ORDRSP passes the gate
+/// before anything is written.
+pub(super) fn cmd_wim_geraeteuebernahme_beantworten<'a>(
+    s: &'a CommandsApiState,
+    p: &'a serde_json::Value,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<DispatchOutcome, DispatchError>> + Send + 'a>,
+> {
+    Box::pin(async move {
+        use mako_engine::workflow::Workflow as _;
+        use mako_wim::geraeteubernahme::{AntwortAngaben, WORKFLOW_NAME};
+        use mako_wim::{GeraeteubernahmeCommand, WimGeraeteubernahmeWorkflow};
+        let body: GeraeteuebernahmeAntwortBody = parse_body(p)?;
+        if !matches!(body.pid, 17_009 | 17_001) {
+            return Err(DispatchError::InvalidPayload(format!(
+                "\"pid\" names the ORDERS answered, 17009 or 17001; got {}",
+                body.pid
+            )));
+        }
+        let msbn = required(&body.msbn_mp_id, "msbn_mp_id")?;
+        let nummer = required(&body.dokumentennummer, "dokumentennummer")?;
+        // The ORDERS was keyed on its receiver at ingest; the answering party is
+        // whichever own MSB it was addressed to.
+        let mut found = Vec::new();
+        for own in s.parties.own_mp_ids() {
+            if s.parties.ahb_rolle(own) != Some("MSB") {
+                continue;
+            }
+            let key = crate::orchestrator::market_reference::order(
+                mako_service::market_reference::Direction::Inbound,
+                (msbn, "MSB"),
+                (own, "MSB"),
+                nummer,
+                body.pid,
+            )
+            .key("");
+            match super::find_identity(s, &key, WORKFLOW_NAME).await {
+                Ok(identity) => found.push(identity),
+                Err(DispatchError::ProcessNotFound { .. }) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        let identity = match <[_; 1]>::try_from(found) {
+            Ok([identity]) => identity,
+            Err(found) if found.is_empty() => {
+                return Err(DispatchError::ProcessNotFound {
+                    business_key: format!("{}:{msbn}:{nummer}", body.pid),
+                    workflow_name: WORKFLOW_NAME,
+                });
+            }
+            Err(_) => {
+                return Err(DispatchError::InvalidPayload(format!(
+                    "ORDERS {nummer} from {msbn} reached more than one own MSB"
+                )));
+            }
+        };
+        let cmd = GeraeteubernahmeCommand::DispatchAntwort {
+            antwort_code: required(&body.antwort_code, "antwort_code")?.to_owned(),
+            bemerkung: body.bemerkung,
+            angaben: AntwortAngaben {
+                ansprechpartner: body.ansprechpartner,
+                lieferadresse: body.lieferadresse,
+                eigentuemer: body
+                    .eigentuemer_mp_id
+                    .as_deref()
+                    .map(|id| required(id, "eigentuemer_mp_id").map(MarktpartnerCode::new))
+                    .transpose()?,
+            },
+        };
+        super::dispatch_to_identity_in_version::<WimGeraeteubernahmeWorkflow, _>(
+            s,
+            identity,
+            move |current, fv| {
+                let out = WimGeraeteubernahmeWorkflow::handle(current, cmd.clone())
+                    .map_err(|e| DispatchError::Engine(e.into()))?;
+                super::eog_stammdaten::refuse_what_the_gate_refuses(s, fv, &out.outbox)?;
+                Ok(cmd)
+            },
+        )
+        .await
     })
 }

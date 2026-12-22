@@ -397,7 +397,7 @@ pub(super) async fn dispatch_wim_ersteinbau_information(
                 versandtag,
             };
             let output = WimErsteinbauWorkflow::handle(current, cmd.clone())
-                .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+                .map_err(|e| DispatchError::Engine(e.into()))?;
             for notice in output
                 .outbox
                 .iter()

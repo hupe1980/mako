@@ -237,3 +237,92 @@ fn e_0607_reaches_every_code_it_can_decide() {
          has outlived the limitation it records"
     );
 }
+
+// ── The Produktpaket walk (UTILMD AHB Strom 2.2 Kap. 5.3) ────────────────────
+
+/// An inbound Anmeldung whose Paket says `Z02` reaches the NB's walk as
+/// „in Teilen": the Paket is applied without the product the Marktlokation
+/// cannot offer, and the walk stops there. Read as `Z01` the NB would refuse
+/// a Zuordnung the LF agreed to take partially.
+#[test]
+fn an_inbound_z02_paket_reaches_the_walk_in_teilen() {
+    use edi_energy::utilmd_codes::{
+        BilanzkreisId, Produkt, Produktart, Produktpaket, Transaktionsgrund, Umsetzungsgrad, dtm,
+        optionales_produkt, transaktionsgrund,
+    };
+    use mako_pruefung::nb::produktpaket::{
+        PaketEntscheidung, PaketZurPruefung, Umsetzungsvorgabe, waehle_produktpaket,
+    };
+
+    let bk = BilanzkreisId::new("11XBK-STD------Y").unwrap();
+    let paket = Produktpaket::mit_umsetzung(
+        1,
+        &bk,
+        Umsetzungsgrad::InTeilen,
+        [
+            Produkt::mit_eigenschaft("9991000002107").unwrap(), // iMS
+            Produkt::mit_eigenschaft("9991000002785").unwrap(), // Kraft / Licht
+        ],
+    );
+    let bytes = edi_energy::builders::UtilmdBuilder::new(edi_energy::Release::new("S2.1"))
+        .pruefidentifikator(edi_energy::Pruefidentifikator::new(55001).unwrap())
+        .sender("4012345000023")
+        .receiver("9900357000004")
+        .document_date("202608280900")
+        .transaction("VORGANG-0001")
+        .date(dtm::BEGINN_ZUM, "202610312300")
+        .transaktionsgrund(Transaktionsgrund::verbrauchende_malo(
+            transaktionsgrund::WECHSEL,
+        ))
+        .produktpaket(paket)
+        .marktlokation("51238696781")
+        .done()
+        .serialize()
+        .expect("serialises");
+    let edi_energy::AnyMessage::Utilmd(msg) = edi_energy::Platform::with_all_profiles()
+        .parse(&bytes)
+        .expect("parses")
+    else {
+        panic!("expected UTILMD");
+    };
+    let tx = msg.transactions().first().expect("one Vorgang").clone();
+
+    let pakete: Vec<PaketZurPruefung<Produkt>> = tx
+        .produktpakete()
+        .expect("readable")
+        .into_iter()
+        .map(|p| {
+            let (immer, nach_vorgabe) = p.produkte.into_iter().partition(|q: &Produkt| {
+                optionales_produkt(&q.produkt_code).is_none_or(|d| d.art == Produktart::Ausschluss)
+            });
+            PaketZurPruefung {
+                paket_id: p.paket_id,
+                umsetzung: match p.umsetzung {
+                    Umsetzungsgrad::Vollumfaenglich => Umsetzungsvorgabe::Vollumfaenglich,
+                    Umsetzungsgrad::InTeilen => Umsetzungsvorgabe::InTeilen,
+                },
+                immer,
+                nach_vorgabe,
+            }
+        })
+        .collect();
+    assert_eq!(pakete[0].umsetzung, Umsetzungsvorgabe::InTeilen);
+
+    // The Marktlokation has no iMS.
+    let d = waehle_produktpaket(&pakete, |p| {
+        p.eigenschaft.as_deref() != Some("9991000002107")
+    });
+    let PaketEntscheidung::Umgesetzt {
+        paket_id: 1,
+        umgesetzt,
+        nicht_umgesetzt,
+    } = d
+    else {
+        panic!("a Z02 Paket is applied in part: {d:?}");
+    };
+    assert_eq!(umgesetzt.len(), 2, "Bilanzkreis and Kraft / Licht");
+    assert_eq!(
+        nicht_umgesetzt[0].eigenschaft.as_deref(),
+        Some("9991000002107")
+    );
+}

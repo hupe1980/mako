@@ -30,7 +30,7 @@ type QuarterValues = Vec<(QuarterHour, Decimal)>;
 // Bound the expanded measure too: a pair of timestamps can describe years of missing rows.
 const MAX_QUARTERS: usize = 35_136;
 
-fn check_size(count: usize) -> ApiResult<()> {
+pub(crate) fn check_size(count: usize) -> ApiResult<()> {
     if count > MAX_QUARTERS {
         return Err(ApiError::bad_request(format!(
             "request exceeds the {MAX_QUARTERS} quarter-hour limit"

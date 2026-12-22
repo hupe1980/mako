@@ -103,7 +103,7 @@ pub fn routes<S: Clone + Send + Sync + 'static>(
         (status = 403, description = "Cedar policy denied this command"),
         (status = 404, description = "No active process for the referenced business key"),
         (status = 412, description = "The incumbent notice awaits a verified confirmation receipt"),
-        (status = 409, description = "duplicate_process (adopt the returned process_id) or invalid_state"),
+        (status = 409, description = "duplicate_process (one live process), ambiguous_process (multiple matches), or invalid_state"),
         (status = 422, description = "Unknown command, invalid command envelope or payload, or ESA consent denied"),
         (status = 501, description = "Command registered but not dispatchable in this release"),
         (status = 503, description = "Required market data or the idempotency record is unavailable, or an ESA withdrawal is pending"),
@@ -371,9 +371,9 @@ pub(crate) async fn handle_command(
                 .with_code("invalid_payload")
                 .into_response();
         }
-        Err(DispatchError::ReadingOrderMismatch { open_orders }) => {
+        Err(DispatchError::OrderReferenceMismatch { open_orders }) => {
             return ApiError::conflict_with(
-                "reading_order_mismatch",
+                "order_reference_mismatch",
                 "Select one of the open orders for this document.".to_owned(),
                 serde_json::json!({"open_orders":open_orders}),
             )
@@ -413,16 +413,10 @@ pub(crate) async fn handle_command(
             business_key,
             count,
         }) => {
-            tracing::error!(
-                business_key = %business_key,
-                count        = count,
-                "ERP dispatch: multiple active processes for business key — data integrity issue",
-            );
             return ApiError::conflict_with(
                 "ambiguous_process",
                 format!(
-                    "{count} active processes found for business key {business_key:?}; \
-                     expected exactly one. This indicates a data integrity issue."
+                    "{count} processes match {business_key:?}. Check the transaction reference."
                 ),
                 serde_json::json!({ "business_key": business_key, "count": count }),
             )
@@ -450,22 +444,14 @@ pub(crate) async fn handle_command(
             .into_response();
         }
         Err(DispatchError::Engine(e)) => {
-            // InvalidState is a business-logic conflict (e.g. bestaetigen on an
-            // already-accepted process) — map to 409 so callers can distinguish
-            // it from a true server error.
-            if e.as_workflow_error().is_some_and(|w| w.is_invalid_state()) {
+            if let Some(refusal) = workflow_refusal(&e) {
                 tracing::warn!(
                     idempotency_key = %idempotency_key,
                     command         = %cmd_lower,
                     error           = %e,
-                    "ERP dispatch: command rejected — invalid state transition",
+                    "ERP dispatch: command refused by the workflow",
                 );
-                return ApiError::conflict_with(
-                    "invalid_state",
-                    e.to_string(),
-                    serde_json::json!({}),
-                )
-                .into_response();
+                return refusal.into_response();
             }
             // The engine's own text names stores and keys; it is logged under
             // the `error_id` the body carries and never echoed.
@@ -624,4 +610,79 @@ pub(super) async fn dispatch_command_als(
             .process_initiated(crate::orchestrator::process_family::from_command(command));
     }
     outcome
+}
+
+/// The answer to a command the workflow refused: the caller's mistake, never a
+/// 500. A step in the wrong state is a conflict (`invalid_state`); a command
+/// the state does not admit (`command_rejected`) or whose payload fails the
+/// workflow's own validation (`invalid_payload`) is unprocessable; a PID
+/// without an implementation is `not_implemented`. `None` leaves the store's
+/// and the handler's own failures to the 500 path.
+pub(super) fn workflow_refusal(e: &mako_engine::error::EngineError) -> Option<ApiError> {
+    use mako_engine::error::WorkflowError as W;
+    Some(match e.as_workflow_error()? {
+        W::InvalidState { .. } => {
+            ApiError::conflict_with("invalid_state", e.to_string(), serde_json::json!({}))
+        }
+        W::CommandRejected { .. } => {
+            ApiError::unprocessable(e.to_string()).with_code("command_rejected")
+        }
+        W::ValidationFailed { .. } => {
+            ApiError::unprocessable(e.to_string()).with_code("invalid_payload")
+        }
+        W::NotImplemented { .. } => {
+            ApiError::not_implemented(e.to_string()).with_code("not_implemented")
+        }
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::workflow_refusal;
+    use axum::{http::StatusCode, response::IntoResponse as _};
+    use mako_engine::error::{EngineError, WorkflowError};
+
+    async fn answer(e: WorkflowError) -> (StatusCode, serde_json::Value) {
+        let response = workflow_refusal(&EngineError::from(e))
+            .expect("a workflow refusal is the caller's")
+            .into_response();
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        (status, serde_json::from_slice(&body).expect("json"))
+    }
+
+    /// A workflow's refusal is answered as the caller's mistake, each kind
+    /// with its own code; only the handler's own failure is left to the 500.
+    #[tokio::test]
+    async fn a_workflow_refusal_is_never_a_server_error() {
+        for (e, status, code) in [
+            (
+                WorkflowError::invalid_state("Bestaetigt", "Gesendet"),
+                StatusCode::CONFLICT,
+                "invalid_state",
+            ),
+            (
+                WorkflowError::rejected("no such Belegnummer"),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "command_rejected",
+            ),
+            (
+                WorkflowError::validation("ausgebaut_am lies ahead"),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_payload",
+            ),
+            (
+                WorkflowError::not_implemented(99_999),
+                StatusCode::NOT_IMPLEMENTED,
+                "not_implemented",
+            ),
+        ] {
+            let (got, body) = answer(e).await;
+            assert_eq!((got, body["code"].as_str()), (status, Some(code)), "{body}");
+        }
+        assert!(workflow_refusal(&EngineError::from(WorkflowError::other("bug"))).is_none());
+    }
 }

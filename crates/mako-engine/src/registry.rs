@@ -612,6 +612,7 @@ impl ProcessRegistry for InMemoryProcessRegistry {
         process_id: crate::ids::ProcessId,
         identity: ProcessIdentity,
     ) -> Result<(), EngineError> {
+        crate::event_store::validate_correlation_tag(tag)?;
         self.correlated
             .write()
             .await
@@ -624,6 +625,7 @@ impl ProcessRegistry for InMemoryProcessRegistry {
         tenant_id: TenantId,
         tag: &str,
     ) -> Result<Vec<ProcessIdentity>, EngineError> {
+        crate::event_store::validate_correlation_tag(tag)?;
         let guard = self.correlated.read().await;
         let result = guard
             .iter()
@@ -639,6 +641,7 @@ impl ProcessRegistry for InMemoryProcessRegistry {
         tag: &str,
         process_id: crate::ids::ProcessId,
     ) -> Result<(), EngineError> {
+        crate::event_store::validate_correlation_tag(tag)?;
         self.correlated
             .write()
             .await
@@ -666,6 +669,35 @@ mod tests {
 
     fn tid() -> TenantId {
         TenantId::new()
+    }
+
+    /// The in-memory registry refuses every tag the SlateDB one refuses: a test
+    /// double that accepts a `/` lets a key builder pass every workflow test and
+    /// fail on the first production lookup.
+    #[tokio::test]
+    async fn the_in_memory_registry_refuses_a_tag_production_refuses() {
+        let registry = InMemoryProcessRegistry::default();
+        let identity = make_identity();
+        for tag in ["a/b", "", "nul\0"] {
+            assert!(
+                registry.lookup_correlated(tid(), tag).await.is_err(),
+                "{tag:?}"
+            );
+            assert!(
+                registry
+                    .register_correlated(tid(), tag, identity.process_id, identity.clone())
+                    .await
+                    .is_err(),
+                "{tag:?}"
+            );
+            assert!(
+                registry
+                    .remove_correlated(tid(), tag, identity.process_id)
+                    .await
+                    .is_err()
+            );
+        }
+        assert!(registry.lookup_correlated(tid(), "a:b").await.is_ok());
     }
 
     #[test]

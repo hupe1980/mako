@@ -132,7 +132,7 @@ pub async fn run_sperr_sequence(
                     zustellung: "brieflich".into(),
                     grund: "Zahlungsverzug trotz Mahnung und Sperrandrohung (§41f Abs. 1 EnWG)"
                         .into(),
-                    abwendungsvereinbarung_angebot_faellig: true,
+                    abwendungsvereinbarung: crate::events::InstallmentTerms::for_arrears(verzug_ct),
                     voraussichtliche_kosten_ct: crate::events::ExpectedCosts {
                         unterbrechung: sperrkosten,
                         wiederherstellung: entsperrkosten,

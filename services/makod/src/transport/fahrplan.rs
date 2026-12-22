@@ -44,6 +44,8 @@ struct Release {
 // govern this release, even when today's portfolio differs.
 #[derive(Deserialize)]
 struct Replay {
+    seq: u64,
+    differences: Vec<String>,
     day: String,
     at: String,
     identical: bool,
@@ -55,7 +57,18 @@ struct Replay {
 
 #[derive(Deserialize)]
 struct AuctionReplay {
+    auction: String,
+    seq: u64,
+    digest_recorded: String,
     identical: bool,
+    problem: Option<String>,
+}
+
+fn valid_digest(digest: &str) -> bool {
+    digest.len() == 64
+        && digest
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 #[derive(Deserialize)]
@@ -111,18 +124,26 @@ impl Nomination {
             replay.identical
                 && replay.digest_recorded == self.release.digest
                 && replay.digest_recomputed == self.release.digest
-                && self.release.digest.len() == 64
-                && self
-                    .release
-                    .digest
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+                && replay.differences.is_empty()
+                && valid_digest(&self.release.digest),
             "day-ahead replay does not confirm the released orders"
         );
-        ensure!(
-            replay.intraday.iter().all(|r| r.identical),
-            "intraday replay differs from release"
-        );
+        // Each auction builds on the position left by the preceding releases.
+        let mut previous = ("", replay.seq);
+        for entry in &replay.intraday {
+            let auction = entry.auction.as_str();
+            ensure!(
+                matches!(auction, "ida1" | "ida2" | "ida3")
+                    && auction > previous.0
+                    && entry.seq > previous.1,
+                "invalid intraday auction or journal order"
+            );
+            ensure!(
+                entry.identical && entry.problem.is_none() && valid_digest(&entry.digest_recorded),
+                "intraday replay does not confirm {auction}"
+            );
+            previous = (auction, entry.seq);
+        }
         let mut routes = Sha256::new();
         let mut hash = Sha256::new();
         hash.update(format!("{}|{}\n", self.day, self.quarters));

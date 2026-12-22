@@ -127,6 +127,7 @@ mod e2e_loopback;
 mod e2e_mabis;
 mod e2e_mabis_dispatch;
 mod e2e_mabis_listen;
+mod e2e_mabis_zuordnungsermaechtigung;
 mod e2e_msb_receivers;
 mod e2e_mscons_values_reach_the_erp;
 mod e2e_nb_lf_combined_strom;

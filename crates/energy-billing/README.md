@@ -60,7 +60,7 @@ a key it does not define; `build_engine()` routes it to its providers.
 | `STROM` | `ElectricityProvider` / `DynamicElectricityProvider` | SLP/RLM, HT/NT, block tariffs; § 41a EnWG dynamic tariff (iMSys required) |
 | `WAERMEPUMPE`, `WALLBOX` | `ControllableLoadProvider` | § 14a EnWG Modul 1/2/3 (BK8-22/010-A) |
 | `GAS` | `GasProvider` | Brennwertkorrektur, Energiesteuer, BEHG CO₂ price |
-| `WAERME` | `HeatProvider` | AVBFernwärmeV § 24 Preisgleitklausel, CO2KostAufG, § 14 WPG |
+| `WAERME` | `HeatProvider` | AVBFernwärmeV § 24 Abs. 4 Preisgleitklausel, FFVAV § 5, CO2KostAufG § 3 |
 | `WASSER` | `WaterProvider` | Trinkwasser 7 % USt, gesplittete Abwassergebühr |
 | `SOLAR` | `SolarProvider` | § 42a Abs. 4 EnWG Mieterstrom-Preisdeckel, § 42b EnWG GGV, § 9 Abs. 1 Nr. 3 StromStG |
 | `EEG` | `EegProvider` | Supplier-side feed-in credit at the configured rate |

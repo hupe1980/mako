@@ -623,6 +623,51 @@ pub async fn coverage(
     if last >= von {
         let start = tagesbeginn(sparte, von);
         let end = tagesbeginn(sparte, last.next_day().unwrap_or(last));
+        let instant = |at| {
+            crate::calendar::as_timestamp(at).map_err(|e| store_failure("coverage calendar", e))
+        };
+        let channels = repo
+            .store()
+            .completeness(instant(start)?, instant(end)?)
+            .by_day()
+            .malo(malo_id)
+            .and_then(|query| {
+                query.column_eq(
+                    crate::store::TENANT_COL,
+                    datafusion::scalar::ScalarValue::Utf8(Some(tenant.to_owned())),
+                )
+            })
+            .map_err(|e| store_failure("coverage scope", e))?
+            .run()
+            .await
+            .map_err(|e| store_failure("coverage grid", e))?;
+        // A register may change cadence. Only a single active grid can supply
+        // a whole-day expectation. Exact spans still catch overlaps hiding gaps.
+        let mut grids = BTreeMap::new();
+        for channel in channels {
+            if channel.sparte != sparte
+                || !channel
+                    .obis_code
+                    .parse()
+                    .is_ok_and(crate::domain::register::is_energy_register)
+            {
+                continue;
+            }
+            for day in channel.days.into_iter().filter(|day| day.actual != 0) {
+                grids
+                    .entry((day.day, channel.obis_code.clone()))
+                    .and_modify(|grid| *grid = None)
+                    .or_insert(Some(day));
+            }
+        }
+        let incomplete: std::collections::BTreeSet<_> = grids
+            .into_values()
+            .flatten()
+            .filter(|day| {
+                day.expected > 0 && (day.missing > 0 || day.surplus > 0 || day.not_billable > 0)
+            })
+            .map(|day| day.day)
+            .collect();
         let reads = repo
             .query(&TimeSeriesQuery {
                 malo_id: malo_id.to_owned(),
@@ -674,7 +719,13 @@ pub async fn coverage(
             );
             tage.push(Tag {
                 tag: d.to_string(),
-                zustand: tageszustand(s, e, &registers, &abschnitte, &korrekturen),
+                zustand: if crate::calendar::meter_date(d)
+                    .is_some_and(|date| incomplete.contains(&date))
+                {
+                    Tageszustand::Fehlt
+                } else {
+                    tageszustand(s, e, &registers, &abschnitte, &korrekturen)
+                },
             });
             if d >= last {
                 break;

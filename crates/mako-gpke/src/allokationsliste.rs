@@ -41,25 +41,6 @@ use mako_engine::{
 /// Workflow name for the GPKE Allokationsliste / bilanzierte Menge process.
 pub const WORKFLOW_NAME: &str = "gpke-allokationsliste";
 
-/// The LF Gas registration of the MMM subscription receiver (ORDRSP AHB 1.1b ch. 4.2).
-pub struct GasSupplierReplies;
-
-impl mako_engine::builder::EngineModule for GasSupplierReplies {
-    fn name(&self) -> &'static str {
-        "gpke"
-    }
-
-    fn register_pids(&self, router: &mut mako_engine::pid_router::PidRouter) {
-        router.register(19_110, WORKFLOW_NAME);
-    }
-
-    fn drivers(&self) -> Vec<mako_engine::driver::WorkflowDriver> {
-        vec![mako_engine::driver::WorkflowDriver::of::<
-            GpkeAllokationslisteWorkflow,
-        >(WORKFLOW_NAME)]
-    }
-}
-
 /// ORDERS PIDs sent by LF (or other party) to NB requesting allocation data.
 ///
 /// | PID   | ⚡ | 🔥 | Description |

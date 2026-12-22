@@ -1,18 +1,18 @@
 //! REST API for submitting raw EDIFACT messages directly to makod.
 //!
 //! This provides an HTTP alternative to AS4 transport: operators can POST a
-//! raw EDIFACT interchange (or single message) and receive a structured JSON
+//! complete EDIFACT interchange and receive a structured JSON
 //! response describing how each message was parsed and routed.
 //!
 //! ## Endpoints
 //!
 //! ### `POST /edifact`
 //!
-//! Submit a raw EDIFACT interchange or single message.
+//! Submit a complete EDIFACT interchange.
 //!
 //! **Request**
 //! - `Content-Type: text/plain; charset=utf-8` (or `application/octet-stream`)
-//! - Body: raw EDIFACT bytes (UNB envelope optional; bare UNH…UNT also accepted)
+//! - Body: raw EDIFACT bytes from UNB through UNZ, optionally prefixed by UNA
 //!
 //! **Response `200 OK`** — at least one message parsed and routed successfully:
 //! ```json
@@ -483,10 +483,7 @@ pub(crate) async fn reject_broken_interchange(
                 "UNPARSEABLE".to_owned(),
             ),
             Ok(m) => (
-                "interchange_rejected: the Übertragungsdatei carries a syntax error \
-                 in another message, so none of its messages is processed \
-                 (CONTRL AHB 1.0 Kap. 1.2)"
-                    .to_owned(),
+                "interchange_rejected: the Übertragungsdatei failed validation".to_owned(),
                 m.try_message_type()
                     .map(|t| t.to_string())
                     .unwrap_or_default(),
@@ -517,12 +514,16 @@ pub(crate) async fn reject_broken_interchange(
                 .emit_message_syntax_errors(edifact, header, &fehler, received_at, receipt)
                 .await
         }
-        crate::contrl_ack::Syntaxpruefung::Uebertragungsdatei(code) => {
+        // A clean message scan cannot overturn a failed whole-file check.
+        verdict => {
+            let code = match verdict {
+                crate::contrl_ack::Syntaxpruefung::Uebertragungsdatei(code) => code,
+                _ => crate::contrl_ack::SyntaxFehler::UngueltigerWert,
+            };
             contrl_svc
                 .emit_syntax_error(edifact, header, code, received_at, receipt)
                 .await
         }
-        crate::contrl_ack::Syntaxpruefung::Fehlerfrei => Ok(()),
     };
     if let Err(e) = sent {
         state
@@ -1193,23 +1194,8 @@ async fn ingest_report(
     // after the loop (CONTRL AHB 1.0 Kap. 1.2: one CONTRL per interchange, not per message).
     let mut parsed_msgs: Vec<AnyMessage> = Vec::new();
 
-    // ── Parse interchange (single pass) ──────────────────────────────────────
-    //
-    // `parse_interchange_full` parses the entire UNB…UNZ envelope in one shot
-    // and returns a `ParsedInterchange` with the interchange header and all
-    // contained messages.  A single parse is used for three reasons:
-    //
-    // 1. **Correctness**: `InterchangeHeader::test_indicator` must be checked
-    //    *before* dispatching any messages (§AF Kap. 3).  Doing this in a separate
-    //    pre-scan parse would double-charge CPU for every production request.
-    //
-    // 2. **Richer context**: each `MessageEnvelope` carries the interchange
-    //    header alongside the message, so the § 147 AO / GoBD `AuditContext` for
-    //    `UnknownPid` rejections can include the interchange sender/receiver/ref
-    //    instead of synthesising a timestamp-only context.
-    //
-    // 3. **Structural validation**: `ParsedInterchange::is_structurally_valid()`
-    //    checks UNZ message-count and control-ref integrity in one expression.
+    // Validate the entire file before dispatch. The streaming parser is only
+    // for collecting per-message evidence if that check fails.
     let pi = match state.platform.parse_interchange_full(&body[..]) {
         Ok(pi) => pi,
         Err(e) => {

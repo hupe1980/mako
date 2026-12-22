@@ -16,7 +16,7 @@ records `makod`'s process events and fans them out; `processd` decides.
 | **Consumes** | `de.mako.engine.*` from `makod` at `[webhook] inbound_path` (HMAC) |
 | **Depends on** | makod |
 
-The event endpoint checks the source tenant and any `tenantid` before recording a delivery. A rejected envelope leaves its ID available for a corrected, signed retry.
+The event endpoint checks the source tenant and any `tenantid` before recording a delivery. A rejected envelope leaves its ID available for a corrected, signed retry. During the seven-day deduplication window, reuse the exact body for a retry or expect `409 event_delivery_conflict`.
 
 A signed Anmeldung retains its original receipt time. The supply view lists unresolved applications in `unmeasured_applications` until the NB assigns a share or decides the application.
 
@@ -63,14 +63,14 @@ Every `GET` returns `rubo4e::current` types and every `PUT` passes the BO4E
 gate. The full table is the operator guide's [Endpoints](https://hupe1980.github.io/mako/docs/services/marktd/#endpoints);
 OpenAPI 3.1 at `/api/v1/openapi.json`, committed as `openapi.json`.
 
-marktd republishes engine notifications under its own tenant source and event ID, retaining the handling labels and occurrence time and deriving the subscriber role locally. MSB subscribers receive Sperrung and Datenabruf events from workflows ending in `-msb`. Supply events identify the originating process in the CloudEvent subject. A confirmed supplier switch retains the outgoing LF through its inclusive end date. For event routing and dated Gas billing data, see the [operator guide](../../site/content/docs/services/marktd.md).
+marktd republishes engine notifications under its own tenant source and event ID, retaining the handling labels and occurrence time and deriving the subscriber role locally. MSB subscribers receive Sperrung and Datenabruf events from workflows ending in `-msb`. Supply events identify the originating process in the CloudEvent subject. Lieferende closes only the named supplier’s assignment on the reported date. A confirmed supplier switch retains the outgoing LF through its inclusive end date. For event routing and dated Gas billing data, see the [operator guide](../../site/content/docs/services/marktd.md).
 
 ## Configuration
 
 - `[markt] tenant`, `[database] url`.
 - `[makod]` (`base_url`, `api_key`), `[webhook] inbound_secret`.
-- `[oidc]` — without it and `inbound_secret` marktd refuses to start, unless
-  `allow_insecure_no_auth = true`.
+- `[oidc]` and `webhook.inbound_secret` are required for startup outside development.
+  Every event requires a valid signature, including in development.
 - `[mmma_import]` for the automated Mehr-/Mindermengenpreise import.
 
 The [operator guide](https://hupe1980.github.io/mako/docs/services/marktd/)

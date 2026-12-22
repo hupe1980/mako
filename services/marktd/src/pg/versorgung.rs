@@ -674,41 +674,21 @@ impl PgVersorgungsStatusRepository {
         Ok(true)
     }
 
-    /// End a running assignment — `lf_mp_id = None` ends every one of them,
-    /// which is what an untranchierte Marktlokation's Abmeldung means.
-    ///
-    /// Announced assignments are preserved, so a pending supplier switch
-    /// survives the outgoing supplier's departure. `lieferende` defaults to
-    /// today (Berlin civil date) when the process carries no date.
-    ///
-    /// Returns `false` when the call changes nothing — no running assignment
-    /// ended and the same Lieferende is already recorded. A deployment that is
-    /// NB and LF at once delivers the confirmation twice, once from each side's
-    /// process, and the second must not announce the § 38 gap again.
+    /// Return true only if the named supplier's assignment changes.
     pub async fn end_supply_tx(
         conn: &mut PgConnection,
         malo_id: &MaloId,
         tenant: &str,
-        lf_mp_id: Option<&str>,
+        lf_mp_id: &str,
         nb_mp_id: &str,
-        lieferende: Option<Date>,
-        process_id: Option<uuid::Uuid>,
+        lieferende: Date,
+        process_id: uuid::Uuid,
     ) -> Result<bool, MdmError> {
-        let lieferende = lieferende.unwrap_or_else(crate::handlers::malo::today_berlin);
-        ensure_root(&mut *conn, malo_id, tenant, nb_mp_id).await?;
-        let recorded: Option<Date> = sqlx::query_scalar(
-            "SELECT lieferende FROM versorgungsstatus WHERE malo_id = $1 AND tenant = $2",
-        )
-        .bind(malo_id.as_ref())
-        .bind(tenant)
-        .fetch_one(&mut *conn)
-        .await
-        .map_err(internal)?;
         lock_supply(conn, malo_id, tenant).await?;
         let ended = sqlx::query(
             "UPDATE lf_zuordnung SET status = 'Abgeloest', zuordnungsende = $4, updated_at = now()
              WHERE malo_id = $1 AND tenant = $2 AND status <> 'Angekuendigt'
-               AND ($3::text IS NULL OR lf_mp_id = $3)
+               AND lf_mp_id = $3
                AND (zuordnungsbeginn IS NULL OR zuordnungsbeginn <= $4)
                AND (zuordnungsende IS NULL OR zuordnungsende > $4 OR
                     (status = 'Aktiv' AND zuordnungsende = $4))",
@@ -720,7 +700,7 @@ impl PgVersorgungsStatusRepository {
         .execute(&mut *conn)
         .await
         .map_err(super::write_error)?;
-        if ended.rows_affected() == 0 && recorded == Some(lieferende) {
+        if ended.rows_affected() == 0 {
             return Ok(false);
         }
 
@@ -1109,33 +1089,19 @@ impl PgVersorgungsStatusRepository {
         tx.commit().await.map_err(internal)
     }
 
-    /// End a running assignment, preserving every pending announcement.
-    ///
-    /// Called when a Lieferende (`de.mako.engine.process.completed`) is
-    /// processed. Removes the running assignments named by `lf_mp_id` — or
-    /// **all** of them when it is `None`, which is what an untranchierte
-    /// Marktlokation's Abmeldung means — and leaves the announced ones intact
-    /// so a pending supplier switch is not lost.
-    ///
-    /// `lieferstatus` becomes `Unbeliefert` only once no running assignment is
-    /// left: on a tranchierte Marktlokation one LFA leaving does not make the
-    /// Marktlokation unsupplied, and treating it as if it did would trigger a
-    /// §38 EnWG Ersatzversorgung for a Marktlokation that still has suppliers.
-    ///
-    /// The NB is responsible for activating Ersatz/Grundversorgung (§38 EnWG)
-    /// when `lieferstatus` becomes `Unbeliefert` and nothing is announced.
-    /// Appends to `versorgungsstatus_history` on every successful write.
+    /// End the named supplier's assignment, preserving pending announcements.
     pub async fn end_supply(
         &self,
         malo_id: &MaloId,
         tenant: &str,
-        lf_mp_id: Option<&str>,
+        lf_mp_id: &str,
         nb_mp_id: &str,
-        process_id: Option<uuid::Uuid>,
+        lieferende: Date,
+        process_id: uuid::Uuid,
     ) -> Result<(), MdmError> {
         let mut tx = self.pool.begin().await.map_err(internal)?;
         Self::end_supply_tx(
-            &mut tx, malo_id, tenant, lf_mp_id, nb_mp_id, None, process_id,
+            &mut tx, malo_id, tenant, lf_mp_id, nb_mp_id, lieferende, process_id,
         )
         .await?;
         tx.commit().await.map_err(internal)

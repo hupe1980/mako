@@ -325,11 +325,8 @@ fn judge_envelope(secret: &str, d: &Delivery) -> Result<Value, String> {
             return Err(format!("the CloudEvent has no `{attr}`"));
         }
     }
-    mako_service::webhook::require_event_id(
-        signed_id.as_ref(),
-        ce["id"].as_str().unwrap_or_default(),
-    )
-    .map_err(|_| "webhook-id does not match the CloudEvent id".to_owned())?;
+    mako_service::webhook::require_event_id(&signed_id, ce["id"].as_str().unwrap_or_default())
+        .map_err(|_| "webhook-id does not match the CloudEvent id".to_owned())?;
     Ok(ce)
 }
 
@@ -386,7 +383,7 @@ fn judge_replay(
 /// The service's inbound routes accept a signed event, again under the same
 /// id, and refuse it unsigned.
 async fn inbound(ctx: &Ctx, suite: &dyn Suite) {
-    for route in suite.inbound() {
+    for route in suite.inbound(&ctx.target.tenant) {
         let name = Probe::Inbound(route.path.into());
         let Some(secret) = ctx.target.inbound_secret.as_deref() else {
             ctx.report.skipped(name, Reason::MissingInboundSecret);
@@ -422,6 +419,18 @@ async fn inbound(ctx: &Ctx, suite: &dyn Suite) {
             ctx.report.broken(
                 name,
                 format!("unclassified delivery expected 422, got {refusal:?}"),
+            );
+            continue;
+        }
+        let mut wrong = route.event.clone();
+        wrong["source"] = mako_service::source("productd", &ctx.target.tenant).into();
+        let refusal = post(&wrong.to_string(), true)
+            .await
+            .map(|r| r.status.as_u16());
+        if !matches!(refusal, Ok(401)) {
+            ctx.report.broken(
+                name,
+                format!("unexpected publisher expected 401, got {refusal:?}"),
             );
             continue;
         }

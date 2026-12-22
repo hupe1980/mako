@@ -27,13 +27,8 @@ use crate::calendar::{as_time, as_timestamp};
 
 /// Request body for `POST /api/v1/meter-reads/{malo_id}/substitute`.
 ///
-/// There is no method to choose. `metering::vee::substitute` applies the
-/// MeteringCode 2006 rule: a gap of up to two hours between validated measured
-/// values is interpolated (`Z92`), a longer gap — or one at the edge of the
-/// data — takes the mean of the same slot on the previous days of the same day
-/// class (`ZJ2` Strom, `Z95` Gas), and a slot no rule can fill is refused,
-/// never invented.
-#[derive(Debug, serde::Deserialize)]
+/// The selected calculation chooses a method for each gap.
+#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SubstituteRequest {
     /// Gap start (UTC, RFC3339).
@@ -49,6 +44,10 @@ pub struct SubstituteRequest {
     /// Werktage, but only one Saturday. It also supplies the measured values an
     /// interpolation is bracketed by.
     pub prior_days: Option<u32>,
+    /// Use the VDE FNN chain for Strom quarter-hours with the BDEW calendar.
+    /// Omit `bundesland` in this mode. Defaults to MeteringCode.
+    #[serde(default)]
+    pub fnn: bool,
     /// The Bundesland whose statutory holidays decide the day class
     /// (`BE`, `NW`, `DE-BY`, …).
     ///
@@ -94,34 +93,26 @@ pub struct SubstituteRequest {
     pub obis_code: Option<String>,
 }
 
-/// `POST /api/v1/meter-reads/{malo_id}/substitute`
+/// Fill a register’s missing or rejected intervals.
 ///
-/// Generate and store § 60 Abs. 1 MsbG substitute values for a gap interval.
-///
-/// This endpoint:
-/// 1. Validates the requested gap window.
-/// 2. Reads the register the gap belongs to, with reference data either side.
-/// 3. Validates it over the gap window and fills every slot an error finding
-///    covers with `metering::vee::substitute::substitute`.
-/// 4. Stores the generated intervals as `AUTO_SUBSTITUTE` source.
-/// 5. Records each substitution in `substitute_value_log` for § 147 Abs. 1 AO / § 146 Abs. 4 AO (GoBD) audit.
-/// 6. Returns the generated intervals with their methods, codes and references,
-///    and every span that was refused.
-///
-/// **Cedar action**: `write-meter-reads`
+/// MeteringCode uses the supplied or cached Bundesland. For Strom quarter-hours,
+/// set `fnn` and omit `bundesland` to use the BDEW calendar and return MVE IDs.
+/// Billable readings are preserved. Requires `write-timeseries`.
 #[utoipa::path(
     post,
     path = "/api/v1/meter-reads/{malo_id}/substitute",
     tag = "ingest",
     params(("malo_id" = String, Path, description = "11-digit Marktlokations-ID")),
-    request_body(content = serde_json::Value, description = "A `SubstituteRequest`"),
+    request_body = SubstituteRequest,
     extensions(("x-mcp" = json!({"tool":"trigger_substitution","level":"act-with-approval"}))),
     responses(
-        (status = 200, description = "OK", body = serde_json::Value),
+        (status = 200, description = "No intervals written", body = serde_json::Value),
+        (status = 201, description = "Substitute intervals stored", body = serde_json::Value),
         (status = 400, description = "Malformed request", body = mako_service::ApiError),
         (status = 401, description = "No or unverifiable token", body = mako_service::ApiError),
         (status = 403, description = "Cedar refused the action", body = mako_service::ApiError),
         (status = 422, description = "Refused on its content", body = mako_service::ApiError),
+        (status = 503, description = "Storage busy; send the same delivery again", body = mako_service::ApiError),
     )
 )]
 pub async fn post_substitute_values(
@@ -143,7 +134,7 @@ pub async fn post_substitute_values(
 ///
 /// Shared by the HTTP handler (above) and the `trigger_substitution` MCP tool,
 /// so both write substitutes under identical guards: never over a billable
-/// reading, always with a `substitute_value_log` audit row, atomically.
+/// reading, always with a `substitute_value_log` audit row.
 ///
 /// Public so the § 60 Abs. 1 MsbG obligation can be pinned against a real
 /// database rather than only through an authenticated HTTP round trip — the
@@ -155,7 +146,6 @@ pub async fn run_substitute_values(
     malo_id: &str,
     req: &SubstituteRequest,
 ) -> axum::response::Response {
-    use crate::domain::repository::TimeSeriesRepository as _;
     use crate::domain::{IngestionSource, MeterRead, TimeSeriesQuery};
     use metering::QualityFlag;
     use metering::vee::substitute::{Policy, SubstitutionReason};
@@ -217,31 +207,38 @@ pub async fn run_substitute_values(
             }
         }
     };
-    // The request's Land, else the one cached from `marktd` — a local read,
-    // never a call to `marktd` on this path.
-    let land = match req.bundesland.clone() {
-        Some(land) => land,
-        None => match crate::bundesland_cache::lookup(repo.pool(), tenant, malo_id).await {
-            Ok(Some(land)) => land,
-            Ok(None) => {
-                return ApiError::unprocessable(format!(
-                    "bundesland is required: none is cached for MaLo {malo_id} — marktd \
+    let bundesland = if req.fnn {
+        if req.bundesland.is_some() {
+            return unprocessable("omit bundesland for the BDEW calendar".into());
+        }
+        None
+    } else {
+        let land = match req.bundesland.clone() {
+            Some(land) => land,
+            None => match crate::bundesland_cache::lookup(repo.pool(), tenant, malo_id).await {
+                Ok(Some(land)) => land,
+                Ok(None) => {
+                    return ApiError::unprocessable(format!(
+                        "bundesland is required: none is cached for MaLo {malo_id} — marktd \
                      names none for its address, or has not announced it"
-                ))
-                .with_code("BUNDESLAND_UNBEKANNT")
-                .into_response();
-            }
-            Err(e) => {
-                return ApiError::internal(
-                    anyhow::Error::from(e).context(format!("cached Bundesland of {malo_id}")),
-                )
-                .into_response();
-            }
-        },
-    };
-    let bundesland: metering::time::holiday::Bundesland = match land.trim().parse() {
-        Ok(land) => land,
-        Err(e) => return unprocessable(format!("bundesland: {e}")),
+                    ))
+                    .with_code("BUNDESLAND_UNBEKANNT")
+                    .into_response();
+                }
+                Err(e) => {
+                    return ApiError::internal(
+                        anyhow::Error::from(e).context(format!("cached Bundesland of {malo_id}")),
+                    )
+                    .into_response();
+                }
+            },
+        };
+        let bundesland: metering::time::holiday::Bundesland = match land.trim().parse() {
+            Ok(land) => land,
+            Err(e) => return unprocessable(format!("bundesland: {e}")),
+        };
+
+        Some(bundesland)
     };
 
     // Read the register across the reference + gap + trailing window through
@@ -249,12 +246,17 @@ pub async fn run_substitute_values(
     // NOT filter quality: a Faulty/Unknown value is a `NON_BILLABLE` finding,
     // which the substitution replaces and keeps as the original — and which
     // never serves as reference data or brackets an interpolation.
-    let prior_from = gap_from - time::Duration::days(prior_days);
+    let span = time::Duration::days(prior_days);
+    let (Some(prior_from), Some(reference_end)) =
+        (gap_from.checked_sub(span), gap_to.checked_add(span))
+    else {
+        return unprocessable("reference window outside the calendar".into());
+    };
     let resolved = match repo
-        .query(&TimeSeriesQuery {
+        .substitution_inputs(&TimeSeriesQuery {
             malo_id: malo_id.to_string(),
             from: prior_from,
-            to: gap_to + time::Duration::days(prior_days),
+            to: reference_end,
             sparte: None,
             tenant: tenant.to_string(),
         })
@@ -276,6 +278,10 @@ pub async fn run_substitute_values(
     //
     // The target register is the request's when it names one, otherwise the
     // measuring point's dominant energy series.
+    let (resolved, versions): (Vec<_>, Vec<_>) = resolved
+        .into_iter()
+        .map(|observed| (observed.read, observed.version))
+        .unzip();
     let groups = crate::domain::register_groups(&resolved);
     let target: Option<String> = match req.obis_code.as_deref() {
         Some(code) => Some(
@@ -299,7 +305,25 @@ pub async fn run_substitute_values(
             .map(|c| c.to_string());
         code == target
     };
-    let resolved: Vec<MeterRead> = resolved.into_iter().filter(in_target).collect();
+    let (resolved, versions): (Vec<_>, Vec<_>) = resolved
+        .into_iter()
+        .zip(versions)
+        .filter(|(r, _)| in_target(r))
+        .unzip();
+    let observed: std::collections::HashMap<_, _> = resolved
+        .iter()
+        .zip(versions)
+        .filter(|(r, _)| r.dtm_from >= gap_from && r.dtm_from < gap_to)
+        .map(|(r, version)| {
+            (
+                r.dtm_from,
+                crate::store::ObservedReading {
+                    read: r.clone(),
+                    version,
+                },
+            )
+        })
+        .collect();
 
     // The Sparte is authoritative on the stored series the gap belongs to; the
     // request value is only a fallback for a MaLo with no resolved reads. With
@@ -355,7 +379,26 @@ pub async fn run_substitute_values(
         }
     };
 
-    let mut policy = Policy::new(sparte, bundesland, reason);
+    let mut policy = if let Some(land) = bundesland {
+        Policy::metering_code(sparte, land, reason)
+    } else {
+        if sparte != metering::Sparte::Strom
+            || series.resolution() != metering::Resolution::QUARTER_HOUR
+        {
+            return unprocessable("fnn requires a Strom quarter-hour series".into());
+        }
+        let first = mako_fristen::berlin_date(prior_from);
+        let last = mako_fristen::berlin_date(reference_end);
+        let holidays = std::iter::successors(Some(first), |d| d.next_day())
+            .take_while(|d| *d <= last)
+            .filter(|d| mako_fristen::is_bdew_mako_holiday(*d))
+            .filter_map(crate::calendar::meter_date);
+        Policy::strom(
+            metering::vee::substitute::Fristenkalender::new(holidays),
+            reason,
+        )
+    };
+    let bundesland = bundesland.map(|land| land.as_str());
     if req.hold {
         policy = match policy.hold() {
             Ok(p) => p,
@@ -419,26 +462,17 @@ pub async fn run_substitute_values(
         .into_response();
     }
 
-    let reason_str = reason.as_str().to_owned();
     let mut stored = 0usize;
     let mut log_entries: Vec<serde_json::Value> = Vec::new();
     // Intervals left alone because they already carry a billable reading.
     let mut skipped: Vec<String> = Vec::new();
-    // The substitute readings to append, and their per-interval audit tuples
-    // (from, to, method, substitute_kwh, original_kwh).
     let mut substitute_reads: Vec<MeterRead> = Vec::new();
-    let mut audit: Vec<(
-        OffsetDateTime,
-        OffsetDateTime,
-        &'static str,
-        rust_decimal::Decimal,
-        Option<rust_decimal::Decimal>,
-    )> = Vec::new();
+    let mut evidence = std::collections::HashMap::new();
 
     // No second validation pass here: `ValidatedReads::validate` below runs the
     // same one every ingest door runs — split per register, the Sparte's own
     // preset, the grid observed.
-    for entry in &substitutes {
+    for entry in substitutes {
         // A § 60 Abs. 1 MsbG Ersatzwert fills a gap or replaces a rejected
         // value; it never overwrites a billable measurement. A slot already
         // carrying one is left untouched and reported as skipped.
@@ -469,32 +503,28 @@ pub async fn run_substitute_values(
             source: IngestionSource::AutoSubstitute,
             push_session: None,
             quality_warnings: None,
-            sender_mp_id: sender_mp_id.clone(),
+            sender_mp_id: observed
+                .get(&as_time(entry.from))
+                .map_or_else(|| sender_mp_id.clone(), |o| o.read.sender_mp_id.clone()),
             allocation_version: "INITIAL".to_owned(),
             valid_from_tx: None,
-            // edmd's own output, not a delivery — arrival order is the order.
             mscons_version: None,
             ablesung_herkunft: None,
         });
-        audit.push((
-            as_time(entry.from),
-            as_time(entry.to),
-            method_str,
-            entry.value,
-            entry.original,
-        ));
         stored += 1;
         log_entries.push(serde_json::json!({
             "from": crate::calendar::as_time(entry.from),
             "to": crate::calendar::as_time(entry.to),
             "value": entry.value.to_string(),
             "method": method_str,
+            "procedure": entry.procedure.map(|p| p.as_str()),
             "code": entry.code,
             "reason": entry.reason.as_str(),
             "reason_code": entry.reason.code(),
             "reference_count": entry.references.len(),
             "original": entry.original.map(|v| v.to_string()),
         }));
+        evidence.insert(crate::domain::storage_instant(as_time(entry.from)), entry);
     }
 
     if substitute_reads.is_empty() {
@@ -510,11 +540,6 @@ pub async fn run_substitute_values(
             .into_response();
     }
 
-    // Persist through the repository. meterstore's `append` routes each interval to
-    // the tier that owns it, opens the § 60 Abs. 1 MsbG confirmation obligation
-    // (so an operator is later nudged to replace the estimate with a real value),
-    // and writes the § 147 Abs. 1 AO / § 146 Abs. 4 AO (GoBD) displacement audit — none of which the old
-    // raw upsert did.
     // Ersatzwerte are edmd's own output, but they are billed like any other
     // reading, so they run the same validation — a generator that emits a
     // span off the grid or a duplicate slot must fail here, not at settlement.
@@ -523,49 +548,11 @@ pub async fn run_substitute_values(
         crate::domain::IngestContext::new("SUBSTITUTE_VALIDATION", malo_id),
     );
 
-    if let Err(e) = repo.store_reads(validated).await {
-        tracing::warn!(malo_id = %malo_id, error = %e, "edmd: substitute not stored");
+    let land = bundesland.map(str::to_owned);
+    let write = repo.store_substitutes(validated, observed, evidence, operator_id.to_owned(), land);
+    if let Err(e) = write.await {
         return crate::handler::ingest_refusal(e, format!("substitute for MaLo {malo_id}"))
             .into_response();
-    }
-
-    // The per-interval method/reason audit row. `original_kwh` is the rejected
-    // value a substitute replaced, NULL where the slot was a gap.
-    let mut tx = match repo.pool().begin().await {
-        Ok(tx) => tx,
-        Err(e) => {
-            tracing::error!(malo_id = %malo_id, error = %e, "edmd: substitute audit tx failed to begin");
-            return ApiError::internal(e).into_response();
-        }
-    };
-    for (from, to, method_str, kwh, original) in &audit {
-        if let Err(e) = sqlx::query(
-            r"INSERT INTO substitute_value_log
-                (malo_id, dtm_from, dtm_to, method, reason, substitute_kwh,
-                 original_kwh, created_by, tenant, bundesland)
-              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
-        )
-        .bind(malo_id)
-        .bind(from)
-        .bind(to)
-        .bind(method_str)
-        .bind(&reason_str)
-        .bind(kwh)
-        .bind(original)
-        .bind(operator_id)
-        .bind(tenant)
-        .bind(bundesland.as_str())
-        .execute(&mut *tx)
-        .await
-        {
-            tracing::error!(malo_id = %malo_id, error = %e, "edmd: substitute audit log failed");
-            return ApiError::internal(e).into_response();
-        }
-    }
-
-    if let Err(e) = tx.commit().await {
-        tracing::error!(malo_id = %malo_id, error = %e, "edmd: substitute commit failed");
-        return ApiError::internal(e).into_response();
     }
 
     tracing::info!(
@@ -582,7 +569,7 @@ pub async fn run_substitute_values(
             "gap_to": gap_to,
             "generated_count": stored,
             "resolution": series.resolution().to_string(),
-            "bundesland": bundesland.as_str(),
+            "bundesland": bundesland,
             "obis_code": target,
             // What each interval was actually produced by: the method follows
             // the gap's length and the data available, so the § 147 Abs. 1 AO

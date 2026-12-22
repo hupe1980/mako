@@ -25,6 +25,7 @@ transport, and the `makotest` Python toolkit.
 | [Electricity schedules](@/docs/reference/schedules.md) | ESS 2.3 XML for trades within one control area |
 | [BDEW AS4](@/docs/reference/as4-bdew.md) | The transport that carries every EDIFACT interchange between market partners |
 | [makotest](@/docs/reference/makotest.md) | Writing tests in Python against the real Fristen and the real validator |
+| [Heat and water](@/docs/reference/heat-and-water.md) | Billing district heating and water: indexed price clauses, CO₂ statements, VAT, the split wastewater fee |
 | [Operator policy](@/docs/reference/operator-policy.md) | Every operator setting: its key, its options with their primary sources, its default or that it is required |
 | [HTTP APIs](@/docs/reference/api.md) | The OpenAPI 3.1 document of every service, as it commits and serves it |
 | [Event catalog](@/docs/reference/events.md) | Every CloudEvent type: who emits it, who names it, and the JSON Schema of its `data` |

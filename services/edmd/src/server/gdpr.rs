@@ -8,18 +8,8 @@
 //! to the erased MaLo is gone, so they are unattributable everywhere at once, with
 //! no external Parquet-rewrite step to schedule.
 //!
-//! edmd's own tables are handled by what they are, in one transaction that
-//! commits before the mapping is destroyed, so an Art. 17 request completes
-//! whole or stays open: a failure after that commit leaves the request recorded
-//! and the mapping in place, and re-running it — every step is idempotent —
-//! finishes it. The Buchungsbelege among them — corrections, the substitute-value
-//! log, receipts, reading orders, gas quality data and the ZSG conversion log —
-//! are kept and their `malo_id` rewritten to a reference that resolves to no
-//! one; the derived and operational ones (billing-period cache, quality
-//! assessments, sessions, alerts, virtual meter configuration) carry no
-//! retention duty and are deleted outright. A partial erasure reported as success would close
-//! the request while personal data survived, indistinguishable from a MaLo that
-//! legitimately held nothing.
+//! The registry commits the receipt, pseudonymisation of retained Belege and
+//! deletion of operational rows with the destruction of every retention epoch.
 
 use super::*;
 use crate::calendar::as_timestamp;
@@ -75,132 +65,117 @@ pub(crate) async fn post_gdpr_erasure(
     }
 
     let store = state.repo.store();
-    let pool = state.repo.pool();
-
-    // Enumerate the mappings first (a plain read). An empty result means the MaLo
-    // was never stored or was already erased — there is nothing to unlink, but
-    // the request is still recorded, and with a suppression key configured the
-    // erasure below still writes the tombstone that refuses a later delivery.
-    //
-    // **One mapping per collection year.** § 60 Abs. 6 MsbG comes due per value,
-    // so `meterstore` mints a subject reference per retention epoch and a MaLo
-    // that fed in for a decade has ten of them. An Art. 17 request is about the
-    // person rather than a year, so all of them go in one call rather than the
-    // registry being probed year by year — a probe one year short reports a
-    // subject as fully erased while a mapping survives.
+    let Some(registry) = store.subject_registry() else {
+        return ApiError::internal(anyhow::anyhow!("missing subject registry")).into_response();
+    };
     let natural_id = crate::store::subject_natural_id(resource_tenant, &malo_id);
-    let now = OffsetDateTime::now_utc();
-
-    // The references the erasure will destroy, read first: edmd's Belege are
-    // rewritten to a pseudonym derived from them, in edmd's transaction, before
-    // the registry destroys the mapping in its own.
-    let subjects: Vec<meterstore::erasure::SubjectRef> = match store.subject_registry() {
-        Some(reg) => match reg.references(&natural_id).await {
-            Ok(refs) => refs,
-            Err(e) => {
-                tracing::error!(malo_id = %malo_id, error = %e, "edmd: GDPR erasure could not read the subject references");
-                return ApiError::internal(e).into_response();
-            }
-        },
-        None => Vec::new(),
+    let result = registry
+        .erase_all_with(
+            &natural_id,
+            &req.reason,
+            operator,
+            metering::prelude::Timestamp::now(),
+            |records| {
+                let subjects: Vec<_> = records
+                    .iter()
+                    .filter_map(|row| row.subject.clone())
+                    .collect();
+                let pseudonym = belege_pseudonym(&subjects);
+                erasure_statements(&malo_id, resource_tenant, &req.reason, operator, &pseudonym)
+            },
+        )
+        .await;
+    let subject_unlinked = match result {
+        Ok(records) => records.iter().any(|row| row.subject.is_some()),
+        Err(error) => return ApiError::internal(error).into_response(),
     };
 
-    // edmd's own steps run in one transaction and commit before the mapping is
-    // destroyed.
-    let mut tx = match pool.begin().await {
-        Ok(tx) => tx,
-        Err(e) => {
-            tracing::error!(malo_id = %malo_id, error = %e, "edmd: GDPR erasure could not begin");
-            return ApiError::internal(e).into_response();
-        }
-    };
+    tracing::info!(subject_unlinked, "edmd: GDPR Art. 17 erasure completed");
 
-    /// Abort the erasure, naming the step that failed.
-    macro_rules! erasure_step {
-        ($step:literal, $expr:expr) => {
-            match $expr {
-                Ok(v) => v,
-                Err(e) => {
-                    tracing::error!(
-                        malo_id = %malo_id, step = $step, error = %e,
-                        "edmd: GDPR Art. 17 erasure failed — rolled back"
-                    );
-                    return ApiError::internal(e).into_response();
-                }
-            }
-        };
-    }
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "malo_id":          malo_id,
+            "status":           "erased",
+            "subject_unlinked": subject_unlinked,
+            "mechanism":        "meterstore subject-registry pseudonymisation (append-only tiers)",
+            "legal_basis":      "DSGVO Art. 17; Art. 17 Abs. 3 lit. b for the retained \
+                                 Buchungsbelege (§ 147 Abs. 1 AO)",
+            "pseudonymised": [
+                "zsg_conversion_log", "meter_read_corrections",
+                "substitute_value_log", "meter_data_receipts", "ablese_auftraege",
+                "gas_quality_data",
+            ],
+            "deleted": [
+                "meter_billing_periods", "quality_assessments",
+                "estimated_read_confirmations", "late_delivery_effects", "direct_push_sessions",
+                "smgw_sessions", "cls_compliance_issues", "delivery_surveillance",
+                "smgw_cert_expiry_alerts", "virtual_meter_configs",
+            ],
+            "audit_note": "Subject mapping destroyed — readings survive in both tiers, in the \
+                           authoritative store and the ESA Typ-2 one alike, and the § 147 AO \
+                           trail survives in edmd, but none of them identifies the MaLo. \
+                           Derived and operational rows deleted outright.",
+            // The reading this erasure was performed under.
+            "policy": state.physische_loeschung,
+        })),
+    )
+        .into_response()
+}
 
-    // 1. Record the erasure request (idempotent).
-    erasure_step!(
-        "record_request",
-        sqlx::query(
+fn erasure_statements(
+    malo_id: &str,
+    resource_tenant: &str,
+    reason: &str,
+    operator: &str,
+    pseudonym: &str,
+) -> meterstore::Result<Vec<meterstore::ApplicationStatement>> {
+    use meterstore::ApplicationStatement;
+    let mut statements = Vec::new();
+    // Record the erasure request (idempotent).
+    statements.push(
+        ApplicationStatement::new(
             r"INSERT INTO gdpr_deletions (malo_id, tenant, reason, authorized_by, requested_at)
               VALUES ($1, $2, $3, $4, now())
               ON CONFLICT (malo_id, tenant) DO UPDATE
                   SET reason        = EXCLUDED.reason,
                       authorized_by = EXCLUDED.authorized_by,
                       requested_at  = now()",
-        )
-        .bind(&malo_id)
+        )?
+        .bind(malo_id)
         .bind(resource_tenant)
-        .bind(&req.reason)
-        .bind(operator)
-        .execute(&mut *tx)
-        .await
+        .bind(reason)
+        .bind(operator),
     );
-
-    // 3. Every other table that keys rows on this MaLo. Unlinking the reading
-    //    store alone left the MaLo-ID — and, in four of these, register readings
-    //    and corrected kWh values beside it — in plain text, so the "erased"
-    //    subject stayed identifiable in edmd\'s own database. Each table is
-    //    handled by what it is:
-    //
-    //    - **Pseudonymised** where the row is a Buchungsbeleg. § 147 Abs. 1 AO
-    //      requires it kept and Art. 17 Abs. 3 lit. b DSGVO exempts exactly that;
-    //      rewriting `malo_id` to the (now unmapped) subject reference satisfies
-    //      both, the same way the readings themselves are handled.
-    //    - **Deleted** where the row is derived, operational, or device
-    //      administration, and carries no retention duty of its own.
-    //
-    //    A MaLo-ID is not unique across tenants, so every statement is
-    //    tenant-scoped.
-    let pseudonym = belege_pseudonym(&subjects);
 
     /// Rewrite `malo_id` to the pseudonym. A Buchungsbeleg is never deleted
     /// here, mapping or not: § 147 Abs. 1 Nr. 4 AO keeps it for eight years
     /// (Abs. 3), and Art. 17 Abs. 3 lit. b DSGVO exempts exactly that duty.
     macro_rules! pseudonymise {
-        ($step:literal, $table:literal) => {
-            erasure_step!(
-                $step,
-                sqlx::query(concat!(
+        ($table:literal) => {
+            statements.push(
+                ApplicationStatement::new(concat!(
                     "UPDATE ",
                     $table,
                     " SET malo_id = $1 WHERE malo_id = $2 AND tenant = $3"
-                ))
-                .bind(&pseudonym)
-                .bind(&malo_id)
-                .bind(resource_tenant)
-                .execute(&mut *tx)
-                .await
+                ))?
+                .bind(pseudonym)
+                .bind(malo_id)
+                .bind(resource_tenant),
             )
         };
     }
 
     macro_rules! purge {
-        ($step:literal, $table:literal) => {
-            erasure_step!(
-                $step,
-                sqlx::query(concat!(
+        ($table:literal) => {
+            statements.push(
+                ApplicationStatement::new(concat!(
                     "DELETE FROM ",
                     $table,
                     " WHERE malo_id = $1 AND tenant = $2"
-                ))
-                .bind(&malo_id)
-                .bind(resource_tenant)
-                .execute(&mut *tx)
-                .await
+                ))?
+                .bind(malo_id)
+                .bind(resource_tenant),
             )
         };
     }
@@ -214,30 +189,29 @@ pub(crate) async fn post_gdpr_erasure(
     // given quarter-hour has no measured value, which is the other half of a
     // § 60 Abs. 1 substitution's justification, and it is an edmd audit table
     // rather than a measurement.
-    pseudonymise!("pseudonymise_zsg_log", "zsg_conversion_log");
-    pseudonymise!("pseudonymise_corrections", "meter_read_corrections");
-    pseudonymise!("pseudonymise_substitute_log", "substitute_value_log");
-    pseudonymise!("pseudonymise_receipts", "meter_data_receipts");
-    pseudonymise!("pseudonymise_reading_orders", "ablese_auftraege");
-    pseudonymise!("pseudonymise_gas_quality", "gas_quality_data");
+    pseudonymise!("zsg_conversion_log");
+    pseudonymise!("meter_read_corrections");
+    pseudonymise!("substitute_value_log");
+    pseudonymise!("meter_data_receipts");
+    pseudonymise!("ablese_auftraege");
+    pseudonymise!("gas_quality_data");
 
     // Derived, operational, or device administration — no retention duty.
-    purge!("delete_billing_periods", "meter_billing_periods");
-    purge!("delete_quality_assessments", "quality_assessments");
-    purge!("delete_confirmations", "estimated_read_confirmations");
-    purge!("delete_push_sessions", "direct_push_sessions");
-    purge!("delete_smgw_sessions", "smgw_sessions");
-    purge!("delete_cls_compliance_issues", "cls_compliance_issues");
-    purge!("delete_delivery_surveillance", "delivery_surveillance");
-    purge!("delete_cert_expiry_alerts", "smgw_cert_expiry_alerts");
+    purge!("meter_billing_periods");
+    purge!("quality_assessments");
+    purge!("estimated_read_confirmations");
+    purge!("late_delivery_effects");
+    purge!("direct_push_sessions");
+    purge!("smgw_sessions");
+    purge!("cls_compliance_issues");
+    purge!("delivery_surveillance");
+    purge!("smgw_cert_expiry_alerts");
 
     // The derived MaLo and the source MaLos both establish a subject link.
     // Surviving peers keep only the dates when the removed rules influenced
     // their credits. An explicit weight or fraction naming an erased MeLo
     // must be scrubbed even if its plant never registered that participant.
-    erasure_step!(
-        "delete_virtual_meter_configs",
-        sqlx::query(
+    statements.push(ApplicationStatement::new(
             r"WITH removed AS (
                  DELETE FROM virtual_meter_configs WHERE tenant = $2 AND
                     (virtual_malo_id = $1 OR jsonb_path_exists(rule_json, '$.** ? (@ == $mid)',
@@ -280,73 +254,12 @@ pub(crate) async fn post_gdpr_erasure(
                         END
                FROM affected JOIN scrubbed USING (id) WHERE affected.id = peer.id AND peer.tenant = $2
                  AND (affected.affected_plants OR affected.key_field IS NOT NULL OR daterange(peer.valid_from, peer.valid_to, '[]') && affected.days)",
-        )
-        .bind(&malo_id)
+        )?
+        .bind(malo_id)
         .bind(resource_tenant)
-        .execute(&mut *tx)
-        .await
     );
 
-    erasure_step!("commit", tx.commit().await);
-
-    // 2. Destroy the subject linkage (pseudonymisation) in the registry's own
-    //    transaction. One call for the identifier rather than one per
-    //    reference: it unlinks every epoch and, where a suppression key is
-    //    configured, records the tombstone even for an identifier this
-    //    deployment holds no mapping for — a request that arrived before the
-    //    delivery did is honoured rather than lost.
-    let Ok(meter_now) = as_timestamp(now) else {
-        return ApiError::internal(anyhow::anyhow!("clock outside metering calendar"))
-            .into_response();
-    };
-    let subject_unlinked = match store.subject_registry() {
-        Some(reg) => match reg
-            .erase_all(&natural_id, &req.reason, operator, meter_now)
-            .await
-        {
-            Ok(erased) => erased.iter().any(|r| r.subject.is_some()),
-            Err(e) => {
-                tracing::error!(
-                    malo_id = %malo_id, step = "erase_subject", error = %e,
-                    "edmd: GDPR Art. 17 erasure recorded but the mapping is intact — re-run it"
-                );
-                return ApiError::internal(e).into_response();
-            }
-        },
-        None => false,
-    };
-
-    tracing::info!(subject_unlinked, "edmd: GDPR Art. 17 erasure completed");
-
-    (
-        StatusCode::OK,
-        Json(serde_json::json!({
-            "malo_id":          malo_id,
-            "status":           "erased",
-            "subject_unlinked": subject_unlinked,
-            "mechanism":        "meterstore subject-registry pseudonymisation (append-only tiers)",
-            "legal_basis":      "DSGVO Art. 17; Art. 17 Abs. 3 lit. b for the retained \
-                                 Buchungsbelege (§ 147 Abs. 1 AO)",
-            "pseudonymised": [
-                "zsg_conversion_log", "meter_read_corrections",
-                "substitute_value_log", "meter_data_receipts", "ablese_auftraege",
-                "gas_quality_data",
-            ],
-            "deleted": [
-                "meter_billing_periods", "quality_assessments",
-                "estimated_read_confirmations", "direct_push_sessions",
-                "smgw_sessions", "cls_compliance_issues", "delivery_surveillance",
-                "smgw_cert_expiry_alerts", "virtual_meter_configs",
-            ],
-            "audit_note": "Subject mapping destroyed — readings survive in both tiers, in the \
-                           authoritative store and the ESA Typ-2 one alike, and the § 147 AO \
-                           trail survives in edmd, but none of them identifies the MaLo. \
-                           Derived and operational rows deleted outright.",
-            // The reading this erasure was performed under.
-            "policy": state.physische_loeschung,
-        })),
-    )
-        .into_response()
+    Ok(statements)
 }
 
 /// The reference an erasure rewrites the Buchungsbelege' `malo_id` to.

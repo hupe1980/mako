@@ -88,6 +88,13 @@ pub async fn handle_webhook(
 ) -> impl IntoResponse {
     // ── 1. Verify HMAC signature ──────────────────────────────────────────
     let inbound_secret = (*state.inbound_secret).as_ref().map(|s| s.expose_secret());
+    if inbound_secret.is_none() {
+        return mako_service::ApiError::unauthorized(
+            "process decisions require signed marktd delivery",
+        )
+        .with_code("event_unverified")
+        .into_response();
+    }
     let event = match mako_service::webhook::verify_cloud_event(
         &state.tenant,
         inbound_secret,
@@ -98,6 +105,21 @@ pub async fn handle_webhook(
         Err(err) => return err.into_response(),
     };
 
+    if let Err(err) = mako_service::webhook::require_event_source(
+        &event,
+        &mako_service::source("marktd", &state.tenant),
+    ) {
+        return err.into_response();
+    }
+    let routed_pid = match mako_service::webhook::event_pid(&event) {
+        Ok(pid) => pid,
+        Err(err) => return err.into_response(),
+    };
+    if routed_pid.is_some_and(|pid| i32::try_from(pid).is_err()) {
+        return mako_service::ApiError::bad_request("PID outside database range")
+            .with_code("invalid_pid")
+            .into_response();
+    }
     let occurred_at = match crate::obs::project::occurrence_time(&event) {
         Ok(at) => at,
         Err(err) => {
@@ -123,43 +145,19 @@ pub async fn handle_webhook(
     }
 
     #[cfg(feature = "role-msb")]
-    if ce_type == mako_events::mako::PROCESS_INITIATED {
-        let pid = |v: &serde_json::Value| v.as_u64().and_then(|n| u32::try_from(n).ok());
-        let payload = pid(&event["data"]["pid"]);
-        let envelope = pid(&event["makopid"]);
-        if let Some(workflow) = payload
-            .and_then(mako_wim::request_workflow)
-            .or_else(|| envelope.and_then(mako_wim::request_workflow))
-        {
-            if inbound_secret.is_none() {
-                return mako_service::ApiError::unauthorized("a REQOTE requires a signed receipt")
-                    .with_code("request_receipt_unverified")
-                    .into_response();
-            }
-            if payload != envelope
-                || event["makoworkflow"] != workflow
-                || event["source"] != mako_service::source("marktd", &state.tenant)
-            {
-                return mako_service::ApiError::unprocessable("invalid REQOTE receipt identity")
-                    .with_code("request_receipt_invalid")
-                    .into_response();
-            }
-        }
+    if ce_type == mako_events::mako::PROCESS_INITIATED
+        && let Some(workflow) = routed_pid.and_then(mako_wim::request_workflow)
+        && (event["makopid"] != event["data"]["pid"] || event["makoworkflow"] != workflow)
+    {
+        return mako_service::ApiError::unprocessable("invalid REQOTE receipt identity")
+            .with_code("request_receipt_invalid")
+            .into_response();
     }
     #[cfg(feature = "role-msb")]
     if ce_type == mako_events::mako::PROCESS_INITIATED
-        && (matches!(event["makopid"].as_u64(), Some(55_168 | 44_168))
-            || matches!(event["data"]["pid"].as_u64(), Some(55_168 | 44_168)))
+        && matches!(routed_pid, Some(55_168 | 44_168))
     {
-        if inbound_secret.is_none() {
-            return mako_service::ApiError::unauthorized(
-                "the gMSB inquiry requires a signed receipt",
-            )
-            .with_code("assignment_receipt_unverified")
-            .into_response();
-        }
-        if event["source"] != mako_service::source("marktd", &state.tenant)
-            || event["makopid"] != event["data"]["pid"]
+        if event["makopid"] != event["data"]["pid"]
             || event["makoworkflow"] != "wim-device-change"
             || crate::msb_module::MsbWechselPayload::parse(&event).is_none()
         {
@@ -183,20 +181,13 @@ pub async fn handle_webhook(
             .is_some_and(|d| !d.is_empty())
         && let Some(nb) = &state.nb
     {
-        if inbound_secret.is_none() {
-            return mako_service::ApiError::unauthorized(
-                "the LFZ handoff requires a signed confirmation",
-            )
-            .into_response();
-        }
         let gas = event["makopid"] == 44_002;
         let workflow = if gas {
             "geli-gas-supplier-change"
         } else {
             "gpke-supplier-change"
         };
-        if event["source"] != mako_service::source("marktd", &state.tenant)
-            || event["makoworkflow"] != workflow
+        if event["makoworkflow"] != workflow
             || event["data"]["pid"] != event["makopid"]
             || event["data"]["accepted"].as_bool() != Some(true)
         {
@@ -462,13 +453,7 @@ pub async fn handle_webhook(
         feature = "role-nb-gas",
         feature = "role-msb"
     ))]
-    {
-        let pid = event
-            .get("makopid")
-            .and_then(|v| v.as_u64())
-            .or_else(|| event["data"].get("pid").and_then(|v| v.as_u64()))
-            .unwrap_or(0) as u32;
-
+    if let Some(pid) = routed_pid {
         let mut answerable: Vec<u32> = Vec::new();
         #[cfg(any(feature = "role-nb-strom", feature = "role-nb-gas"))]
         answerable.extend_from_slice(msb_module::NB_ANSWERED_PIDS);
@@ -519,55 +504,50 @@ pub async fn handle_webhook(
     // ── 6b. ESA Wertebestellung (WiM Teil 2 Kap. 4) ───────────────────────
     //
     #[cfg(feature = "role-msb")]
+    if let Some(pid) = routed_pid
+        && esa_module::ESA_ANSWERED_PIDS.contains(&pid)
     {
-        let pid = event
-            .get("makopid")
-            .and_then(|v| v.as_u64())
-            .or_else(|| event["data"].get("pid").and_then(|v| v.as_u64()))
-            .unwrap_or(0) as u32;
-        if esa_module::ESA_ANSWERED_PIDS.contains(&pid) {
-            let Some(msb_mp_id) = event["data"]["msb_mp_id"]
-                .as_str()
-                .filter(|id| !id.is_empty())
-            else {
-                return mako_service::ApiError::unprocessable("missing addressed MSB")
-                    .with_code("invalid_esa_order")
-                    .into_response();
-            };
-            if !state.identitaet.is_msb(msb_mp_id) {
-                return StatusCode::NO_CONTENT.into_response();
-            }
-            let Some(payload) = esa_module::EsaOrderPayload::parse(&event) else {
-                return mako_service::ApiError::unprocessable(
-                    "invalid ESA order identity or receipt time",
-                )
+        let Some(msb_mp_id) = event["data"]["msb_mp_id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+        else {
+            return mako_service::ApiError::unprocessable("missing addressed MSB")
                 .with_code("invalid_esa_order")
                 .into_response();
-            };
-            let queue = crate::pg::PgApprovalQueue::new(state.pool.clone());
-            let cfg = esa_module::EsaModuleConfig {
-                msb_mp_id: msb_mp_id.to_owned(),
-                tenant: state.tenant.clone(),
-                auto_accept: state.esa_auto_accept,
-                auto_reject: state.esa_auto_reject,
-                accept_after_bindungsfrist: state.esa_accept_after_bindungsfrist,
-            };
-            return match esa_module::handle_esa_order(
-                &cfg,
-                payload,
-                &state.marktd,
-                &state.makod,
-                &queue,
-            )
-            .await
-            {
-                Ok(()) => StatusCode::OK.into_response(),
-                Err(e) => mako_service::ApiError::internal(
-                    e.context("processd ESA: STP evaluation failed — fan-out will redeliver"),
-                )
-                .into_response(),
-            };
+        };
+        if !state.identitaet.is_msb(msb_mp_id) {
+            return StatusCode::NO_CONTENT.into_response();
         }
+        let Some(payload) = esa_module::EsaOrderPayload::parse(&event) else {
+            return mako_service::ApiError::unprocessable(
+                "invalid ESA order identity or receipt time",
+            )
+            .with_code("invalid_esa_order")
+            .into_response();
+        };
+        let queue = crate::pg::PgApprovalQueue::new(state.pool.clone());
+        let cfg = esa_module::EsaModuleConfig {
+            msb_mp_id: msb_mp_id.to_owned(),
+            tenant: state.tenant.clone(),
+            auto_accept: state.esa_auto_accept,
+            auto_reject: state.esa_auto_reject,
+            accept_after_bindungsfrist: state.esa_accept_after_bindungsfrist,
+        };
+        return match esa_module::handle_esa_order(
+            &cfg,
+            payload,
+            &state.marktd,
+            &state.makod,
+            &queue,
+        )
+        .await
+        {
+            Ok(()) => StatusCode::OK.into_response(),
+            Err(e) => mako_service::ApiError::internal(
+                e.context("processd ESA: STP evaluation failed — fan-out will redeliver"),
+            )
+            .into_response(),
+        };
     }
 
     // Commercial REQOTEs are addressed to the receiving MSB.

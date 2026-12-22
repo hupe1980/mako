@@ -3844,7 +3844,7 @@
   "schema_version": 2,
   "source": {
     "file": "REQOTE_AHB_1.2_-_konsolidierte_Lesefassung_mit_Fehlerkorrekturen_Stand_29.06.2026.pdf",
-    "pdftotext": "26.10.0",
+    "pdftotext": "26.12.0",
     "sha256": "1e3e7104bd3190247de91b86a83f44ff081e21315109cf75373d3298da89ec09",
     "title": "REQOTE AHB 1.2 - konsolidierte Lesefassung mit Fehlerkorrekturen Stand: 29.06.2026"
   }

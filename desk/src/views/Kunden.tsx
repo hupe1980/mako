@@ -52,9 +52,8 @@ export function KundenView() {
               ? nichtErreichbar(search.error.service)
               : k.fehler
           }
-        >
-          {search.error.message}
-        </Notice>
+          raw={search.error.message}
+        />
       )}
       {!short && search.data && search.data.treffer.length === 0 && (
         <EmptyState title={k.keiner}>{k.keinerText(search.data.query)}</EmptyState>
@@ -66,9 +65,9 @@ export function KundenView() {
               <li key={treffer.id} className="border-b border-separator last:border-b-0">
                 <Link
                   href={`/kunde/${treffer.id}`}
-                  className="focus-ring flex items-center gap-4 px-5 py-3 no-underline data-[hovered]:bg-fill"
+                  className="flex items-center gap-4 px-5 py-3 no-underline data-[hovered]:bg-fill"
                 >
-                  <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-[color-mix(in_srgb,var(--accent)_14%,transparent)] text-body font-semibold text-accent">
+                  <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-accent-fill text-body font-semibold text-accent">
                     {monogram(treffer.name)}
                   </span>
                   <span className="min-w-0 flex-1">

@@ -411,7 +411,7 @@ export const de = {
       pfad: "Einstellung",
       ganzeDatei: "die ganze Datei",
       referenz: "Einstellung im Handbuch",
-      referenzKnopf: (pfad: string) => `Handbuch: ${pfad}`,
+      referenzKnopf: (pfad: string) => `Einstellung im Handbuch: ${pfad}`,
       roh: "Antworten, die kein Bericht sind",
       rohText:
         "Diese Dienste antworteten mit etwas anderem als einem Einrichtungsbericht. Die Antwort steht hier, wie sie kam.",
@@ -1113,7 +1113,7 @@ export const de = {
     abgelehnt: "abgelehnt",
     storniert: "storniert",
     angelegt: "angelegt",
-    stelleOeffnen: (malo: string, stand: string) => `${malo}: ${stand} — Prozesse öffnen`,
+    stelleOeffnen: (malo: string, stand: string) => `${malo} ${stand} — Prozesse öffnen`,
     lieferstellen: "Lieferstellen",
     keineStelle: "Keine Lieferstelle mit MaLo.",
     vertrag: "Vertrag",
@@ -2025,11 +2025,18 @@ export const de = {
       "Die Position lässt sich nicht exakt abrechnen. Prüfe Menge, Preis und Einheiten.",
     RATED_ORIGINAL_INVALID:
       "Für die Korrektur fehlt eine gültige ursprüngliche Position dieses Mandanten.",
+    term_owner_conflict:
+      "Prüfe, wem der Vertrag gehört. Lege für einen Wechsel eine neue Laufzeit an.",
+    pending_customer_order: "Entscheide zuerst über die offene Bestellung.",
     contract_owner_conflict:
       "Die ERP-Vertragsnummer ist bereits vergeben. Prüfe Kunde und Rahmenvertrag im ERP.",
     invalid_contract_reference:
       "Prüfe, ob Kunde und Rahmenvertrag in diesem Mandanten zusammengehören.",
     event_envelope_invalid: "Prüfe das Ereignis auf ungültiges JSON oder doppelte Felder.",
+    event_delivery_conflict:
+      "Sende das ursprüngliche Ereignis unverändert. Vergib für ein neues Ereignis eine neue ID.",
+    event_reference_invalid: "Prüfe, ob die Referenzen im Ereignis übereinstimmen.",
+    market_answer_invalid: "Prüfe Vorgang, Sparte, Lieferant und Ergebnis der Marktantwort.",
     event_tenant_mismatch: "Prüfe den Mandanten in der Ereignisquelle und im Feld tenantid.",
     invalid_request_body: "Prüfe die Eingaben und das Datenformat.",
     unsupported_media_type: "Sende die Daten als JSON.",
@@ -2067,8 +2074,8 @@ export const de = {
     erasure_case_open: "Schließe den Fall vor der Löschung.",
     erasure_run_active: "Beende zuerst alle Läufe für diesen Fall.",
     case_not_found: "Der Fall wurde nicht gefunden.",
-    reading_order_mismatch:
-      "Prüfe Absender, MSB und Dokumentennummer. Wähle die PID des offenen Auftrags.",
+    order_reference_mismatch:
+      "Prüfe Absender, Empfänger und Dokumentennummer. Wähle die PID des offenen Auftrags.",
     ambiguous_process:
       "Der Schlüssel passt auf mehr als einen Prozess. Such genauer, etwa nach der Prozess-ID.",
     duplicate_process: "Für diesen Vorgang läuft schon ein Prozess.",
@@ -2103,6 +2110,9 @@ export const de = {
     marktd_unavailable:
       "Die Marktdaten sind nicht verfügbar. Versuche es erneut, sobald die Verbindung wiederhergestellt ist.",
     invalid_payload: "Die Angaben passen nicht zu dem, was der Prozess verlangt.",
+    invalid_state:
+      "Der Prozess ist für diesen Schritt nicht im passenden Stand. Lade ihn neu und prüfe, was er als Nächstes erwartet.",
+    command_rejected: "Der Prozess nimmt diesen Schritt gerade nicht an.",
     not_implemented: "Das kann die Marktkommunikation noch nicht.",
     engine_error: "Die Marktkommunikation konnte die Anfrage nicht verarbeiten.",
   } as Record<string, string>,

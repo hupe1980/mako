@@ -10,7 +10,27 @@ use super::dispatch_integration::{make_kunde, test_pool, vertrag_input};
 
 const TENANT: &str = "9800000000023";
 
-const KEY: &str = "the-configured-contract-webhook-key";
+const OFFER_KEY: &str = "productd-quotation-key";
+pub(super) const KEY: &str = "the-configured-contract-webhook-key";
+
+pub(super) fn signed_event(
+    request: reqwest::RequestBuilder,
+    event: &serde_json::Value,
+) -> reqwest::RequestBuilder {
+    let body = serde_json::to_vec(event).unwrap();
+    let mut request = request.header("content-type", "application/cloudevents+json");
+    for (name, value) in mako_service::webhook::configured_headers(
+        KEY,
+        event["id"].as_str().unwrap(),
+        time::OffsetDateTime::now_utc().unix_timestamp(),
+        &body,
+    )
+    .unwrap()
+    {
+        request = request.header(name, value);
+    }
+    request.body(body)
+}
 
 fn app(pool: &PgPool) -> axum::Router {
     let cfg: vertragd::config::VertragdConfig = serde_json::from_value(serde_json::json!({
@@ -22,6 +42,7 @@ fn app(pool: &PgPool) -> axum::Router {
         "edmd_url": "http://edmd.invalid",
         "allow_insecure_no_auth": true,
         "inbound_secret": KEY,
+        "angebot_secret": OFFER_KEY,
     }))
     .expect("config");
     let enforcer = mako_service::cedar::CedarEnforcer::from_policy_str(include_str!(
@@ -39,7 +60,17 @@ fn app(pool: &PgPool) -> axum::Router {
 }
 
 async fn post(pool: &PgPool, path: &str, body: &serde_json::Value) -> StatusCode {
-    signed_post(pool, path, body, KEY).await
+    signed_post(
+        pool,
+        path,
+        body,
+        if path == "/api/v1/events" {
+            KEY
+        } else {
+            OFFER_KEY
+        },
+    )
+    .await
 }
 
 async fn signed_post(pool: &PgPool, path: &str, body: &serde_json::Value, key: &str) -> StatusCode {
@@ -107,7 +138,7 @@ async fn a_confirmation_that_fails_once_is_applied_on_redelivery() {
         "dataclassification":"confidential", "datacategory":"standard", "dataregulation":"GDPR",
         "specversion": "1.0",
         "id": "ce-confirm-1",
-        "source": mako_service::cloudevent::engine_source(TENANT),
+        "source": mako_service::source("marktd", TENANT),
         "type": mako_events::mako::PROCESS_COMPLETED,
         "data": { "process_id": "P-1", "accepted": true, "malo_id": "51238696012" },
     });
@@ -120,6 +151,21 @@ async fn a_confirmation_that_fails_once_is_applied_on_redelivery() {
         signed_as(&pool, "/api/v1/events", &ce, KEY, "other").await,
         StatusCode::BAD_REQUEST
     );
+    assert_eq!(
+        signed_post(&pool, "/api/v1/events", &ce, OFFER_KEY).await,
+        StatusCode::UNAUTHORIZED
+    );
+    for source in [
+        mako_service::source("productd", TENANT),
+        mako_service::cloudevent::engine_source(TENANT),
+    ] {
+        let mut wrong = ce.clone();
+        wrong["source"] = source.into();
+        assert_eq!(
+            post(&pool, "/api/v1/events", &wrong).await,
+            StatusCode::UNAUTHORIZED
+        );
+    }
     for source in [
         mako_service::cloudevent::engine_source("south"),
         mako_service::source("productd", "south"),
@@ -150,6 +196,47 @@ async fn a_confirmation_that_fails_once_is_applied_on_redelivery() {
         );
     }
 
+    for patch in [
+        serde_json::json!({"pid":4295022298_u64}),
+        serde_json::json!({"accepted":null}),
+        serde_json::json!({"outcome":"rejected"}),
+        serde_json::json!({"pid":55003}),
+        serde_json::json!({"pid":44002}),
+        serde_json::json!({"pid":55017}),
+        serde_json::json!({"new_supplier":"9900357000004"}),
+        serde_json::json!({"malo_id":"51238696782"}),
+    ] {
+        let mut invalid = ce.clone();
+        invalid["data"]
+            .as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        assert_eq!(
+            post(&pool, "/api/v1/events", &invalid).await,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{invalid}"
+        );
+    }
+    let mut crossed = ce.clone();
+    crossed["subject"] = "P-2".into();
+    assert_eq!(
+        post(&pool, "/api/v1/events", &crossed).await,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let mut unrelated = ce.clone();
+    unrelated["type"] = mako_events::vpp::DISPATCH_CONFIRMED.into();
+    unrelated["id"] = "other-workflow".into();
+    assert_eq!(
+        post(&pool, "/api/v1/events", &unrelated).await,
+        StatusCode::OK
+    );
+    let before: String =
+        sqlx::query_scalar("SELECT status FROM vertragskomponenten WHERE vertrag_id=$1")
+            .bind(created.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(before, "ANGELEGT");
     // The work after the marker fails: the follow-up obligations cannot be
     // enqueued.
     sql(
@@ -166,6 +253,18 @@ async fn a_confirmation_that_fails_once_is_applied_on_redelivery() {
 
     // makod redelivers the same event.
     assert_eq!(post(&pool, "/api/v1/events", &ce).await, StatusCode::OK);
+    assert_eq!(post(&pool, "/api/v1/events", &ce).await, StatusCode::OK);
+    let mut changed = ce.clone();
+    changed["data"]["accepted"] = false.into();
+    assert_eq!(
+        post(&pool, "/api/v1/events", &changed).await,
+        StatusCode::CONFLICT
+    );
+    changed["id"] = "late-verdict".into();
+    assert_eq!(
+        post(&pool, "/api/v1/events", &changed).await,
+        StatusCode::OK
+    );
     let status: String =
         sqlx::query_scalar("SELECT status FROM vertragskomponenten WHERE vertrag_id = $1")
             .bind(created.id)
@@ -187,7 +286,7 @@ async fn an_accepted_angebot_that_fails_once_is_contracted_on_redelivery() {
         "dataclassification":"confidential", "datacategory":"standard", "dataregulation":"GDPR",
         "specversion": "1.0",
         "id": "ce-angebot-1",
-        "source": "/productd/test",
+        "source": mako_service::source("productd", TENANT),
         "type": mako_events::tarif::ANGEBOT_ANGENOMMEN,
         "subject": angebot_id.to_string(),
         "data": {
@@ -203,6 +302,10 @@ async fn an_accepted_angebot_that_fails_once_is_contracted_on_redelivery() {
         },
     });
 
+    assert_eq!(
+        signed_post(&pool, "/api/v1/webhooks/angebot", &ce, KEY).await,
+        StatusCode::UNAUTHORIZED
+    );
     assert_eq!(
         post(&pool, "/api/v1/events", &ce).await,
         StatusCode::BAD_REQUEST
@@ -239,15 +342,30 @@ async fn an_accepted_angebot_that_fails_once_is_contracted_on_redelivery() {
     );
     let mut another = ce.clone();
     let another_offer = uuid::Uuid::new_v4().to_string();
-    another["source"] = serde_json::json!("urn:productd:second");
+    another["id"] = "offer-2".into();
+    let mut wrong = another.clone();
+    wrong["source"] = mako_service::source("marktd", TENANT).into();
+    assert_eq!(
+        post(&pool, "/api/v1/webhooks/angebot", &wrong).await,
+        StatusCode::UNAUTHORIZED
+    );
     another["subject"] = serde_json::json!(another_offer);
     another["data"]["angebot_id"] = serde_json::json!(another_offer);
     another["data"]["angebotsnummer"] = serde_json::json!("A-2");
     let route = "/api/v1/webhooks/angebot";
+    let mut crossed = another.clone();
+    crossed["subject"] = ce["subject"].clone();
+    assert_eq!(
+        post(&pool, route, &crossed).await,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
     let (first, replay) = tokio::join!(post(&pool, route, &another), post(&pool, route, &another));
     let mut statuses = [first.as_u16(), replay.as_u16()];
     statuses.sort_unstable();
     assert_eq!(statuses, [200, 201]);
+    let mut changed = another.clone();
+    changed["data"]["angebotsnummer"] = "altered".into();
+    assert_eq!(post(&pool, route, &changed).await, StatusCode::CONFLICT);
     let counts: (i64,i64) = sqlx::query_as("SELECT (SELECT count(*) FROM received_events), (SELECT count(*) FROM versorgungsvertraege)").fetch_one(&pool).await.unwrap();
     assert_eq!(counts, (2, 4));
     for invalid in [
@@ -300,7 +418,7 @@ async fn a_confirmation_sends_the_contracts_verbraucher_status() {
             "dataclassification":"confidential", "datacategory":"standard", "dataregulation":"GDPR",
         "specversion": "1.0",
             "id": format!("ce-vb-{n}"),
-            "source": "/makod/test",
+            "source": mako_service::source("marktd", TENANT),
             "type": mako_events::mako::PROCESS_COMPLETED,
             "data": { "process_id": process, "accepted": true, "malo_id": "51238696012" },
         });
@@ -358,7 +476,7 @@ async fn the_grid_operators_answer_is_announced_with_the_callers_reference() {
             .unwrap();
         let ce = serde_json::json!({
             "dataclassification":"confidential", "datacategory":"standard", "dataregulation":"GDPR",
-        "specversion": "1.0", "id": format!("ce-{process}"), "source": "/makod/test",
+        "specversion": "1.0", "id": format!("ce-{process}"), "source": mako_service::source("marktd", TENANT),
             "type": mako_events::mako::PROCESS_COMPLETED, "data": data,
         });
         assert_eq!(post(&pool, "/api/v1/events", &ce).await, StatusCode::OK);
@@ -431,4 +549,41 @@ async fn the_grid_operators_answer_is_announced_with_the_callers_reference() {
         "{portfolio:?}"
     );
     assert!(!portfolio.is_empty());
+}
+
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn one_process_per_operation_identifies_one_component_within_its_tenant() {
+    let (pool, _pg) = test_pool().await;
+    for (tenant, erp, collision) in [
+        (TENANT, "A", false),
+        ("other", "B", false),
+        (TENANT, "C", true),
+    ] {
+        let kunde = make_kunde(&pool, tenant).await;
+        let contract =
+            pg::insert_versorgungsvertrag(&pool, kunde, tenant, TENANT, &vertrag_input(erp))
+                .await
+                .unwrap();
+        for statement in [
+            "UPDATE vertragskomponenten SET mako_process_id='supply' WHERE vertrag_id=$1",
+            "UPDATE vertragskomponenten SET kuendigung_process_id='termination' WHERE vertrag_id=$1",
+        ] {
+            let update = sqlx::query(statement)
+                .bind(contract.id)
+                .execute(&pool)
+                .await;
+            if collision {
+                assert!(
+                    update
+                        .unwrap_err()
+                        .as_database_error()
+                        .unwrap()
+                        .is_unique_violation()
+                );
+            } else {
+                assert_eq!(update.unwrap().rows_affected(), 1);
+            }
+        }
+    }
 }

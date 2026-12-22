@@ -2,6 +2,117 @@
 
 Versioned changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.59.0] — 2026-12-22
+
+### Breaking
+
+- `mako-engine` `UtilmdPayload`, `mako-markt` `GpkeLieferbeginnAnmelden` and `mako-gpke` `LfAnmeldungCommand::InitiateAnmeldung` gain `produktpaket`, the LF's Umsetzungsgradvorgabe and optional products (`mako_engine::payload::ProduktpaketVorgabe`).
+- `redispatch-xml`: `SrObjekt` and `EnthaltenesTr` gain `codierung` and `code`, the SR-ID and TR-ID the Stammdaten XSD 1.4b requires, and validation refuses an ID off its `C…`/`D…` pattern. `PrsDocType`'s `Z08`–`Z12` variants are renamed after the FB 1.0f (S. 4) — `Sensitivitaeten`, `Abrufinformation`, `Probeplanungsdaten`, `Prognosezeitreihen` — and `StatusRequestDocType::CatalogueRequest` is `Erreichbarkeitsinformation` (StatusRequest FB 1.1 S. 3). `Document::type_code` returns the StatusRequest's `A60`/`Z15`.
+- `mako-redispatch`: `eiv::AbrufEingang` carries `fall` (`AbrufFall`), `eiv::Sendung` carries `ressourcen`, and `eiv::AbrufState` gains `AnBtrWeiterzuleiten`.
+
+- `eeg-billing` holds a claim under § 104 EEG 2027 instead of refusing it: `Fassung::fuer_periode` takes an `Anspruch` and returns a `Beihilfevorbehalt` (`Frei`, `Genehmigt`, `Offen`). `Beihilferegelung` and `genehmigungen_pruefen` are removed, and einsd drops its beihilfe policy and the `policy_json` column. Einsd settles a held claim and releases it when the Genehmigung is recorded.
+- `eeg-billing` pays an ausgeförderte Anlage under § 23b EEG 2023 with `eeg`'s Jahresmarktwert less the published deduction, never below zero. `SettlementScheme::PostEeg` carries a `Weitergabe`; the monthly EPEX rate is gone. Einsd gains `verguetungsanspruch_ende_2020` and refuses `POST_EEG_SPOT` without it (constraint `ausgefoerdert_anspruch`).
+- `eeg-billing` reads the § 51 cohort and its exemptions from `eeg`'s `Plant::regime()`. `kw_grenze` is removed.
+- `grid-billing`'s Stromsteuer comes from `abgaben` 0.3 by year: 2,05 ct/kWh from 2003 to 2026, 0,1 ct/kWh in 2027, and a refusal for a year not yet read. The § 53c cap and Fahrstrom follow the year.
+- Accountingd's `SuspensionAnnounced` carries the offered `abwendungsvereinbarung` terms (6–18 months, 12–24 above 300 EUR arrears) in place of a flag, and its schema refuses an announcement without the offer (`ankuendigung_mit_angebot`, § 41g EnWG).
+- Productd discloses the published CO2 price under § 4 Abs. 2 CO2KostAufG for 2027 (65 EUR/t) and states why when a year has none; the provisional auction average is gone.
+- `energy-billing`'s `PriceClause` replaces `IndexedPriceConfig`; `EngineError::PriceClause` is added. A missing index value refuses the invoice (`INDEXWERT_FEHLT`).
+- `netzbilanzd`'s schema gains `vorab_information_quarters`, edited in place, and its Cedar policy the action `record-vorab-information` (`NB`).
+- Edmd answers a transient storage failure on an ingest door with 503 `store_busy` instead of 500, so the sender knows the same delivery may be sent again.
+- Makod's Formatwechsel impact reads archive files named as Allgemeine Festlegungen 6.1d Kap. 2.12 (S. 16) states, `Nachrichtentyp_Anwendungsreferenz_von_an_yyyymmdd_DAR.txt`; a name in the earlier `Typ_Sender_Empfänger_YYMMDD_HHMM_…` shape is counted as not read.
+- `makotest` `first-look` prints a text report by default, grouped by action, with counterparty, send date and the segment as written; `--json` gives the new JSON shape. It reads subfolders and `.gz` and reports an edition the build lacks as undecided.
+- `makotest` `validate_edifact` and `build_skeleton` raise `LookupError` (with `message_type`, `release`, `on`) for an edition the build does not carry.
+- The Desk uses the shared stack design: `stack.css` and `Icon.tsx` are copied with their stamp, `tokens.css` keeps only the Desk's additions, and the icons blockiert/unbekannt/erneuern are blocked/unknown/renew.
+- Workspace dependencies: `cloudevents-kit` 0.3, `krafka` 0.41, `abgaben` 0.3. edmd still links `cloudevents-kit` 0.2 through `gwa-events` 0.10.
+- `eeg-billing` uses `eeg` 0.6 for negative-price calculations. Consumers using the re-exported price and delivery types with `eeg` directly must align their dependency.
+
+- Edmd adds a `write_ref` assertion to interval storage and an optional `correction_id` to correction records for retry recovery. Ersatzwerte fill gaps and replace faulty readings in one conditional batch. Hot deliveries commit with their audit. Archived corrections and Ersatzwerte use recoverable intents.
+
+- Edmd requires an order reference for ESA Typ-2 readings and keys each subscription separately. Archive status returns per-table health. Substitute methods live in Meterstore delivery metadata instead of `substitute_value_log.method`.
+
+- ESA orders and stops reject unknown fields and competing location or stop dates. A Stornierung checks the supplied MSB.
+- `mako-conformance` requires `--tenant` with `--inbound-secret` and probes signed deliveries from a different publisher.
+- `mako-mabis` records a forwarded MaBiS-ZP (`ZpLifecycleCommand::ReceiveWeiterleitung`) and owes no Antwort. `BKV_PIDS` gains 55062/55063, 55205/55208 and 55211/55214, so a `bkv-strom` deployment finds the Summenzeitreihe of its 13003 / 13020. Makod reads a 55062/55063 as a forward where this deployment is the series' Weiterleitung recipient, instead of owing the BIKO a 55064.
+- `mako-service` refuses inbound webhooks without a key, including in development. Both request verifiers return a mandatory `WebhookId` with a private constructor. Read it with `as_str()`.
+- Vertragd accepts process events from Marktd with `inbound_secret` and quotations from Productd with a separate `angebot_secret`. An omitted quotation key disables intake.
+- GPKE Stornierung answers require the 55022 sender (`requester_mp_id`), BGM number (`document`) and IDE transaction (`vorgang_id`).
+- WiM Rechnungsabwicklung replies require `order` with both MP-IDs, the BGM document and PID 17006 alongside the MaLo and answer code.
+- Process initiation and completion require signed makod delivery to Marktd. Edmd, Invoicd, Processd and Makod check the Marktd publisher. Edmd rejects conflicting reading orders for one process.
+- Marktd requires signed Lieferende evidence with a process UUID, matching PIDs, positive verdict, MaLo, supplier and date. The repository takes an explicit supplier, date and process ID.
+
+- `edi-energy` uses `edifact` 0.24. `InterchangeHeader::syntax_version` is a `SyntaxVersion`. JSON `syntaxVersion` carries the wire code as a string, including `"3"` and `"X"`. Makotest raises `ValueError` for missing or inconsistent trailers (CLI exit 2).
+- Makod requires `order` with both MP-IDs, the BGM number and ORDERS PID for Datenabruf and configuration answers. A mismatch returns `order_reference_mismatch` and the open orders in HTTP, MCP and rehearsal results.
+- Webhook JSON requires unique keys at every depth and a JSON payload instead of `data_base64`. Marktd and Vertragd reject changed bytes under an accepted delivery identity.
+- Vertragd requires explicit, consistent market outcomes. A process can identify only one component per tenant and operation. Ersatzversorgung requires an explicit household classification.
+- `wim.wertebestellung.liefern` requires the confirmed process ID, ESA and order document. WiM assignment replies must match the original transaction, parties and a single target location.
+- `makod fahrplan` requires a journal sequence and an empty difference list. It rejects contradictory, repeated or out-of-order intraday replay evidence.
+- Vertragd refuses new contracts and personal data for erased customers. Erasure checks open orders, metering and aggregation terms, clears owned links and returns `retained_correspondence` in place of `aufbewahrung`.
+
+### Added
+
+- edi-energy models the optional products of Codeliste der Konfigurationen 1.4 Kap. 6.1.2–6.1.4 (`OPTIONALE_PRODUKTE`, `Produkt::mit_eigenschaft`, `Produkt::jahresverbrauchsprognose`, `Produktpaket::mit_umsetzung`); the UTILMD builder refuses a product the PID is not „bestellbar über" or one past its Wiederholbarkeit (`Error::Produktpaket`), and `UtilmdTransaction::produktpakete` reads the Pakete back with their `CCI+Z65` in the NB's priority order.
+- makod: the LF's Anmeldung carries `produktpaket` — `CCI+Z65` `Z01`/`Z02` and the optional products beside the Bilanzkreis (UTILMD AHB Strom 2.2 Kap. 5.3).
+- mako-pruefung: `nb::produktpaket::waehle_produktpaket`, the NB's walk over the prioritised Pakete of UTILMD AHB Strom 2.2 Kap. 5.3.
+- makod: a BKV sends its Zuordnungsermächtigung 55071 / 55072 to the NB (`mabis.zuordnungsermaechtigung.uebermitteln`), held to its AHB column. An Aktivierung reaches back at most to the month's 1.; a Deaktivierung falls on a 1., at least 5 WT ahead (BK6-24-174 Anlage 3 Kap. 10.2.2, 10.3.2).
+- The EIV decides an activation's case from the SR's `Status_Duldungsfall` in its own acknowledged Stammdaten (Stammdaten AWT 1.4b S. 3). A Duldungsfall waits in `AnBtrWeiterzuleiten` for the BTR, with no answer window and no release (ActivationDocument AWT 1.1f S. 7, S. 35); an open case is held for a person.
+- `redispatch-eiv-eingang` records the Ergebnisse der Prognosegüteprüfung (`Z12`, PlannedResourceScheduleDocument AWT 1.0f S. 3) and the DP's StatusRequests `A60`/`Z15` (AWT 1.1 S. 3) addressed to the EIV, which were dead-lettered.
+
+- WiM Gerätewechsel after the Ausbau (WiM Strom Teil 1 Kap. 3.1.2 Nr. 3, 5 and 6, S. 46–48; AWH WiM Gas 2.0 Kap. 4.1.2 Nr. 5–6, S. 50). **Breaking** for the workflow types: `IftstaPayload` gains `ausbauzeitpunkt`, `MsbnState::Gesendet` becomes a struct variant, `GeraeteubernahmeData` gains `nachlauf`.
+  - As MSBN, a confirmed 17009 records the Ausbau with `wim.geraeteausbau.erfassen`. That arms two Fristen: the IFTSTA 21036 by the 3. WT, and the Zählerstand, Strom 13017 by the 3. WT before the 28. Tag and Gas 13002 by the 7. WT. `wim.geraeteausbau.melden` sends the 21036 (`SG15 DTM+293`) through the AHB gate, and `wim.geraeteausbau.zaehlerstand-gemeldet` closes the reading's Frist.
+  - As MSBA, the confirmed 17009 is indexed by MSBA and Messlokation. An inbound 21010 or 21036 from the same MSBN advances that one chain; with no such chain, or with several, the notice stays independent. A Zählerstand MSCONS of the chain's Sparte is also recorded on the chain, as `fristgerecht`, `verspaetet` or `unverankert`, measured on the original receipt. An `unverankert` reading is measured once the 21036 arrives.
+- **Breaking.** Vertragd sends kontod each customer's `account-holder@1` per bound account (`POST /v1/accounts/{account}/holder`, `Idempotency-Key` = `client_reference`), naming only the contracts kontod binds there, and again only when its content changes. The new table `konto_holder_statements` records what was acknowledged; erasure removes it.
+- `grid-billing` gains `bilanzausgleich` for Redispatch without bilanzieller Ausgleich (BNetzA BK8-26-001-A, from 01.01.2027); netzbilanzd serves it under `/api/v1/redispatch/aufwendungsersatz`, `/vorab-information` and `/kostenanerkennung`.
+- Billingd bills district heating with an indexed price clause checked against § 24 Abs. 4 AVBFernwärmeV (`abrechnung.waerme_indexed_price`) and splits a period at each clause adjustment. A new site page covers heat and water.
+- `makotest archive TARGET --seed N` and `generators.ArchiveGenerator` write a seeded synthetic archive: a clean folder, a twin with each fault class planted once, and a manifest. `build_skeleton` builds a profile's minimal valid message for one AHB column.
+- Edmd reproduces metering's published sharing months end to end (`sharing-month.json`).
+- The Desk shows every status as icon, word and tint, every control with a focus ring, and a failed read's service text under „Details"; Formatwechsel and Wasserstoff are rebuilt, and the Lastgang chart reads in dark mode with German dates and a kWh axis. Axe covers every route in light, dark and more contrast; a Biome lint refuses raw colours, durations, sizes, radii and written-out aria-labels.
+- `CLA.md` and a pull-request template: a contribution is licensed under the Platform Contributor License Agreement.
+- Edmd uses Metering 0.40 and Meterstore 0.26; `mako-redispatch`, `grid-billing` and netzbilanzd use BilAReM 0.9 (BK8-26-001-A Tz. 2.5). **Breaking:** `grid-billing::bilanzausgleich` takes the Mischpreis and amount per quarter hour from `bilarem::balancing`; `ANTEIL_ID_AEP` and `ANTEIL_REBAP` are gone. Edmd's substitution takes `fnn: true` for Strom quarter hours with MVE procedure IDs. With archival disabled Edmd uses PostgreSQL alone.
+- **Breaking.** The MSB answers an Energiemenge Anfrage 17102 on `gpke.datenabruf.werte-senden` with `energiemenge`: `IMD++Z35` on MSCONS 13019 with its two Messklassifizierungen (`messklassifizierung`, `STS+10` start `Z36`/`Z38` and end `Z37`/`Z39`), `BGM+Z28` on 13016 with one or two `leistungsmaxima` (MSCONS AHB 3.2 Kap. 6.3.7, S. 33–43). `MsconsPayload.messklassifizierung` is a list.
+- **Breaking.** A Zählerstand on MSCONS 13017 carries `ausfuehrungszeitpunkt` as `SG10 DTM+60` after a Gerätewechsel; makod refuses one a German day or more from its Gültigkeitsdatum (MSCONS AHB 3.2 Kap. 6.3.1, S. 27, `[129]`/`[130]`). `MsconsZaehlerstand` gains the field.
+- **Breaking.** `gpke.konfiguration.beantworten` answers a Reklamation einer Definition 17122 on ORDRSP 19123 (`BGM+Z55`) out of `E_0544`–`E_0547` for an Übersicht and `E_0548`–`E_0551` otherwise, echoing the reklamierte UTILTS as `RFF+ACW` or `RFF+TN` where the tree's code requires it (ORDRSP AHB 1.1b Kap. 4.5, S. 33–35). `EingangAuftrag` gains `definition`.
+- A daily retention sweep deletes business records past their period (§ 147 Abs. 3, 4 AO: 10/8/6 years from the end of the start year), per `mako_fristen::aufbewahrung`. Vertragd sweeps the records of an order that never became a contract; outputd sweeps issued documents (invoice, Gebührenbescheid, Mahnung after eight years, other letters after six). `[policy] aufbewahrung_zusatz_jahre.<table>` adds years, never removes them. The append-only triggers admit a `DELETE` only from the sweep, past the floor.
+
+### Changed
+
+- Profile import runs on `pdftotext` 26.12.0 (`xtask/pdftotext-version`); every imported AHB/MIG profile is byte-identical to its 26.10.0 extraction, only the recorded extractor version moved.
+
+### Fixed
+- Build: `.cargo/config.toml` gives every spawned thread an 8 MiB stack (`RUST_MIN_STACK`), because an unoptimised makod's deepest ingest path overflowed the 2 MiB default in tests and in `just dev`.
+- edi-energy's validator counted a „mehr als einmal vorhanden" of a group's own `SEQ` inside that one group, so a second `SEQ+ZH0` Produktpaket's `CAV+Z75`/`Z76` Priorisierung was refused; it now counts the group's occurrences in its parent. Bedingungen `[69]` („drei- mal") and `[70]` („fünfmal") now read, and `[67]` keys on its named Produkteigenschaft `9991000002933` instead of any `CAV+ZH9`.
+- makod: a `bkv-strom` deployment routes the PARTIN Strom it receives — the NB's 37001, the BIKO's 37004 and the ÜNB's 37005 — instead of dead-lettering it; `mako_gpke::GpkeReplies` replaces `allokationsliste::GasSupplierReplies` (**Breaking** for a direct user of that type).
+
+- `redispatch-xml` dropped an SR's and a TR's `@Code` on parse and wrote Stammdaten the XSD refuses, so no activation could be matched to its SR.
+- An activation addressed to the BTR (`ReceiverRole` `A21`) opened a Netzbetreiber `redispatch-aktivierung` process; the XML ingest now skips it on every deployment.
+
+- Vertragd's `preisgarantie_override_log` is append-only at the database (`nur_anfuegen()`), like its other evidence logs; before, only a comment said so.
+- Billingd and outputd cite the Rechnungsdoppel's eight years as § 14b Abs. 1 UStG and § 147 Abs. 1 Nr. 4, Abs. 3 AO; they named § 147 Abs. 1 Nr. 2–3 AO, the business letters kept six years, and § 14 UStG. `check-citations` refuses the old form.
+
+- Einsd no longer refuses or holds every EEG plant from January 2027: an existing plant keeps its Fassung, and a plant commissioned in 2027 on a 2026 Gebotstermin is settled under the bid's law.
+- Edmd completes a late delivery's audit row, § 60 Abs. 1 MsbG confirmation and billing-period invalidation on the resend when the transaction after the cold-tier append failed; before, the reading stayed current without them. **Breaking:** edmd's schema gains `late_delivery_effects`, edited in place; erasure deletes its rows.
+- `wim.geraeteuebernahme.beantworten`: the MSBA answers a received ORDERS 17009 or 17001 with its ORDRSP (19015/19016, 19001/19002) out of the column's Entscheidungsbaum; the answer passes its AHB column before anything is written (ORDRSP AHB 1.1b Kap. 4.9–4.10, S. 44–48). Before, makod received the order and could not answer it.
+- **Breaking.** Makod answers a command its workflow refuses as the caller's mistake, never a 500: `409 invalid_state` (wrong step), `422 command_rejected`, `422 invalid_payload` (failed validation), `501 not_implemented`; the MCP tools name the same codes.
+- `mako-engine`'s `InMemoryProcessRegistry` refuses a correlation tag the SlateDB registry refuses (`/`, NUL, empty, over 128 bytes), so a key builder that would fail in production fails its tests.
+- Edmd runs a meterstore write again while its failure is retryable (`LockTimeout`, `ConcurrentWrite`, `Storage`), up to five times, instead of failing parallel ingest for different MaLos. A conditional correction is repeated too, because Meterstore 0.26 runs no statement for a write already stored.
+- `edi-energy` applies a Formatbedingung placed before a `∨`/`⊻` run of Voraussetzungen to every one of them (Allgemeine Festlegungen 6.1d Kap. 6.4.6, S. 61): in UTILMD `[914] ∧ [937] [127] ⊻ [128]` a value breaking `[937]` passed through `[128]`.
+- Billingd prices water from the catalogue, applies a prosumer's clause, refuses a product whose gas clause it cannot read and cites FFVAV § 5 Abs. 1 Nr. 2 a).
+- Edmd checks the exact predecessor of a correction and commits hot-tier changes with the audit. Erasure commits all retention epochs and application rows together. Coverage checks each active grid by balancing day.
+
+- Edmd distinguishes substitutes, manual entries, device readings and corrections from MSCONS deliveries. Surveillance counts expected calendar slots and tracks silent registers across windows.
+
+- Vertragd locks contracts before calculating retention. Erasure audit entries are append-only and a later withdrawal can extend the recorded deadline.
+
+- Makod checks UNT and UNZ before REST or AS4 dispatch and reports trailer faults in CONTRL. Full and buffered `edi-energy` parsing checks envelope integrity and the declared repertoire before yielding messages. Errors use `Error::Parse` and `Error::Repertoire` respectively.
+- Makod checks each Messlokation reference in a 55194 separately. An empty or repeated reference leaves the original request open.
+- Configuration orders sharing a document number across PIDs keep independent processes. A retry preserves the first deadline. Overdue reading requests remain answerable.
+- A missing process ID on a delivered Anmeldung or Kündigung leaves the component unchanged and records a follow-up error without resending the command.
+- Vertragd includes the audited correspondence retention date in the customer's erasure event when records remain.
+- When several live processes share a key, HTTP and MCP return `ambiguous_process` with the match count. WiM reports and assignments accept a process ID or market reference.
+- Service outboxes preserve request traces through event and command retries. An explicit event origin takes precedence.
+- Closed orders drop the working copy of the customer. The original order and withdrawal remain available in the customer export.
+- Desk keyboard benchmarks wait for the rehearsal controls. PostgreSQL tests request an explicit dynamic port.
+- The Konto v0.15.0 check covers concurrent signed corrections, site-specific suspensions and a single feed-in payout. The payout check uses the account settings ETag.
+
 ## [0.58.0] — 2026-12-17
 
 ### Breaking
@@ -33,7 +144,7 @@ Versioned changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 ### Added
 
 - `makod fahrplan` verifies a Flexpool nomination against its approved revision, replayed orders and frozen routes and renders an offline ESS 2.3 schedule with `entsoe` 0.2.
-- The Desk approval form and command palette show candidate references and wait for rehearsal before submission. Browser benchmarks wait for setup panels and decision controls to be ready.
+- The Desk approval form and command palette show candidate references and wait for rehearsal before submission.
 - ERP, EDIFACT and Netzzugang deliveries support timed key rotation and forward trace context. Vertragd includes tenant-scoped contract references in `erasure@1`.
 
 ### Fixed

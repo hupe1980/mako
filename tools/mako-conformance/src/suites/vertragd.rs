@@ -26,13 +26,13 @@ impl Suite for Vertragd {
             .collect()
     }
 
-    /// An independent probe has no deployment tenant and names no waiting contract.
-    fn inbound(&self) -> Vec<Inbound> {
+    /// The marktd probe names no waiting contract.
+    fn inbound(&self, tenant: &str) -> Vec<Inbound> {
         vec![Inbound {
             path: "/api/v1/events",
             event: json!(
                 mako_service::CloudEvent::new(
-                    "urn:mako-conformance:process",
+                    mako_service::source("marktd", tenant),
                     mako_events::mako::PROCESS_COMPLETED,
                     "00000000-0000-4000-8000-00000000c0de",
                     json!({ "accepted": true, "malo_id": "51238696012" }),

@@ -246,7 +246,7 @@ pub async fn update_kunde(
          edi_zustimmung        = COALESCE($13, edi_zustimmung),
          edi_extrahierbar      = COALESCE($14, edi_extrahierbar),
          updated_at            = now()
-         WHERE id=$1 AND tenant=$2",
+         WHERE id=$1 AND tenant=$2 AND erased_at IS NULL",
     )
     .bind(id)
     .bind(tenant)
@@ -549,7 +549,7 @@ pub async fn fetch_kunde_view(pool: &PgPool, id: Uuid, tenant: &str) -> Result<O
 
 // ── Person / Zahlungsinformation sub-objects ─────────────────────────────────
 
-/// Store a canonical BO4E `Person` for a Kunde. `false` when no such Kunde.
+/// Store a canonical BO4E `Person` for a Kunde. `false` for an unknown or erased Kunde.
 ///
 /// # Errors
 ///
@@ -560,7 +560,7 @@ pub async fn upsert_person(
     tenant: &str,
     person: serde_json::Value,
 ) -> Result<bool> {
-    let n = sqlx::query("UPDATE kunden SET person=$3, updated_at=now() WHERE id=$1 AND tenant=$2")
+    let n = sqlx::query("UPDATE kunden SET person=$3, updated_at=now() WHERE id=$1 AND tenant=$2 AND erased_at IS NULL")
         .bind(customer_id)
         .bind(tenant)
         .bind(&person)
@@ -588,7 +588,7 @@ pub async fn fetch_person(
     .flatten())
 }
 
-/// Store a canonical BO4E `Zahlungsinformation`. `false` when no such Kunde.
+/// Store a canonical BO4E `Zahlungsinformation`. `false` for an unknown or erased Kunde.
 ///
 /// # Errors
 ///
@@ -600,7 +600,7 @@ pub async fn upsert_zahlungsinformation(
     zahlungsinformation: &serde_json::Value,
 ) -> Result<bool> {
     let n = sqlx::query(
-        "UPDATE kunden SET zahlungsinformation=$3, updated_at=now() WHERE id=$1 AND tenant=$2",
+        "UPDATE kunden SET zahlungsinformation=$3, updated_at=now() WHERE id=$1 AND tenant=$2 AND erased_at IS NULL",
     )
     .bind(customer_id)
     .bind(tenant)
@@ -816,18 +816,10 @@ pub async fn upsert_ggv_betreiber(
     ggv_id: &str,
     customer_id: Uuid,
 ) -> Result<bool> {
-    let exists: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM kunden WHERE id=$1 AND tenant=$2)")
-            .bind(customer_id)
-            .bind(tenant)
-            .fetch_one(pool)
-            .await?;
-    if !exists {
-        return Ok(false);
-    }
-    sqlx::query(
+    let result = sqlx::query(
         "INSERT INTO ggv_betreiber (tenant, ggv_id, customer_id)
-         VALUES ($1, $2, $3)
+         SELECT tenant, $2, id FROM kunden WHERE tenant=$1 AND id=$3 AND erased_at IS NULL
+         FOR UPDATE
          ON CONFLICT (tenant, ggv_id) DO UPDATE
            SET customer_id = EXCLUDED.customer_id, updated_at = now()",
     )
@@ -836,7 +828,7 @@ pub async fn upsert_ggv_betreiber(
     .bind(customer_id)
     .execute(pool)
     .await?;
-    Ok(true)
+    Ok(result.rows_affected() == 1)
 }
 
 // ── Rechnungsempfänger (BG-7 buyer) ───────────────────────────────────────────
@@ -1009,7 +1001,9 @@ fn buyer_from_geschaeftspartner(cols: BuyerCols) -> RechnungsempfaengerRow {
 /// `E_MAIL` entry, else the first `E_MAIL`.
 ///
 /// `kontaktwert` is a `String`, so the whole read is typed.
-fn email_from_kontaktwege(kontaktwege: Option<&[rubo4e::current::Kontaktweg]>) -> Option<String> {
+pub(crate) fn email_from_kontaktwege(
+    kontaktwege: Option<&[rubo4e::current::Kontaktweg]>,
+) -> Option<String> {
     use rubo4e::current::Kontaktart;
 
     let entries = kontaktwege?;

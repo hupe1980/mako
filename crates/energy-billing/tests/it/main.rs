@@ -10,6 +10,7 @@ mod en16931_conformance;
 mod golden_scenarios;
 #[cfg(all(feature = "bo4e", feature = "en16931"))]
 mod one_rounding_point;
+mod price_clause;
 mod priceless_product_is_refused;
 mod proptest_invoice;
 mod rated_charge;

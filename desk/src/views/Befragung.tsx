@@ -202,7 +202,7 @@ function Abschnitt({
       data-frage={frage}
       tabIndex={-1}
       aria-labelledby={id}
-      className="m-0 flex min-w-0 flex-col gap-2.5 border-0 p-0 outline-none"
+      className="m-0 flex min-w-0 flex-col gap-2.5 border-0 p-0"
     >
       <legend id={id} className="contents">
         <span className="text-body font-semibold text-text">{titel}</span>
@@ -214,7 +214,7 @@ function Abschnitt({
 }
 
 const FELD =
-  "focus-ring squircle h-8 w-full min-w-0 rounded-control border border-separator bg-surface px-2.5 font-mono text-body text-text outline-none placeholder:text-text-2/60";
+  "squircle h-8 w-full min-w-0 rounded-control border border-separator bg-surface px-2.5 font-mono text-body text-text placeholder:text-text-2";
 
 function Feld({
   label,
@@ -282,9 +282,9 @@ function Haken({
     <Checkbox
       isSelected={isSelected}
       onChange={onChange}
-      className="group focus-ring flex min-h-8 cursor-default items-center gap-2 rounded-control text-body text-text"
+      className="group flex min-h-8 cursor-default items-center gap-2 rounded-control text-body text-text"
     >
-      <span className="squircle flex size-4.5 shrink-0 items-center justify-center rounded-[5px] border border-separator bg-surface text-on-accent group-data-[selected]:border-accent group-data-[selected]:bg-accent">
+      <span className="squircle flex size-4.5 shrink-0 items-center justify-center rounded-mark border border-separator bg-surface text-text-on-accent group-data-[selected]:border-accent group-data-[selected]:bg-accent">
         <Icon name="check" size={12} className="opacity-0 group-data-[selected]:opacity-100" />
       </span>
       {children}
@@ -381,7 +381,7 @@ function Fragen({
               <Radio
                 key={m}
                 value={m}
-                className="focus-ring flex h-8 cursor-default items-center rounded-control border border-separator bg-surface px-3 font-mono text-body text-text-2 data-[hovered]:bg-fill data-[selected]:border-accent data-[selected]:text-accent"
+                className="flex h-8 cursor-default items-center rounded-control border border-separator bg-surface px-3 font-mono text-body text-text-2 data-[hovered]:bg-fill data-[selected]:border-accent data-[selected]:text-accent"
               >
                 {m}
               </Radio>
@@ -431,12 +431,12 @@ function Fragen({
         />
       </Abschnitt>
 
-      <div data-frage="as4" tabIndex={-1} className="outline-none">
+      <div data-frage="as4" tabIndex={-1}>
         <Disclosure isExpanded={as4Offen} onExpandedChange={setAs4Offen}>
           <Heading className="m-0">
             <AriaButton
               slot="trigger"
-              className="focus-ring flex w-full cursor-default items-center gap-2 rounded-control py-1 text-left text-body font-semibold text-text"
+              className="flex w-full cursor-default items-center gap-2 rounded-control py-1 text-left text-body font-semibold text-text"
             >
               <Icon
                 name="chevron"
@@ -689,7 +689,7 @@ function Vorbelegen({
           <Input
             aria-description={b.satz.hinweis}
             placeholder={b.satz.platzhalter}
-            className="focus-ring squircle h-9 w-full min-w-0 rounded-control border border-separator bg-surface px-3 text-body text-text outline-none placeholder:text-text-2/60"
+            className="squircle h-9 w-full min-w-0 rounded-control border border-separator bg-surface px-3 text-body text-text placeholder:text-text-2"
           />
         </TextField>
         <div className="flex flex-wrap items-center gap-2">
@@ -781,9 +781,8 @@ function Ergebnis({
       <Notice
         tone={fehler instanceof ToolRefusal ? "refusal" : "failure"}
         title={fehler instanceof ServiceUnavailable ? nichtErreichbar(fehler.service) : e.fehler}
-      >
-        {fehler.message}
-      </Notice>
+        raw={fehler.message}
+      />
     );
   if (!vorschlag) return <div aria-busy className="min-h-40" />;
   if (!Array.isArray(vorschlag.dateien))
@@ -831,12 +830,12 @@ function Ergebnis({
                     key={`${x.pfad}:${x.text}`}
                     className="flex gap-2.5 rounded-control border border-critical/25 bg-critical-fill px-3 py-2.5"
                   >
-                    <Icon name="blockiert" size={16} className="mt-0.5 shrink-0 text-critical" />
+                    <Icon name="blocked" size={16} className="mt-0.5 shrink-0 text-critical" />
                     <div className="flex min-w-0 flex-1 flex-col gap-1.5">
                       <p className="m-0 text-body break-words text-text">{x.text}</p>
                       <div className="flex flex-wrap items-center gap-1.5">
                         <code
-                          className="rounded-[10px] border border-separator px-2 py-px font-mono text-caption text-text-2"
+                          className="rounded-control border border-separator px-2 py-px font-mono text-caption text-text-2"
                           title={c.pfad}
                         >
                           {x.pfad}
@@ -858,7 +857,7 @@ function Ergebnis({
                 <Tab
                   key={d.datei}
                   id={d.datei}
-                  className="focus-ring -mb-px flex cursor-default flex-col items-start border-b-2 border-transparent px-3 py-1.5 font-mono text-body text-text-2 outline-none data-[hovered]:text-text data-[selected]:border-accent data-[selected]:text-text"
+                  className="-mb-px flex cursor-default flex-col items-start border-b-2 border-transparent px-3 py-1.5 font-mono text-body text-text-2 data-[hovered]:text-text data-[selected]:border-accent data-[selected]:text-text"
                 >
                   {d.datei}
                   <span className="font-sans text-caption leading-tight text-text-2">
@@ -873,7 +872,7 @@ function Ergebnis({
               ))}
             </TabList>
             {vorschlag.dateien.map((d) => (
-              <TabPanel key={d.datei} id={d.datei} className="outline-none">
+              <TabPanel key={d.datei} id={d.datei}>
                 <DateiAnsicht datei={d} />
               </TabPanel>
             ))}
@@ -965,7 +964,7 @@ export function DateiAnsicht({ datei }: { datei: Datei }) {
                 {z.art === "fehlt" && z.frage && (
                   <AriaButton
                     onPress={() => zurFrage(z.frage ?? "")}
-                    className="focus-ring shrink-0 rounded-[6px] px-1.5 font-sans text-caption text-accent data-[hovered]:bg-fill"
+                    className="shrink-0 rounded-item px-1.5 font-sans text-caption text-accent data-[hovered]:bg-fill"
                   >
                     {e.zurFrage}
                   </AriaButton>

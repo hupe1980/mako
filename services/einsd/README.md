@@ -56,8 +56,10 @@ billing month. For § 51b biogas tenders, the receipt shows feed-in at spot pric
 
 `tenant`; `[database]`, `[oidc]`; `edmd_url`, `accountingd_url`, `marktd_url`
 with their `_api_key`s; `erp_webhook_url` / `erp_hmac_secret`;
-`[beihilfevorbehalt]` for recorded state-aid approvals. `[policy]` holds
-[`beihilfe_politik`](https://hupe1980.github.io/mako/docs/services/einsd/#policy-beihilfe-politik)
+`[beihilfevorbehalt]` for the
+[state-aid approval](https://hupe1980.github.io/mako/docs/services/einsd/#beihilfevorbehalt)
+payments under the EEG 2027 wait for. `[policy]` holds
+[`sect21c_ohne_zuordnung`](https://hupe1980.github.io/mako/docs/services/einsd/#policy-sect21c-ohne-zuordnung)
 and [`sect52_aufrechnung`](https://hupe1980.github.io/mako/docs/services/einsd/#policy-sect52-aufrechnung).
 
 The [operator guide](https://hupe1980.github.io/mako/docs/services/einsd/)
@@ -66,11 +68,7 @@ the full configuration reference.
 
 ## Verify the konto payout handoff
 
-With Docker running and a local konto checkout, export the PostgreSQL settlement
-and pass its unchanged charges to a disposable kontod. The check verifies the
-payee, amount and number of transfers in the generated pain.001 file.
-
-```sh
-MAKO_TEST_FEED_IN_CHARGES=/tmp/einsd-charges.json cargo test -p einsd --test it feed_in_rated_charges_preserve_vat_and_never_repeat_a_credit -- --ignored
-python3 services/einsd/tests/konto_payout.py /path/to/kontod /tmp/einsd-charges.json ../konto/deploy/demo/compose.yaml
-```
+With Docker running and a local clone containing Konto v0.15.0, run
+`just check-konto-bills ../konto --postgres`. The check sends the PostgreSQL
+settlement twice, verifies the payee and amount of the single pain.001
+transfer and checks that no payout remains due.

@@ -41,8 +41,10 @@ makod fahrplan nomination.json --replay replay.json --pool nord --revision "$APP
   --message-id DailyTrade --created-at 2026-10-24T10:00:00Z > preview.xml
 ```
 
-The release time, day and order digest must match the replay. The day-ahead
-and intraday replays must agree with their records. The command checks the
+The release time, day and order digest must match the replay. `differences`
+must be empty. Report released auctions once in `ida1`, `ida2`, `ida3` order
+with increasing journal sequence numbers, a recorded digest and no problem.
+Skip auctions without releases. The command checks the
 frozen routes against `routes_recorded`, even if the current portfolio differs.
 It checks the Berlin delivery window and recomputes the nomination digest
 over every pool in release order. The selected pool needs a route with

@@ -93,7 +93,7 @@ export function ListDetail({
               setOffen(true);
               requestAnimationFrame(() => detailRef.current?.focus());
             }}
-            className="border-t border-separator outline-none"
+            className="border-t border-separator data-[focus-visible]:-outline-offset-3"
           >
             {liste}
           </GridList>
@@ -112,7 +112,7 @@ export function ListDetail({
             ref={detailRef}
             tabIndex={-1}
             aria-label={label}
-            className="focus-ring flex shrink-0 flex-col @6xl:min-h-0 @6xl:shrink @6xl:overflow-auto"
+            className="flex shrink-0 flex-col focus-visible:-outline-offset-3 @6xl:min-h-0 @6xl:shrink @6xl:overflow-auto"
           >
             {detail === null ? (
               <div className="m-auto max-w-xs px-6 py-16 text-center">
@@ -124,9 +124,9 @@ export function ListDetail({
                 <div className="px-5 pt-4 @3xl:hidden">
                   <Button
                     onPress={zurListe}
-                    className="focus-ring -ml-2 flex h-8 items-center gap-1 rounded-[8px] px-2 text-body text-accent data-[hovered]:bg-fill"
+                    className="-ml-2 flex h-8 items-center gap-1 rounded-item px-2 text-body text-accent data-[hovered]:bg-fill"
                   >
-                    <Icon name="chevron" size={14} className="rotate-180" />
+                    <Icon name="back" size={14} />
                     {t.liste.zurueck}
                   </Button>
                 </div>

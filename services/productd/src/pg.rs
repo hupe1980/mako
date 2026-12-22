@@ -67,10 +67,16 @@ pub struct Abrechnung {
     /// § 42 EnWG Stromkennzeichnung printed on the invoice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub energiequellen: Option<energy_billing::EnergieQuellen>,
+    /// The agreed Preisgleitklausel of an electricity supply.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub indexed_price: Option<energy_billing::IndexedPriceConfig>,
+    pub indexed_price: Option<energy_billing::PriceClause>,
+    /// The agreed Preisgleitklausel of a gas supply.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gas_indexed_price: Option<energy_billing::IndexedPriceConfig>,
+    pub gas_indexed_price: Option<energy_billing::PriceClause>,
+    /// The agreed Preisgleitklausel of a district heating supply, held to
+    /// § 24 Abs. 4 AVBFernwärmeV.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waerme_indexed_price: Option<energy_billing::PriceClause>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block_tiers: Option<Vec<energy_billing::BlockTierInput>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -116,10 +122,50 @@ impl Abrechnung {
             }
             _ => {}
         }
+        self.klauseln_pruefen(category)?;
         if let Some(d) = &self.preisgarantie_bis {
             time::Date::parse(d, &time::format_description::well_known::Iso8601::DATE).map_err(
                 |_| format!("abrechnung.preisgarantie_bis {d} is not a YYYY-MM-DD date"),
             )?;
+        }
+        Ok(())
+    }
+
+    /// A price clause sits on the commodity it prices and is well-formed. A
+    /// value the index publisher has yet to publish is no finding here: the
+    /// first invoice that reads it refuses.
+    fn klauseln_pruefen(&self, category: &str) -> Result<(), String> {
+        use energy_billing::PriceClause;
+        let gesetzt = [
+            (
+                "indexed_price",
+                &self.indexed_price,
+                matches!(category, "STROM" | "WAERMEPUMPE" | "WALLBOX" | "SHARING"),
+            ),
+            (
+                "gas_indexed_price",
+                &self.gas_indexed_price,
+                category == "GAS",
+            ),
+            (
+                "waerme_indexed_price",
+                &self.waerme_indexed_price,
+                category == "WAERME",
+            ),
+        ];
+        for (name, clause, passt) in gesetzt {
+            let Some(clause) = clause else { continue };
+            if !passt {
+                return Err(format!(
+                    "abrechnung.{name} does not apply to a {category} product"
+                ));
+            }
+            let check = if category == "WAERME" {
+                PriceClause::validate_district_heating
+            } else {
+                PriceClause::validate
+            };
+            check(clause).map_err(|e| format!("abrechnung.{name}: {e}"))?;
         }
         Ok(())
     }
@@ -1086,12 +1132,12 @@ pub struct AngebotPositionInput {
     pub ka_ct_per_kwh: Option<Decimal>,
 
     // ── Statutory levies ──────────────────────────────────────────────────────────
-    // Defaults: Stromsteuer 2.05 ct/kWh (§3 StromStG), Gas Energiesteuer 0.55 ct/kWh.
+    // Defaults: the Stromsteuer and Energiesteuer of the supply year.
     // For industry / §9a/§9b StromStG relief: set override to 0 or reduced rate.
-    /// Stromsteuer override in ct/kWh (Strom). Default 2.05 (§3 StromStG).
+    /// Stromsteuer override in ct/kWh (Strom). Default: the rate of the supply year.
     #[schemars(with = "Option<String>")]
     pub stromsteuer_ct_per_kwh: Option<Decimal>,
-    /// Energiesteuer Gas override in ct/kWh_Hs (Gas). Default 0.55 (§2 EnergieStG).
+    /// Energiesteuer Gas override in ct/kWh_Hs (Gas). Default: the rate of the supply year.
     #[schemars(with = "Option<String>")]
     pub energiesteuer_gas_ct_per_kwh: Option<Decimal>,
     /// BEHG CO₂ levy override in ct/kWh_Hs (Gas only).
@@ -1998,6 +2044,59 @@ mod abrechnung_tests {
             parse(serde_json::json!({"solar_supply":{"kind":"other"}}))
                 .pruefen("GAS")
                 .is_err()
+        );
+    }
+
+    fn clause() -> serde_json::Value {
+        serde_json::json!({
+            "base_price_ct_per_kwh": "8", "base_date": "2026-01-01",
+            "fixed_share": "0.2", "price_decimals": 2, "index_lag_months": 3,
+            "adjustment_dates": [{"month": 1, "day": 1}],
+            "indices": [
+                {"name": "Erdgas", "element": "cost", "fuel_cost": true,
+                 "weight": "0.5", "base_value": "100"},
+                {"name": "Wärmepreisindex", "element": "market", "fuel_cost": false,
+                 "weight": "0.3", "base_value": "80"},
+            ],
+        })
+    }
+
+    /// A clause billing would refuse for its form is refused at the write; one
+    /// whose index values are still to be published is stored.
+    #[test]
+    fn a_price_clause_is_checked_when_the_catalog_is_written() {
+        let with = |key: &str, c: &serde_json::Value| parse(serde_json::json!({ key: c }));
+        assert_eq!(
+            with("waerme_indexed_price", &clause()).pruefen("WAERME"),
+            Ok(())
+        );
+
+        let mut no_market = clause();
+        no_market["indices"][1]["element"] = "cost".into();
+        let err = with("waerme_indexed_price", &no_market)
+            .pruefen("WAERME")
+            .unwrap_err();
+        assert!(
+            err.contains("waerme_indexed_price") && err.contains("no market element"),
+            "{err}"
+        );
+        assert_eq!(with("indexed_price", &no_market).pruefen("STROM"), Ok(()));
+
+        let mut weights = clause();
+        weights["fixed_share"] = "0.3".into();
+        for (key, category) in [
+            ("indexed_price", "STROM"),
+            ("gas_indexed_price", "GAS"),
+            ("waerme_indexed_price", "WAERME"),
+        ] {
+            let err = with(key, &weights).pruefen(category).unwrap_err();
+            assert!(err.contains("sum to 1.1, not 1"), "{err}");
+        }
+        assert!(
+            with("gas_indexed_price", &clause())
+                .pruefen("WAERME")
+                .unwrap_err()
+                .contains("does not apply to a WAERME product")
         );
     }
 

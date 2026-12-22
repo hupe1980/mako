@@ -1,10 +1,7 @@
 //! Signed inbound webhooks: MaKo process outcomes and accepted CPQ quotations.
 //!
-//! Neither route carries an operator token — they are called by `makod`,
-//! `processd` and `productd`, which authenticate with the shared
-//! Standard Webhooks signature over the raw body. `main` refuses to start without
-//! `inbound_secret` unless the deployment asked for an unauthenticated posture
-//! by name: a forged CloudEvent here creates contracts and moves supply.
+//! Each route verifies the signed delivery and its tenant-specific publisher
+//! before claiming a receipt or changing supply.
 
 use std::sync::Arc;
 
@@ -23,16 +20,11 @@ use crate::{
 
 /// Reject a body whose signature does not match before it can mutate anything.
 fn verify_signature(
-    ctx: &Ctx,
+    secret: Option<&str>,
     headers: &HeaderMap,
     body: &Bytes,
-) -> ApiResult<Option<mako_service::webhook::WebhookId>> {
-    mako_service::webhook::verify_configured_request(
-        ctx.cfg.inbound_secret.as_deref(),
-        headers,
-        body,
-    )
-    .map_err(|err| {
+) -> ApiResult<mako_service::webhook::WebhookId> {
+    mako_service::webhook::verify_configured_request(secret, headers, body).map_err(|err| {
         tracing::warn!(%err, "vertragd: inbound webhook refused");
         ApiError::from(err)
     })
@@ -40,7 +32,7 @@ fn verify_signature(
 
 // ── MaKo process outcomes ─────────────────────────────────────────────────────
 
-/// `POST /api/v1/events` — inbound CloudEvents from `makod` / `processd`.
+/// `POST /api/v1/events` — inbound CloudEvents forwarded by `marktd`.
 ///
 /// A confirmation moves the component into supply and, in the same
 /// transaction, enqueues everything that follows from it: the GPKE
@@ -64,10 +56,10 @@ pub async fn cloud_event(
     headers: HeaderMap,
     body: Bytes,
 ) -> ApiResult<StatusCode> {
-    let signed_id = verify_signature(&ctx, &headers, &body)?;
+    let signed_id = verify_signature(ctx.cfg.inbound_secret.as_deref(), &headers, &body)?;
     let ce = mako_service::webhook::decode_event(ctx.tenant(), &body)?;
 
-    let (source, ce_id) = event_identity(&ce, signed_id.as_ref())?;
+    let (source, ce_id) = event_identity(&ce, &signed_id)?;
     let ce_type = ce["type"]
         .as_str()
         .filter(|kind| !kind.trim().is_empty())
@@ -81,6 +73,12 @@ pub async fn cloud_event(
         );
     }
 
+    mako_service::webhook::require_event_source(
+        &ce,
+        &mako_service::source("marktd", ctx.tenant()),
+    )?;
+    mako_service::webhook::event_pid(&ce)?;
+
     // The marker commits with the work it marks: committed alone, a failure
     // after it turns makod's redelivery into a deduplicated 200 and the
     // Vertragskomponente never reaches `BESTAETIGT`.
@@ -89,34 +87,38 @@ pub async fn cloud_event(
         .begin()
         .await
         .map_err(|e| ApiError::Internal(e.into()))?;
-    if !pg::idempotent_event(&mut tx, ctx.tenant(), source, ce_id)
-        .await
-        .map_err(ApiError::Internal)?
-    {
+    if !pg::idempotent_event(&mut tx, ctx.tenant(), source, ce_id, &body).await? {
         return Ok(StatusCode::OK);
     }
 
-    if let Some(outcome) = parse_mako_outcome(&ce) {
-        if let Some(process_id) = outcome.process_id.as_deref() {
-            let komponenten: Vec<pg::VertragskomponenteRow> = sqlx::query_as(
+    if matches!(
+        ce_type,
+        mako_events::mako::PROCESS_COMPLETED
+            | mako_events::mako::APERAK_REJECTED
+            | mako_events::mako::ANTWORTFRIST_ABGELAUFEN
+    ) && (ce.get("subject").is_some() || ce["data"].get("process_id").is_some())
+    {
+        let process_id = events::process_reference(&ce).ok_or_else(|| {
+            ApiError::unprocessable("inconsistent process reference")
+                .with_code("event_reference_invalid")
+        })?;
+        if ce_type != mako_events::mako::ANTWORTFRIST_ABGELAUFEN {
+            let component: Option<pg::VertragskomponenteRow> = sqlx::query_as(
                 "SELECT k.* FROM vertragskomponenten k
-                 JOIN versorgungsvertraege v ON v.id = k.vertrag_id
-                 WHERE k.mako_process_id=$1 AND v.tenant=$2
-                 ORDER BY v.id, k.id FOR UPDATE OF v, k",
+                   JOIN versorgungsvertraege v ON v.id=k.vertrag_id AND v.tenant=k.tenant
+                  WHERE k.mako_process_id=$1 AND k.tenant=$2 FOR UPDATE OF v,k",
             )
             .bind(process_id)
             .bind(ctx.tenant())
-            .fetch_all(&mut *tx)
+            .fetch_optional(&mut *tx)
             .await
-            .map_err(|e| ApiError::Internal(e.into()))?;
-            for k in &komponenten {
-                apply_outcome(&ctx, &mut tx, k, &outcome, Some(ce_id)).await?;
+            .map_err(ApiError::internal)?;
+            if let Some(k) = component {
+                let outcome = checked_answer(&ce, &k.sparte, &k.lf_mp_id, AnswerKind::Anmeldung)?;
+                if matches!(k.status.as_str(), "ANGELEGT" | "ANGEMELDET") {
+                    apply_outcome(&ctx, &mut tx, &k, &outcome, Some(ce_id)).await?;
+                }
             }
-        } else {
-            tracing::warn!(
-                ce_type,
-                "vertragd: MaKo outcome without process_id — ignored"
-            );
         }
     }
     super::market::apply(&ctx, &mut tx, ce_type, &ce).await?;
@@ -126,9 +128,60 @@ pub async fn cloud_event(
     Ok(StatusCode::OK)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum AnswerKind {
+    Anmeldung,
+    Kuendigung,
+}
+
+#[must_use = "only matching answers settle a component"]
+pub(super) fn checked_answer(
+    ce: &serde_json::Value,
+    sector: &str,
+    supplier: &str,
+    kind: AnswerKind,
+) -> ApiResult<events::MakoOutcome> {
+    let outcome = parse_mako_outcome(ce).ok_or_else(invalid_answer)?;
+    let data = &ce["data"];
+    if ce["type"] == mako_events::mako::PROCESS_COMPLETED
+        && let Some(pid) = data.get("pid").or_else(|| ce.get("makopid"))
+    {
+        let expected = match pid.as_u64() {
+            Some(55002 | 55078) => (AnswerKind::Anmeldung, "STROM", true),
+            Some(55003 | 55080) => (AnswerKind::Anmeldung, "STROM", false),
+            Some(44002) => (AnswerKind::Anmeldung, "GAS", true),
+            Some(44003) => (AnswerKind::Anmeldung, "GAS", false),
+            Some(55017) => (AnswerKind::Kuendigung, "STROM", true),
+            Some(55018) => (AnswerKind::Kuendigung, "STROM", false),
+            Some(44017) => (AnswerKind::Kuendigung, "GAS", true),
+            Some(44018) => (AnswerKind::Kuendigung, "GAS", false),
+            _ => return Err(invalid_answer()),
+        };
+        if expected != (kind, sector, outcome.confirmed) {
+            return Err(invalid_answer());
+        }
+    }
+    if data
+        .get("new_supplier")
+        .is_some_and(|lf| lf.as_str() != Some(supplier))
+        || data.get("malo_id").is_some_and(|id| {
+            id.as_str()
+                .is_none_or(|s| s.parse::<rubo4e::identifiers::MaloId>().is_err())
+        })
+    {
+        return Err(invalid_answer());
+    }
+    Ok(outcome)
+}
+
+pub(super) fn invalid_answer() -> ApiError {
+    ApiError::unprocessable("the market answer must agree with the addressed process")
+        .with_code("market_answer_invalid")
+}
+
 fn event_identity<'a>(
     ce: &'a serde_json::Value,
-    signed_id: Option<&mako_service::webhook::WebhookId>,
+    signed_id: &mako_service::webhook::WebhookId,
 ) -> ApiResult<(&'a str, &'a str)> {
     if ce["specversion"] != "1.0" {
         return Err(
@@ -374,7 +427,7 @@ pub(super) async fn apply_outcome(
     post,
     path = "/api/v1/webhooks/angebot",
     tag = "inbound",
-    request_body(content = serde_json::Value, description = "A CloudEvent, signed with the `inbound_secret` (Standard Webhooks)"),
+    request_body(content = serde_json::Value, description = "A CloudEvent, signed with the `angebot_secret` (Standard Webhooks)"),
     responses(
         (status = 200, body = serde_json::Value),
         (status = 201, body = serde_json::Value),
@@ -387,7 +440,7 @@ pub async fn angebot(
     headers: HeaderMap,
     body: Bytes,
 ) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
-    let signed_id = verify_signature(&ctx, &headers, &body)?;
+    let signed_id = verify_signature(ctx.cfg.angebot_secret.as_deref(), &headers, &body)?;
     let ce = mako_service::webhook::decode_event(ctx.tenant(), &body)?;
 
     if ce.get("type").and_then(serde_json::Value::as_str)
@@ -398,11 +451,21 @@ pub async fn angebot(
             mako_events::tarif::ANGEBOT_ANGENOMMEN
         )));
     }
-    let (source, ce_id) = event_identity(&ce, signed_id.as_ref())?;
+    let (source, ce_id) = event_identity(&ce, &signed_id)?;
+    mako_service::webhook::require_event_source(
+        &ce,
+        &mako_service::source("productd", ctx.tenant()),
+    )?;
     let data = ce
         .get("data")
         .ok_or_else(|| ApiError::bad_request("missing data field"))?;
 
+    if let (Some(subject), Some(id)) = (ce.get("subject"), data.get("angebot_id"))
+        && subject != id
+    {
+        return Err(ApiError::unprocessable("inconsistent offer reference")
+            .with_code("event_reference_invalid"));
+    }
     let angebot_id: Uuid = data
         .get("angebot_id")
         .and_then(serde_json::Value::as_str)
@@ -415,10 +478,7 @@ pub async fn angebot(
         .begin()
         .await
         .map_err(|e| ApiError::Internal(e.into()))?;
-    if !pg::idempotent_event(&mut tx, ctx.tenant(), source, ce_id)
-        .await
-        .map_err(ApiError::Internal)?
-    {
+    if !pg::idempotent_event(&mut tx, ctx.tenant(), source, ce_id, &body).await? {
         return Ok((
             StatusCode::OK,
             Json(serde_json::json!({

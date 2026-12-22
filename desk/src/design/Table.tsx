@@ -59,11 +59,11 @@ export function Table<T>({
           <Row
             id={item.id}
             columns={spalten}
-            className="focus-ring border-b border-separator outline-none last:border-b-0 data-[hovered]:bg-fill data-[focus-visible]:-outline-offset-2"
+            className="border-b border-separator last:border-b-0 data-[hovered]:bg-fill data-[focus-visible]:-outline-offset-3"
           >
             {(s) => (
               <Cell
-                className={`focus-ring px-5 py-3 align-top outline-none data-[focus-visible]:-outline-offset-2 ${s.className ?? ""}`}
+                className={`px-5 py-3 align-top data-[focus-visible]:-outline-offset-3 ${s.className ?? ""}`}
               >
                 {s.zelle(item.row)}
               </Cell>

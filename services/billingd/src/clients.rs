@@ -526,8 +526,6 @@ fn extract_tariff_from_product_data(
     });
     let energiequellen = setting("energiequellen")
         .and_then(|v| serde_json::from_value::<energy_billing::EnergieQuellen>(v.clone()).ok());
-    let gas_indexed_price = setting("gas_indexed_price")
-        .and_then(|v| serde_json::from_value::<energy_billing::IndexedPriceConfig>(v.clone()).ok());
 
     // What the catalog's priced positions fill, keyed by the product field.
     let mut priced = present(serde_json::json!({
@@ -573,12 +571,20 @@ fn extract_tariff_from_product_data(
         "sect14a_modul2_nne_reduktion_ct_per_kwh": get_decimal("sect14a_modul2_nne_reduktion_ct_per_kwh"),
         "sect14a_steuerungsentschaedigung_ct_per_kwh": get_decimal("sect14a_steuerungsentschaedigung_ct_per_kwh"),
         "gas_leistungspreis_ct_per_kw_month": get_decimal("gas_leistungspreis_ct_per_kw_month"),
-        "gas_indexed_price": gas_indexed_price,
+        // Raw, so a clause that does not parse refuses the product instead of
+        // leaving it to a static price.
+        "gas_indexed_price": setting("gas_indexed_price"),
+        "waerme_indexed_price": setting("waerme_indexed_price"),
         "energiesteuer_tarif": energiesteuer_tarif,
         "waerme_leistungspreis_eur_per_kw_year": get_decimal("waerme_leistungspreis_eur_per_kw_year"),
         "waerme_erneuerbar_anteil_pct": get_decimal("waerme_erneuerbar_anteil_pct"),
         "waerme_co2_kosten_ct_per_kwh": get_decimal("waerme_co2_kosten_ct_per_kwh"),
         "waerme_co2_emission_g_per_kwh": get_decimal("waerme_co2_emission_g_per_kwh"),
+        "wasser_grundpreis_eur_per_month": get_decimal("wasser_grundpreis_eur_per_month"),
+        "wasser_mengenpreis_eur_per_m3": get_decimal("wasser_mengenpreis_eur_per_m3"),
+        "schmutzwasser_eur_per_m3": get_decimal("schmutzwasser_eur_per_m3"),
+        "niederschlagswasser_eur_per_m2_year": get_decimal("niederschlagswasser_eur_per_m2_year"),
+        "abwasser_regime": data.and_then(|d| d.get("abwasser_regime")),
         "dynamic_epex": dynamic_epex,
         "dynamic_epex_floor_ct_kwh": get_decimal("dynamic_epex_floor_ct_kwh"),
         "dynamic_epex_cap_ct_kwh": get_decimal("dynamic_epex_cap_ct_kwh"),
@@ -734,13 +740,22 @@ const WAERME_FIELDS: &[&str] = &[
     "waerme_leistungspreis_eur_per_kw_year",
     "waerme_leistungspreis_eur_per_kw_month",
     "waerme_arbeitspreis_ct_per_kwh",
+    "waerme_indexed_price",
     "waerme_erneuerbar_anteil_pct",
     "waerme_co2_kosten_ct_per_kwh",
     "waerme_co2_emission_g_per_kwh",
     "mwst_rate_override",
     "minimum_invoice_eur_brutto",
 ];
-const WASSER_FIELDS: &[&str] = &["product_code", "mwst_rate_override"];
+const WASSER_FIELDS: &[&str] = &[
+    "product_code",
+    "wasser_grundpreis_eur_per_month",
+    "wasser_mengenpreis_eur_per_m3",
+    "schmutzwasser_eur_per_m3",
+    "niederschlagswasser_eur_per_m2_year",
+    "abwasser_regime",
+    "mwst_rate_override",
+];
 const SOLAR_FIELDS: &[&str] = &[
     "product_code",
     "solar_arbeitspreis_ct_per_kwh",
@@ -2192,7 +2207,7 @@ impl OutputdClient {
     ///
     /// The difference from [`Self::render_invoice`] is not the bytes but that
     /// they are kept and sent — which is what makes "reproduce exactly what was
-    /// issued" (§ 14 Abs. 1 UStG, § 147 AO) and "did the customer receive it"
+    /// issued" (§ 14b Abs. 1 UStG, § 147 Abs. 3 AO) and "did the customer receive it"
     /// answerable. Idempotent on the Rechnungsnummer.
     ///
     /// # Errors
@@ -2574,6 +2589,73 @@ mod vertragsart_tests {
                 .unwrap_err()
                 .code(),
             "MIETERSTROM_BASE_PRICE_DUPLICATE"
+        );
+    }
+
+    fn clause() -> serde_json::Value {
+        serde_json::json!({
+            "base_price_ct_per_kwh": "8", "base_date": "2026-01-01",
+            "fixed_share": "0.2", "price_decimals": 2, "index_lag_months": 3,
+            "adjustment_dates": [{"month": 1, "day": 1}],
+            "indices": [
+                {"name": "Erdgas", "element": "cost", "fuel_cost": true,
+                 "weight": "0.5", "base_value": "100"},
+                {"name": "Wärmepreisindex", "element": "market", "fuel_cost": false,
+                 "weight": "0.3", "base_value": "80"},
+            ],
+        })
+    }
+
+    /// The catalog's price clause reaches the product it prices, and one that
+    /// does not parse refuses the product instead of leaving a static price.
+    #[test]
+    fn a_price_clause_reaches_its_product_or_refuses_it() {
+        let data = serde_json::json!({ "tarifpreise": [position("ARBEITSPREIS_EINTARIF", "9")] });
+        for (category, key) in [
+            ("STROM", "indexed_price"),
+            ("GAS", "gas_indexed_price"),
+            ("WAERME", "waerme_indexed_price"),
+        ] {
+            let mut product = serde_json::json!({
+                "product_code": "P-KLAUSEL", "category": category,
+                "abrechnung": { key: clause() },
+            });
+            let mapped = extract_tariff_from_product_data(Some(&data), Some(&product), None)
+                .unwrap_or_else(|e| panic!("{category} maps: {e}"));
+            let json = serde_json::to_value(&mapped).unwrap();
+            assert_eq!(json[key]["indices"][0]["name"], "Erdgas", "{category}");
+
+            product["abrechnung"][key]["fixed_shar"] = "0.2".into();
+            assert!(
+                extract_tariff_from_product_data(Some(&data), Some(&product), None).is_err(),
+                "{category}: an unreadable clause must not bill the static price"
+            );
+        }
+    }
+
+    /// Water prices are `data` keys of the catalog product.
+    #[test]
+    fn a_water_product_carries_its_prices() {
+        let data = serde_json::json!({
+            "wasser_grundpreis_eur_per_month": "8.50",
+            "wasser_mengenpreis_eur_per_m3": "2.10",
+            "schmutzwasser_eur_per_m3": "2.60",
+            "niederschlagswasser_eur_per_m2_year": "0.90",
+            "abwasser_regime": "PRIVATE_LAW_CHARGE",
+        });
+        let product = serde_json::json!({ "product_code": "WASSER-BASIS", "category": "WASSER" });
+        let Product::Wasser(w) =
+            extract_tariff_from_product_data(Some(&data), Some(&product), None).expect("maps")
+        else {
+            panic!("a WASSER entry maps to Product::Wasser")
+        };
+        assert_eq!(w.wasser_grundpreis_eur_per_month, Some(dec!(8.50)));
+        assert_eq!(w.wasser_mengenpreis_eur_per_m3, Some(dec!(2.10)));
+        assert_eq!(w.schmutzwasser_eur_per_m3, Some(dec!(2.60)));
+        assert_eq!(w.niederschlagswasser_eur_per_m2_year, Some(dec!(0.90)));
+        assert_eq!(
+            w.abwasser_regime,
+            energy_billing::AbwasserRegime::PrivateLawCharge
         );
     }
 

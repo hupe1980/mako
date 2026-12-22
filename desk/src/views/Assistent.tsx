@@ -2,9 +2,9 @@ import { type ReactNode, useState } from "react";
 import { Switch } from "react-aria-components";
 import { DIENST, dienstVon } from "../app/dienste";
 import type { Bilanz, Faehigkeit } from "../data/agent";
-import { Icon } from "../design/Icon";
 import { Page } from "../design/Page";
 import { EmptyState, Notice, Panel } from "../design/Panel";
+import { Status } from "../design/Status";
 import {
   entschieden,
   hilfreichText,
@@ -16,16 +16,7 @@ import { katalog, useT } from "../i18n";
 import { useKatalog } from "./Bilanz";
 
 function Merkmal({ ok, children }: { ok: boolean; children: ReactNode }) {
-  return (
-    <span
-      className={`inline-flex h-6 items-center gap-1 rounded-full px-2.5 text-caption ${
-        ok ? "bg-done-fill text-done" : "bg-fill text-text-2"
-      }`}
-    >
-      {ok && <Icon name="check" size={12} />}
-      {children}
-    </span>
-  );
+  return <Status ton={ok ? "done" : "neutral"}>{children}</Status>;
 }
 
 /** A skill's reads grouped by the service they reach, each with its tools' reasons. */
@@ -179,11 +170,7 @@ export function AssistentView() {
           {a.liestNurText}
         </Notice>
       )}
-      {list.isError && (
-        <Notice tone="failure" title={a.nichtErreichbar}>
-          {list.error.message}
-        </Notice>
-      )}
+      {list.isError && <Notice tone="failure" title={a.nichtErreichbar} raw={list.error.message} />}
       {list.data && shown.length === 0 && <EmptyState title={a.keine}>{a.keineText}</EmptyState>}
       <div className="grid grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-3">
         {shown.map((f) => (

@@ -127,6 +127,13 @@ let msg = edi_energy::parse(&bytes)?;
 msg.validate()?.into_error_result()?;
 ```
 
+`Produktpaket::mit_umsetzung(id, &bk, Umsetzungsgrad::InTeilen, produkte)`
+adds the optional products of Codeliste der Konfigurationen 1.4 Kap.
+6.1.2–6.1.4 (`Produkt::mit_eigenschaft`, `Produkt::jahresverbrauchsprognose`,
+the table in `OPTIONALE_PRODUKTE`); the builder refuses one the PID cannot
+order or one repeated past its limit. `UtilmdTransaction::produktpakete`
+reads them back, in the NB's priority order.
+
 The Prüfidentifikator goes out in `SG6 RFF+Z13` of the Vorgang, `BGM` DE 1004
 carries the Dokumentennummer (the message reference unless `document_number`
 is given). Gas has no Produktpaket: a 44001 carries its Bilanzkreis as

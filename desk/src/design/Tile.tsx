@@ -1,6 +1,7 @@
 import { Link } from "react-aria-components";
 import { formatCount } from "../format/count";
 import { useT } from "../i18n";
+import { Icon, STATUS_ICON } from "./Icon";
 
 /** What a tile shows: a number a service returned, or why there is none. */
 export type TileState =
@@ -48,12 +49,12 @@ export function Tile({
     // person who reads a tile aloud can say what is on it (WCAG 2.5.3).
     <Link
       href={href}
-      className={`squircle focus-ring group flex min-h-36 flex-col rounded-panel border bg-surface p-5 no-underline transition-colors data-[hovered]:bg-fill ${
-        breach ? "border-[color-mix(in_srgb,var(--critical)_45%,transparent)]" : "border-separator"
+      className={`squircle group flex min-h-36 flex-col rounded-panel border bg-surface p-5 no-underline transition-colors data-[hovered]:bg-fill ${
+        breach ? "border-critical/30" : "border-separator"
       }`}
     >
       <span className="flex items-center gap-2 text-body text-text-2">
-        {breach && <span aria-hidden="true" className="size-2 rounded-full bg-critical" />}
+        {breach && <Icon name={STATUS_ICON.critical} size={14} className="text-critical" />}
         {label}
       </span>
       <span className="mt-auto pt-4">
@@ -84,9 +85,10 @@ export function Tile({
         <span>{state.kind === "failed" ? t.dienst.nichtErreichbar(state.service) : source}</span>
         <span
           aria-hidden="true"
-          className="opacity-0 transition-opacity group-data-[hovered]:opacity-100"
+          className="inline-flex items-center gap-0.5 opacity-0 transition-opacity group-data-[focus-visible]:opacity-100 group-data-[hovered]:opacity-100"
         >
-          {ziel ?? t.steuer.listeOeffnen} →
+          {ziel ?? t.steuer.listeOeffnen}
+          <Icon name="chevron" size={12} />
         </span>
       </span>
     </Link>

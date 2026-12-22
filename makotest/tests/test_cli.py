@@ -79,7 +79,7 @@ class TestValidate:
             (price, 0, 0, [True]),
             (price.replace(b"LIN+1++", b"LIN+2++"), 0, 1, [False]),
             (mixed, 0, 1, [True, False]),
-            (price[: price.index(b"UNZ+")], 1, 1, [True]),
+            (price[: price.index(b"UNZ+")], 2, 2, []),
             (price.replace(b"UNZ+1+1", b"UNZ+2+1"), 2, 2, []),
             (orders.replace(b"RFF+Z13:17132", b"RFF+Z13:17114"), 1, 1, [False]),
         ]:
@@ -164,9 +164,9 @@ class TestValidate:
             Path(__file__).resolve().parents[2]
             / "crates/edi-energy/tests/fixtures/pricat/valid/pid_27001_2_1.edi"
         )
-        path.write_bytes(fixture.read_bytes().replace(b":UN:2.1'", b":UN:UNKNOWN'"))
+        path.write_bytes(fixture.read_bytes().replace(b":UN:2.1'", b":UN:9.9'"))
         assert main(["validate", str(path), "--on", "2026-10-01", "--for-sending"]) == 2
-        assert "UNKNOWN" in capsys.readouterr().err
+        assert "9.9" in capsys.readouterr().err
 
     def test_a_missing_file_is_a_usage_error_not_a_verdict(self, capsys, tmp_path):
         assert main(["validate", str(tmp_path / "nope.edi"), "--on", ON]) == 2

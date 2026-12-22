@@ -54,6 +54,7 @@ fn registration() -> LfAnmeldungCommand {
             enfg_grund: None,
             stammdaten: Default::default(),
         })),
+        produktpaket: None,
     }
 }
 

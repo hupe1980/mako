@@ -916,3 +916,127 @@ fn role_codes_are_the_wire_codes() {
         assert_eq!(back.type_code(), Some("A96"));
     }
 }
+
+/// One SR with one TR, operated by `btr`, in the Duldungsfall.
+fn stammdaten_mit_sr(sr: &str, tr: &str, btr: &str) -> Stammdaten {
+    use redispatch_xml::documents::stammdaten::{
+        Abrechnungsmodell, Bilanzierungsmodell, EnthaltenesTr, NbRef, Regelzone, SrObjekt,
+        StatusDuldungsfall,
+    };
+    let participant = |code: &str| StammdatenParticipantRef {
+        code: MarketParticipantId::new(code).unwrap(),
+        codierung: Codierung::Gs1,
+    };
+    Stammdaten {
+        document_identification: DocumentId::new("STAMM-SR-0001").unwrap(),
+        document_type: StammdatenDocType::Reduced,
+        erstellungszeitpunkt: UtcDateTime::new(datetime!(2026-12-01 06:00:00 UTC)).unwrap(),
+        sender: participant("4045399000008"),
+        senderrolle: StammdatenSenderRole::ResourceProvider,
+        empfaenger: participant("4045399000015"),
+        empfaengerrolle: StammdatenReceiverRole::GridOperator,
+        ref_dokument_id: None,
+        original_sender: None,
+        original_dokument_id: None,
+        original_erstellungszeitpunkt: None,
+        gueltig_ab: UtcDateTime::new(datetime!(2026-12-01 23:00:00 UTC)).unwrap(),
+        meldungsstatus: Meldungsstatus::Creation,
+        sr_objekte: vec![SrObjekt {
+            codierung: ResourceObjectCodingScheme::Nde,
+            code: sr.to_owned(),
+            klarname: None,
+            anschluss_netzbetreiber: NbRef {
+                code: MarketParticipantId::new("4045399000015").unwrap(),
+                codierung: Codierung::Gs1,
+            },
+            anweisender_netzbetreiber: None,
+            betroffene_netzbetreiber: vec![],
+            weitere_betroffene_netzbetreiber: vec![],
+            einsatzverantwortlicher: Some(participant("4045399000008")),
+            energietraeger: None,
+            verguetungsart: None,
+            status_duldungsfall: Some(StatusDuldungsfall::Yes),
+            steuerbarkeit: None,
+            abrufart_aufforderungsfall: None,
+            bilanzierungsmodell: Bilanzierungsmodell::Prognose,
+            individuelle_quote: None,
+            bearbeitungszeit_eiv: None,
+            regelzone: Regelzone::TennetDe,
+            technische_parameter: None,
+            enthaltene_tr: vec![EnthaltenesTr {
+                codierung: ResourceObjectCodingScheme::Nde,
+                code: tr.to_owned(),
+                ma_str_nr: None,
+                klarname: None,
+                typ: "SEE".to_owned(),
+                code_kraftwerk: None,
+                zuordnung_speicher: vec![],
+                marktlokationen: vec![],
+                eeg_anlagenschluessel: vec![],
+                abrechnungsmodell: Abrechnungsmodell::Pauschal,
+                betreiber_tr: Some(participant(btr)),
+                betrieb: None,
+                technische_parameter: None,
+            }],
+        }],
+        existenzende: None,
+        bilanzkreis_ausgleichsfahrplan_anf_nb: None,
+    }
+}
+
+/// An SR and its TR are named by their `@Code` (Stammdaten XSD 1.4b,
+/// `SR_Objekt` and `Enthaltene_TR`, both `use="required"`): the SR-ID is what an
+/// activation's `ResourceObject` names, so a parse that drops it leaves no SR
+/// an activation can be matched to, and a serialization without it is a
+/// document the XSD refuses.
+#[test]
+fn an_sr_keeps_its_sr_id_and_its_tr_their_tr_id() {
+    let doc = stammdaten_mit_sr("C1234567890", "D1234567890", "4045399000022");
+    let xml = redispatch_xml::serialize_as(&doc, true).unwrap();
+    let wire = std::str::from_utf8(&xml).unwrap();
+    for attr in [
+        r#"Code="C1234567890""#,
+        r#"Code="D1234567890""#,
+        r#"Codierung="NDE""#,
+    ] {
+        assert!(wire.contains(attr), "{attr}: {wire}");
+    }
+    let back: Stammdaten = redispatch_xml::parse_as(&xml).unwrap();
+    assert_eq!(back.sr_objekte[0].code, "C1234567890");
+    assert_eq!(back.sr_objekte[0].enthaltene_tr[0].code, "D1234567890");
+    assert_eq!(back, doc);
+    let result = redispatch_xml::validate(&redispatch_xml::Document::Stammdaten(Box::new(back)));
+    assert!(result.is_valid(), "{:?}", result.errors);
+}
+
+/// An SR-ID or TR-ID off the XSD pattern `[CD][A-Z\d]{9}\d` is refused, each
+/// naming where it sits.
+#[test]
+fn an_id_off_the_xsd_pattern_is_refused() {
+    for (sr, tr, wo) in [
+        ("D1234567890", "D1234567890", "SR_Objekt[0]/@Code"),
+        ("C123456789", "D1234567890", "SR_Objekt[0]/@Code"),
+        (
+            "C1234567890",
+            "C1234567890",
+            "SR_Objekt[0].Enthaltene_TR[0]/@Code",
+        ),
+        (
+            "C1234567890",
+            "D123456789x",
+            "SR_Objekt[0].Enthaltene_TR[0]/@Code",
+        ),
+    ] {
+        let doc = redispatch_xml::Document::Stammdaten(Box::new(stammdaten_mit_sr(
+            sr,
+            tr,
+            "4045399000022",
+        )));
+        let result = redispatch_xml::validate(&doc);
+        assert!(
+            result.errors.iter().any(|e| e.to_string().contains(wo)),
+            "{sr}/{tr}: {:?}",
+            result.errors
+        );
+    }
+}

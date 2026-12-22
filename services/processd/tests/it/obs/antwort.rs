@@ -46,7 +46,7 @@ fn event(
     serde_json::json!({
         "specversion": "1.0",
         "id": Uuid::new_v4().to_string(),
-        "source": "makod",
+        "source": mako_service::source("marktd",mako_service::oidc::demo::TENANT),
         "dataclassification": "confidential", "dataregulation": "GDPR", "datacategory": "standard",
         "type": ce_type,
         "subject": process.to_string(),
@@ -506,6 +506,20 @@ pub(super) fn announcement(
         })
         .expect("the workflow projects this leg");
     let mut ce = event(kind, process, 21_029, at, notification.payload.clone());
+    let data = ce["data"].as_object_mut().unwrap();
+    let document = data.remove("vorabinformation_ref").unwrap();
+    let transaction = data.remove("vorgangsnummer").unwrap();
+    let (from, to, direction) = if outgoing {
+        ("own_mp_id", "partner_mp_id", "outbound")
+    } else {
+        ("partner_mp_id", "own_mp_id", "inbound")
+    };
+    ce["data"]["market_reference"] = serde_json::json!({
+        "document":document,"transaction":transaction,
+        "sender":{"id":data[from],"role":"MSB"},
+        "receiver":{"id":data[to],"role":own},
+        "direction":direction,"pruefidentifikator":"21029"
+    });
     ce["makoworkflow"] = mako_wim::ersteinbau::WORKFLOW_NAME.into();
     ce["marktrole"] = own.into();
     ce
@@ -543,6 +557,12 @@ async fn db_scenarios_ersteinbau_distinguishes_both_sides_notices_and_unknown_co
     ] {
         let process = Uuid::new_v4();
         let mut ce = announcement(own, context == "expected", process, receipt);
+        if expected == "unresolved" {
+            ce["data"]
+                .as_object_mut()
+                .unwrap()
+                .remove("market_reference");
+        }
         match context {
             "missing" => {
                 ce["data"].as_object_mut().unwrap().remove("answer_context");
@@ -840,13 +860,41 @@ async fn a_process_keeps_its_first_addressed_market_reference() {
     let obs = state(&pool);
     let process = Uuid::new_v4();
     let mut notice = announcement("MSB", false, process, datetime!(2026-11-02 09:00 UTC));
-    let reference = serde_json::json!({
-        "document": "IFT-21029", "transaction":"1",
-        "sender":{"id":"9900357000004","role":"MSB"},
-        "receiver":{"id":"9900357000028","role":"MSB"},
-        "direction":"inbound","pruefidentifikator":"21029"
-    });
-    notice["data"]["market_reference"] = reference.clone();
+    let reference = notice["data"]["market_reference"].clone();
+    for (field, value) in [
+        ("/sender/id", "9900357000004"),
+        ("/receiver/id", "9900357000028"),
+        ("/direction", "outbound"),
+        ("/sender/role", "LF"),
+        ("/receiver/role", "LF"),
+        ("/pruefidentifikator", "21030"),
+    ] {
+        let mut bad = notice.clone();
+        *bad["data"]["market_reference"].pointer_mut(field).unwrap() = value.into();
+        assert!(
+            matches!(
+                project(&obs, &bad).await,
+                Err(processd::obs::error::ObsError::ConflictingProjection(_))
+            ),
+            "{field}"
+        );
+    }
+    assert!(obs.repo.get(process, TENANT).await.unwrap().is_none());
+    let mut incomplete = notice.clone();
+    incomplete["data"]
+        .as_object_mut()
+        .unwrap()
+        .remove("market_reference");
+    project(&obs, &incomplete).await.unwrap();
+    assert!(
+        obs.repo
+            .get(process, TENANT)
+            .await
+            .unwrap()
+            .unwrap()
+            .deadline_at
+            .is_none()
+    );
     project(&obs, &notice).await.unwrap();
     let first = obs.repo.get(process, TENANT).await.unwrap().unwrap();
     notice["data"]["market_reference"]["transaction"] = "2".into();
@@ -1104,12 +1152,8 @@ async fn original_transaction_filters_are_exact_on_rest_and_mcp() {
     ] {
         obs.tenant = owner.to_owned();
         let mut notice = announcement("MSB", false, id, at);
-        notice["data"]["market_reference"] = json!({
-            "document":doc,"transaction":tx,
-            "sender":{"id":"9900357000004","role":"MSB"},
-            "receiver":{"id":"9900357000028","role":"MSB"},
-            "direction":"inbound","pruefidentifikator":"21029"
-        });
+        notice["data"]["market_reference"]["document"] = doc.into();
+        notice["data"]["market_reference"]["transaction"] = tx.into();
         project(&obs, &notice).await.unwrap();
     }
     let get = async |query: &str| {

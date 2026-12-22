@@ -69,7 +69,7 @@ export function Bereitschaft() {
           <div className="flex items-center gap-2">
             <span className="text-caption text-text-2">{q.isFetching ? c.prueft : c.laufend}</span>
             <Button variant="ghost" onPress={() => q.refetch()} isDisabled={q.isFetching}>
-              <Icon name="erneuern" size={14} />
+              <Icon name="renew" size={14} />
               {c.pruefen}
             </Button>
           </div>
@@ -87,18 +87,13 @@ function ChecklisteFehler({ error }: { error: Error }) {
   const t = useT();
   const c = t.einrichtung.checkliste;
   if (error instanceof ToolRefusal)
-    return (
-      <Notice tone="refusal" title={c.abgewiesen}>
-        {error.message}
-      </Notice>
-    );
+    return <Notice tone="refusal" title={c.abgewiesen} raw={error.message} />;
   return (
     <Notice
       tone="failure"
       title={error instanceof ServiceUnavailable ? nichtErreichbar(error.service) : c.fehler}
-    >
-      {error.message}
-    </Notice>
+      raw={error.message}
+    />
   );
 }
 
@@ -118,7 +113,7 @@ export function ChecklisteAnzeige({ liste }: { liste: Checkliste }) {
         }`}
       >
         <Icon
-          name={liste.bereit ? "check" : "blockiert"}
+          name={liste.bereit ? "check" : "blocked"}
           size={20}
           className={`shrink-0 ${liste.bereit ? "text-done" : "text-text-2"}`}
         />
@@ -176,10 +171,10 @@ function dienstName(dienst: string): string {
 
 const AMPEL: Record<string, { icon: IconName; farbe: string }> = {
   gruen: { icon: "check", farbe: "text-done" },
-  gelb: { icon: "warn", farbe: "text-info" },
-  rot: { icon: "blockiert", farbe: "text-critical" },
+  gelb: { icon: "info", farbe: "text-info" },
+  rot: { icon: "blocked", farbe: "text-critical" },
 };
-const UNBEKANNT = { icon: "unbekannt" as IconName, farbe: "text-text-2" };
+const UNBEKANNT = { icon: "unknown" as IconName, farbe: "text-text-2" };
 
 /** An Ampel as makod set it: an icon and a word, never colour alone. */
 export function AmpelZeichen({ ampel }: { ampel: string }) {
@@ -197,8 +192,8 @@ export function AmpelZeichen({ ampel }: { ampel: string }) {
 
 const STATUS: Record<string, { icon: IconName; farbe: string }> = {
   bereit: { icon: "check", farbe: "text-done" },
-  blockiert: { icon: "blockiert", farbe: "text-critical" },
-  unlesbar: { icon: "warn", farbe: "text-info" },
+  blockiert: { icon: "blocked", farbe: "text-critical" },
+  unlesbar: { icon: "info", farbe: "text-info" },
 };
 
 /** A service's state: unreachable is unknown — neither ready nor failing. */
@@ -227,7 +222,7 @@ export function PunktZeile({ punkt }: { punkt: Punkt }) {
   const befunde = punkt.befunde ?? [];
   return (
     <li className="squircle flex flex-col gap-3 rounded-panel border border-separator p-4">
-      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <h4 className="m-0 text-body font-semibold text-text">{titel}</h4>
         <AmpelZeichen ampel={punkt.ampel} />
         {frage && frage !== titel && (
@@ -256,11 +251,11 @@ export function BefundZeile({ befund }: { befund: DienstBefund }) {
   const link = befund.referenz ? handbuchLink(befund.referenz, handbuch) : null;
   const frage = FRAGE_ZUM_BEREICH[befund.bereich];
   const chip =
-    "inline-flex min-h-5 min-w-0 items-center gap-1 rounded-[10px] border border-separator px-2 py-px text-caption text-text-2";
+    "inline-flex min-h-5 min-w-0 items-center gap-1 rounded-control border border-separator px-2 py-px text-caption text-text-2";
   return (
     <li className="flex gap-2.5 rounded-control bg-fill px-3 py-2.5">
       <Icon
-        name={blockiert ? "blockiert" : "warn"}
+        name={blockiert ? "blocked" : "info"}
         size={16}
         className={`mt-0.5 shrink-0 ${blockiert ? "text-critical" : "text-info"}`}
       />
@@ -281,7 +276,7 @@ export function BefundZeile({ befund }: { befund: DienstBefund }) {
                 target="_blank"
                 rel="noreferrer"
                 aria-label={c.referenzKnopf(befund.pfad || befund.referenz)}
-                className={`focus-ring ${chip} no-underline data-[hovered]:bg-fill data-[hovered]:text-text`}
+                className={`${chip} no-underline data-[hovered]:bg-fill data-[hovered]:text-text`}
               >
                 <Icon name="doc" size={12} className="shrink-0" />
                 {c.referenz}
@@ -293,7 +288,7 @@ export function BefundZeile({ befund }: { befund: DienstBefund }) {
           {frage && (
             <Link
               onPress={() => zurFrage(frage)}
-              className={`focus-ring ${chip} cursor-default border-accent/40 text-accent no-underline data-[hovered]:bg-fill`}
+              className={`${chip} cursor-default border-accent/40 text-accent no-underline data-[hovered]:bg-fill`}
             >
               <Icon name="tune" size={12} className="shrink-0" />
               {t.einrichtung.befragung.ergebnis.imVorschlag}
@@ -373,7 +368,7 @@ export function Probelauf() {
               <Radio
                 key={a.command}
                 value={a.command}
-                className="focus-ring flex h-9 cursor-default items-center gap-2 rounded-control border border-separator bg-surface px-3 text-body text-text-2 data-[hovered]:bg-fill data-[selected]:border-accent data-[selected]:text-accent"
+                className="flex h-9 cursor-default items-center gap-2 rounded-control border border-separator bg-surface px-3 text-body text-text-2 data-[hovered]:bg-fill data-[selected]:border-accent data-[selected]:text-accent"
               >
                 {p.art(p.arten[a.command], a.pid)}
               </Radio>
@@ -398,7 +393,7 @@ export function Probelauf() {
                 starten();
               }
             }}
-            className="focus-ring squircle min-h-40 resize-y rounded-control border border-separator bg-surface p-3 font-mono text-body text-text outline-none data-[invalid]:border-critical"
+            className="squircle min-h-40 resize-y rounded-control border border-separator bg-surface p-3 font-mono text-body text-text data-[invalid]:border-critical"
           />
           <p id={hilfe} className="m-0 text-caption text-text-2">
             {payload === null ? (
@@ -442,15 +437,13 @@ function Fehler({ error }: { error: Error }) {
   const t = useT();
   const p = t.einrichtung.probe;
   if (error instanceof ProbeAbgelehnt || error instanceof Verweigert)
-    return (
-      <Notice tone="refusal" title={p.abgewiesen}>
-        {error.message}
-      </Notice>
-    );
+    return <Notice tone="refusal" title={p.abgewiesen} raw={error.message} />;
   return (
-    <Notice tone="failure" title={error instanceof TypeError ? nichtErreichbar("makod") : p.fehler}>
-      {error.message}
-    </Notice>
+    <Notice
+      tone="failure"
+      title={error instanceof TypeError ? nichtErreichbar("makod") : p.fehler}
+      raw={error.message}
+    />
   );
 }
 

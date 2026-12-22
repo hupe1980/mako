@@ -307,6 +307,11 @@ pub struct UtilmdPayload {
     /// `SG8` Tranchengröße, on Geschäftsvorfall 3 (`ZW2`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tranchengroesse: Option<Tranchengroesse>,
+    /// The LF's own Produktpaket choice on an Anmeldung: `CCI+Z65` and the
+    /// optional products beside the Bilanzkreis. Absent on an answer, whose
+    /// Umsetzungsgrad its AHB column fixes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub produktpaket: Option<ProduktpaketVorgabe>,
     /// `SG12 NAD+Z09` „Kunde des LF" — a name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kunde_name: Option<String>,
@@ -554,6 +559,39 @@ pub struct StammdatenSegment {
     /// Data elements in position order, each its components in order.
     #[serde(default)]
     pub elemente: Vec<Vec<String>>,
+}
+
+/// What an LF's Anmeldung asks of its Produktpaket beyond the Bilanzkreis
+/// (UTILMD AHB Strom 2.2 Kap. 5.3; Codeliste der Konfigurationen 1.4 Kap.
+/// 6.1.2–6.1.4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProduktpaketVorgabe {
+    /// `CCI+Z65` DE 4051 Umsetzungsgradvorgabe.
+    pub umsetzung: Umsetzungsvorgabe,
+    /// Each optional product by its Code der Produkteigenschaft
+    /// (`CAV+ZH9`), which names the product too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub eigenschaften: Vec<String>,
+    /// Jahresverbrauchsprognose maximaler Wert, kWh (`9991000003254`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prognose_max_kwh: Option<u64>,
+    /// Jahresverbrauchsprognose minimaler Wert, kWh (`9991000003262`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prognose_min_kwh: Option<u64>,
+    /// Jahresverbrauchsprognose the LF expects, kWh (`9991000002397`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prognose_kwh: Option<u64>,
+}
+
+/// `CCI+Z65` DE 4051 — `Z01` or `Z02`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Umsetzungsvorgabe {
+    /// `Z01` — Produktpaket ist vollumfänglich umzusetzen.
+    Vollumfaenglich,
+    /// `Z02` — Produktpaket kann in Teilen umgesetzt werden.
+    InTeilen,
 }
 
 /// The Tranchengröße: a bare string is the prozentuale Aufteilung; the object
@@ -1234,6 +1272,14 @@ pub struct IftstaPayload {
     /// The Sparte whose day `zuordnungsbeginn` begins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sparte: Option<crate::types::Sparte>,
+    /// `SG15 DTM+293` on 21036 — the instant the old devices were removed
+    /// (IFTSTA AHB 2.1 Kap. 6.5), to the minute.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "time::serde::rfc3339::option"
+    )]
+    pub ausbauzeitpunkt: Option<time::OffsetDateTime>,
     /// `SG14 LOC+172` — the Messlokation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub melo: Option<String>,
@@ -1472,9 +1518,10 @@ pub struct MsconsPayload {
     /// 13016/13015: up to two Leistungsmaxima.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub leistungsmaxima: Vec<MsconsWert>,
-    /// 13019: `SG10 STS+10` Messklassifizierung.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub messklassifizierung: Option<String>,
+    /// 13019: the `SG10 STS+10` Messklassifizierungen of the Energiemenge —
+    /// the Stand at its start (`Z36`/`Z38`) and at its end (`Z37`/`Z39`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub messklassifizierung: Vec<String>,
     /// 13027: the Werte nach Typ 2.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reads: Vec<MsconsRead>,
@@ -1507,6 +1554,12 @@ pub struct MsconsZaehlerstand {
     /// a Messlokation only (`[93]`, `[131]`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ablesedatum: Option<String>,
+    /// `SG10 DTM+60` Ausführungs-/Änderungszeitpunkt, a UTC instant
+    /// `CCYYMMDDHHMM` — the moment a change to the Messtechnik or its
+    /// configuration was carried out, e.g. a Gerätewechsel (Soll `[129]`,
+    /// MSCONS AHB 3.2 Kap. 6.3.1, S. 27).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ausfuehrungszeitpunkt: Option<String>,
     /// A substitute value — `QTY` DE 6063 `67`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ersatzwert: bool,

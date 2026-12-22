@@ -246,3 +246,51 @@ async fn a_live_serie_is_never_reported() {
         "only a repealed series is reported"
     );
 }
+
+/// A forward the BKV receives (Prozessschritt 4) activates its MaBiS-ZP: the
+/// BIKO forwards only what it did not refuse, so there is no answer to wait
+/// for, and the Deaktivierung forwarded later ends it.
+#[tokio::test]
+async fn a_received_weiterleitung_activates_and_its_deaktivierung_ends_it() {
+    let store = InMemoryEventStore::new();
+    let forward = |vorgang, pid: u32| ZpLifecycleCommand::ReceiveWeiterleitung {
+        original: mako_mabis::zp_lifecycle::ZpRequestReference {
+            document: "DOC-1".into(),
+            transaction: "TX-1".into(),
+            related_point: None,
+        },
+        pid: Pruefidentifikator::new(pid).expect("valid PID"),
+        serie: ZpSerie::BilanzkreissummenzeitreiheNb,
+        vorgang,
+        mabis_zp_id: ZP.to_owned(),
+        sender: mp("9900123456789"),
+        receiver: mp("9900987654321"),
+        billing_period: BillingPeriod::new("2026-07"),
+        document_date: "20260701".to_owned(),
+        message_ref: MessageRef::new("MSG-1"),
+        validation_passed: true,
+        validation_errors: vec![],
+    };
+    process(store.clone())
+        .run(
+            forward(ZpVorgang::Aktivierung, 55_062),
+            RunOptions::system(),
+        )
+        .await
+        .expect("the forward is recorded");
+    let register = fold(&store).await;
+    assert_eq!(register.aktive_anzahl(), 1);
+    assert_eq!(
+        register.alle()[0].serie,
+        ZpSerie::BilanzkreissummenzeitreiheNb
+    );
+
+    process(store.clone())
+        .run(
+            forward(ZpVorgang::Deaktivierung, 55_063),
+            RunOptions::system(),
+        )
+        .await
+        .expect("the forwarded Deaktivierung is recorded");
+    assert_eq!(fold(&store).await.aktive_anzahl(), 0);
+}

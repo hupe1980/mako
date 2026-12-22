@@ -164,6 +164,7 @@ impl<S: ScenarioStore> MockLfn<S> {
                         enfg_grund: None,
                         stammdaten: mako_engine::payload::Stammdaten::default(),
                     })),
+                    produktpaket: None,
                 },
                 RunOptions::system(),
             )
@@ -230,6 +231,7 @@ impl<S: ScenarioStore> MockLfn<S> {
                     transaktionsgrund: Some("E03".to_owned()),
                     bilanzkreis: Some("11XBK-LF-------9".to_owned()),
                     kundendaten: None,
+                    produktpaket: None,
                 },
                 RunOptions::system(),
             )

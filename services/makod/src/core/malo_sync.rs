@@ -403,11 +403,18 @@ async fn handle_webhook(
     if !EVENT_TYPES.contains(&ce_type) {
         return StatusCode::NO_CONTENT.into_response();
     }
-    let malo_id = event["marktmaloid"]
-        .as_str()
-        .or_else(|| event["subject"].as_str())
-        .unwrap_or_default();
-    if malo_id.parse::<rubo4e::identifiers::MaloId>().is_err() {
+    if let Err(err) = mako_service::webhook::require_event_source(
+        &event,
+        &mako_service::source("marktd", &sync.tenant),
+    ) {
+        return err.into_response();
+    }
+    let malo_id = event["subject"].as_str().unwrap_or_default();
+    if malo_id.parse::<rubo4e::identifiers::MaloId>().is_err()
+        || event
+            .get("marktmaloid")
+            .is_some_and(|id| id != &event["subject"])
+    {
         warn!(malo_id, "malo sync: delivery names no valid MaLo-ID");
         return mako_service::ApiError::unprocessable(format!(
             "delivery names no valid MaLo-ID ({malo_id:?})"

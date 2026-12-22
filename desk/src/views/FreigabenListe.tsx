@@ -19,6 +19,7 @@ import { FristUhr } from "../design/FristUhr";
 import { Icon } from "../design/Icon";
 import { Page } from "../design/Page";
 import { EmptyState, Notice, Panel } from "../design/Panel";
+import { Skeleton } from "../design/Skeleton";
 import { formatCount } from "../format/count";
 import { formatInstant } from "../format/date";
 import { eintrag, useT } from "../i18n";
@@ -41,7 +42,7 @@ function Detail({ f }: { f: Freigabe }) {
             <div className="flex flex-col gap-3">
               <p className="m-0">{k.versand[f.pending_delivery]}</p>
               {f.last_delivery_failure && (
-                <p className="m-0 text-soon">
+                <p className="m-0 text-critical">
                   {k.versuchFehler(
                     formatInstant(f.last_delivery_failure),
                     k.fehlergrund[f.last_delivery_failure_reason ?? "handoff_unconfirmed"],
@@ -73,7 +74,7 @@ function Detail({ f }: { f: Freigabe }) {
             <h2 className="m-0 mt-1 text-title2 font-semibold">{grund}</h2>
             {grund !== f.grund && (
               <details className="mt-2 text-callout text-text-2">
-                <summary className="focus-ring cursor-pointer">{t.refusal.details}</summary>
+                <summary className="cursor-pointer">{t.refusal.details}</summary>
                 <p lang="en">{f.grund}</p>
               </details>
             )}
@@ -91,7 +92,7 @@ function Detail({ f }: { f: Freigabe }) {
             onPress={() =>
               router.navigate({ to: "/prozess", search: { key: f.malo_id ?? "", p: f.process_id } })
             }
-            className="focus-ring inline-flex h-7 w-fit items-center gap-1 rounded-full border border-separator px-3 text-body text-text data-[hovered]:bg-fill"
+            className="inline-flex h-7 w-fit items-center gap-1 rounded-full border border-separator px-3 text-body text-text data-[hovered]:bg-fill"
           >
             MaLo <span>{f.malo_id}</span>
             <Icon name="chevron" size={12} />
@@ -187,11 +188,10 @@ export function FreigabenView() {
               ? nichtErreichbar(list.error.service)
               : k.fehler
           }
-        >
-          {list.error.message}
-        </Notice>
+          raw={list.error.message}
+        />
       )}
-      {list.isPending && <div className="skeleton h-40" />}
+      {list.isPending && <Skeleton className="h-40" />}
       {id && list.data && !selected && !decided.isPending && (
         <Notice tone="refusal" title={k.missing} />
       )}
@@ -217,7 +217,6 @@ export function FreigabenView() {
                   const next = [...keys][0];
                   if (next) router.navigate({ to: "/freigaben", search: { id: String(next) } });
                 }}
-                className="outline-none"
               >
                 {rows.map((f) => (
                   <GridListItem

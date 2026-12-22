@@ -451,6 +451,49 @@ pub use zuordnungsmeldung::{
 /// ```
 pub struct GpkeModule;
 
+/// The GPKE workflows a deployment holding no LF, NB or MSB Strom role is
+/// party to: the LF Gas's copy of the Ablehnung der Allokationsliste 19110
+/// (ORDRSP AHB 1.1b Kap. 4.2), and the Kommunikationsdaten a BKV receives
+/// ([`partin::BKV_EMPFANG_PIDS`]).
+pub struct GpkeReplies {
+    /// A Lieferant Gas is deployed.
+    pub gas_supplier: bool,
+    /// A Bilanzkreisverantwortlicher Strom is deployed.
+    pub bkv: bool,
+}
+
+impl mako_engine::builder::EngineModule for GpkeReplies {
+    fn name(&self) -> &'static str {
+        "gpke"
+    }
+
+    fn register_pids(&self, router: &mut mako_engine::pid_router::PidRouter) {
+        if self.gas_supplier {
+            router.register(19_110, allokationsliste::WORKFLOW_NAME);
+        }
+        if self.bkv {
+            for &pid in partin::BKV_EMPFANG_PIDS {
+                router.register(pid, partin::WORKFLOW_NAME);
+            }
+        }
+    }
+
+    fn drivers(&self) -> Vec<mako_engine::driver::WorkflowDriver> {
+        let mut drivers = Vec::new();
+        if self.gas_supplier {
+            drivers.push(mako_engine::driver::WorkflowDriver::of::<
+                allokationsliste::GpkeAllokationslisteWorkflow,
+            >(allokationsliste::WORKFLOW_NAME));
+        }
+        if self.bkv {
+            drivers.push(mako_engine::driver::WorkflowDriver::of::<
+                partin::GpkePartinWorkflow,
+            >(partin::WORKFLOW_NAME));
+        }
+        drivers
+    }
+}
+
 impl mako_engine::builder::EngineModule for GpkeModule {
     fn name(&self) -> &'static str {
         "gpke"

@@ -88,22 +88,24 @@ pub async fn handle_webhook(
 
     let ce_type = event["type"].as_str().unwrap_or_default();
     let data = &event["data"];
-    let pid = data["pid"]
-        .as_u64()
-        .and_then(|value| u32::try_from(value).ok())
-        .unwrap_or(0);
-
     if ce_type != mako_events::mako::PROCESS_INITIATED {
-        debug!(
-            ce_type,
-            pid, "invoicd: event ignored (not process.initiated)"
-        );
         return StatusCode::NO_CONTENT.into_response();
     }
+    let pid = match mako_service::webhook::event_pid(&event) {
+        Ok(Some(pid)) => pid,
+        Ok(None) => return StatusCode::NO_CONTENT.into_response(),
+        Err(err) => return err.into_response(),
+    };
     let disposition = disposition_for(pid);
     let comdis = pid == mako_invoic::COMDIS_ABLEHNUNG_PID.as_u32();
     if !comdis && disposition == Disposition::NotInvoic {
         return StatusCode::NO_CONTENT.into_response();
+    }
+    if let Err(err) = mako_service::webhook::require_event_source(
+        &event,
+        &mako_service::source("marktd", &state.tenant),
+    ) {
+        return err.into_response();
     }
     if secret.is_none() {
         return mako_service::ApiError::unauthorized(
@@ -2167,7 +2169,7 @@ mod tests {
         let (state, server) = marktd_broken_under("/api/v1").await;
         let event = serde_json::json!({
             "specversion": "1.0",
-            "source": mako_service::cloudevent::engine_source(&state.tenant),
+            "source": mako_service::source("marktd",&state.tenant),
             "id": "invoice-delivery",
             "dataclassification": "confidential", "dataregulation": "GDPR", "datacategory": "standard",
             "type": mako_events::mako::PROCESS_INITIATED,
@@ -2203,7 +2205,7 @@ mod tests {
         let state = state_with_marktd("http://127.0.0.1:1");
         let mut event = serde_json::json!({
             "specversion": "1.0",
-            "source": mako_service::cloudevent::engine_source(&state.tenant),
+            "source": mako_service::source("marktd",&state.tenant),
             "id": "invoice-delivery",
             "dataclassification": "confidential", "dataregulation": "GDPR", "datacategory": "standard",
             "type": mako_events::mako::PROCESS_INITIATED,

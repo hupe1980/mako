@@ -37,6 +37,10 @@ pub struct OutputdPolicy {
     /// How a customer letter addresses its reader.
     #[serde(default)]
     pub anrede: mako_service::policy::Policy<Anrede>,
+    /// `aufbewahrung_zusatz_jahre.<table>` — years the retention sweep keeps
+    /// a table's rows beyond its § 147 Abs. 3 AO floor ([`crate::aufbewahrung`]).
+    #[serde(default)]
+    pub aufbewahrung_zusatz_jahre: mako_service::policy::ZusatzJahre,
 }
 
 mako_service::policy_choice! {
@@ -97,9 +101,18 @@ impl OutputdConfig {
     /// and served by the runner and `GET /api/v1/policy`.
     #[must_use]
     pub fn policy_report(&self) -> mako_service::policy::PolicyReport {
-        mako_service::policy::PolicyReport::new()
-            .with(&self.policy.anrede)
-            .posture_flag("allow_insecure_no_auth", self.allow_insecure_no_auth)
+        let mut r = mako_service::policy::PolicyReport::new().with(&self.policy.anrede);
+        for (tabelle, klasse) in crate::aufbewahrung::AUFBEWAHRUNG {
+            let extra = self.policy.aufbewahrung_zusatz_jahre.get(*tabelle);
+            r = r.zahl(
+                &mako_service::policy::zusatz_jahre_key(tabelle),
+                extra.copied().map_or(0, u32::from),
+                extra.is_some(),
+                klasse.quelle(),
+                "@/docs/services/outputd.md#policy-aufbewahrung",
+            );
+        }
+        r.posture_flag("allow_insecure_no_auth", self.allow_insecure_no_auth)
             .posture_presence("oidc", self.oidc.is_some(), true)
     }
 }

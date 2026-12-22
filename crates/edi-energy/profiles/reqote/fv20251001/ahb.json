@@ -3916,7 +3916,7 @@
   "schema_version": 2,
   "source": {
     "file": "REQOTE_AHB_1.1.pdf",
-    "pdftotext": "26.10.0",
+    "pdftotext": "26.12.0",
     "sha256": "f392af75d31e628b3cd47e8a2b40d728b4ba55d371a4a83f352e37bc15a76193",
     "title": "REQOTE AHB 1.1"
   }

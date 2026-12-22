@@ -70,31 +70,43 @@ pub fn typed_bestell_event<P: mako_service::EventPayload>(
     .extension("correlationid", bestellung_id.to_string()))
 }
 
-/// Read a MaKo process outcome off an inbound CloudEvent.
-///
-/// **The verdict is in `data`, not in the type.** `de.mako.engine.process.completed`
-/// says a process reached a terminal state, not that it succeeded: `mako-gpke`
-/// emits it for both the NB's Bestätigung (PID 55002/55078) and its **Ablehnung**
-/// (55003/55080), and the two are told apart only by `data.accepted` /
-/// `data.outcome`. Reading the type suffix alone lets a refused Anmeldung set
-/// the contract `BESTAETIGT`, which enqueues the Beginnablesung and the
-/// Abrechnungskonto and bills a Marktlokation this Lieferant was never assigned.
-///
-/// So the payload decides whenever it carries a verdict, and the suffix is the
-/// fallback for the event types that carry none. A type whose suffix says
-/// confirmed and whose payload says rejected is resolved as **rejected**: the
-/// two disagreeing is exactly the case that must not activate supply.
+/// Match the process in the envelope and payload without preferring either.
+pub(crate) fn process_reference(ce: &Value) -> Option<&str> {
+    let subject = ce.get("subject");
+    let explicit = ce["data"].get("process_id");
+    if matches!((subject, explicit), (Some(a), Some(b)) if a != b) {
+        return None;
+    }
+    explicit
+        .or(subject)?
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+}
+
+/// Only an explicit, consistent verdict can settle a contract component.
 pub fn parse_mako_outcome(ce: &Value) -> Option<MakoOutcome> {
-    let ce_type = ce.get("type")?.as_str()?;
     let data = ce.get("data")?;
-    // makod names the process in the CloudEvent `subject` and marktd relays it
-    // unchanged; a `data.process_id` is honoured where an emitter states one.
-    let process_id = data
-        .get("process_id")
-        .or_else(|| ce.get("subject"))
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
+    let process_id = Some(process_reference(ce)?.to_owned());
+    let accepted = match data.get("accepted") {
+        Some(flag) => Some(flag.as_bool()?),
+        None => None,
+    };
+    let verdict = match data.get("outcome") {
+        Some(value) => Some(match value.as_str()? {
+            "accepted" => true,
+            "rejected" => false,
+            _ => return None,
+        }),
+        None => None,
+    };
+    if matches!((accepted, verdict), (Some(a), Some(b)) if a != b) {
+        return None;
+    }
+    let confirmed = match ce["type"].as_str()? {
+        mako_events::mako::PROCESS_COMPLETED => accepted.or(verdict)?,
+        mako_events::mako::APERAK_REJECTED if accepted.or(verdict) != Some(true) => false,
+        _ => return None,
+    };
     let malo_id = data
         .get("malo_id")
         .and_then(|v| v.as_str())
@@ -114,35 +126,6 @@ pub fn parse_mako_outcome(ce: &Value) -> Option<MakoOutcome> {
         .get("reason")
         .and_then(|v| v.as_str())
         .map(str::to_owned);
-
-    // The explicit verdict, when the emitter supplied one.
-    let payload_verdict = data.get("accepted").and_then(Value::as_bool).or_else(|| {
-        match data.get("outcome").and_then(Value::as_str) {
-            Some("accepted") => Some(true),
-            Some("rejected") => Some(false),
-            _ => None,
-        }
-    });
-
-    let suffix_verdict = match ce_type {
-        t if t.ends_with(".bestaetigt")
-            || t.ends_with(".confirmed")
-            || t.ends_with(".completed") =>
-        {
-            Some(true)
-        }
-        t if t.ends_with(".abgelehnt") || t.ends_with(".rejected") => Some(false),
-        _ => None,
-    };
-
-    // A type this service does not recognise is not an outcome, even when its
-    // payload carries an `accepted` key — that key belongs to some other
-    // process and joining on it would apply a foreign verdict to a contract.
-    suffix_verdict?;
-
-    // `false` from either side wins: a payload and a suffix that disagree is
-    // the shape that must not activate supply.
-    let confirmed = payload_verdict.unwrap_or(true) && suffix_verdict.unwrap_or(true);
 
     Some(MakoOutcome {
         process_id,

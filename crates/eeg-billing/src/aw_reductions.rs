@@ -46,11 +46,9 @@ pub const SECT54_ABS1_ABS2_CT_KWH: Decimal = dec!(0.3);
 /// §54 Abs. 3 EEG 2023 — 2,5 ct/kWh for a missing Agri-PV Nutzungsnachweis.
 pub const SECT54_ABS3_CT_KWH: Decimal = dec!(2.5);
 
-/// §3 StromStG — the full electricity-tax rate, read from the one Stromsteuer
-/// series in `grid-billing` that retail billing reads as well.
-///
-/// The upper bound on a §53c reduction: an exemption cannot exceed the tax.
-pub use grid_billing::stromsteuer::STROMSTEUER_REGELSATZ_CT_PER_KWH;
+/// The Stromsteuer of a calendar year (ct/kWh) — the upper bound on a §53c
+/// reduction, since an exemption cannot exceed the tax.
+pub use grid_billing::stromsteuer_for_year;
 
 // ── §54 ───────────────────────────────────────────────────────────────────────
 
@@ -153,7 +151,8 @@ impl AwReductionContext {
 /// values. `art` gates §54, which is a solar-first-segment rule. `fassung` is
 /// the Fassung of the payment period ([`crate::Fassung::fuer_periode`]); every
 /// applied reduction names it. Only the EEG 2023 is tabled, so the rules below
-/// are its rules.
+/// are its rules. `jahr` is the supply year, whose Stromsteuer caps § 53c; the
+/// caller refuses a year whose rate is not known.
 #[must_use]
 pub fn apply_aw_reductions(
     aw_ct: Decimal,
@@ -161,6 +160,7 @@ pub fn apply_aw_reductions(
     tariff_source: &TariffSource,
     art: ErzeugungsArt,
     fassung: crate::version::Fassung,
+    jahr: i32,
 ) -> (Decimal, Vec<AwReductionApplied>) {
     let f = fassung.zitat();
     let mut aw = aw_ct;
@@ -179,14 +179,14 @@ pub fn apply_aw_reductions(
     }
 
     // ── §53c — Stromsteuerbefreiung ──────────────────────────────────────────
-    // The reduction is the exemption actually granted, capped at the full §3
-    // StromStG rate: an exemption larger than the tax is not a thing, and
-    // accepting one would silently invent a deduction.
+    // The reduction is the exemption actually granted, capped at the year's
+    // Stromsteuer. A granted amount outlives a rate change: 2,05 ct/kWh recorded
+    // in 2026 exempts from only 0,1 ct/kWh in 2027.
     if let Some(befreiung) = ctx
         .stromsteuerbefreiung_ct_kwh
         .filter(|c| *c > Decimal::ZERO)
     {
-        let deduction = befreiung.min(STROMSTEUER_REGELSATZ_CT_PER_KWH);
+        let deduction = stromsteuer_for_year(jahr).map_or(befreiung, |s| befreiung.min(s));
         aw -= deduction;
         applied.push(AwReductionApplied {
             description: format!(
@@ -270,6 +270,7 @@ mod tests {
             &TariffSource::Statutory,
             ErzeugungsArt::SolarAufdach,
             crate::version::Fassung::Eeg2023,
+            2026,
         );
         assert_eq!(
             aw,
@@ -294,6 +295,7 @@ mod tests {
             &auction(),
             ErzeugungsArt::SolarFreiflaeche,
             crate::version::Fassung::Eeg2023,
+            2026,
         );
         assert_eq!(aw, dec!(5.80));
         assert!(applied.is_empty());
@@ -313,6 +315,7 @@ mod tests {
             &ts,
             ErzeugungsArt::SolarAufdach,
             crate::version::Fassung::Eeg2023,
+            2026,
         );
         assert_eq!(aw, dec!(8.90));
     }
@@ -329,9 +332,33 @@ mod tests {
             &TariffSource::Statutory,
             ErzeugungsArt::SolarAufdach,
             crate::version::Fassung::Eeg2023,
+            2026,
         );
         assert_eq!(aw, dec!(6.06));
         assert_eq!(applied[0].legal_basis, "§53c EEG 2023");
+    }
+
+    /// A 2,05 ct/kWh exemption recorded in 2026 exempts from 0,1 ct/kWh in
+    /// 2027. Deducting the recorded amount would underpay by 1,95 ct/kWh.
+    #[test]
+    fn sect53c_is_capped_at_the_stromsteuer_of_the_supply_year() {
+        let ctx = AwReductionContext {
+            stromsteuerbefreiung_ct_kwh: Some(dec!(2.05)),
+            ..AwReductionContext::default()
+        };
+        let aw = |jahr| {
+            apply_aw_reductions(
+                dec!(8.11),
+                &ctx,
+                &TariffSource::Statutory,
+                ErzeugungsArt::SolarAufdach,
+                crate::version::Fassung::Eeg2023,
+                jahr,
+            )
+            .0
+        };
+        assert_eq!(aw(2026), dec!(6.06));
+        assert_eq!(aw(2027), dec!(8.01));
     }
 
     /// An exemption cannot exceed the tax it exempts from (§3 StromStG).
@@ -347,6 +374,7 @@ mod tests {
             &TariffSource::Statutory,
             ErzeugungsArt::SolarAufdach,
             crate::version::Fassung::Eeg2023,
+            2026,
         );
         assert_eq!(aw, dec!(6.06));
         assert_eq!(applied[0].deduction_ct_kwh, dec!(2.05));
@@ -368,6 +396,7 @@ mod tests {
             &auction(),
             ErzeugungsArt::WindOnshore,
             crate::version::Fassung::Eeg2023,
+            2026,
         );
         assert_eq!(aw, dec!(7.35));
         assert!(applied.is_empty());
@@ -390,6 +419,7 @@ mod tests {
             &auction(),
             ErzeugungsArt::SolarFreiflaeche,
             crate::version::Fassung::Eeg2023,
+            2026,
         );
         assert_eq!(aw, dec!(5.20));
         assert_eq!(applied.len(), 2);
@@ -410,6 +440,7 @@ mod tests {
             &auction(),
             ErzeugungsArt::SolarAgriPv,
             crate::version::Fassung::Eeg2023,
+            2026,
         );
         assert_eq!(aw, dec!(5.50));
     }
@@ -432,6 +463,7 @@ mod tests {
             &auction(),
             ErzeugungsArt::SolarFreiflaeche,
             crate::version::Fassung::Eeg2023,
+            2026,
         );
         assert_eq!(aw, Decimal::ZERO);
         assert_eq!(
@@ -459,6 +491,7 @@ mod tests {
             &TariffSource::Statutory,
             ErzeugungsArt::SolarAufdach,
             crate::version::Fassung::Eeg2023,
+            2026,
         );
         assert_eq!(aw, Decimal::ZERO);
     }
@@ -473,6 +506,7 @@ mod tests {
             &TariffSource::Statutory,
             ErzeugungsArt::SolarAufdach,
             crate::version::Fassung::Eeg2023,
+            2026,
         );
         assert_eq!(aw, dec!(8.11));
         assert!(applied.is_empty());

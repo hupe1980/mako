@@ -23,6 +23,7 @@ import {
 } from "../data/agent";
 import { useVerweigert, Verweigert } from "../data/verweigert";
 import { Icon } from "../design/Icon";
+import { Status } from "../design/Status";
 import type { BusinessDate } from "../format/brands";
 import { formatBusinessDate } from "../format/date";
 import { useT } from "../i18n";
@@ -55,12 +56,8 @@ export function Satz({ s, belege }: { s: Answer["saetze"][number]; belege?: Reac
             {quelle(s.quelle)}
           </span>
           {!s.belegt && (
-            <span
-              title={f.nichtBelegtTitel}
-              className="inline-flex h-5 items-center gap-1 rounded-full bg-info-fill px-2 text-caption font-semibold text-info"
-            >
-              <Icon name="warn" size={11} />
-              {f.nichtBelegt}
+            <span title={f.nichtBelegtTitel}>
+              <Status ton="info">{f.nichtBelegt}</Status>
             </span>
           )}
         </span>
@@ -84,30 +81,35 @@ export function Lesen({ schritte }: { schritte: Answer["schritte"] }) {
   if (schritte.length === 0) {
     return (
       <p role="status" className="m-0 mt-4 flex items-center gap-2 text-body text-text-2">
-        <span className="inline-block size-2 animate-pulse rounded-full bg-ai" aria-hidden="true" />
+        <span
+          className="inline-block size-2 motion-safe:animate-pulse rounded-full bg-ai"
+          aria-hidden="true"
+        />
         {f.ueberlegt}
       </p>
     );
   }
   return (
-    <ul role="status" aria-label={f.liest} className="m-0 mt-4 flex list-none flex-col gap-1.5 p-0">
-      {schritte.map((s, i) => (
-        // biome-ignore lint/suspicious/noArrayIndexKey: a run's reads only append, so a position names one read for good
-        <li key={i} className="flex items-center gap-2 text-body text-text-2">
-          {s.fertig ? (
-            <Icon name="check" size={14} className="text-ai" />
-          ) : (
-            <span
-              className="inline-block size-2 animate-pulse rounded-full bg-ai"
-              aria-hidden="true"
-            />
-          )}
-          <span className={s.fertig ? "" : "text-text"}>
-            {s.fertig ? f.gelesen(quelle(s.quelle)) : f.liestGerade(quelle(s.quelle))}
-          </span>
-        </li>
-      ))}
-    </ul>
+    <div role="status">
+      <ul aria-label={f.liest} className="m-0 mt-4 flex list-none flex-col gap-1.5 p-0">
+        {schritte.map((s, i) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: a run's reads only append, so a position names one read for good
+          <li key={i} className="flex items-center gap-2 text-body text-text-2">
+            {s.fertig ? (
+              <Icon name="check" size={14} className="text-ai" />
+            ) : (
+              <span
+                className="inline-block size-2 motion-safe:animate-pulse rounded-full bg-ai"
+                aria-hidden="true"
+              />
+            )}
+            <span className={s.fertig ? "" : "text-text"}>
+              {s.fertig ? f.gelesen(quelle(s.quelle)) : f.liestGerade(quelle(s.quelle))}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 
@@ -152,7 +154,7 @@ export function VorschlagKarte({
   const hold = useHold();
   if (weg) return null;
   return (
-    <div className="mt-3 rounded-[12px] border border-ai bg-surface p-3">
+    <div className="mt-3 rounded-control border border-ai bg-surface p-3">
       {disclosure && (
         <p className="m-0 mb-1 text-caption font-semibold text-ai">
           {disclosureSentence(disclosure)}
@@ -185,12 +187,7 @@ export function VorschlagKarte({
             {quelle(v.quelle)}
           </span>
         )}
-        {!v.belegt && (
-          <span className="inline-flex h-5 items-center gap-1 rounded-full bg-info-fill px-2 text-caption font-semibold text-info">
-            <Icon name="warn" size={11} />
-            {f.nichtBelegt}
-          </span>
-        )}
+        {!v.belegt && <Status ton="info">{f.nichtBelegt}</Status>}
         <span className="flex-1" />
         <AriaButton
           onPress={() => {
@@ -208,7 +205,7 @@ export function VorschlagKarte({
               },
             );
           }}
-          className="focus-ring h-7 rounded-full px-3 text-body text-text-2 data-[hovered]:bg-fill data-[hovered]:text-text"
+          className="h-7 rounded-full px-3 text-body text-text-2 data-[hovered]:bg-fill data-[hovered]:text-text"
         >
           {f.verwerfen}
         </AriaButton>
@@ -216,7 +213,7 @@ export function VorschlagKarte({
           <AriaButton
             onPress={() => onUebernehmen(v, run)}
             aria-keyshortcuts="U"
-            className="focus-ring inline-flex h-7 items-center gap-2 rounded-control bg-fill px-3 text-body text-text data-[hovered]:bg-fill-strong"
+            className="inline-flex h-7 items-center gap-2 rounded-control bg-fill px-3 text-body text-text data-[hovered]:bg-fill-strong"
           >
             {f.uebernehmen}
             <kbd aria-hidden className="font-sans text-caption opacity-80">
@@ -335,7 +332,7 @@ export function Fragen({
           <Input
             ref={feld}
             placeholder={f.platzhalter}
-            className="h-9 w-full rounded-control border border-separator bg-surface px-3 text-body text-text outline-none placeholder:text-text-2 focus:ring-2 focus:ring-ai-border"
+            className="h-9 w-full rounded-control border border-separator bg-surface px-3 text-body text-text placeholder:text-text-2"
           />
         </TextField>
         {live && run ? (
@@ -344,7 +341,7 @@ export function Fragen({
           <AriaButton
             type="submit"
             isDisabled={!frage.trim() || start.isPending}
-            className="morph focus-ring h-9 rounded-control bg-fill px-3 text-body text-text data-[hovered]:bg-fill-strong data-[disabled]:opacity-40"
+            className="morph h-9 rounded-control bg-fill px-3 text-body text-text data-[hovered]:bg-fill-strong data-[disabled]:opacity-40"
           >
             {f.senden}
           </AriaButton>
@@ -366,7 +363,7 @@ export function Fragen({
             <AriaButton
               key={v}
               onPress={() => ask(v)}
-              className="focus-ring h-7 rounded-full border border-ai-border bg-surface px-3 text-body text-text data-[hovered]:bg-fill"
+              className="h-7 rounded-full border border-ai-border bg-surface px-3 text-body text-text data-[hovered]:bg-fill"
             >
               {v}
             </AriaButton>
@@ -427,7 +424,7 @@ export function Fragen({
               </p>
               <AriaButton
                 onPress={() => ask(frage)}
-                className="focus-ring h-7 rounded-full border border-ai-border bg-surface px-3 text-body text-text data-[hovered]:bg-fill"
+                className="h-7 rounded-full border border-ai-border bg-surface px-3 text-body text-text data-[hovered]:bg-fill"
               >
                 {f.nochmal}
               </AriaButton>

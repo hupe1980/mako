@@ -23726,7 +23726,7 @@
   "schema_version": 2,
   "source": {
     "file": "MSCONS_AHB_3.1g_-_konsolidierte_Lesefassung_Stand_02.03.2026.pdf",
-    "pdftotext": "26.10.0",
+    "pdftotext": "26.12.0",
     "sha256": "2466a27484786fa38c9aaa78fd8511ecfec0db3e428219e379f8a0f3b5b73d70",
     "title": "MSCONS AHB 3.1g - konsolidierte Lesefassung mit Fehlerkorrekturen Stand: 02.03.2026"
   }

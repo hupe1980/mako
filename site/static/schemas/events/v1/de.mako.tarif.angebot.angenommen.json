@@ -194,14 +194,14 @@
             "string",
             "null"
           ],
-          "description": "Stromsteuer override in ct/kWh (Strom). Default 2.05 (§3 StromStG)."
+          "description": "Stromsteuer override in ct/kWh (Strom). Default: the rate of the supply year."
         },
         "energiesteuer_gas_ct_per_kwh": {
           "type": [
             "string",
             "null"
           ],
-          "description": "Energiesteuer Gas override in ct/kWh_Hs (Gas). Default 0.55 (§2 EnergieStG)."
+          "description": "Energiesteuer Gas override in ct/kWh_Hs (Gas). Default: the rate of the supply year."
         },
         "behg_gas_ct_per_kwh": {
           "type": [

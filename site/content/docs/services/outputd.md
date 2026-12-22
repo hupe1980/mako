@@ -154,13 +154,15 @@ customer's identity into that scope via `vertragd`.
 archive). `POST /documents/issue/{kind}` records and queues, which answers two
 regulated questions:
 
-- **Reproduce what was issued.** § 14 Abs. 1 Satz 2 UStG and § 147 Abs. 1
-  Nr. 2–3 AO keep the Rechnungsdoppel eight years in the form issued;
+- **Reproduce what was issued.** § 14b Abs. 1 Satz 1 UStG and § 147 Abs. 1
+  Nr. 4, Abs. 3 AO keep the Rechnungsdoppel eight years in the form issued;
   `GET /documents/{id}/content` returns the stored bytes, never a re-render.
 - **Did the customer receive it.** § 126b BGB and § 41f Abs. 1/Abs. 5 EnWG rest
   on notices that *reached* the customer.
 
-Both stores are append-only; a corrected document is a new row.
+Both stores are append-only; a corrected document is a new row. A document is
+deleted only by the [retention sweep](#policy-aufbewahrung), once past its
+period.
 
 ### Idempotency
 
@@ -516,6 +518,32 @@ publish gate proves a template against its specimen in `sie`; a preview renders
 in the deployment's setting. Each issued document records its `anrede`
 (`GET /api/v1/documents/{id}`), and the setting is reported at
 `GET /api/v1/policy` with its source.
+
+### Retention — `[policy] aufbewahrung_zusatz_jahre` {#policy-aufbewahrung}
+
+```toml
+[policy.aufbewahrung_zusatz_jahre]
+documents = 2   # default 0
+```
+
+A daily sweep deletes the tenant's issued documents past their retention
+period, with their delivery tracks. The period runs from the end of the year of
+issue (§ 147 Abs. 4 AO):
+
+| Kind | Floor | Source |
+|---|---|---|
+| `INVOICE`, `GEBUEHRENBESCHEID`, `MAHNUNG` | 8 years | Buchungsbeleg of what it charges: § 147 Abs. 1 Nr. 4, Abs. 3 AO; § 14b Abs. 1 UStG for an invoice |
+| every other kind | 6 years | sent Geschäftsbrief: § 147 Abs. 1 Nr. 3, Abs. 3 AO |
+
+An invoice issued on 15.03.2026 is kept through 31.12.2034 and deleted from
+01.01.2035. The setting adds whole years to every kind; it is unsigned, so a
+shorter period does not load, and a key that names a table the sweep does not
+reach refuses the start.
+
+The database enforces the floor: a trigger refuses every `DELETE` on
+`documents` except one inside the sweep's transaction of a document past it.
+Templates are not swept — an issuing service pins a template's hash in its own
+database, where outputd cannot see whether a document still needs it.
 
 Callers configure the counterpart: `outputd_url` plus an optional
 `outputd_api_key` bearer in billingd, accountingd, vertragd and portald. Without

@@ -19,13 +19,12 @@ use mako_service::ApiError;
 use sqlx::PgPool;
 use tracing::{debug, warn};
 
-/// Newtype wrapper for the inbound webhook secret so it can be used as an axum
-/// Extension.  `None` means signature verification is disabled.
+/// Without a key the receiver refuses every delivery.
 #[derive(Clone, Debug)]
 pub struct InboundWebhookSecret(pub Option<String>);
 
 /// A signed fan-out must preserve the identity and provenance of its upstream invoice.
-fn invoice_identity(event: &InboundMakoEvent, signature_verified: bool) -> Result<(), ApiError> {
+fn invoice_identity(event: &InboundMakoEvent) -> Result<(), ApiError> {
     let pid = event.data["pid"]
         .as_u64()
         .and_then(|p| u32::try_from(p).ok());
@@ -34,12 +33,6 @@ fn invoice_identity(event: &InboundMakoEvent, signature_verified: bool) -> Resul
         || !pid.is_some_and(actionable) && !event.extensions.makopid.is_some_and(actionable)
     {
         return Ok(());
-    }
-    if !signature_verified {
-        return Err(ApiError::unauthorized(
-            "invoice events require an authenticated makod delivery",
-        )
-        .with_code("invoice_receipt_unverified"));
     }
     if crate::events::process_id(event).is_none()
         || event.extensions.makopid.is_some() && event.extensions.makopid != pid
@@ -53,11 +46,7 @@ fn invoice_identity(event: &InboundMakoEvent, signature_verified: bool) -> Resul
 }
 
 /// Preserve the originating tenant, workflow and receipt when forwarding a REQOTE.
-fn verify_request_receipt(
-    event: &InboundMakoEvent,
-    signed: bool,
-    tenant: &str,
-) -> Result<(), ApiError> {
+fn verify_request_receipt(event: &InboundMakoEvent, tenant: &str) -> Result<(), ApiError> {
     let pid = event.data["pid"]
         .as_u64()
         .and_then(|n| u32::try_from(n).ok());
@@ -71,12 +60,6 @@ fn verify_request_receipt(
     else {
         return Ok(());
     };
-    if !signed {
-        return Err(
-            ApiError::unauthorized("a REQOTE requires its signed receipt")
-                .with_code("request_receipt_unverified"),
-        );
-    }
     let engine_tenant = mako_engine::ids::TenantId::from_tenant(tenant);
     if event.source != mako_service::source("makod", &engine_tenant.to_string())
         || event.extensions.makopid != pid
@@ -90,16 +73,10 @@ fn verify_request_receipt(
 }
 
 /// A confirmed withdrawal changes only the addressed supplier order.
-fn withdrawal_identity(event: &InboundMakoEvent, signed: bool) -> Result<(), ApiError> {
+fn withdrawal_identity(event: &InboundMakoEvent) -> Result<(), ApiError> {
     if event.ce_type != mako_events::mako::PROCESS_COMPLETED || event.data["outcome"] != "cancelled"
     {
         return Ok(());
-    }
-    if !signed {
-        return Err(ApiError::unauthorized(
-            "a confirmed withdrawal requires a signed makod receipt",
-        )
-        .with_code("assignment_receipt_unverified"));
     }
     if event.extensions.makopid != Some(44_023)
         || event.data["pid"] != 44_023
@@ -120,12 +97,6 @@ fn withdrawal_identity(event: &InboundMakoEvent, signed: bool) -> Result<(), Api
     Ok(())
 }
 
-fn assigns_msb(event: &InboundMakoEvent) -> bool {
-    event.ce_type == mako_events::mako::PROCESS_COMPLETED
-        && (event.extensions.makopid == Some(ZUORDNUNG_ERFOLG_PID)
-            || (event.data["objekt"] == "MESSLOKATION"
-                && event.data["stammdaten_patch"]["zugeordneter_msb"].is_string()))
-}
 fn assignment_origin(event: &InboundMakoEvent) -> (uuid::Uuid, time::OffsetDateTime) {
     let id = uuid::Uuid::parse_str(&event.id).unwrap_or_else(|_| {
         uuid::Uuid::new_v5(
@@ -158,15 +129,29 @@ pub async fn ingest_event(
             return mako_service::ApiError::from(err).into_response();
         }
     };
-    if secret.0.is_none() {
-        warn!("event_ingest: no inbound secret configured — accepting unverified (dev mode)");
-    }
-
-    let signature_verified = secret.0.is_some() && signed_id.is_some();
     let envelope = match mako_service::webhook::decode_event(&state.tenant, &body) {
         Ok(value) => value,
         Err(err) => return err.into_response(),
     };
+    if matches!(
+        envelope["type"].as_str(),
+        Some(
+            mako_events::mako::PROCESS_INITIATED
+                | mako_events::mako::PROCESS_COMPLETED
+                | mako_events::mako::APERAK_REJECTED
+                | mako_events::mako::ANTWORTFRIST_ABGELAUFEN
+        )
+    ) {
+        if let Err(err) = mako_service::webhook::require_event_source(
+            &envelope,
+            &mako_service::cloudevent::engine_source(&state.tenant),
+        ) {
+            return err.into_response();
+        }
+        if let Err(err) = mako_service::webhook::event_pid(&envelope) {
+            return err.into_response();
+        }
+    }
     let event: InboundMakoEvent = match serde_json::from_value(envelope) {
         Ok(e) => e,
         Err(err) => {
@@ -176,7 +161,7 @@ pub async fn ingest_event(
         }
     };
 
-    if let Err(err) = mako_service::webhook::require_event_id(signed_id.as_ref(), &event.id) {
+    if let Err(err) = mako_service::webhook::require_event_id(&signed_id, &event.id) {
         return err.into_response();
     }
     if !event.has_valid_handling() {
@@ -204,12 +189,11 @@ pub async fn ingest_event(
             && event.data["pid"] == 55_010
             && event.data["fristablauf"] == true;
     if switch_evidence
-        && (!signature_verified
-            || event.source
-                != mako_service::source(
-                    "makod",
-                    &mako_engine::ids::TenantId::from_tenant(&state.tenant).to_string(),
-                ))
+        && event.source
+            != mako_service::source(
+                "makod",
+                &mako_engine::ids::TenantId::from_tenant(&state.tenant).to_string(),
+            )
     {
         return ApiError::unauthorized(
             "NB switch evidence requires its authenticated makod source",
@@ -217,44 +201,24 @@ pub async fn ingest_event(
         .with_code("switch_evidence_unverified")
         .into_response();
     }
-    if let Err(error) = verify_request_receipt(&event, signature_verified, &state.tenant) {
+    if let Err(error) = verify_request_receipt(&event, &state.tenant) {
         return error.into_response();
     }
-    if let Err(error) = invoice_identity(&event, signature_verified) {
+    if let Err(error) = invoice_identity(&event) {
         return error.into_response();
     }
     if event.ce_type == mako_events::mako::PROCESS_INITIATED
         && (matches!(event.extensions.makopid, Some(55_168 | 44_168))
             || matches!(event.data["pid"].as_u64(), Some(55_168 | 44_168)))
-    {
-        if !signature_verified {
-            return ApiError::unauthorized("the gMSB inquiry requires a signed makod receipt")
-                .with_code("assignment_receipt_unverified")
-                .into_response();
-        }
-        if event.extensions.makopid.map(u64::from) != event.data["pid"].as_u64()
+        && (event.extensions.makopid.map(u64::from) != event.data["pid"].as_u64()
             || event.extensions.makoworkflow.as_deref() != Some("wim-device-change")
-            || crate::events::process_id(&event).is_none()
-        {
-            return ApiError::unprocessable("invalid gMSB inquiry identity")
-                .with_code("assignment_receipt_invalid")
-                .into_response();
-        }
+            || crate::events::process_id(&event).is_none())
+    {
+        return ApiError::unprocessable("invalid gMSB inquiry identity")
+            .with_code("assignment_receipt_invalid")
+            .into_response();
     }
-    if !signature_verified && event.data.get("displaced_assignments").is_some() {
-        return ApiError::unauthorized(
-            "an LFZ cancellation requires the signed originating confirmation",
-        )
-        .into_response();
-    }
-    if !signature_verified && assigns_msb(&event) {
-        return ApiError::unauthorized(
-            "an MSB assignment requires an authenticated makod delivery",
-        )
-        .with_code("assignment_receipt_unverified")
-        .into_response();
-    }
-    if let Err(error) = withdrawal_identity(&event, signature_verified) {
+    if let Err(error) = withdrawal_identity(&event) {
         return error.into_response();
     }
     if event.ce_type == mako_events::mako::PROCESS_COMPLETED
@@ -265,11 +229,10 @@ pub async fn ingest_event(
                 && event.data["pid"] != 55_692
             || event.data.get("paket").is_some_and(|p| !p.is_null()))
     {
-        let change =
-            match crate::pg::paket_assignment::verify(&event, signature_verified, &state.tenant) {
-                Ok(change) => change,
-                Err(error) => return error.into_response(),
-            };
+        let change = match crate::pg::paket_assignment::verify(&event, &state.tenant) {
+            Ok(change) => change,
+            Err(error) => return error.into_response(),
+        };
         let mut tx = match pool.begin().await {
             Ok(tx) => tx,
             Err(error) => return ApiError::internal(error).into_response(),
@@ -313,6 +276,32 @@ pub async fn ingest_event(
         return StatusCode::ACCEPTED.into_response();
     }
     let process_id_for_vs = crate::events::process_id(&event);
+    if event.ce_type == mako_events::mako::PROCESS_COMPLETED
+        && let Some(pid) = event.extensions.makopid.or_else(|| {
+            event.data["pid"]
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+        })
+    {
+        if supply_end_pid(pid)
+            && (event.extensions.makopid.is_none()
+                || supply_end(pid, &event.data, process_id_for_vs).is_none())
+        {
+            return ApiError::unprocessable("Lieferende requires matching PIDs, process, MaLo, supplier, date and positive verdict")
+                .with_code("supply_end_invalid").into_response();
+        }
+        let confirmed = ANMELDUNG_BESTAETIGT_PIDS.contains(&pid);
+        if (confirmed || ANMELDUNG_ABGELEHNT_PIDS.contains(&pid))
+            && (event.extensions.makopid.is_none()
+                || event.data["pid"] != pid
+                || event.data["accepted"] != confirmed
+                || event.data["outcome"] != if confirmed { "accepted" } else { "rejected" })
+        {
+            return ApiError::unprocessable("Anmeldung requires matching PIDs and verdict")
+                .with_code("registration_verdict_invalid")
+                .into_response();
+        }
+    }
     let assignment_event =
         event
             .extensions
@@ -354,41 +343,38 @@ pub async fn ingest_event(
 
     // This endpoint has one configured peer. Its credential establishes sender
     // identity independently of the CloudEvent's source and survives key rotation.
-    let sender = if signature_verified {
-        "makod"
-    } else {
-        "unsigned"
-    };
+    let sender = "makod";
+    use sha2::{Digest as _, Sha256};
+    let digest = Sha256::digest(&body);
     match sqlx::query(
-        "INSERT INTO processed_events (tenant, sender, source, event_id) VALUES ($1, $2, $3, $4)
+        "INSERT INTO processed_events (tenant, sender, source, event_id, body_digest) VALUES ($1, $2, $3, $4, $5)
          ON CONFLICT (tenant, sender, source, event_id) DO NOTHING",
     )
     .bind(&state.tenant)
     .bind(sender)
     .bind(&event.source)
     .bind(&event.id)
+    .bind(digest.as_slice())
     .execute(&mut *tx)
     .await
     {
         Ok(result) if result.rows_affected() == 0 => {
-            // A clearing reply cannot disguise changed bytes as an accepted NBA delivery.
-            let accepted = sqlx::query_scalar::<_, Vec<u8>>(
-                "SELECT payload_digest FROM paket_sources WHERE tenant = $1 AND source_id = $2",
+            let accepted = sqlx::query_scalar::<_, bool>(
+                "SELECT body_digest = $5 FROM processed_events
+                 WHERE tenant = $1 AND sender = $2 AND source = $3 AND event_id = $4",
             )
             .bind(&state.tenant)
+            .bind(sender)
+            .bind(&event.source)
             .bind(&event.id)
-            .fetch_optional(&mut *tx)
+            .bind(digest.as_slice())
+            .fetch_one(&mut *tx)
             .await;
             match accepted {
-                Ok(Some(digest)) => {
-                    use sha2::{Digest as _, Sha256};
-                    if digest != Sha256::digest(&body).as_slice() {
-                        return ApiError::conflict("delivery identity has different bytes")
-                            .with_code("paket_delivery_conflict")
-                            .into_response();
-                    }
-                }
-                Ok(None) => {}
+                Ok(true) => {}
+                Ok(false) => return ApiError::conflict("delivery identity has different bytes")
+                    .with_code("event_delivery_conflict")
+                    .into_response(),
                 Err(error) => return ApiError::internal(error).into_response(),
             }
             debug!(event_id = %event.id, source = %event.source, "event_ingest: duplicate, skipping");
@@ -404,8 +390,7 @@ pub async fn ingest_event(
         }
     }
 
-    if signature_verified
-        && event.ce_type == mako_events::mako::PROCESS_INITIATED
+    if event.ce_type == mako_events::mako::PROCESS_INITIATED
         && event
             .extensions
             .makopid
@@ -446,8 +431,7 @@ pub async fn ingest_event(
     }
 
     let mut resolved_receipt = false;
-    if signature_verified
-        && event.ce_type == mako_events::mako::PROCESS_COMPLETED
+    if event.ce_type == mako_events::mako::PROCESS_COMPLETED
         && matches!(
             event.extensions.makopid,
             Some(55_002 | 55_003 | 55_078 | 55_080)
@@ -516,8 +500,7 @@ pub async fn ingest_event(
         }
     };
 
-    if signature_verified
-        && derived.is_empty()
+    if derived.is_empty()
         && (resolved_receipt
             || event.ce_type == mako_events::mako::PROCESS_INITIATED && pid_for_vs == Some(55_077))
         && let (Some(process), Some(location)) = (process_id_for_vs, event.data["malo_id"].as_str())
@@ -862,19 +845,35 @@ fn gap_detected(
 /// 55008 — and „Antwortet der LF in Prozessschritt 2 nicht fristgerecht, beendet
 /// der NB die Zuordnung" — the 55007 the NB sends `ohne_antwort`. A 55009 leaves
 /// the LF zugeordnet, and a completion whose verdict is a refusal ends nothing.
-fn ends_supply(pid: u32, data: &serde_json::Value) -> bool {
-    if data.get("accepted").and_then(serde_json::Value::as_bool) == Some(false) {
-        return false;
+fn supply_end_pid(pid: u32) -> bool {
+    matches!(pid, 55005 | 44005 | 55008 | 55007)
+}
+
+fn supply_end(
+    pid: u32,
+    data: &serde_json::Value,
+    process: Option<uuid::Uuid>,
+) -> Option<(&str, time::Date, uuid::Uuid)> {
+    if data["pid"] != pid
+        || data["accepted"] != true
+        || data["outcome"] != "accepted"
+        || (pid == 55007 && data["ohne_antwort"] != true)
+    {
+        return None;
     }
-    match pid {
-        55005 | 44005 | 55008 => true,
-        55007 => {
-            data.get("ohne_antwort")
-                .and_then(serde_json::Value::as_bool)
-                == Some(true)
-        }
-        _ => false,
-    }
+    data["malo_id"]
+        .as_str()?
+        .parse::<mako_markt::domain::MaloId>()
+        .ok()?;
+    let supplier = data["old_supplier"].as_str()?;
+    supplier
+        .parse::<rubo4e::identifiers::MarktpartnerId>()
+        .ok()?;
+    Some((
+        supplier,
+        parse_civil_date(data["process_date"].as_str()?)?,
+        process.filter(|id| !id.is_nil())?,
+    ))
 }
 
 /// The Netzbetreiber marktd already records for a Marktlokation: the supply
@@ -1152,18 +1151,13 @@ pub async fn derive_supply_state(
                 Some(beginn),
             ));
         }
-    } else if is_completed && ends_supply(pid, data) {
-        // Bestätigung Lieferende — active LF removed; the pending transition is
-        // preserved. The Lieferende is the *contractual* end date carried by the
-        // process, not the day the confirmation happened to be ingested; billing
-        // period boundaries and the EoG Zuordnungsbeginn are both derived from it.
-        let lieferende = data
-            .get("process_date")
-            .and_then(|v| v.as_str())
-            .and_then(parse_civil_date);
-        // `old_supplier` names which assignment ends; absent, every running one
-        // does, which is what an untranchierte Marktlokation's Lieferende means.
-        let old_supplier = data.get("old_supplier").and_then(|v| v.as_str());
+    } else if is_completed && supply_end_pid(pid) {
+        let (old_supplier, lieferende, origin) =
+            supply_end(pid, data, process_id).ok_or_else(|| {
+                mako_markt::error::MdmError::Unprocessable {
+                    reason: "invalid Lieferende evidence".into(),
+                }
+            })?;
         let Some(nb_mp_id) = nb_mp_id.as_deref() else {
             ohne_nb("Lieferende");
             return Ok(events);
@@ -1178,7 +1172,7 @@ pub async fn derive_supply_state(
             old_supplier,
             nb_mp_id,
             lieferende,
-            process_id,
+            origin,
         )
         .await?;
         if !transitioned {
@@ -1699,17 +1693,16 @@ mod tests {
             "subject": uuid::Uuid::new_v4(), "makoworkflow":"geli-gas-lf-anmeldung", "makopid":44023,
             "data":{"pid":44023,"accepted":true,"outcome":"cancelled","antwortcode":"E15","codeliste":"G_0004"}
         })).unwrap();
-        assert!(super::withdrawal_identity(&event, false).is_err());
-        assert!(super::withdrawal_identity(&event, true).is_ok());
+        assert!(super::withdrawal_identity(&event).is_ok());
         event.extensions.makoworkflow = Some("geli-gas-stornierung".into());
-        assert!(super::withdrawal_identity(&event, true).is_err());
+        assert!(super::withdrawal_identity(&event).is_err());
         event.extensions.makoworkflow = Some("geli-gas-supplier-change".into());
-        assert!(super::withdrawal_identity(&event, true).is_ok());
+        assert!(super::withdrawal_identity(&event).is_ok());
         event.data["antwortcode"] = "ZE1".into();
-        assert!(super::withdrawal_identity(&event, true).is_err());
+        assert!(super::withdrawal_identity(&event).is_err());
         event.data["antwortcode"] = "E15".into();
         event.subject = None;
-        assert!(super::withdrawal_identity(&event, true).is_err());
+        assert!(super::withdrawal_identity(&event).is_err());
     }
 
     #[test]
@@ -1724,16 +1717,15 @@ mod tests {
         });
         let receipt = |v| serde_json::from_value::<InboundMakoEvent>(v).unwrap();
         let event = receipt(document.clone());
-        assert!(verify_request_receipt(&event, true, tenant).is_ok());
-        assert!(verify_request_receipt(&event, false, tenant).is_err());
-        assert!(verify_request_receipt(&event, true, "another-operator").is_err());
+        assert!(verify_request_receipt(&event, tenant).is_ok());
+        assert!(verify_request_receipt(&event, "another-operator").is_err());
         for (field, value) in [
             ("makopid", serde_json::json!(35003)),
             ("makoworkflow", "gpke-supplier-change".into()),
         ] {
             let mut changed = document.clone();
             changed[field] = value;
-            assert!(verify_request_receipt(&receipt(changed), true, tenant).is_err());
+            assert!(verify_request_receipt(&receipt(changed), tenant).is_err());
         }
     }
 
@@ -1745,17 +1737,16 @@ mod tests {
             "subject": uuid::Uuid::new_v4(), "data": {"pid": 31002}
         }))
         .unwrap();
-        assert!(super::invoice_identity(&event, false).is_err());
-        assert!(super::invoice_identity(&event, true).is_ok());
+        assert!(super::invoice_identity(&event).is_ok());
         event.extensions.makopid = Some(31003);
-        assert!(super::invoice_identity(&event, true).is_err());
+        assert!(super::invoice_identity(&event).is_err());
         event.extensions.makopid = Some(31002);
         event.subject = None;
-        assert!(super::invoice_identity(&event, true).is_err());
+        assert!(super::invoice_identity(&event).is_err());
         event.extensions.makopid = None;
         event.data = serde_json::json!({"pid": 29001});
-        assert!(super::invoice_identity(&event, false).is_err());
+        assert!(super::invoice_identity(&event).is_err());
         event.data = serde_json::json!({"pid": 55001});
-        assert!(super::invoice_identity(&event, false).is_ok());
+        assert!(super::invoice_identity(&event).is_ok());
     }
 }

@@ -5,7 +5,7 @@ weight = 3
 
 [extra]
 translated_from = "content/docs/guide/desk/index.md"
-source_sha256 = "0f69d8f0506fd9c99fecd05b1019f5bfc390a4e9a64b3d7509dab5b10192fa52"
+source_sha256 = "b0b3fe822b4f32935cf67c5f1f0dcd6440bae192709379fcff4ae3869a026374"
 
 +++
 **mako Desk** ist deine Arbeitsoberfläche im Betrieb. Er liest die MCP-Tools
@@ -828,8 +828,12 @@ ist der eine primäre Button. Es gibt eine Akzentfarbe, Petrol, für jede Rolle 
 der primäre Button, eine Auswahl, ein Link; der einzige andere Farbton ist das
 Violett des Assistenten, reserviert für das, was ein Modell geschrieben hat:
 aufrechter Text hinter einer dünnen violetten Linie und seinem Funkeln.
-`desk/src/design/tokens.test.ts` lehnt einen zweiten Akzent ab und hält jede
-Textfarbe auf jeder Fläche, hell und dunkel, bei WCAG AA.
+Die Tokens kommen aus der `stack.css` des Plattform-Stacks, mit ihrem Stempel
+kopiert, und dessen eigene Kontrastprüfung hält jede Textfarbe auf jeder
+Fläche, hell und dunkel, bei WCAG AA; `desk/src/design/stack.test.ts` lehnt
+eine Kopie mit anderem Stempel und ein Desk-Token ab, das eines des Stacks
+umdefiniert, und `desk/lint/gestaltung.grit` lehnt eine rohe Farbe, Dauer,
+Rundung oder Schriftgröße außerhalb der Skala ab.
 
 Weicht die Schnittstelle eines Dienstes vom Schema des Desk ab, nennt ein
 Banner den Dienst. In der Prozess-, Freigabe- und Klärfallansicht kannst du

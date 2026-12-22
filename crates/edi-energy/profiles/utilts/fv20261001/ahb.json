@@ -5263,7 +5263,7 @@
   "schema_version": 2,
   "source": {
     "file": "UTILTS_AHB_1.1.pdf",
-    "pdftotext": "26.10.0",
+    "pdftotext": "26.12.0",
     "sha256": "b0b8ae1bec4aac7a2ad61766d7da91d28f2b099e9279f16839ecc0bcadff0477",
     "title": "UTILTS AHB 1.1"
   }

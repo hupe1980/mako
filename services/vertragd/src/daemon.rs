@@ -36,6 +36,10 @@ impl Daemon for Vertragd {
         befunde.extend(cfg.bestellung_befunde());
         befunde.extend(cfg.ersatzversorgung_befunde());
         befunde.extend(cfg.subscription_befunde());
+        befunde.extend(mako_service::policy::zusatz_jahre_befunde(
+            &cfg.policy.aufbewahrung_zusatz_jahre,
+            &crate::aufbewahrung::tabellen(),
+        ));
         if let Some(konto) = &cfg.konto {
             befunde.extend(konto.befunde());
             if crate::konto::evidence_token(cfg).is_none() {
@@ -137,6 +141,7 @@ impl Daemon for Vertragd {
         if let Some(konto) = &cfg.konto {
             crate::konto::spawn(&pool, &cfg.tenant, konto, http, shutdown.clone());
         }
+        crate::aufbewahrung::spawn(pool.clone(), Arc::clone(&cfg), shutdown.clone());
         workers::spawn_all(pool, Arc::clone(&cfg), shutdown);
 
         tracing::info!("vertragd: router and workers ready");

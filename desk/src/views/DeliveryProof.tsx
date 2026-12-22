@@ -14,7 +14,7 @@ export function DeliveryProof({ receipt }: { receipt: DeliveryReceipt | null | u
         </time>
       </p>
       <details className="mt-2 text-caption text-text-2">
-        <summary className="focus-ring w-fit cursor-pointer">{t.details}</summary>
+        <summary className="w-fit cursor-pointer">{t.details}</summary>
         <dl className="mt-1 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 [overflow-wrap:anywhere]">
           <dt>{t.pid}</dt>
           <dd className="m-0">{receipt.pid}</dd>

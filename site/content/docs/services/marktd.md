@@ -154,10 +154,11 @@ gas_url        = ""   # THE Gas MMMA CSV/JSON; empty skips Gas
 strom_url      = ""   # BDEW Strom MMM CSV/JSON; empty skips Strom
 check_hour_utc = 6    # 1st of each month, at or after this UTC hour
 
-# Fail-closed: without [oidc] AND webhook.inbound_secret marktd refuses to
-# start. The insecure dev posture must be requested by name:
-# allow_insecure_no_auth = true
 ```
+
+Set `[oidc]` and `webhook.inbound_secret` before startup. The top-level
+`allow_insecure_no_auth = true` permits local startup without these settings.
+An event without a valid signature still returns `401`.
 
 | Setting | How | Default |
 |---|---|---|
@@ -977,6 +978,16 @@ never an overlap. `tests/it/temporal_constraints_integration.rs` and
 
 ## VersorgungsStatus
 
+Marktd requires signed makod events for process initiation and completion,
+including in development. The Anmeldung answer PID and verdict must agree.
+
+For Lieferende, send a completion with the process UUID as
+`subject`, matching `makopid` and `data.pid`, and the MaLo, `old_supplier`
+and `process_date` in `data`. Supply ends only with `accepted: true` and
+`outcome: "accepted"`. PID 55007 also requires `ohne_antwort: true`.
+Correct incomplete evidence before retrying. An unknown supplier cannot
+open a supply gap or close another supplier’s assignment.
+
 One record per MaLo, derived from inbound CloudEvents. Every write appends to
 `versorgungsstatus_history` in the same transaction and emits
 `de.mako.markt.versorgung.changed`. All operations are idempotent under
@@ -1521,6 +1532,7 @@ webhook_secret = "shared-hmac-secret"
 ```
 
 Within a tenant, marktd deduplicates on the authenticated makod peer, CloudEvents `source` and `id`. Unsigned demo traffic has its own sender identity.
+For seven days, a repeat with identical bytes returns `202` without another notification. Changed bytes for the same delivery return `409 event_delivery_conflict`. Paket assignments also retain the signed source for comparison.
 
 ---
 

@@ -10,6 +10,7 @@ import { Icon } from "../design/Icon";
 import { Page } from "../design/Page";
 import { Notice, Panel } from "../design/Panel";
 import { Refusal } from "../design/Refusal";
+import { Skeleton } from "../design/Skeleton";
 import { SourceChip } from "../design/SourceChip";
 import { type Spalte, Table } from "../design/Table";
 import { formatProzent } from "../format/bilanz";
@@ -21,19 +22,11 @@ import { eintrag, useT } from "../i18n";
 /** processd states these instants as RFC 3339 strings without a schema format yet. */
 const zeit = (v: string | null) => (v ? formatInstant(v as Instant) : "");
 
-function Zahl({
-  wert,
-  was,
-  ton,
-}: {
-  wert: string;
-  was: string;
-  ton?: "critical" | "soon" | undefined;
-}) {
+function Zahl({ wert, was, ton }: { wert: string; was: string; ton?: "critical" | undefined }) {
   return (
     <li className="flex flex-col gap-1 border-r border-separator px-5 py-4 last:border-r-0">
       <span
-        className={`text-title1 font-semibold tabular-nums ${ton === "critical" ? "text-critical" : ton === "soon" ? "text-soon" : "text-text"}`}
+        className={`text-title1 font-semibold tabular-nums ${ton === "critical" ? "text-critical" : "text-text"}`}
       >
         {wert}
       </span>
@@ -75,7 +68,7 @@ export function GegenparteiView() {
         <Link
           to="/prozess"
           search={{ key: p.process_id }}
-          className="focus-ring rounded-[4px] text-accent underline underline-offset-2"
+          className="rounded-mark text-accent underline underline-offset-2"
         >
           {p.pid}
         </Link>
@@ -129,7 +122,7 @@ export function GegenparteiView() {
         a && (
           <span className="flex items-center gap-2">
             <DialogTrigger>
-              <Button className="focus-ring inline-flex h-7 items-center gap-1 rounded-control px-3 text-body text-text-2 data-[hovered]:bg-fill">
+              <Button className="inline-flex h-7 items-center gap-1 rounded-control px-3 text-body text-text-2 data-[hovered]:bg-fill">
                 <Icon name="doc" size={14} />
                 {k.begriffe}
               </Button>
@@ -157,7 +150,7 @@ export function GegenparteiView() {
             <a
               href={csv}
               download
-              className="focus-ring inline-flex h-7 items-center gap-1.5 rounded-control bg-accent px-3 text-body text-on-accent no-underline"
+              className="inline-flex h-7 items-center gap-1.5 rounded-control bg-accent px-3 text-body text-text-on-accent no-underline"
             >
               <Icon name="download" size={14} />
               {k.exportieren}
@@ -166,12 +159,10 @@ export function GegenparteiView() {
         )
       }
     >
-      {q.isPending && <div className="skeleton h-40" />}
+      {q.isPending && <Skeleton className="h-40" />}
       {q.isError &&
         (q.error instanceof ServiceUnavailable ? (
-          <Notice tone="failure" title={nichtErreichbar("processd")}>
-            {q.error.message}
-          </Notice>
+          <Notice tone="failure" title={nichtErreichbar("processd")} raw={q.error.message} />
         ) : (
           <Refusal title={k.keine} raw={q.error.message} />
         ))}
@@ -195,7 +186,7 @@ export function GegenparteiView() {
               <Zahl
                 wert={formatCount(a.verspaetet)}
                 was={k.kategorien.verspaetet}
-                ton={a.verspaetet ? "soon" : undefined}
+                ton={a.verspaetet ? "critical" : undefined}
               />
               <Zahl
                 wert={formatCount(a.unbeantwortet)}
@@ -289,7 +280,7 @@ export function GegenparteienView() {
         <Link
           to="/gegenpartei/$mpId/$rolle"
           params={{ mpId: g.mp_id, rolle: g.rolle }}
-          className="focus-ring rounded-[4px] text-accent underline underline-offset-2"
+          className="rounded-mark text-accent underline underline-offset-2"
         >
           {name.get(g.mp_id) ?? g.mp_id}
         </Link>
@@ -334,11 +325,9 @@ export function GegenparteienView() {
           : undefined
       }
     >
-      {q.isPending && <div className="skeleton h-40" />}
+      {q.isPending && <Skeleton className="h-40" />}
       {q.isError && (
-        <Notice tone="failure" title={nichtErreichbar("processd")}>
-          {q.error.message}
-        </Notice>
+        <Notice tone="failure" title={nichtErreichbar("processd")} raw={q.error.message} />
       )}
       {q.data && (
         <Panel className="overflow-hidden">

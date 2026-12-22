@@ -15,7 +15,7 @@ ROOT = TOOLS.parents[2]
 ESALES = "7688bc2d9f55b195127efcafa6661d016145013a"
 SCENARIOS = [
     "public_sites_bind_the_exact_account", "a_widerruf_sent_on_the_last_day",
-    "one_frozen_offer", "erasure_waits", "notice_dates_distinguish",
+    "one_frozen_offer", "erasure_waits", "a_second_order_for_the_same_kunde", "notice_dates_distinguish",
     "an_issuable_notice", "the_cloudevent_notice", "an_ersatzversorgung_opens_one_contract",
 ]
 
@@ -23,12 +23,15 @@ SCENARIOS = [
 def validate(fixtures, directory, checker):
     groups = defaultdict(list)
     states = set()
+    retention = set()
     for path in sorted(fixtures.glob("*.json")):
         event = json.loads(json.loads(path.read_bytes())["body"])
         data = event["data"]
         profile = data["profile"]
         if profile == "order@1":
             states.add(data["state"])
+        if profile == "erasure@1":
+            retention.add(bool(data.get("retained")))
         if event["dataschema"] != "urn:open-utility-stack:" + profile.replace("@", ":"):
             raise ValueError(f"{path.name}: profile and dataschema disagree")
         payload = directory / path.name
@@ -37,6 +40,8 @@ def validate(fixtures, directory, checker):
     expected = {"order@1", "product-lifecycle@1", "product-notice@1", "erasure@1"}
     if set(groups) != expected:
         raise ValueError(f"Expected {sorted(expected)}. Received {sorted(groups)}. Check Docker.")
+    if retention != {False, True}:
+        raise ValueError("Expected erasure events with and without retained correspondence")
     missing = {"held", "partial", "completed", "failed", "rejected"} - states
     if missing:
         raise ValueError(f"Missing order outcomes: {sorted(missing)}")

@@ -224,7 +224,8 @@ impl Invoice {
         //
         // An `Info` position carries a statement for the invoice — the
         // CO2KostAufG § 3 figures, the § 53a EnergieStG Entlastungshinweis, the
-        // § 40 Abs. 2 Nr. 6 Energieträgermix, the § 14 WPG renewable share, and
+        // § 40 Abs. 2 Nr. 6 Energieträgermix, the renewable share of delivered
+        // heat, the steps of a Preisgleitklausel, and
         // the Lieferant's own dynamic-tariff comparison. It charges
         // nothing, so it is not a BG-25 line and is skipped by the loop below —
         // but dropping it here would mean the electronic invoice states less

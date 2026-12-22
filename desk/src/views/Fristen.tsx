@@ -11,6 +11,7 @@ import { Angabe, AngabenListe, ListDetail } from "../design/ListDetail";
 import { ListRow } from "../design/ListRow";
 import { Page } from "../design/Page";
 import { EmptyState, Notice, Panel } from "../design/Panel";
+import { Skeleton } from "../design/Skeleton";
 import { SourceChip } from "../design/SourceChip";
 import { formatCount } from "../format/count";
 import { formatInstant } from "../format/date";
@@ -33,7 +34,7 @@ function ProcessLink({ id }: { id: string }) {
     <Link
       to="/prozess"
       search={{ key: id }}
-      className="focus-ring inline-flex w-fit items-center gap-1 rounded-[6px] text-body text-accent no-underline hover:underline"
+      className="inline-flex w-fit items-center gap-1 rounded-item text-body text-accent no-underline hover:underline"
     >
       {t.fristen.prozessOeffnen}
       <Icon name="chevron" size={14} />
@@ -125,11 +126,10 @@ export function FristenView() {
                 ? nichtErreichbar(overdue.error.service)
                 : t.fristen.fehler
             }
-          >
-            {overdue.error.message}
-          </Notice>
+            raw={overdue.error.message}
+          />
         )}
-        {overdue.isPending && <div className="skeleton h-24" />}
+        {overdue.isPending && <Skeleton className="h-24" />}
         {missing}
         {overdue.data && (
           <Panel>

@@ -10,7 +10,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.58.0"
+    "version": "0.59.0"
   },
   "paths": {
     "/api/v1/archive/olap/{malo_id}": {
@@ -174,15 +174,16 @@
         "tags": [
           "archive"
         ],
-        "summary": "`GET /api/v1/archive/status`",
-        "description": "Returns archive statistics and the 20 most recent batches.",
+        "summary": "Report the watermark, partition counts and tier health of each table.",
         "operationId": "get_archive_status",
         "responses": {
           "200": {
-            "description": "OK",
+            "description": "Catalogue status",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/ArchiveStatus"
+                }
               }
             }
           },
@@ -701,7 +702,7 @@
           "messwerte"
         ],
         "summary": "`POST /api/v1/corrections/{malo_id}`",
-        "description": "Submit one or more retroactive corrections to stored meter intervals.\n\n## § 147 Abs. 1 AO / § 146 Abs. 4 AO (GoBD) compliance\n\nEvery correction creates an immutable `meter_read_corrections` row that\npreserves the original value, corrected value, reason, and operator identity,\nso an auditor can reconstruct the billing basis at any point in time. Billed\ndata is a Buchungsbeleg (§ 147 Abs. 3 AO / GoBD: 8 years); § 60 Abs. 6 MsbG\nseparately caps *personal* Messwert storage (delete or anonymize at latest\nthree years after the end of the collection year) — the correction trail\nitself carries no personal data beyond the MaLo reference.\n\n## Request body\n\n```json\n{\n  \"corrections\": [\n    {\n      \"malo_id\": \"51238696012\",\n      \"dtm_from\": \"2026-06-01T00:00:00Z\",\n      \"dtm_to\": \"2026-06-01T00:15:00Z\",\n      \"original_kwh\": \"2.500\",\n      \"original_quality\": \"MEASURED\",\n      \"corrected_kwh\": \"2.420\",\n      \"corrected_quality\": \"CORRECTED\",\n      \"reason\": \"Ablese-Korrekturbericht MSB 2026-07-01: Zählerfehlstand Q2/2026\",\n      \"source\": \"OPERATOR\",\n      \"corrected_by\": \"dispatcher@netzbetreiber.de\"\n    }\n  ]\n}\n```\n\n## Response\n\n```json\n{\n  \"corrected_count\": 1,\n  \"correction_ids\": [\"<uuid of the correction record>\"]\n}\n```",
+        "description": "Submit one or more retroactive corrections to stored meter intervals.\n\nSupply a distinct `correction_id` UUID per interval. Retry with the identical\nrecord to recover its receipt even after a later correction. Omit the ID\nfor a server-generated UUID.\n\n## Request body\n\n```json\n{\n  \"corrections\": [\n    {\n      \"malo_id\": \"51238696012\",\n      \"dtm_from\": \"2026-06-01T00:00:00Z\",\n      \"dtm_to\": \"2026-06-01T00:15:00Z\",\n      \"original_kwh\": \"2.500\",\n      \"original_quality\": \"MEASURED\",\n      \"corrected_kwh\": \"2.420\",\n      \"corrected_quality\": \"CORRECTED\",\n      \"reason\": \"Ablese-Korrekturbericht MSB 2026-07-01: Zählerfehlstand Q2/2026\",\n      \"source\": \"OPERATOR\",\n      \"corrected_by\": \"dispatcher@netzbetreiber.de\"\n    }\n  ]\n}\n```\n\n## Response\n\n```json\n{\n  \"corrected_count\": 1,\n  \"correction_ids\": [\"<uuid of the correction record>\"]\n}\n```",
         "operationId": "post_corrections",
         "parameters": [
           {
@@ -764,6 +765,16 @@
           },
           "422": {
             "description": "Refused on its content",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Storage busy; send the same delivery again",
             "content": {
               "application/json": {
                 "schema": {
@@ -1076,7 +1087,7 @@
           {
             "name": "as_of",
             "in": "query",
-            "description": "Bitemporal point-in-time query (RFC 3339).\n\nWhen set, the query returns the meter reads **as they were stored at this timestamp**,\nnot the current (potentially corrected) values. Enables § 147 Abs. 1 AO / § 146 Abs. 4 AO (GoBD) point-in-time\nbilling reconstruction: \"what did we know at invoice date 2026-07-01T00:00:00Z?\".\n\nImplementation: queries `meter_read_corrections` to find the state before any\ncorrections applied after `as_of`. When `None`, returns current (latest) values.",
+            "description": "RFC 3339 cutoff for meterstore's `as_known_at` view. Omit for current values.",
             "required": false,
             "schema": {
               "type": "string"
@@ -1202,6 +1213,16 @@
           },
           "500": {
             "description": "Internal error, with an `error_id` the log carries",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Storage busy; send the same delivery again",
             "content": {
               "application/json": {
                 "schema": {
@@ -1783,7 +1804,7 @@
           {
             "name": "as_of",
             "in": "query",
-            "description": "Bitemporal point-in-time query (RFC 3339).\n\nWhen set, the query returns the meter reads **as they were stored at this timestamp**,\nnot the current (potentially corrected) values. Enables § 147 Abs. 1 AO / § 146 Abs. 4 AO (GoBD) point-in-time\nbilling reconstruction: \"what did we know at invoice date 2026-07-01T00:00:00Z?\".\n\nImplementation: queries `meter_read_corrections` to find the state before any\ncorrections applied after `as_of`. When `None`, returns current (latest) values.",
+            "description": "RFC 3339 cutoff for meterstore's `as_known_at` view. Omit for current values.",
             "required": false,
             "schema": {
               "type": "string"
@@ -2034,6 +2055,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Storage busy; send the same delivery again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           }
         }
       }
@@ -2140,6 +2171,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Storage busy; send the same delivery again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           }
         }
       }
@@ -2223,6 +2264,16 @@
           },
           "422": {
             "description": "Refused on its content",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Storage busy; send the same delivery again",
             "content": {
               "application/json": {
                 "schema": {
@@ -2336,6 +2387,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Storage busy; send the same delivery again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           }
         }
       }
@@ -2345,8 +2406,8 @@
         "tags": [
           "ingest"
         ],
-        "summary": "`POST /api/v1/meter-reads/{malo_id}/substitute`",
-        "description": "Generate and store § 60 Abs. 1 MsbG substitute values for a gap interval.\n\nThis endpoint:\n1. Validates the requested gap window.\n2. Reads the register the gap belongs to, with reference data either side.\n3. Validates it over the gap window and fills every slot an error finding\n   covers with `metering::vee::substitute::substitute`.\n4. Stores the generated intervals as `AUTO_SUBSTITUTE` source.\n5. Records each substitution in `substitute_value_log` for § 147 Abs. 1 AO / § 146 Abs. 4 AO (GoBD) audit.\n6. Returns the generated intervals with their methods, codes and references,\n   and every span that was refused.\n\n**Cedar action**: `write-meter-reads`",
+        "summary": "Fill a register’s missing or rejected intervals.",
+        "description": "MeteringCode uses the supplied or cached Bundesland. For Strom quarter-hours,\nset `fnn` and omit `bundesland` to use the BDEW calendar and return MVE IDs.\nBillable readings are preserved. Requires `write-timeseries`.",
         "operationId": "post_substitute_values",
         "parameters": [
           {
@@ -2360,17 +2421,26 @@
           }
         ],
         "requestBody": {
-          "description": "A `SubstituteRequest`",
           "content": {
             "application/json": {
-              "schema": {}
+              "schema": {
+                "$ref": "#/components/schemas/SubstituteRequest"
+              }
             }
           },
           "required": true
         },
         "responses": {
           "200": {
-            "description": "OK",
+            "description": "No intervals written",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "201": {
+            "description": "Substitute intervals stored",
             "content": {
               "application/json": {
                 "schema": {}
@@ -2409,6 +2479,16 @@
           },
           "422": {
             "description": "Refused on its content",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Storage busy; send the same delivery again",
             "content": {
               "application/json": {
                 "schema": {
@@ -3325,6 +3405,16 @@
           },
           "500": {
             "description": "Internal error, with an `error_id` the log carries",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Storage busy; send the same delivery again",
             "content": {
               "application/json": {
                 "schema": {
@@ -5598,6 +5688,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Storage busy; send the same delivery again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           }
         }
       }
@@ -5639,7 +5739,7 @@
           {
             "name": "as_of",
             "in": "query",
-            "description": "Bitemporal point-in-time query (RFC 3339).\n\nWhen set, the query returns the meter reads **as they were stored at this timestamp**,\nnot the current (potentially corrected) values. Enables § 147 Abs. 1 AO / § 146 Abs. 4 AO (GoBD) point-in-time\nbilling reconstruction: \"what did we know at invoice date 2026-07-01T00:00:00Z?\".\n\nImplementation: queries `meter_read_corrections` to find the state before any\ncorrections applied after `as_of`. When `None`, returns current (latest) values.",
+            "description": "RFC 3339 cutoff for meterstore's `as_known_at` view. Omit for current values.",
             "required": false,
             "schema": {
               "type": "string"
@@ -5850,6 +5950,69 @@
           }
         },
         "additionalProperties": true
+      },
+      "ArchiveStatus": {
+        "type": "object",
+        "required": [
+          "cold_tier_enabled",
+          "backend",
+          "tables"
+        ],
+        "properties": {
+          "backend": {
+            "type": "string"
+          },
+          "cold_tier_enabled": {
+            "type": "boolean"
+          },
+          "tables": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ArchiveTable"
+            }
+          }
+        }
+      },
+      "ArchiveTable": {
+        "type": "object",
+        "required": [
+          "table",
+          "watermark",
+          "hot_partitions",
+          "partitions_ahead",
+          "invariant_violations",
+          "healthy"
+        ],
+        "properties": {
+          "healthy": {
+            "type": "boolean"
+          },
+          "hot_partitions": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "invariant_violations": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "partitions_ahead": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "table": {
+            "type": "string"
+          },
+          "watermark": {
+            "type": "string"
+          },
+          "watermark_lag_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
       },
       "Delivery": {
         "type": "object",
@@ -6900,6 +7063,79 @@
             "description": "The new `whsec_` signing secret; shown once."
           }
         }
+      },
+      "SubstituteRequest": {
+        "type": "object",
+        "description": "Request body for `POST /api/v1/meter-reads/{malo_id}/substitute`.\n\nThe selected calculation chooses a method for each gap.",
+        "required": [
+          "gap_from",
+          "gap_to",
+          "reason"
+        ],
+        "properties": {
+          "bundesland": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The Bundesland whose statutory holidays decide the day class\n(`BE`, `NW`, `DE-BY`, …).\n\nA holiday is compared with Sundays, and holidays differ by Land.\nAbsent, the Land cached for the MaLo from `marktd` (`malo_bundesland`);\nwith neither the request is refused — guessing one would compare a\nBavarian Fronleichnam with ordinary Thursdays."
+          },
+          "confirmed_outage": {
+            "type": "boolean",
+            "description": "The whole gap window is a confirmed supply interruption, filled with\nzeros (MeteringCode 2006 A7.1.2.2). Only for an outage that was\nestablished, never for a gap nobody explained."
+          },
+          "fnn": {
+            "type": "boolean",
+            "description": "Use the VDE FNN chain for Strom quarter-hours with the BDEW calendar.\nOmit `bundesland` in this mode. Defaults to MeteringCode."
+          },
+          "gap_from": {
+            "type": "string",
+            "description": "Gap start (UTC, RFC3339)."
+          },
+          "gap_to": {
+            "type": "string",
+            "description": "Gap end (UTC, RFC3339). Not in the future: a substitute stands in for a\nvalue that should already have arrived."
+          },
+          "hold": {
+            "type": "boolean",
+            "description": "Fill gaps longer than two hours with the last measured value (`Z93`)\ninstead of the Vergleichswert. Gas only — the MIG codes `Z93` for gas\nalone — and refused for any other Sparte."
+          },
+          "obis_code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "OBIS register the gap belongs to.\n\nOmit it and the measuring point's **dominant energy register** — the one\ncarrying the most intervals in the window — is substituted, and the\nErsatzwert is filed under that register. It is worth naming explicitly on\na multi-register point: the reference data, the occupied-slot guard and\nthe interpolation brackets are all read from the one register the value\nis written to, and \"dominant\" is a guess about which one the caller meant."
+          },
+          "operator_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Operator ID for audit trail."
+          },
+          "prior_days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "How far back to read reference data, in days (default: 7).\n\nThe Vergleichswert averages the same slot on the previous **three** days\nof the gap's day class (Werktag, Samstag, Sonn-/Feiertag), so the window\nhas to reach back far enough to hold three of them — a week holds three\nWerktage, but only one Saturday. It also supplies the measured values an\ninterpolation is bracketed by.",
+            "minimum": 0
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why a substitute is required — **required**.\n\nOne of the 28 `STS+Z40` Gründe der Ersatzwertbildung (MSCONS MIG 2.5),\nby name (`NO_ACCESS`) or by market code (`Z74`). The list is closed and\ncarries no catch-all, so an unstated reason cannot be defaulted: it would\nput an invented one into a § 147 Abs. 1 AO audit trail and onto the\n`STS+Z40` of the MSCONS that later carries the value."
+          },
+          "sparte": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`STROM` · `GAS` · `WAERME` · `WASSER`. Determines the `unit` the\nsubstitute is stored in — a substituted water gap is m³, not kWh. Read\nonly when the register has no stored read to take it from; with\nneither, the request is refused."
+          }
+        },
+        "additionalProperties": false
       },
       "Tag": {
         "type": "object",

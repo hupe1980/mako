@@ -16,13 +16,7 @@ fn invalid() -> ApiError {
 
 /// Verify every message binding before a delivery can be claimed.
 #[must_use = "an unverified source must be refused"]
-pub fn verify(event: &InboundMakoEvent, signed: bool, tenant: &str) -> ApiResult<PaketChange> {
-    if !signed {
-        return Err(
-            ApiError::unauthorized("55691 requires authenticated makod delivery")
-                .with_code("paket_source_unverified"),
-        );
-    }
+pub fn verify(event: &InboundMakoEvent, tenant: &str) -> ApiResult<PaketChange> {
     let process = crate::events::process_id(event).ok_or_else(invalid)?;
     let change: PaketChange =
         serde_json::from_value(event.data["paket"].clone()).map_err(|_| invalid())?;
@@ -209,11 +203,12 @@ pub async fn append(
             .bind(operation).bind(paket).bind(&event.id).execute(&mut *conn).await.map_err(conflict_or_internal)?;
     }
     sqlx::query(
-        "INSERT INTO processed_events (tenant, sender, source, event_id) VALUES ($1,'makod',$2,$3)",
+        "INSERT INTO processed_events (tenant, sender, source, event_id, body_digest) VALUES ($1,'makod',$2,$3,$4)",
     )
     .bind(tenant)
     .bind(&event.source)
     .bind(&event.id)
+    .bind(&digest)
     .execute(&mut *conn)
     .await
     .map_err(conflict_or_internal)?;

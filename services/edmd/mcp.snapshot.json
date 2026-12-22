@@ -1533,6 +1533,11 @@
           "format": "uint32",
           "minimum": 0
         },
+        "fnn": {
+          "description": "Use the VDE FNN chain for Strom quarter-hours with the BDEW calendar.\nOmit `bundesland` in this mode. Defaults to MeteringCode.",
+          "type": "boolean",
+          "default": false
+        },
         "bundesland": {
           "description": "The Bundesland whose holidays decide the day class (`BE`, `NW`,\n`DE-BY`, …). Absent, the Land cached for the MaLo from `marktd`; with\nneither, refused.",
           "type": [

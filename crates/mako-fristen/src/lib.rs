@@ -17,6 +17,7 @@
 //! | *By when is this invoice owed, and its credit paid out?* | [`vorlauf::abrechnung_faellig`], [`vorlauf::guthaben_faellig`] — § 40c Abs. 2 and 3 EnWG |
 //! | *May this invoice still go out other than as an E-Rechnung?* | [`e_rechnung`] — § 27 Abs. 38 UStG for paper, another electronic format and EDI |
 //! | *Is this invoice's Rechnungsempfänger one mako may tax as domestic?* | [`empfaengerland`] — `DE` only; another Member State or a third country is refused |
+//! | *Until when is this business record kept, and which may a sweep delete?* | [`aufbewahrung`] — § 147 Abs. 3, 4 AO: 10/8/6 years from the end of the start year |
 //!
 //! `mako-engine` re-exports this crate as `mako_fristen`, so existing
 //! call sites are unchanged.
@@ -85,6 +86,7 @@
 
 pub mod abmeldung;
 pub mod antwort;
+pub mod aufbewahrung;
 pub mod e_rechnung;
 pub mod empfaengerland;
 pub mod meldung;
@@ -1356,7 +1358,7 @@ pub fn deadline_at_werktage(
 /// Easter is computed algorithmically using the Anonymous Gregorian algorithm —
 /// no pre-computed table, no year ceiling.
 #[must_use]
-fn is_bdew_mako_holiday(date: Date) -> bool {
+pub fn is_bdew_mako_holiday(date: Date) -> bool {
     let (y, m, d) = (date.year(), date.month() as u8, date.day());
 
     // Fixed-date holidays. GPKE Teil 1: "Wenn in einem Bundesland ein Tag als
@@ -1760,6 +1762,63 @@ mod tests {
 
         // 2050: Easter Sunday = 10 April
         assert_eq!(easter_sunday(2050), date(2050, 4, 10));
+    }
+
+    /// Every weekday of 2026 and 2027 that is no Werktag, written out: a
+    /// Landesfeiertag dropped from or added to the calendar shifts every Frist
+    /// that crosses it, and a rule-by-rule test does not see a stray extra day.
+    #[test]
+    fn the_non_werktage_on_weekdays_of_2026_and_2027_are_these() {
+        let expected: [(i32, &[(u8, u8)]); 2] = [
+            (
+                2026,
+                &[
+                    (1, 1),
+                    (1, 6),
+                    (4, 3),
+                    (4, 6),
+                    (5, 1),
+                    (5, 14),
+                    (5, 25),
+                    (6, 4),
+                    (11, 18),
+                    (12, 24),
+                    (12, 25),
+                    (12, 31),
+                ],
+            ),
+            (
+                2027,
+                &[
+                    (1, 1),
+                    (1, 6),
+                    (3, 8),
+                    (3, 26),
+                    (3, 29),
+                    (5, 6),
+                    (5, 17),
+                    (5, 27),
+                    (9, 20),
+                    (11, 1),
+                    (11, 17),
+                    (12, 24),
+                    (12, 31),
+                ],
+            ),
+        ];
+        for (year, days) in expected {
+            let mut found = Vec::new();
+            let mut d = date(year, 1, 1);
+            while d.year() == year {
+                if !matches!(d.weekday(), Weekday::Saturday | Weekday::Sunday)
+                    && !is_werktag(d, HolidayCalendar::BdewMaKo)
+                {
+                    found.push((d.month() as u8, d.day()));
+                }
+                d += Duration::days(1);
+            }
+            assert_eq!(found, days, "{year}");
+        }
     }
 
     #[test]

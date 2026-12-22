@@ -29,6 +29,7 @@ import { useVerweigert, Verweigert } from "../data/verweigert";
 import { Gehalten } from "../design/Gehalten";
 import { Icon } from "../design/Icon";
 import { Notice, Panel } from "../design/Panel";
+import { Skeleton } from "../design/Skeleton";
 import { SourceChip } from "../design/SourceChip";
 import type { Instant } from "../format/brands";
 import { formatBusinessDate, formatInstant } from "../format/date";
@@ -39,7 +40,7 @@ import { useDarstellbar, useDecision } from "./entscheidungsprobe";
 import { Fragen, VorschlagKarte } from "./Fragen";
 
 export const ROW =
-  "focus-ring flex cursor-default items-center gap-3 border-b border-separator px-4 py-3 outline-none last:border-b-0 data-[focused]:bg-fill data-[hovered]:bg-fill data-[selected]:bg-fill-strong";
+  "flex cursor-default items-center gap-3 border-b border-separator px-4 py-3 last:border-b-0 data-[hovered]:bg-fill data-[selected]:bg-accent-fill data-[focus-visible]:-outline-offset-3";
 
 export function useFreigaben() {
   const { rolle } = useRolle();
@@ -332,7 +333,7 @@ export function Entscheiden({
                   key={a}
                   value={a}
                   isDisabled={a === "freigeben" ? !f.kann_freigeben : !f.kann_ablehnen}
-                  className="focus-ring flex h-9 cursor-default items-center rounded-control border border-separator px-4 text-body text-text-2 data-[disabled]:opacity-40 data-[hovered]:bg-fill data-[selected]:border-accent data-[selected]:bg-[color-mix(in_srgb,var(--accent)_10%,transparent)] data-[selected]:text-accent"
+                  className="flex h-9 cursor-default items-center rounded-control border border-separator px-4 text-body text-text-2 data-[disabled]:opacity-40 data-[hovered]:bg-fill data-[selected]:border-accent data-[selected]:bg-accent-fill data-[selected]:text-accent"
                 >
                   {a === "freigeben" ? k.freigeben : k.ablehnen}
                 </Radio>
@@ -355,7 +356,7 @@ export function Entscheiden({
                   <Radio
                     key={c.code}
                     value={c.code}
-                    className="focus-ring flex cursor-default items-start gap-3 rounded-[10px] border border-separator px-3 py-2 data-[hovered]:bg-fill data-[selected]:border-accent"
+                    className="flex cursor-default items-start gap-3 rounded-control border border-separator px-3 py-2 data-[hovered]:bg-fill data-[selected]:border-accent"
                   >
                     <span className="text-body font-semibold text-text">{c.code}</span>
                     <span className="text-body text-text-2">{c.bedeutung}</span>
@@ -378,7 +379,7 @@ export function Entscheiden({
                 <TextArea
                   rows={2}
                   maxLength={512}
-                  className="focus-ring rounded-control border border-separator bg-surface px-3 py-2 text-body text-text outline-none"
+                  className="rounded-control border border-separator bg-surface px-3 py-2 text-body text-text"
                 />
               </TextField>
             )}
@@ -404,12 +405,12 @@ export function Entscheiden({
               ))}
 
             {probe.data && (
-              <Suspense fallback={<div className="skeleton h-24" />}>
+              <Suspense fallback={<Skeleton className="h-24" />}>
                 <FreigabeVorschau probe={probe.data} />
               </Suspense>
             )}
             {herkunft && pv?.body_sha256 && koerper && pv.body_sha256 !== koerper && (
-              <p className="m-0 text-caption text-soon">{k.andererKoerper}</p>
+              <p className="m-0 text-caption text-critical">{k.andererKoerper}</p>
             )}
 
             <div className="flex flex-wrap items-center justify-end gap-3">
@@ -419,7 +420,7 @@ export function Entscheiden({
               <AriaButton
                 isDisabled={!vollstaendig}
                 onPress={senden}
-                className="focus-ring h-9 rounded-control bg-accent px-4 text-body font-semibold text-on-accent data-[disabled]:opacity-40"
+                className="h-9 rounded-control bg-accent px-4 text-body font-semibold text-text-on-accent data-[disabled]:opacity-40"
               >
                 {gewaehlt === "ablehnen" ? k.ablehnen : k.freigeben}
               </AriaButton>

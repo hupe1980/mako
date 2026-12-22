@@ -19,6 +19,7 @@ export function FreigabeVorschau({ probe }: { probe: Entscheidungsprobe }) {
   const nachricht = useMarketPreview(probe);
   const refused = nachricht.data?.urteil === "abgelehnt";
   const selection = refused ? nachricht.data?.selection : undefined;
+  const references = selection?.open_orders ?? selection?.open_references;
   const reason = refused ? nachricht.data?.grund : probe.grund?.text;
   return (
     <section aria-labelledby={id} className="flex flex-col gap-2">
@@ -34,11 +35,14 @@ export function FreigabeVorschau({ probe }: { probe: Entscheidungsprobe }) {
       {selection && (
         <Notice
           tone="refusal"
-          title={selection.code === "market_reference_ambiguous" ? k.ambiguous : k.unmatched}
+          title={
+            t.codes[selection.code] ??
+            (selection.code === "market_reference_ambiguous" ? k.ambiguous : k.unmatched)
+          }
         >
-          {selection.open_references.length > 0 && (
+          {references && references.length > 0 && (
             <ol aria-label={k.references} className="m-0 flex list-none flex-col gap-3 p-0">
-              {selection.open_references.map((reference) => (
+              {references.map((reference) => (
                 <li
                   key={JSON.stringify(reference)}
                   className="min-w-0 border-t border-separator pt-2"

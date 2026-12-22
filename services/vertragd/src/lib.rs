@@ -21,6 +21,7 @@
 //! | [`events`] | `de.mako.vertrag.*` CloudEvent construction and MaKo outcome parsing |
 //! | [`outbound`] | Durable queue for every call owed to processd / edmd / accountingd |
 //! | [`workers`] | Daily lifecycle workers (Tarifwechsel, Verlängerung, Ablauf) |
+//! | [`aufbewahrung`] | The daily retention sweep of order correspondence past its § 147 AO period |
 //! | [`pg`] | PostgreSQL data access |
 //! | [`handlers`] | HTTP surface |
 //! | [`mcp_server`] | Read-only MCP tools and prompts |
@@ -45,6 +46,7 @@
 //! A crash therefore costs a retry, never an obligation.
 
 pub mod angebot_bo4e;
+pub mod aufbewahrung;
 pub mod bestellung;
 pub mod config;
 pub mod daemon;

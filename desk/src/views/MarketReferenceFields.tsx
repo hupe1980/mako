@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Button as AriaButton } from "react-aria-components";
+import type { OrderReference } from "../data/gen/makod";
 import type { MarketReference } from "../data/gen/processd";
 import { Icon } from "../design/Icon";
 import { Angabe } from "../design/ListDetail";
@@ -17,7 +18,7 @@ function Copy({ value, label }: { value: string; label: string }) {
           setTimeout(() => setDone(false), 1500);
         });
       }}
-      className="focus-ring inline-flex size-6 items-center justify-center rounded-[6px] text-text-2 data-[hovered]:bg-fill data-[hovered]:text-text"
+      className="inline-flex size-6 items-center justify-center rounded-item text-text-2 data-[hovered]:bg-fill data-[hovered]:text-text"
     >
       <Icon name={done ? "check" : "copy"} size={14} />
     </AriaButton>
@@ -35,9 +36,25 @@ export function Wert({ value, label, copy }: { value: string; label: string; cop
   );
 }
 
-export function MarketReferenceFields({ reference }: { reference: MarketReference }) {
+export function MarketReferenceFields({
+  reference,
+}: {
+  reference: MarketReference | OrderReference;
+}) {
   const t = useT();
   const k = t.prozessAnsicht;
+  if ("orders_pid" in reference) {
+    return (
+      <>
+        <Angabe name={t.fristen.feld.pid}>{reference.orders_pid}</Angabe>
+        <Angabe name={k.vorabinfoRef}>
+          <Wert value={reference.document} label={k.vorabinfoRef} copy />
+        </Angabe>
+        <Angabe name={k.sendingParty}>{reference.sender_mp_id}</Angabe>
+        <Angabe name={k.adressierteMpId}>{reference.receiver_mp_id}</Angabe>
+      </>
+    );
+  }
   return (
     <>
       <Angabe name={k.vorabinfoRef}>

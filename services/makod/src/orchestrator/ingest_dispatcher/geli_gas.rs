@@ -874,19 +874,24 @@ impl EdifactIngestDispatcher {
                         Ok(r) => r,
                         Err(outcome) => return Ok(outcome),
                     };
-                    let points: Vec<_> = tx
+                    // Each ZF3 owns one Z19 (UTILMD AHB Strom 2.2 ch. 9.5 p. 651,
+                    // MIG Strom S2.2 segment 00255 p. 290).
+                    let mut points = Vec::new();
+                    for group in tx
                         .sequences
                         .iter()
                         .filter(|g| g.seq.action.as_deref() == Some("ZF3"))
-                        .flat_map(|g| &g.references)
-                        .filter(|r| r.qualifier == "Z19")
-                        .filter_map(|r| r.reference.clone())
-                        .collect();
-                    if points.is_empty()
-                        || points
-                            .iter()
-                            .any(|id| rubo4e::identifiers::MeloId::new(id.as_str()).is_err())
                     {
+                        let mut refs = group.references.iter().filter(|r| r.qualifier == "Z19");
+                        let Some(id) = refs.next().and_then(|r| r.reference.as_deref()) else {
+                            return Ok(missing);
+                        };
+                        if refs.next().is_some() || rubo4e::identifiers::MeloId::new(id).is_err() {
+                            return Ok(missing);
+                        }
+                        points.push(id.to_owned());
+                    }
+                    if points.is_empty() {
                         return Ok(missing);
                     }
                     let key = mako_service::market_reference::document_key(

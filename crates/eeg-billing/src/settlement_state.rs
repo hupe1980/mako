@@ -21,7 +21,7 @@
 //!                            ├──→ Interrupted (temporary: negative prices, force majeure)
 //!                            │        └──→ Active (next period)
 //!                            │
-//!                            ├──→ PostEeg (Förderdauer expired, EPEX basis)
+//!                            ├──→ PostEeg (Förderdauer expired, § 23b basis)
 //!                            │
 //!                            └──→ Ended (plant decommissioned or Förderdauer expired + no PostEEG)
 //! ```
@@ -88,7 +88,7 @@ pub enum SettlementPeriodState {
 
     /// 20-year Förderdauer expired; plant now eligible for post-EEG remuneration.
     ///
-    /// Settlement continues but at EPEX spot price (`SettlementScheme::PostEeg`).
+    /// Settlement continues at the § 23b rate (`SettlementScheme::PostEeg`).
     /// The plant's `foerderendedatum` has passed.
     PostEeg,
 

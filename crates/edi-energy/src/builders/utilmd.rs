@@ -910,6 +910,11 @@ impl<S, R> UtilmdBuilder<S, R> {
             .any(|tx| tx.ide_qualifier == crate::utilmd_codes::IDE_LISTE);
         let ranks = sg8_ranks(&self.inner.release);
         for tx in &self.inner.transactions {
+            if let Some(pid) = self.inner.pruefidentifikator {
+                for paket in &tx.produktpakete {
+                    paket.pruefe_fuer(pid.as_u32())?;
+                }
+            }
             let carries_pid = !ist_liste || tx.ide_qualifier == crate::utilmd_codes::IDE_LISTE;
             emit_sg4(&mut w, &pid_str, tx, carries_pid, &ranks)?;
         }

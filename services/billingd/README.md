@@ -81,6 +81,6 @@ The [operator guide](https://hupe1980.github.io/mako/docs/services/billingd/)
 covers the billing arithmetic, § 40–§ 40c EnWG compliance, the risk gate,
 scheduled billing runs and the full configuration reference.
 
-Run `just check-konto-bills ../konto` against a local Konto clone containing v0.12.2. It verifies six documents and replays revised readings through REST and signed events in a temporary checkout. Two concurrent deliveries of each event must yield one application and one replay. The inbox must list corrections in booking order. Add `--postgres` to run the signed retries and correction suite in a disposable PostgreSQL 17 container.
+Run `just check-konto-bills ../konto` with a local clone containing Konto v0.15.0. The check compares six bill digests and verifies that concurrent corrections keep their booking positions. Add `--postgres` for PostgreSQL 17, site-specific suspensions and the einsd payout check. The tests use disposable databases.
 
 The [sharing evidence sender](tools/deliver_sharing_evidence.py) delivers a booked sharing credit’s signed quarter-hour quantities to konto. See the [operator guide](../../site/content/docs/services/billingd.md) for credentials and invocation.

@@ -718,6 +718,10 @@ pub async fn anonymize(
 
     match outcome {
         pg::gdpr::ErasureOutcome::NotFound => Err(ApiError::NotFound),
+        pg::gdpr::ErasureOutcome::PendingOrder => Err(ApiError::conflict(
+            "Resolve the pending order before erasing this customer",
+        )
+        .with_code("pending_customer_order")),
         pg::gdpr::ErasureOutcome::Refused {
             grund,
             laufende_vertraege,
@@ -731,15 +735,21 @@ pub async fn anonymize(
                 laufende_vertraege.join(", ")
             )))
         }
-        pg::gdpr::ErasureOutcome::Anonymized { fields } => {
+        pg::gdpr::ErasureOutcome::Anonymized {
+            fields,
+            correspondence_until,
+        } => {
             tracing::info!(customer_id = %id, %requested_by, "vertragd: Art. 17 erasure executed");
             ok(serde_json::json!({
                 "customer_id": id,
                 "anonymized": true,
                 "anonymized_fields": fields,
                 "rechtsgrundlage": "DSGVO Art. 17 — Recht auf Löschung",
-                "aufbewahrung": "§ 147 Abs. 3 AO: Handelsbriefe 6 Jahre, Buchungsbelege 8 Jahre \
-                                 — Vertragsdaten bleiben ohne Personenbezug erhalten",
+                "retained_correspondence": correspondence_until.map(|until| serde_json::json!({
+                    "basis": pg::gdpr::CORRESPONDENCE_BASIS,
+                    "until": until.to_string(),
+                    "review_due": until < mako_fristen::heute(),
+                })),
                 "audit_log": "anonymization_log",
             }))
         }

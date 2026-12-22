@@ -1,6 +1,7 @@
 //! `Stammdaten` -- technical master data exchange (ANB/DV to VNB, VNB to UNB) for registered Redispatch resources.
 use serde::{Deserialize, Serialize};
 
+use crate::documents::activation::ResourceObjectCodingScheme;
 use crate::types::{Decimal3, DocumentId, MarketParticipantId, Mrid, UtcDateTime};
 
 // ── German-localised coding scheme for Stammdaten ────────────────────────────
@@ -773,6 +774,13 @@ pub struct Marktlokation {
 /// zusammen" and „Jede TR ist genau einer SR zugeordnet."
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EnthaltenesTr {
+    /// Coding scheme of the TR-ID — `NDE`, the only value the XSD admits.
+    #[serde(rename = "@Codierung")]
+    pub codierung: ResourceObjectCodingScheme,
+    /// The TR-ID, the 11-character `D[A-Z\d]{9}\d` (Stammdaten XSD 1.4b,
+    /// `Enthaltene_TR/@Code`, required).
+    #[serde(rename = "@Code")]
+    pub code: String,
     /// MaStR number (Marktstammdatenregister).
     ///
     /// The XSD element is `MaStR-Nr`; the hyphen is preserved on the wire.
@@ -845,6 +853,13 @@ pub struct EnthaltenesTr {
 /// the Redispatch 2.0 process.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SrObjekt {
+    /// Coding scheme of the SR-ID — `NDE`, the only value the XSD admits.
+    #[serde(rename = "@Codierung")]
+    pub codierung: ResourceObjectCodingScheme,
+    /// The SR-ID, the 11-character `C[A-Z\d]{9}\d` the activation names as
+    /// `ResourceObject` (Stammdaten XSD 1.4b, `SR_Objekt/@Code`, required).
+    #[serde(rename = "@Code")]
+    pub code: String,
     /// Human-readable name (optional, max 35 chars, `[A-Z0-9\-+_]*`).
     #[serde(rename = "Klarname", default, skip_serializing_if = "Option::is_none")]
     pub klarname: Option<String>,

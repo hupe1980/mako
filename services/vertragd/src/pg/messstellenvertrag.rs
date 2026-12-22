@@ -156,22 +156,28 @@ pub async fn find_messstellenvertrag(
 /// two simultaneously live contracts would let the `E_0200` answer depend on
 /// row order — and the handler turns that into a `409`.
 ///
+/// Returns None for an unavailable customer or a change of owner within a term.
+///
 /// # Errors
 ///
 /// Propagates storage errors, including the exclusion violation.
+#[must_use = "check the contract owner before acknowledging the write"]
 pub async fn upsert_messstellenvertrag(
     pool: &PgPool,
     tenant: &str,
     melo_id: &str,
     msb_mp_id: &str,
     input: &UpsertMessstellenvertragInput,
-) -> Result<Uuid> {
-    let id: Uuid = sqlx::query_scalar(
+) -> Result<Option<Uuid>> {
+    let id = sqlx::query_scalar(
         r"INSERT INTO messstellenvertraege
               (tenant, melo_id, msb_mp_id, customer_id, vertragsbeginn,
                kuendigungsfrist_monate, kuendigung_zum, kuendigung_eingang,
                frueher_moeglich, beendet_am)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+          SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10
+          WHERE $4::uuid IS NULL OR EXISTS (
+              SELECT 1 FROM kunden WHERE tenant=$1 AND id=$4 AND erased_at IS NULL FOR UPDATE
+          )
           ON CONFLICT (tenant, melo_id, msb_mp_id, vertragsbeginn) DO UPDATE
           SET customer_id               = EXCLUDED.customer_id,
               kuendigungsfrist_monate = EXCLUDED.kuendigungsfrist_monate,
@@ -180,6 +186,7 @@ pub async fn upsert_messstellenvertrag(
               frueher_moeglich        = EXCLUDED.frueher_moeglich,
               beendet_am              = EXCLUDED.beendet_am,
               updated_at              = now()
+          WHERE messstellenvertraege.customer_id IS NOT DISTINCT FROM EXCLUDED.customer_id
           RETURNING id",
     )
     .bind(tenant)
@@ -192,7 +199,7 @@ pub async fn upsert_messstellenvertrag(
     .bind(input.kuendigung_eingang)
     .bind(input.frueher_moeglich)
     .bind(input.beendet_am)
-    .fetch_one(pool)
+    .fetch_optional(pool)
     .await?;
     Ok(id)
 }
