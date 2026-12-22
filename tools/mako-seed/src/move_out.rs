@@ -114,13 +114,8 @@ impl Household {
         data: Value,
     ) -> anyhow::Result<()> {
         let reference = format!("seed-move-out-{}-{pid}", self.malo);
-        let event = CloudEvent::new(
-            mako_service::source("mako-seed", "stadtwerke-musterstadt"),
-            kind,
-            &reference,
-            data,
-        )
-        .with_id(&reference);
+        let event =
+            CloudEvent::new(world::fan_out_source(), kind, &reference, data).with_id(&reference);
         mako_service::post_ce_with_retry(
             &estate.http,
             &format!("{}/api/v1/events", estate.base("vertragd")),

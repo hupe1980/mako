@@ -2,6 +2,12 @@
 
 Versioned changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.59.1] — unreleased
+
+### Fixed
+
+- `mako-seed` posts the events it sends in marktd's place under marktd's `source`. processd and vertragd refuse any other producer (`event_source_invalid`), so `just dev` and `just demo` stopped at the neighbouring Netzbetreiber's answers with a 401.
+
 ## [0.59.0] — 2026-12-22
 
 ### Breaking

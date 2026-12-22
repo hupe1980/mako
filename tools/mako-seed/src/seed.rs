@@ -923,7 +923,7 @@ async fn nn_rechnung(estate: &Estate) -> anyhow::Result<()> {
 
 /// Gasnetz Nachbarstadt's Gegenpartei-Akte: the read-model events of two
 /// Anmeldungen it owed an answer — one answered three hours late, one refused
-/// `A16` — posted to processd's webhook as makod's fan-out would. Keyed on fixed
+/// `A16` — posted to processd's webhook as marktd's fan-out would. Keyed on fixed
 /// process ids: a second run finds the rows and moves neither the start, the
 /// Frist nor the answer.
 async fn gegenpartei(estate: &Estate) -> anyhow::Result<()> {

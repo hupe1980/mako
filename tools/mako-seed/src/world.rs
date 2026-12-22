@@ -20,6 +20,15 @@ use time::Date;
 /// Marktrolle Marktfunktion im Strom- bzw. Gasmarkt eine gesonderte
 /// Codenummer" (Allgemeine Festlegungen 6.1d Kap. 2.13) — so its LF and MSB
 /// act on their own.
+/// The demo's data-isolation key, `[deployment] tenant` in every demo config.
+pub const TENANT: &str = "stadtwerke-musterstadt";
+
+/// The `source` of an event the seed posts in marktd's place. Every receiver
+/// of marktd's fan-out refuses any other producer (`event_source_invalid`).
+pub fn fan_out_source() -> String {
+    mako_service::source("marktd", TENANT)
+}
+
 pub const STADTWERK: &str = "9900357000004";
 /// The Stadtwerk's Lieferant (Strom).
 pub const STADTWERK_LF: &str = "9900357000028";
@@ -322,13 +331,13 @@ pub const NACHBAR_ABLEHNUNG: (&str, &str) = ("A16", "E_3005");
 /// past the end of its Frist.
 pub const NACHBAR_VERSPAETUNG_STUNDEN: i64 = 3;
 
-/// The CloudEvents makod would have sent processd for the two Anmeldungen
+/// The CloudEvents marktd would have fanned out to processd for the two Anmeldungen
 /// (44001, LF → GNB), dated relative to `now`: each Anmeldung's APERAK
 /// acceptance, then its answer. They carry no `process.initiated`, so no
 /// decision module of processd acts on them; only its read model does.
 pub fn nachbar_ereignisse(now: time::OffsetDateTime) -> Vec<mako_service::CloudEvent> {
     use mako_events::mako::{APERAK_ACCEPTED, PROCESS_COMPLETED};
-    use mako_service::{CloudEvent, source};
+    use mako_service::CloudEvent;
     let heute = mako_fristen::berlin_date(now);
     let um = |tage: i64| {
         mako_fristen::berlin_midnight(heute - time::Duration::days(tage)) + time::Duration::hours(9)
@@ -343,17 +352,12 @@ pub fn nachbar_ereignisse(now: time::OffsetDateTime) -> Vec<mako_service::CloudE
             if let (Some(d), Value::Object(e)) = (data.as_object_mut(), extra) {
                 d.extend(e);
             }
-            CloudEvent::new(
-                source("mako-seed", "stadtwerke-musterstadt"),
-                ce_type,
-                process,
-                data,
-            )
-            .with_id(id)
-            .with_time(at)
-            .extension("makopid", 44_001)
-            .extension("makoworkflow", "geli-gas-lf-anmeldung")
-            .extension("marktrole", "LF")
+            CloudEvent::new(fan_out_source(), ce_type, process, data)
+                .with_id(id)
+                .with_time(at)
+                .extension("makopid", 44_001)
+                .extension("makoworkflow", "geli-gas-lf-anmeldung")
+                .extension("marktrole", "LF")
         };
     let spaet_start = um(20);
     let frist =
@@ -399,6 +403,16 @@ mod tests {
 
     /// A check-digit-valid MP-ID names a real company, so every party of the
     /// world satisfies neither the BDEW nor the GS1 procedure.
+    /// processd refuses an event marktd did not produce, so the read-model
+    /// events must carry marktd's source.
+    #[test]
+    fn nachbar_events_carry_marktds_source() {
+        let expected = mako_service::source("marktd", TENANT);
+        for event in nachbar_ereignisse(time::OffsetDateTime::now_utc()) {
+            assert_eq!(event.source, expected, "{}", event.id);
+        }
+    }
+
     #[test]
     fn every_mp_id_is_synthetic() {
         for id in [
