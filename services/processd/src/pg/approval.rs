@@ -1,5 +1,6 @@
 //! PostgreSQL implementation for `approval_queue`.
 
+use mako_engine::lf_vorgang::Kuendigungsangaben;
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Row, postgres::PgRow};
 use time::OffsetDateTime;
@@ -833,7 +834,7 @@ pub const ANSWER_CONTRACTS: &[(&str, &[Pflichtfeld])] = {
             c::GPKE_EOG_BESTAETIGEN,
             &[MaloId, Versorgungsart, Bilanzkreis, Enfg],
         ),
-        (c::GPKE_EOG_ABLEHNEN, &[MaloId]),
+        (c::GPKE_EOG_ABLEHNEN, MALO_CODE),
         // WiM MSB-Wechsel (`dispatch_wim_antwort`): the code defaults from the
         // process's own Entscheidungsbaum.
         (c::WIM_GERAETEWECHSEL_BESTAETIGEN, &[MeloId]),
@@ -868,7 +869,7 @@ pub const ANSWER_CONTRACTS: &[(&str, &[Pflichtfeld])] = {
     ]
 };
 
-/// The facts — [`Pflichtfeld::Bilanzkreis`], [`Pflichtfeld::Versorgungsart`],
+/// The facts — [`Pflichtfeld::MeloId`], [`Pflichtfeld::Bilanzkreis`], [`Pflichtfeld::Versorgungsart`],
 /// [`Pflichtfeld::Abrechnungsintervall`], [`Pflichtfeld::Enfg`] — `command`
 /// needs that `frozen` does not hold: what the operator states on the decision,
 /// beside the code.
@@ -885,6 +886,7 @@ pub fn fehlende_fakten(command: &str, frozen: Option<&serde_json::Value>) -> Vec
             matches!(
                 f,
                 Pflichtfeld::QuoteDocument
+                    | Pflichtfeld::MeloId
                     | Pflichtfeld::Bilanzkreis
                     | Pflichtfeld::Versorgungsart
                     | Pflichtfeld::Abrechnungsintervall
@@ -892,14 +894,25 @@ pub fn fehlende_fakten(command: &str, frozen: Option<&serde_json::Value>) -> Vec
             ) && !f.satisfied_by(body)
         })
         .map(|f| f.key())
+        .chain(
+            body.get(VORJAHRESVERBRAUCH)
+                .is_some_and(serde_json::Value::is_null)
+                .then_some(VORJAHRESVERBRAUCH),
+        )
         .collect()
 }
 
-/// A positive Verpflichtungsanfrage answer carries the assigned MSB in its master data.
+/// The Bestätigung of an MSB-Wechsel order that carries the sender's record of
+/// the Messlokation ([`mako_wim::geraetewechsel::antwort_traegt_stammdaten`]);
+/// a Bestätigung Ende MSB carries none.
 #[must_use]
 pub(crate) fn requires_assignment_data(pid: i32, command: &str) -> bool {
-    matches!(pid, 55_168 | 44_168)
-        && command == mako_markt::commands::WIM_GERAETEWECHSEL_BESTAETIGEN
+    use mako_wim::geraetewechsel::{antwort_pid_for, antwort_traegt_stammdaten};
+    command == mako_markt::commands::WIM_GERAETEWECHSEL_BESTAETIGEN
+        && u32::try_from(pid)
+            .ok()
+            .and_then(|pid| antwort_pid_for(pid, true))
+            .is_some_and(antwort_traegt_stammdaten)
 }
 
 /// The fields `command` needs, or `None` when the queue holds no contract for it.
@@ -944,6 +957,12 @@ pub struct OperatorAnswer {
     /// `FTX+ACB` Erläuterung.
     #[serde(default)]
     pub bemerkung: Option<String>,
+    /// The Vorjahresverbrauch in kWh a Bestätigung Kündigung states (`SG9
+    /// QTY+Z09`) — a Strom 55017 of a verbrauchende Marktlokation, every Gas
+    /// 44017 — where the entry lists `vorjahresverbrauch_kwh` among the facts
+    /// it still needs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vorjahresverbrauch_kwh: Option<u64>,
     /// The Bilanzkreis an E/G Zustimmung names, where the entry's own facts
     /// did not resolve one.
     #[serde(default)]
@@ -958,11 +977,34 @@ pub struct OperatorAnswer {
     /// `ZF9+<Grund der Privilegierung>` ([`enfg_werte`]).
     #[serde(default)]
     pub enfg: Option<String>,
-    /// Complete Messlokation master data for a 55169/44169 assignment confirmation.
+    /// The sender's record of the Messlokation on the Bestätigung of a
+    /// Kündigung, an Anmeldung or a Verpflichtungsanfrage MSB.
     #[serde(default)]
     #[schemars(with = "Option<std::collections::BTreeMap<String, serde_json::Value>>")]
     #[schema(value_type = Option<Object>)]
     pub stammdaten: Option<mako_engine::payload::Stammdaten>,
+    /// The Messlokation an MSB-Wechsel answer is about, where the order named
+    /// only the Gerät or an address and the entry lists `melo_id` among the
+    /// facts it still needs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub melo_id: Option<String>,
+    /// The end of supply an Ablehnung Kündigung says is already confirmed,
+    /// `YYYY-MM-DD` (`SG4 DTM+Z05` / `DTM+Z06`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bestaetigtes_ende: Option<String>,
+    /// Whom that end was confirmed to: `kunde` or `lieferant`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bestaetigt_gegenueber: Option<String>,
+    /// The date an MSB-Wechsel answer under `Z01`, `Z12` or `Z14` names, or
+    /// the date a refused Kündigung could still be given to, `YYYY-MM-DD`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub abweichender_termin: Option<String>,
+    /// The contract's Kündigungsfrist a Kündigung refused for
+    /// Vertragsbindung states: `ZZRB` (`03MQ`). On a Kündigung MSB a Frist
+    /// ending in `T` adds the day it runs to (`03MT+0930`); on a supply
+    /// contract that day is `abweichender_termin`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kuendigungsfrist: Option<String>,
     /// The `body_sha256` of the body the person was shown
     /// (`rehearse_decision`); the decision is refused 412 when the body it
     /// would dispatch is another. Never part of the dispatched body.
@@ -1064,6 +1106,13 @@ impl std::fmt::Display for DecisionRefusal {
     }
 }
 
+/// `vorjahresverbrauch_kwh` — the Vorjahresverbrauch a Bestätigung Kündigung
+/// states (`SG9 QTY+Z09`): a Strom 55017 of a verbrauchende Marktlokation
+/// (UTILMD AHB Strom 2.2 Kap. 8.1, Bedingung `[480]`) and every Gas 44017
+/// (UTILMD AHB Gas 1.2 Kap. 5.3, S. 33–34). A `null` under this key in a
+/// frozen body marks the figure owed: the operator states it on the decision.
+pub const VORJAHRESVERBRAUCH: &str = "vorjahresverbrauch_kwh";
+
 /// Whether the command accepts an operator note separate from its market answer.
 #[must_use]
 pub(crate) fn accepts_note(command: &str) -> bool {
@@ -1073,6 +1122,9 @@ pub(crate) fn accepts_note(command: &str) -> bool {
         c::WIM_PREISANFRAGE_ANGEBOT_SENDEN
             | c::WIM_PREISANFRAGE_ANFRAGE_ABLEHNEN
             | c::WIM_WERTEBESTELLUNG_ANFRAGE_ABLEHNEN
+            // The 55014 lists no `FTX+ACB`; the 55015 carries it beside `A99`
+            // ([`eog_bemerkung`]).
+            | c::GPKE_EOG_BESTAETIGEN
     )
 }
 
@@ -1162,6 +1214,7 @@ pub fn decision_body(
         }
         body.insert(key.to_owned(), serde_json::Value::String(value.clone()));
     }
+    vertragsangaben(entry, command, &mut body, operator)?;
     // The facts an E/G Zustimmung states beside its code, where the entry's
     // own did not resolve: each only on a command that carries it, never over
     // a frozen one, and only a value its segment admits.
@@ -1174,6 +1227,24 @@ pub fn decision_body(
                 .filter(|v| !v.trim().is_empty())
                 .cloned()
                 .map(serde_json::Value::String),
+        ),
+        (
+            Pflichtfeld::MeloId,
+            match operator
+                .melo_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+            {
+                Some(id) if id.parse::<mako_markt::domain::MeloId>().is_err() => {
+                    return Err(DecisionRefusal::InvalidFact {
+                        field: "melo_id",
+                        value: id.to_owned(),
+                        admitted: "a Messlokations-ID, 33 characters",
+                    });
+                }
+                other => other.map(|id| serde_json::Value::String(id.to_owned())),
+            },
         ),
         (
             Pflichtfeld::Bilanzkreis,
@@ -1252,8 +1323,9 @@ pub fn decision_body(
         body.insert(feld.key().to_owned(), value);
     }
     // The operator's Erläuterung is the Begründung of a refusal that carries
-    // no Antwortcode.
+    // no Antwortcode; beside a code it rides as `bemerkung`.
     if !device_answer(command)
+        && !body.contains_key("antwort_code")
         && let Some(text) = operator.bemerkung.as_ref().filter(|t| !t.is_empty())
     {
         body.entry("reason")
@@ -1264,6 +1336,30 @@ pub fn decision_body(
         body.entry("malo_id")
             .or_insert_with(|| serde_json::Value::String(malo));
     }
+    // A figure owed is stated here, and only where the body owes it.
+    match (
+        body.get(VORJAHRESVERBRAUCH),
+        operator.vorjahresverbrauch_kwh,
+    ) {
+        (Some(serde_json::Value::Null), Some(kwh)) => {
+            body.insert(VORJAHRESVERBRAUCH.to_owned(), serde_json::json!(kwh));
+        }
+        (Some(serde_json::Value::Null), None) => {
+            return Err(DecisionRefusal::Missing {
+                command: command.to_owned(),
+                fields: vec![VORJAHRESVERBRAUCH],
+            });
+        }
+        (Some(_), Some(_)) => return Err(DecisionRefusal::AnswerFrozen),
+        (None, Some(_)) => {
+            return Err(DecisionRefusal::FactNotTaken {
+                command: command.to_owned(),
+                field: VORJAHRESVERBRAUCH,
+            });
+        }
+        _ => {}
+    }
+    eog_bemerkung(command, &body)?;
     let missing: Vec<&'static str> = contract
         .iter()
         .filter(|f| !f.satisfied_by(&body))
@@ -1276,6 +1372,202 @@ pub fn decision_body(
         });
     }
     Ok(serde_json::Value::Object(body))
+}
+
+/// The facts an MSB-Wechsel answer or an Ablehnung Kündigung under `code`
+/// states beside it, by the rules makod holds the answer to.
+#[must_use]
+pub(crate) fn fakten_zum_code(pid: i32, command: &str, code: &str) -> Vec<&'static str> {
+    use mako_wim::geraetewechsel::{antwort_nennt_frist, antwort_nennt_termin};
+    let mut fakten = Vec::new();
+    if device_answer(command) {
+        if antwort_nennt_termin(code) {
+            fakten.push("abweichender_termin");
+        }
+        if u32::try_from(pid).is_ok_and(|pid| antwort_nennt_frist(pid, code)) {
+            fakten.push("kuendigungsfrist");
+        }
+    }
+    if ablehnung_kuendigung(command) {
+        fakten.extend(Kuendigungsangaben::pflicht(
+            u32::try_from(pid).unwrap_or_default(),
+            code,
+        ));
+    }
+    fakten
+}
+
+/// Whether `command` refuses a Kündigung of a supply contract.
+pub(crate) fn ablehnung_kuendigung(command: &str) -> bool {
+    use mako_markt::commands as c;
+    matches!(
+        command,
+        c::GPKE_KUENDIGUNG_ABLEHNEN | c::GELI_KUENDIGUNG_ABLEHNEN
+    )
+}
+
+/// The dates and the Kündigungsfrist an answer states of its contract: owed exactly
+/// where [`fakten_zum_code`] lists them, never over a frozen one.
+fn vertragsangaben(
+    entry: &ApprovalQueueEntry,
+    command: &str,
+    body: &mut serde_json::Map<String, serde_json::Value>,
+    operator: &OperatorAnswer,
+) -> Result<(), DecisionRefusal> {
+    let code = ["antwort_code", "antwortcode"]
+        .iter()
+        .find_map(|k| body.get(*k).and_then(|v| v.as_str()))
+        .unwrap_or_default()
+        .to_owned();
+    let code = code.as_str();
+    let geschuldet = fakten_zum_code(entry.pid, command, code);
+    let mut fehlend = Vec::new();
+    for (field, stated) in [
+        ("bestaetigtes_ende", &operator.bestaetigtes_ende),
+        ("bestaetigt_gegenueber", &operator.bestaetigt_gegenueber),
+        ("abweichender_termin", &operator.abweichender_termin),
+        ("kuendigungsfrist", &operator.kuendigungsfrist),
+    ] {
+        let stated = stated.as_deref().map(str::trim).filter(|v| !v.is_empty());
+        match (
+            geschuldet.contains(&field),
+            body.contains_key(field),
+            stated,
+        ) {
+            (_, true, Some(_)) => return Err(DecisionRefusal::AnswerFrozen),
+            (false, _, Some(_)) => {
+                return Err(DecisionRefusal::FactNotTaken {
+                    command: command.to_owned(),
+                    field,
+                });
+            }
+            (true, false, None) => fehlend.push(field),
+            (true, false, Some(value)) if field == "bestaetigt_gegenueber" => {
+                if !matches!(value, "kunde" | "lieferant") {
+                    return Err(DecisionRefusal::InvalidFact {
+                        field,
+                        value: value.to_owned(),
+                        admitted: "kunde (SG4 DTM+Z05) or lieferant (SG4 DTM+Z06)",
+                    });
+                }
+                body.insert(field.to_owned(), serde_json::json!(value));
+            }
+            // A Frist to a Termin runs to the `abweichender_termin` here.
+            (true, false, Some(value))
+                if field == "kuendigungsfrist" && ablehnung_kuendigung(command) =>
+            {
+                if mako_engine::payload::Kuendigungsfrist::try_from(value.to_owned()).is_err() {
+                    return Err(DecisionRefusal::InvalidFact {
+                        field,
+                        value: value.to_owned(),
+                        admitted: "ZZRB such as 03MQ (SG4 DTM+Z01)",
+                    });
+                }
+                body.insert(field.to_owned(), serde_json::json!(value));
+            }
+            (true, false, Some(value)) if field == "kuendigungsfrist" => {
+                let Some((frist, termin)) = kuendigungsfrist(value) else {
+                    return Err(DecisionRefusal::InvalidFact {
+                        field,
+                        value: value.to_owned(),
+                        admitted: "ZZRB such as 03MQ, or 03MT+0930 where the Frist runs to a day \
+                                   (SG4 DTM+Z01 and DTM+Z10)",
+                    });
+                };
+                body.insert(field.to_owned(), serde_json::json!(frist));
+                if let Some(termin) = termin {
+                    body.insert("kuendigungstermin".to_owned(), serde_json::json!(termin));
+                }
+            }
+            (true, false, Some(value)) => {
+                if time::Date::parse(
+                    value,
+                    time::macros::format_description!("[year]-[month]-[day]"),
+                )
+                .is_err()
+                {
+                    return Err(DecisionRefusal::InvalidFact {
+                        field,
+                        value: value.to_owned(),
+                        admitted: "a calendar day, YYYY-MM-DD",
+                    });
+                }
+                body.insert(field.to_owned(), serde_json::json!(value));
+            }
+            _ => {}
+        }
+    }
+    if !fehlend.is_empty() {
+        return Err(DecisionRefusal::Missing {
+            command: command.to_owned(),
+            fields: fehlend,
+        });
+    }
+    // Every fact is present and well formed, so what `pruefe` still refuses is
+    // the date a Frist to the end of a month cannot end on.
+    if ablehnung_kuendigung(command)
+        && let Ok(angaben) = serde_json::from_value::<Kuendigungsangaben>(body.clone().into())
+        && let Some(termin) = angaben.abweichender_termin
+        && angaben
+            .pruefe(u32::try_from(entry.pid).unwrap_or_default(), code)
+            .is_err()
+    {
+        return Err(DecisionRefusal::InvalidFact {
+            field: "abweichender_termin",
+            value: termin.to_string(),
+            admitted: "the first of a month, beside a Kündigungsfrist to the end of a month, \
+                       quarter, half-year or year (UTILMD AHB Strom 2.2 Kap. 8.1, [85]/[87])",
+        });
+    }
+    Ok(())
+}
+
+/// `03MQ` or `03MT+0930` as the Frist and the day it runs to; `None` where
+/// either is malformed or a Frist ending in `T` names no day, or any other one.
+fn kuendigungsfrist(
+    value: &str,
+) -> Option<(
+    mako_engine::payload::Kuendigungsfrist,
+    Option<mako_engine::payload::Kuendigungstermin>,
+)> {
+    use mako_engine::payload::{Kuendigungsfrist, Kuendigungstermin};
+    let (frist, termin) = match value.split_once('+') {
+        Some((f, t)) => (f, Some(Kuendigungstermin::try_from(t.to_owned()).ok()?)),
+        None => (value, None),
+    };
+    let frist = Kuendigungsfrist::try_from(frist.to_owned()).ok()?;
+    (frist.nennt_termin() == termin.is_some()).then_some((frist, termin))
+}
+
+/// The 55015 carries `SG4 FTX+ACB` exactly beside `A99` „Sonstiges" — „Muss
+/// [48] Wenn in dieser SG4 das STS+E01++A99 … vorhanden" (UTILMD AHB Strom 2.2
+/// Kap. 8.6, S. 127) — so the queue asks for the note there and refuses it
+/// beside any other code, before makod would.
+fn eog_bemerkung(
+    command: &str,
+    body: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(), DecisionRefusal> {
+    if command != mako_markt::commands::GPKE_EOG_ABLEHNEN {
+        return Ok(());
+    }
+    let Some(code) = body.get("antwort_code").and_then(|v| v.as_str()) else {
+        return Ok(());
+    };
+    let note = body
+        .get("bemerkung")
+        .and_then(|v| v.as_str())
+        .is_some_and(|t| !t.trim().is_empty());
+    match (code == "A99", note) {
+        (true, false) => Err(DecisionRefusal::Missing {
+            command: command.to_owned(),
+            fields: vec!["bemerkung"],
+        }),
+        (false, true) => Err(DecisionRefusal::FactNotTaken {
+            command: command.to_owned(),
+            field: "bemerkung",
+        }),
+        _ => Ok(()),
+    }
 }
 
 /// Check the Antwortcode an operator states against the tree `entry` was
@@ -1382,7 +1674,7 @@ mod decision_tests {
     }
 
     #[test]
-    fn only_a_gmsb_confirmation_accepts_the_uploaded_assignment_master_data() {
+    fn a_confirmation_carrying_the_senders_record_needs_it_and_nothing_else_takes_it() {
         use mako_markt::commands::{
             WIM_GERAETEWECHSEL_ABLEHNEN as REJECT, WIM_GERAETEWECHSEL_BESTAETIGEN as CONFIRM,
         };
@@ -1419,10 +1711,234 @@ mod decision_tests {
             decision_body(&row, REJECT, Some(&frozen), &answer),
             Err(DecisionRefusal::FactNotTaken { .. })
         ));
-        row.pid = 55042;
+        for pid in [55_039, 55_042, 55_168, 44_039, 44_042, 44_168] {
+            row.pid = pid;
+            assert!(
+                matches!(decision_body(&row, CONFIRM, Some(&frozen), &missing), Err(DecisionRefusal::Missing { fields, .. }) if fields.contains(&"stammdaten")),
+                "{pid}"
+            );
+            assert!(
+                decision_body(&row, CONFIRM, Some(&frozen), &answer).is_ok(),
+                "{pid}"
+            );
+        }
+        // A Bestätigung Ende MSB states no record of the Messlokation.
+        for pid in [55_051, 44_051] {
+            row.pid = pid;
+            assert!(decision_body(&row, CONFIRM, Some(&frozen), &missing).is_ok());
+            assert!(matches!(
+                decision_body(&row, CONFIRM, Some(&frozen), &answer),
+                Err(DecisionRefusal::FactNotTaken { .. })
+            ));
+        }
+    }
+
+    /// An operator can give every answer the tree publishes: `Z12` with its
+    /// date and Frist, `Z14` and `Z01` with their date — and a code that states
+    /// neither takes neither.
+    #[test]
+    fn an_msb_answer_states_the_facts_its_code_asserts() {
+        use mako_markt::commands::{
+            WIM_GERAETEWECHSEL_ABLEHNEN as REJECT, WIM_GERAETEWECHSEL_BESTAETIGEN as CONFIRM,
+        };
+        let mut row = entry(CONFIRM, REJECT);
+        row.malo_id = None;
+        let frozen = serde_json::json!({"melo_id": "DE0001000001234567890000000000001"});
+        let answer = |v: serde_json::Value| serde_json::from_value::<OperatorAnswer>(v).unwrap();
+        let mut decide = |pid, command, v| {
+            row.pid = pid;
+            decision_body(&row, command, Some(&frozen), &answer(v))
+        };
+        let body = decide(
+            55_039,
+            REJECT,
+            serde_json::json!({"antwort_code": "Z12", "abweichender_termin": "2027-04-30",
+                "kuendigungsfrist": "03MT+0430"}),
+        )
+        .unwrap();
+        assert_eq!(body["abweichender_termin"], "2027-04-30");
+        assert_eq!(body["kuendigungsfrist"], "03MT");
+        assert_eq!(body["kuendigungstermin"], "0430");
+        let body = decide(
+            55_051,
+            CONFIRM,
+            serde_json::json!({"antwort_code": "Z01", "abweichender_termin": "2027-04-30"}),
+        )
+        .unwrap();
+        assert_eq!(body["abweichender_termin"], "2027-04-30");
+
+        assert!(
+            matches!(decide(44_039, REJECT, serde_json::json!({"antwort_code": "Z12"})),
+            Err(DecisionRefusal::Missing { fields, .. })
+                if fields == ["abweichender_termin", "kuendigungsfrist"])
+        );
+        for (field, value) in [
+            ("kuendigungsfrist", "3 Monate"),
+            ("kuendigungsfrist", "03MT"),
+            ("kuendigungsfrist", "03MQ+0430"),
+            ("abweichender_termin", "30.04.2027"),
+        ] {
+            let mut v = serde_json::json!({"antwort_code": "Z12",
+                "abweichender_termin": "2027-04-30", "kuendigungsfrist": "03MQ"});
+            v[field] = value.into();
+            assert!(
+                matches!(decide(55_039, REJECT, v), Err(DecisionRefusal::InvalidFact { field: f, .. }) if f == field),
+                "{value}"
+            );
+        }
         assert!(matches!(
-            decision_body(&row, CONFIRM, Some(&frozen), &answer),
+            decide(
+                55_039,
+                REJECT,
+                serde_json::json!({"antwort_code": "ZC9", "abweichender_termin": "2027-04-30"})
+            ),
             Err(DecisionRefusal::FactNotTaken { .. })
+        ));
+        // An order that named only the Gerät is answered about the Messlokation
+        // the operator found.
+        row.pid = 44_039;
+        let bare = serde_json::json!({});
+        let state = |v| decision_body(&row, REJECT, Some(&bare), &answer(v));
+        assert!(matches!(state(serde_json::json!({"antwort_code": "ZC9"})),
+            Err(DecisionRefusal::Missing { fields, .. }) if fields == ["melo_id"]));
+        assert!(matches!(
+            state(serde_json::json!({"antwort_code": "ZC9", "melo_id": "12345"})),
+            Err(DecisionRefusal::InvalidFact { .. })
+        ));
+        let melo = frozen["melo_id"].clone();
+        let body = state(serde_json::json!({"antwort_code": "ZC9", "melo_id": melo})).unwrap();
+        assert_eq!(body["melo_id"], melo);
+        assert!(matches!(
+            decision_body(
+                &row,
+                REJECT,
+                Some(&frozen),
+                &answer(serde_json::json!({"antwort_code": "ZC9", "melo_id": melo}))
+            ),
+            Err(DecisionRefusal::AnswerFrozen)
+        ));
+        row.reject_payload = Some(bare.clone());
+        assert!(
+            crate::freigabe::Freigabe::from_entry(&row)
+                .fakten_ablehnen
+                .iter()
+                .any(|f| f.feld == "melo_id" && f.bezeichnung == "Messlokation")
+        );
+        row.reject_payload = Some(frozen.clone());
+        row.answer_payload = Some(frozen.clone());
+        // The view offers what the decision takes, with the codes it goes with.
+        row.pid = 55_039;
+        row.ablehnung_ebd = Some("E_0200".to_owned());
+        let view = crate::freigabe::Freigabe::from_entry(&row);
+        let codes = |feld: &str| {
+            view.fakten_ablehnen
+                .iter()
+                .find(|f| f.feld == feld)
+                .map(|f| f.nur_codes.clone())
+                .unwrap_or_default()
+        };
+        assert_eq!(codes("kuendigungsfrist"), ["Z12"]);
+        assert!(codes("abweichender_termin").contains(&"Z12".to_owned()));
+        let freigeben: Vec<_> = view
+            .fakten_freigeben
+            .iter()
+            .map(|f| (f.feld.as_str(), f.nur_codes.len()))
+            .collect();
+        assert_eq!(freigeben, [("stammdaten", 0), ("abweichender_termin", 1)]);
+        // The gMSB commits to the Zuordnungsende the inquiry names.
+        row.pid = 55_168;
+        row.ablehnung_ebd = Some("E_0240".to_owned());
+        let view = crate::freigabe::Freigabe::from_entry(&row);
+        assert!(
+            view.codes_freigeben
+                .unwrap()
+                .codes
+                .iter()
+                .all(|c| c.code != "Z01")
+        );
+        assert!(view.fakten_freigeben.iter().all(|f| f.feld == "stammdaten"));
+    }
+
+    /// An operator refusing a Kündigung states the contract facts of the code,
+    /// and is asked for exactly those the module could not freeze.
+    #[test]
+    fn an_ablehnung_kuendigung_takes_the_contract_facts_of_its_code() {
+        use mako_markt::commands::{
+            GELI_KUENDIGUNG_ABLEHNEN, GPKE_KUENDIGUNG_ABLEHNEN as REJECT,
+            GPKE_KUENDIGUNG_BESTAETIGEN as CONFIRM,
+        };
+        let mut row = entry(CONFIRM, REJECT);
+        row.pid = 55_016;
+        row.ablehnung_ebd = Some("E_0614".to_owned());
+        let answer = |v: serde_json::Value| serde_json::from_value::<OperatorAnswer>(v).unwrap();
+        let decide = |v| decision_body(&row, REJECT, None, &answer(v));
+        let voll = serde_json::json!({"antwort_code": "A05", "bestaetigtes_ende": "2027-01-01",
+            "bestaetigt_gegenueber": "lieferant", "abweichender_termin": "2027-04-01",
+            "kuendigungsfrist": "03MQ"});
+        let body = decide(voll.clone()).unwrap();
+        for (feld, wert) in voll.as_object().unwrap() {
+            assert_eq!(&body[feld], wert);
+        }
+        let ohne = |v| match decide(v) {
+            Err(DecisionRefusal::Missing { fields, .. }) => fields,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(ohne(serde_json::json!({"antwort_code": "A05"})).len(), 4);
+        assert_eq!(
+            ohne(serde_json::json!({"antwort_code": "A06"})),
+            ["abweichender_termin", "kuendigungsfrist"]
+        );
+        for (feld, wert) in [
+            ("bestaetigt_gegenueber", "nb"),
+            ("bestaetigtes_ende", "01.01.2027"),
+            ("kuendigungsfrist", "03MT+0401"),
+            // A Frist to the end of a quarter ends on a Monatserster.
+            ("abweichender_termin", "2027-04-02"),
+        ] {
+            let mut v = voll.clone();
+            v[feld] = wert.into();
+            assert!(
+                matches!(decide(v), Err(DecisionRefusal::InvalidFact { field, .. }) if field == feld),
+                "{wert}"
+            );
+        }
+        assert!(matches!(
+            decide(serde_json::json!({"antwort_code": "A08", "kuendigungsfrist": "03MQ"})),
+            Err(DecisionRefusal::FactNotTaken { .. })
+        ));
+
+        let view = crate::freigabe::Freigabe::from_entry(&row);
+        let codes = |feld: &str| {
+            let f = view
+                .fakten_ablehnen
+                .iter()
+                .find(|f| f.feld == feld)
+                .unwrap();
+            (f.nur_codes.clone(), f.werte.len())
+        };
+        assert_eq!(codes("bestaetigt_gegenueber").1, 2);
+        assert!(codes("kuendigungsfrist").0.contains(&"A06".to_owned()));
+        assert!(!codes("kuendigungsfrist").0.contains(&"A04".to_owned()));
+
+        // Held with the date `vertragd` gave: the Frist alone is asked for.
+        let frozen =
+            serde_json::json!({"antwort_code": "Z12", "abweichender_termin": "2027-04-01"});
+        let mut held = entry(GELI_KUENDIGUNG_ABLEHNEN, REJECT).with_answer_payload(frozen.clone());
+        held.pid = 44_016;
+        let view = crate::freigabe::Freigabe::from_entry(&held);
+        let gefragt: Vec<_> = view
+            .fakten_freigeben
+            .iter()
+            .map(|f| f.feld.as_str())
+            .collect();
+        assert_eq!(gefragt, ["kuendigungsfrist"]);
+        let release = |v| decision_body(&held, GELI_KUENDIGUNG_ABLEHNEN, Some(&frozen), &answer(v));
+        assert!(release(serde_json::json!({"kuendigungsfrist": "01MT"})).is_ok());
+        assert!(matches!(
+            release(
+                serde_json::json!({"kuendigungsfrist": "01MT", "abweichender_termin": "2027-05-01"})
+            ),
+            Err(DecisionRefusal::AnswerFrozen)
         ));
     }
 
@@ -1810,6 +2326,94 @@ mod decision_tests {
             ),
             "{not_taken:?}"
         );
+    }
+
+    /// A held 55017 that owes its Vorjahresverbrauch asks for it, takes it as
+    /// the number it is, and refuses the release without it; a body that owes
+    /// none does not take one (UTILMD AHB Strom 2.2 Kap. 8.1, Bedingung `[480]`).
+    #[test]
+    fn a_held_55017_owes_its_vorjahresverbrauch_to_the_operator() {
+        use mako_markt::commands::{GPKE_KUENDIGUNG_ABLEHNEN, GPKE_KUENDIGUNG_BESTAETIGEN};
+        let e = entry(GPKE_KUENDIGUNG_BESTAETIGEN, GPKE_KUENDIGUNG_ABLEHNEN);
+        let held = serde_json::json!({
+            "antwort_code": "A09",
+            "antwort_codeliste": "E_0614",
+            "malo_id": "51238696012",
+            VORJAHRESVERBRAUCH: null,
+        });
+        assert_eq!(
+            fehlende_fakten(GPKE_KUENDIGUNG_BESTAETIGEN, Some(&held)),
+            [VORJAHRESVERBRAUCH]
+        );
+        let release = |kwh: Option<u64>, frozen: &serde_json::Value| {
+            decision_body(
+                &e,
+                GPKE_KUENDIGUNG_BESTAETIGEN,
+                Some(frozen),
+                &OperatorAnswer {
+                    vorjahresverbrauch_kwh: kwh,
+                    ..OperatorAnswer::default()
+                },
+            )
+        };
+        let body = release(Some(3_250), &held).expect("the figure fills the owed slot");
+        assert_eq!(body[VORJAHRESVERBRAUCH], 3_250);
+        assert!(
+            matches!(release(None, &held), Err(DecisionRefusal::Missing { fields, .. })
+                if fields == [VORJAHRESVERBRAUCH])
+        );
+        let mut complete = held.clone();
+        complete[VORJAHRESVERBRAUCH] = serde_json::json!(1_000);
+        assert!(fehlende_fakten(GPKE_KUENDIGUNG_BESTAETIGEN, Some(&complete)).is_empty());
+        assert!(matches!(
+            release(Some(3_250), &complete),
+            Err(DecisionRefusal::AnswerFrozen)
+        ));
+        complete.as_object_mut().unwrap().remove(VORJAHRESVERBRAUCH);
+        assert!(matches!(
+            release(Some(3_250), &complete),
+            Err(DecisionRefusal::FactNotTaken {
+                field: VORJAHRESVERBRAUCH,
+                ..
+            })
+        ));
+    }
+
+    /// A 55015 from the queue carries the operator's note beside `A99` — and
+    /// asks for it there — and refuses it beside any other code (UTILMD AHB
+    /// Strom 2.2 Kap. 8.6, Bedingung `[48]`).
+    #[test]
+    fn a_queued_55015_carries_a_note_beside_a99_alone() {
+        use mako_markt::commands::{GPKE_EOG_ABLEHNEN, GPKE_EOG_BESTAETIGEN};
+        let e = entry(GPKE_EOG_BESTAETIGEN, GPKE_EOG_ABLEHNEN);
+        let decide = |code: &str, note: Option<&str>| {
+            decision_body(
+                &e,
+                GPKE_EOG_ABLEHNEN,
+                None,
+                &OperatorAnswer {
+                    antwort_code: Some(code.into()),
+                    bemerkung: note.map(Into::into),
+                    ..OperatorAnswer::default()
+                },
+            )
+        };
+        let body = decide("A99", Some("Kunde zieht nicht ein")).expect("A99 with its note");
+        assert_eq!(body["bemerkung"], "Kunde zieht nicht ein");
+        assert!(
+            matches!(decide("A99", None), Err(DecisionRefusal::Missing { fields, .. })
+                if fields == ["bemerkung"])
+        );
+        assert!(matches!(
+            decide("A05", Some("Hinweis")),
+            Err(DecisionRefusal::FactNotTaken {
+                field: "bemerkung",
+                ..
+            })
+        ));
+        assert!(decide("A05", None).is_ok());
+        assert!(!accepts_note(GPKE_EOG_BESTAETIGEN));
+        assert!(accepts_note(GPKE_EOG_ABLEHNEN));
     }
 
     /// A Strom 55014 from the queue states its Versorgungsart, Bilanzkreis and

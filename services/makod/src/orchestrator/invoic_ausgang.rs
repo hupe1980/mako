@@ -1649,6 +1649,7 @@ mod tests {
             "{}",
             m.nachricht
         );
+        assert!(m.nachricht.contains("RFF+Z13:31004'"), "{}", m.nachricht);
         assert!(
             m.nachricht
                 .contains("RFF+OI:NNE-2026-0001'DTM+171:202602150000?+00:303'"),

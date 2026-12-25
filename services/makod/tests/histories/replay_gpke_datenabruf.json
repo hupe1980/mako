@@ -17,14 +17,14 @@
     },
     "events": [
       {
-        "event_id": "fc5c59da-c11e-4626-805e-a27190b1aafd",
-        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/37cd421c-bedd-4485-94a6-9e3d8254292c",
+        "event_id": "a8b8987e-02ad-4714-8a44-47837f035dd2",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/1cdbb92e-285f-447d-8706-08cdecc14489",
         "sequence_number": 1,
-        "timestamp": "2026-12-13T20:45:34.6409Z",
-        "correlation_id": "d5d645c3-3755-40c4-bb0f-1c453e166dc4",
+        "timestamp": "2026-12-23T13:51:10.216657Z",
+        "correlation_id": "3f1d40ce-5700-4c01-a7b2-51b6436991c7",
         "causation_id": null,
-        "conversation_id": "e8652321-ad4f-4d6a-a188-ea00a5e0328e",
-        "process_id": "37cd421c-bedd-4485-94a6-9e3d8254292c",
+        "conversation_id": "7d4ca99d-bbd3-4d61-99f1-1a8a9a66c295",
+        "process_id": "1cdbb92e-285f-447d-8706-08cdecc14489",
         "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
         "workflow_id": {
           "name": "gpke-datenabruf",
@@ -57,6 +57,7 @@
         "recipient": "9900000000003",
         "payload": {
           "pid": 17004,
+          "sparte": "strom",
           "message_ref": "ORDERS-1",
           "document_id": "ORDERS-1"
         },
@@ -96,14 +97,14 @@
     },
     "events": [
       {
-        "event_id": "7bedafd8-bc16-479d-a36c-da5f92f6bb4f",
-        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/37cd421c-bedd-4485-94a6-9e3d8254292c",
+        "event_id": "bdedec31-bf29-4cde-8070-594bbff1a5c2",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/1cdbb92e-285f-447d-8706-08cdecc14489",
         "sequence_number": 2,
-        "timestamp": "2026-12-13T20:45:34.641565Z",
-        "correlation_id": "5108e7fc-aac0-4830-9753-040f65d7b703",
+        "timestamp": "2026-12-23T13:51:10.217322Z",
+        "correlation_id": "4a399c37-cfcb-49f8-9683-f9ae46c86f73",
         "causation_id": null,
-        "conversation_id": "d5dc4426-fe65-45b5-9588-ff67662db712",
-        "process_id": "37cd421c-bedd-4485-94a6-9e3d8254292c",
+        "conversation_id": "a6826936-c411-4143-a1d0-a39a78a4132e",
+        "process_id": "1cdbb92e-285f-447d-8706-08cdecc14489",
         "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
         "workflow_id": {
           "name": "gpke-datenabruf",

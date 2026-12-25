@@ -4,7 +4,7 @@ import { useRolle } from "../app/rollen";
 import type { CodeAuswahl, Freigabe } from "../data/gen/processd";
 import { call, type ToolOutput } from "../data/mcp";
 import { proben } from "../data/probe";
-import { faktKoerper } from "../format/fakt";
+import { faktenZumCode, faktKoerper } from "../format/fakt";
 
 export type Entscheidungsprobe = ToolOutput<"processd", "rehearse_decision">;
 
@@ -24,7 +24,10 @@ function useEntscheidungsprobe(
   const { rolle } = useRolle();
   const bereit = f !== null && gewaehlt !== null && (!codes || code !== null);
   const facts = faktKoerper(
-    (gewaehlt === "freigeben" ? f?.fakten_freigeben : f?.fakten_ablehnen) ?? [],
+    faktenZumCode(
+      (gewaehlt === "freigeben" ? f?.fakten_freigeben : f?.fakten_ablehnen) ?? [],
+      code,
+    ),
     values,
   );
   const bemerkung = note.trim() || undefined;

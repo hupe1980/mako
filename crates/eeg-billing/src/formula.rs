@@ -913,7 +913,7 @@ fn calculate_settlement_inner(input: &SettleInput, regime: NegativpreisRegime) -
                 description: format!(
                     "Inbetriebnahme {ibn}: für eine nach dem {} in Betrieb genommene Anlage \
                      ohne früheren Gebotstermin ist keine EEG-Fassung tabelliert (EEG 2027, \
-                     BT-Drs. 21/9691) — nicht nach EEG 2023 abgerechnet",
+                     BGBl. 2026 I Nr. 426) — nicht nach EEG 2023 abgerechnet",
                     crate::version::LETZTE_TABELLIERTE_INBETRIEBNAHME
                 ),
                 legal_basis: "EEG-Fassung der Inbetriebnahme".to_owned(),

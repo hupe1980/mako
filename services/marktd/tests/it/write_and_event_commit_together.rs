@@ -463,6 +463,8 @@ async fn a_failed_stammdaten_apply_leaves_the_event_redeliverable() {
         "data": {
             "malo_id": "E1234567890",
             "objekt": "NETZLOKATION",
+            "sender": TENANT,
+            "aenderungsdatum": "20261110",
             "stammdaten_patch": { "netzebene": "MSP" }
         }
     });
@@ -495,6 +497,103 @@ async fn a_failed_stammdaten_apply_leaves_the_event_redeliverable() {
         "redelivery preserves the receipt instant"
     );
     assert_eq!(h.events(mako_events::markt::STAMMDATEN_GEAENDERT).await, 1);
+}
+
+/// A Netzlokation's Stammdatenänderung (55615, „NB an LF") applies only from
+/// its Netzbetreiber; another partner gets `403` and the column keeps its
+/// value.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn a_nelo_change_from_another_party_is_refused() {
+    let h = harness().await;
+    h.sql_tenant(
+        "INSERT INTO nelo (nelo_id, tenant, sparte, nb_mp_id, netzebene) \
+         VALUES ('E1234567890', $1, 'STROM', $1, 'NSP')",
+    )
+    .await;
+    let event = |id: &str, sender: &str| {
+        serde_json::json!({
+            "dataclassification":"confidential", "datacategory":"standard", "dataregulation":"GDPR",
+            "specversion": "1.0", "id": id, "source": mako_service::cloudevent::engine_source(TENANT),
+            "time": "2026-11-10T08:00:00Z", "type": mako_events::mako::PROCESS_COMPLETED,
+            "subject": "6f1c1e8e-0000-4000-8000-000000000001", "makopid": 55_615,
+            "data": {"pid": 55_615, "malo_id": "E1234567890", "objekt": "NETZLOKATION",
+                     "sender": sender, "aenderungsdatum": "20261110",
+                     "stammdaten_patch": {"netzebene": "MSP"}}
+        })
+    };
+    assert_eq!(
+        h.ingest(&event("nelo-foreign", "9900777000007"))
+            .await
+            .status(),
+        403
+    );
+    assert_eq!(
+        h.scalar("SELECT netzebene FROM nelo").await.as_deref(),
+        Some("NSP")
+    );
+    assert_eq!(h.ingest(&event("nelo-nb", TENANT)).await.status(), 202);
+    assert_eq!(
+        h.scalar("SELECT netzebene FROM nelo").await.as_deref(),
+        Some("MSP")
+    );
+}
+
+/// A received Änderung der Lokationsbündelstruktur applies only from the
+/// Marktlokation's recorded Netzbetreiber, on the begin of its Zeitraum — a
+/// 55173 carries no Änderungsdatum; from anyone else it is refused with a
+/// `403` makod dead-letters, and nothing changes.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn a_structure_change_applies_only_from_the_recorded_netzbetreiber() {
+    let h = harness().await;
+    h.sql("INSERT INTO malo (malo_id, sparte, data) VALUES ('51238696012', 'STROM', '{}')")
+        .await;
+    h.sql_tenant(
+        "INSERT INTO malo_grid (malo_id, tenant, nb_mp_id, sparte) \
+         VALUES ('51238696012', $1, '9900555000005', 'STROM')",
+    )
+    .await;
+    let event = |id: &str, sender: &str| {
+        serde_json::json!({
+            "dataclassification":"confidential", "datacategory":"standard", "dataregulation":"GDPR",
+            "specversion": "1.0", "id": id, "source": mako_service::cloudevent::engine_source(TENANT),
+            "time": "2026-12-12T08:00:00Z", "type": mako_events::mako::PROCESS_COMPLETED,
+            "subject": "6f1c1e8e-0000-4000-8000-000000000001", "makopid": 55_173,
+            "data": {"pid": 55_173, "malo_id": "51238696012", "objekt": "LOKATIONSBUENDEL",
+                     "sender": sender, "aenderungsdatum": "",
+                     "stammdaten_patch": {"lokationsbuendel": {"zeitraeume": [{
+                         "ab": "2027-01-01", "struktur": "9992000000026",
+                         "objekte": [{"typ": "MALO", "id": "51238696012",
+                                      "objektcode": "9992000001016"}]}]}}}
+        })
+    };
+    let refused = h.ingest(&event("bundle-foreign", "9900777000007")).await;
+    assert_eq!(refused.status(), 403);
+    assert_eq!(
+        h.scalar("SELECT lokationsbuendel_objektcode FROM malo")
+            .await,
+        None
+    );
+    assert_eq!(
+        h.events(mako_events::markt::MALO_STAMMDATEN_GEAENDERT)
+            .await,
+        0
+    );
+
+    let applied = h.ingest(&event("bundle-nb", "9900555000005")).await;
+    assert_eq!(applied.status(), 202);
+    assert_eq!(
+        h.scalar("SELECT lokationsbuendel_objektcode FROM malo")
+            .await
+            .as_deref(),
+        Some("9992000001016")
+    );
+    assert_eq!(
+        h.events(mako_events::markt::MALO_STAMMDATEN_GEAENDERT)
+            .await,
+        1
+    );
 }
 
 #[tokio::test]

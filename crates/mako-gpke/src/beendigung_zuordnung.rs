@@ -1611,8 +1611,8 @@ mod tests {
         assert_eq!(out.events.len(), 2);
         assert_eq!(out.outbox.len(), 2);
         assert_eq!(out.outbox[0].message_type.as_ref(), "ProcessInitiated");
-        // Anwendungsfall 29002 — `BGM+312` follows from it and is derived by
-        // the renderer, so the payload names the PID, not the code.
+        // An APERAK Anerkennungsmeldung: the payload carries no error code,
+        // and the renderer derives `BGM+312` from its absence.
         assert!(out.outbox[1].payload.get("error_code").is_none());
         assert!(
             out.outbox[1].payload["orig_message_ref"].is_string(),

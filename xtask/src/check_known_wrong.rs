@@ -64,11 +64,14 @@ struct Rule {
 }
 
 /// A BDEW document numbered in Kapitel: the Allgemeine Festlegungen, an AHB,
-/// MIG or EBD (named by its message type or bare), and the Anwendungshilfen
-/// Identifikatoren and Rollenmodell.
+/// MIG or EBD (named by its message type or bare), and every Anwendungshilfe
+/// (`AWH`) — Identifikatoren, Rollenmodell, or one named after the Festlegung
+/// it explains („AWH to BK6-20-160"). A bare `AWH` is a document only with a
+/// name, edition, „to"/„zu" or Aktenzeichen after it: alone it is also the
+/// abrechnungswürdige Handlung, which a statute `§` may follow.
 macro_rules! bdew_document {
     () => {
-        r"\b(Allgemeine[n]? Festlegungen( zu den EDIFACT- und XML-Nachrichten)?|AF|(APERAK|CONTRL|UTILMD|UTILTS|INVOIC|REMADV|REQOTE|QUOTES|ORDERS|ORDRSP|ORDCHG|PRICAT|MSCONS|IFTSTA|INSRPT|PARTIN|COMDIS)[ -](AHB|MIG)( (Strom|Gas))?|(AHB|MIG) (APERAK|CONTRL|UTILMD|UTILTS|INVOIC|REMADV|REQOTE|QUOTES|ORDERS|ORDRSP|ORDCHG|PRICAT|MSCONS|IFTSTA|INSRPT|PARTIN|COMDIS)|AHB|MIG|EBD|Identifikatoren[- ]AWH|AWH Identifikatoren( in der Marktkommunikation)?|Rollenmodell( für die Marktkommunikation)?|(BDEW[ -])?AS4-Profile?|Regelungen zum Übertragungsweg( für AS4)?)"
+        r"\b(Allgemeine[n]? Festlegungen( zu den EDIFACT- und XML-Nachrichten)?|AF|(APERAK|CONTRL|UTILMD|UTILTS|INVOIC|REMADV|REQOTE|QUOTES|ORDERS|ORDRSP|ORDCHG|PRICAT|MSCONS|IFTSTA|INSRPT|PARTIN|COMDIS)[ -](AHB|MIG)( (Strom|Gas))?|(AHB|MIG) (APERAK|CONTRL|UTILMD|UTILTS|INVOIC|REMADV|REQOTE|QUOTES|ORDERS|ORDRSP|ORDCHG|PRICAT|MSCONS|IFTSTA|INSRPT|PARTIN|COMDIS)|AHB|MIG|EBD|Identifikatoren[- ]AWH|AWH Identifikatoren( in der Marktkommunikation)?|Rollenmodell( für die Marktkommunikation)?|(BDEW[ -])?AS4-Profile?|Regelungen zum Übertragungsweg( für AS4)?|(BDEW[ -])?AWH( ([A-ZÄÖÜ][\p{L}-]*|V?\d+\.\d+[a-z]?|to|zu[rm]?|BK\d-\d{2}-\d{3}(-\d+)?)){1,4}?)"
     };
 }
 
@@ -1037,6 +1040,10 @@ mod tests {
             ("bdew-document-paragraph", "(Identifikatoren AWH V1.2 §2.1)"),
             ("bdew-document-paragraph", "BDEW-AWH Rollenmodell V2.2 §3"),
             (
+                "bdew-document-paragraph",
+                "-- the e-mobility Modell 2 state (AWH to BK6-20-160 §1.6.2) and is encoded",
+            ),
+            (
                 "asx-sign-only",
                 "// a sign-only override is valid AS4 and would send",
             ),
@@ -1213,6 +1220,10 @@ mod tests {
     #[test]
     fn the_right_statements_pass() {
         for line in [
+            // `AWH` is also the abrechnungswürdige Handlung, which a statute `§` may follow.
+            "| `grid-billing` | StromNEV/GasNEV | NB ↔ LF | network settlement (NNE/KA/MMM/MSB/AWH, §13a Redispatch-Vergütung) |",
+            "No Artikelnummer: an Abschlag, Gas AWH positions (`2-01-7-xxx` Artikel-ID), a §19 Abs. 2",
+            "the e-mobility Modell 2 state (AWH to BK6-20-160 Kap. 1.6.2)",
             "| APERAK | 45 min Strom on every day but Samstag; Gas next Werktag 12:00 (Folgeprozess) or 3 Werktage (Initialprozess) |",
             "/// APERAK AHB 1.1 Kap. 2.4.1: 45 Minuten for a UTILMD or ORDERS",
             "| 55037 | Fall 2 | 8 | **17:00 Uhr am ÜT** von Nr. 1 |",

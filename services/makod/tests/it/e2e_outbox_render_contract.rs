@@ -35,6 +35,23 @@ fn registry() -> MpIdRegistry {
     .expect("valid registry")
 }
 
+/// A registry whose parties hold the roles a test's messages are sent in:
+/// the renderer refuses a PID its sender's role may not send.
+fn registry_with(parties: &[(&str, &str)]) -> MpIdRegistry {
+    let parties: Vec<PartyConfig> = parties
+        .iter()
+        .enumerate()
+        .map(|(i, (mp_id, role))| PartyConfig {
+            mp_id: (*mp_id).to_owned(),
+            roles: vec![(*role).to_owned()],
+            primary: i == 0,
+            agency: None,
+            as4: None,
+        })
+        .collect();
+    MpIdRegistry::from_config(&parties).expect("valid registry")
+}
+
 fn pid_of(bytes: &[u8]) -> u32 {
     use edi_energy::EdiEnergyMessage as _;
     edi_energy::parse(bytes)
@@ -386,7 +403,8 @@ fn an_ersteinbau_status_names_its_messlokation_and_its_own_anwendungsfall() {
         .find(|o| o.message_type.as_ref() == "IFTSTA")
         .expect("the Vorabinformation is an IFTSTA");
     let msg = outbox("IFTSTA", LFN, entry.payload.clone());
-    let wire = render_to_wire_bytes(&msg, &registry()).expect("renders");
+    // The gMSB announces the Ersteinbau.
+    let wire = render_to_wire_bytes(&msg, &registry_with(&[(GNB, "GMSB")])).expect("renders");
     let text = String::from_utf8_lossy(&wire.bytes);
 
     // IFTSTA AHB 2.1 Kap. 6.7, the 21029 column.
@@ -501,6 +519,8 @@ fn an_unreported_msb_wechsel_renders_a_sendable_21013() {
     let (state, _) = step(
         DeviceChangeState::default(),
         C::ReceiveUtilmd {
+            naechstmoeglich: false,
+            beauftragung: false,
             document_number: "BGM-TEST-1".into(),
             transaktionsgrund: Some("E03".to_owned()),
             pid: Pruefidentifikator::new(55_042).expect("valid"),
@@ -520,11 +540,14 @@ fn an_unreported_msb_wechsel_renders_a_sendable_21013() {
     let (state, _) = step(
         state,
         C::DispatchAntwort {
+            messlokation: None,
             closure_includes_malo: None,
             bestaetigt: true,
             antwort_code: "E15".to_owned(),
             bemerkung: None,
             abweichender_termin: None,
+            vertragsbindung: None,
+            stammdaten: None,
         },
     );
     let (_, fired) = step(
@@ -587,6 +610,8 @@ fn a_refused_zuordnung_renders_a_sendable_21011_to_three_recipients() {
     let (state, _) = step(
         DeviceChangeState::default(),
         C::ReceiveUtilmd {
+            naechstmoeglich: false,
+            beauftragung: false,
             document_number: "BGM-TEST-1".into(),
             transaktionsgrund: Some("E03".to_owned()),
             pid: Pruefidentifikator::new(55_042).expect("valid"),
@@ -606,11 +631,14 @@ fn a_refused_zuordnung_renders_a_sendable_21011_to_three_recipients() {
     let (state, _) = step(
         state,
         C::DispatchAntwort {
+            messlokation: None,
             closure_includes_malo: None,
             bestaetigt: true,
             antwort_code: "E15".to_owned(),
             bemerkung: None,
             abweichender_termin: None,
+            vertragsbindung: None,
+            stammdaten: None,
         },
     );
     let (state, _) = step(
@@ -848,7 +876,8 @@ fn the_ersteinbau_answers_carry_their_status_and_their_e_0233_code() {
                 "referenz_vorgang": "1",
             }),
         );
-        let wire = render_to_wire_bytes(&msg, &registry()).expect("renders");
+        // The wMSB answers the gMSB's 21029.
+        let wire = render_to_wire_bytes(&msg, &registry_with(&[(LFN, "GMSB")])).expect("renders");
         let text = String::from_utf8_lossy(&wire.bytes);
         assert!(
             text.contains(&format!("STS+Z19+{sts}+{code}:E_0233")),
@@ -972,7 +1001,8 @@ fn a_mabis_zp_answer_renders_to_parseable_utilmd() {
         .find(|o| o.message_type.as_ref() == "UTILMD")
         .expect("the answer is a UTILMD");
     let msg = outbox("UTILMD", GNB, entry.payload.clone());
-    let wire = render_to_wire_bytes(&msg, &registry())
+    // The verantwortliche NB answers its benachbarter NB's 55062.
+    let wire = render_to_wire_bytes(&msg, &registry_with(&[(LFN, "NB")]))
         .expect("the MaBiS-ZP answer must render as EDIFACT");
     let text = String::from_utf8_lossy(&wire.bytes);
     assert!(

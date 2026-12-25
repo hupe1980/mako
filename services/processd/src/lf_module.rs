@@ -65,6 +65,7 @@
 //! - **APERAK AHB 1.1 Kap. 2.4.1** — the separate 45-minute technical window
 
 use crate::config::BilanzkreisEintrag;
+use mako_engine::lf_vorgang::{BestaetigtGegenueber, Kuendigungsangaben};
 use mako_gpke::LfVorgangsdaten;
 use mako_markt::domain::Sparte;
 use mako_markt::makod_client::{ForwardCommand, MakodClient};
@@ -840,6 +841,17 @@ fn abmeldung_vorlauffrist(anfrage: &LfAnfrage, termin: Option<Date>) -> Bekannt 
     }
 }
 
+/// The day a `vertragd` contract date ends on the wire.
+///
+/// `vertragd` states the **last day** the contract holds, `2026-12-31`. A
+/// market message states the instant it ends, 01.01.2027 0 Uhr, and names the
+/// day that instant begins: „Es ist ein Monatserster 0 Uhr (gem. deutscher
+/// Zeit) anzugeben" (UTILMD AHB Strom 2.2 Kap. 8.1, S. 60, `[87]`). Passed on
+/// as it stands, a contract date frees the Marktlokation a day too early.
+fn vertragsgrenze(datum: &serde_json::Value) -> Option<Date> {
+    crate::wire_date::kalendertag(datum.as_str()?)?.next_day()
+}
+
 /// Fold the contract facts from `vertragd` into the supply-derived Lage.
 ///
 /// `vertrag` is the `GET /api/v1/vertraege/by-malo/{malo_id}` body.
@@ -847,7 +859,8 @@ fn abmeldung_vorlauffrist(anfrage: &LfAnfrage, termin: Option<Date>) -> Bekannt 
 /// # Three dates, three different questions
 ///
 /// `vertragd` carries them separately and the trees ask about them separately;
-/// collapsing any two answers the wrong code:
+/// collapsing any two answers the wrong code. Each is a last day of supply and
+/// crosses into the Lage through `vertragsgrenze`:
 ///
 /// | `vertragd` column | Meaning | Read into |
 /// |---|---|---|
@@ -865,12 +878,7 @@ pub fn apply_vertrag(
     termin: Option<Date>,
 ) -> LfVertragslage {
     let v = &vertrag["vertrag"];
-    // `vertragd` writes calendar dates, never a wire stamp.
-    let date_of = |key: &str| {
-        v.get(key)
-            .and_then(|x| x.as_str())
-            .and_then(crate::wire_date::kalendertag)
-    };
+    let date_of = |key: &str| vertragsgrenze(&v[key]);
 
     // A contract row came back at all — `E_0614` Prüfschritt 500. `None` from
     // the caller leaves this `Unbekannt`, which is what a deployment without
@@ -908,10 +916,8 @@ pub fn apply_vertrag(
     // Vertragsart, the Kündigungsfrist and § 41b EnWG. `E_0614` Prüfschritt 70
     // („kündbar zum übermittelten Termin?") is decided from it alone, and
     // `A06`/`A15` carry it in `SG4 DTM+157`.
-    lage.naechstmoeglicher_kuendigungstermin = vertrag
-        .get("naechstmoeglicher_kuendigungstermin")
-        .and_then(|x| x.as_str())
-        .and_then(crate::wire_date::kalendertag);
+    lage.naechstmoeglicher_kuendigungstermin =
+        vertragsgrenze(&vertrag["naechstmoeglicher_kuendigungstermin"]);
 
     lage.kunde_identisch = Bekannt::from_option(
         vertrag
@@ -925,6 +931,34 @@ pub fn apply_vertrag(
     );
     lage.vollmacht = Vollmacht::NichtAngefordert;
     lage
+}
+
+/// The contract facts an Ablehnung Kündigung can state, from the same
+/// `vertragd` body as [`apply_vertrag`].
+///
+/// A termination on file whose Bestätigung has not gone out is not a
+/// „bestätigtes Kündigungsdatum" and stays unstated. The Kündigungsgrund says
+/// whom it was confirmed to: `LIEFERANTENWECHSEL` is the one a new supplier
+/// declared, every other is between the LFA and its customer.
+#[must_use]
+pub fn kuendigungsangaben(vertrag: &serde_json::Value) -> Kuendigungsangaben {
+    let v = &vertrag["vertrag"];
+    let bestaetigtes_ende = vertragsgrenze(&v["kuendigung_zum"])
+        .filter(|_| v["kuendigungsbestaetigung_am"].is_string());
+    Kuendigungsangaben {
+        bestaetigtes_ende,
+        bestaetigt_gegenueber: bestaetigtes_ende.map(|_| {
+            if v["kuendigung_grund"] == "LIEFERANTENWECHSEL" {
+                BestaetigtGegenueber::Lieferant
+            } else {
+                BestaetigtGegenueber::Kunde
+            }
+        }),
+        abweichender_termin: vertragsgrenze(&vertrag["naechstmoeglicher_kuendigungstermin"]),
+        kuendigungsfrist: vertrag["kuendigungsfrist"]["zzrb"]
+            .as_str()
+            .and_then(|z| z.to_owned().try_into().ok()),
+    }
 }
 
 /// `E_0615` / `E_3008` — what this deployment can say about its own statutory
@@ -1090,6 +1124,7 @@ pub async fn process_lf_antwort(
         malo.as_ref().and_then(|m| m.netzebene.as_deref()),
     );
     let anfrage = &payload.anfrage;
+    let mut angaben = Kuendigungsangaben::default();
     let mut lage = lage_from_versorgung(anfrage, versorgung.as_ref(), &config.identitaet);
 
     // The contract half. A deployment without `vertragd` leaves these facts
@@ -1104,6 +1139,7 @@ pub async fn process_lf_antwort(
     .await
     {
         lage = apply_vertrag(lage, &vertrag, anfrage.termin);
+        angaben = kuendigungsangaben(&vertrag);
     }
 
     let entscheidung = entscheide(
@@ -1157,9 +1193,44 @@ pub async fn process_lf_antwort(
         })
         .filter(|body| body.as_object().is_some_and(|m| !m.is_empty()));
 
+    // A Strom 55017 of a verbrauchende Marktlokation (Bedingung `[480]`,
+    // UTILMD AHB Strom 2.2 Kap. 8.1, S. 63) and every Gas 44017 (UTILMD AHB
+    // Gas 1.2 Kap. 5.3, S. 33–34) state the LFA's Vorjahresverbrauch in `SG8
+    // SEQ+Z01 SG9 QTY+Z09`: a billing figure no walk produces and no setting
+    // holds. The Bestätigung waits for the operator with the figure owed — a
+    // `null` under [`crate::pg::approval::VORJAHRESVERBRAUCH`] in the slot
+    // that sends it.
+    let owes_vorjahresverbrauch =
+        schuldet_vorjahresverbrauch(payload.process.trigger_pid, anfrage.lokationsart);
+    // An Ablehnung Kündigung states contract facts beside some codes. One
+    // `vertragd` does not hold is the operator's to state on the release.
+    let angaben_fehlen = match &entscheidung {
+        LfEntscheidung::Antwort(a) if payload.process.walk == Walk::Kuendigung && !a.zustimmung => {
+            angaben.fehlt(payload.process.trigger_pid, &a.code)
+        }
+        _ => Vec::new(),
+    };
+    let missing = eog_missing
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            (owes_vorjahresverbrauch && entscheidung.ist_zustimmung())
+                .then(|| "der Vorjahresverbrauch in kWh (SG9 QTY+Z09)".to_owned())
+        })
+        .or_else(|| {
+            (!angaben_fehlen.is_empty()).then(|| {
+                angaben_fehlen
+                    .iter()
+                    .map(|feld| crate::freigabe::vertragsangabe(feld))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+        });
+    let owed = || serde_json::json!({ crate::pg::approval::VORJAHRESVERBRAUCH: null });
+    let vorbelegt = eog_vorbelegt.or_else(|| owes_vorjahresverbrauch.then(owed));
+
     let may_dispatch = config.auto_respond
-        && (payload.process.walk != Walk::AnmeldungEog
-            || (config.eog_auto_respond && eog_missing.is_none()));
+        && missing.is_none()
+        && (payload.process.walk != Walk::AnmeldungEog || config.eog_auto_respond);
 
     // `held` is a decided answer an operator has to release: approving sends
     // it as decided, rejecting sends the other cluster's command with the
@@ -1193,7 +1264,7 @@ pub async fn process_lf_antwort(
                 let entry = entry
                     .with_commands(command, other, Some("LF"))
                     .with_answer_payload(body);
-                match eog_vorbelegt.clone() {
+                match vorbelegt.clone() {
                     Some(fakten) if other == payload.process.bestaetigen => {
                         entry.with_reject_payload(fakten)
                     }
@@ -1206,7 +1277,7 @@ pub async fn process_lf_antwort(
                     payload.process.ablehnen,
                     Some("LF"),
                 );
-                match eog_vorbelegt.clone() {
+                match vorbelegt.clone() {
                     Some(fakten) => entry.with_answer_payload(fakten),
                     None => entry,
                 }
@@ -1227,14 +1298,26 @@ pub async fn process_lf_antwort(
                     anfrage,
                     antwort,
                     eog_fakten.as_ref(),
+                    &angaben,
                 )
                 .await?;
             } else {
                 // A Zustimmung that is not dispatchable for want of the EoG
                 // facts is not frozen: what it lacks is what the operator
-                // has to supply.
+                // has to supply. One that owes only its Vorjahresverbrauch is
+                // decided, and frozen with the figure marked owed.
                 let held = eog_missing.is_none().then(|| {
-                    answer_payload(payload.process, anfrage, antwort, eog_fakten.as_ref())
+                    let (command, mut body) = answer_payload(
+                        payload.process,
+                        anfrage,
+                        antwort,
+                        eog_fakten.as_ref(),
+                        &angaben,
+                    );
+                    if owes_vorjahresverbrauch && antwort.zustimmung {
+                        body[crate::pg::approval::VORJAHRESVERBRAUCH] = serde_json::Value::Null;
+                    }
+                    (command, body)
                 });
                 // auto_respond off means "an operator decides", not "nobody
                 // answers": without a queue row the process goes unanswered and
@@ -1242,10 +1325,15 @@ pub async fn process_lf_antwort(
                 enqueue(
                     format!(
                         "{} — {} für MaLo {} ist entschieden: {} {} ({})",
-                        match (config.auto_respond, eog_missing) {
+                        match (config.auto_respond, missing) {
                             (_, Some(fehlt)) => format!(
-                                "Zustimmung nicht versandfähig, es fehlt {fehlt} — \
-                                     bei der Freigabe angeben"
+                                "{} nicht versandfähig, es fehlt {fehlt} — \
+                                     bei der Freigabe angeben",
+                                if antwort.zustimmung {
+                                    "Zustimmung"
+                                } else {
+                                    "Ablehnung"
+                                },
                             ),
                             (true, None) => "eog_auto_respond disabled".to_owned(),
                             (false, None) => "auto_respond disabled".to_owned(),
@@ -1337,8 +1425,9 @@ async fn dispatch_antwort(
     anfrage: &LfAnfrage,
     antwort: &LfAntwort,
     eog_fakten: Option<&EogFakten>,
+    angaben: &Kuendigungsangaben,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let (command, payload) = answer_payload(process, anfrage, antwort, eog_fakten);
+    let (command, payload) = answer_payload(process, anfrage, antwort, eog_fakten, angaben);
     let cmd = ForwardCommand {
         marktrolle: None,
         command: command.to_owned(),
@@ -1366,13 +1455,15 @@ async fn dispatch_antwort(
 /// and frozen on the approval queue when an operator has to release it.
 ///
 /// `eog_fakten` are written on a Zustimmung only: the 55015 / 44015 Ablehnung
-/// carries none of them.
+/// carries none of them. Of `angaben` an Ablehnung Kündigung takes what its
+/// code states, and no other answer takes any.
 #[must_use]
 pub fn answer_payload(
     process: LfAntwortProcess,
     anfrage: &LfAnfrage,
     antwort: &LfAntwort,
     eog_fakten: Option<&EogFakten>,
+    angaben: &Kuendigungsangaben,
 ) -> (&'static str, serde_json::Value) {
     let command = if antwort.zustimmung {
         process.bestaetigen
@@ -1397,7 +1488,26 @@ pub fn answer_payload(
     if let Some(bilanzkreis) = &antwort.bilanzkreis {
         payload["bilanzkreis"] = serde_json::Value::String(bilanzkreis.clone());
     }
-    if let Some(termin) = antwort.termin {
+    // An Ablehnung Kündigung names its dates by what they are, never as the one
+    // `termin` of a Bestätigung.
+    let ablehnung_kuendigung = process.walk == Walk::Kuendigung && !antwort.zustimmung;
+    if ablehnung_kuendigung
+        && let Ok(serde_json::Value::Object(felder)) =
+            serde_json::to_value(angaben.clone().fuer(process.trigger_pid, &antwort.code))
+        && let Some(body) = payload.as_object_mut()
+    {
+        body.extend(felder);
+    }
+    // Of the Gas answers, only the Bestätigung 44011 and 44017 states a date
+    // of the LFA's own (UTILMD AHB Gas 1.2 Kap. 5.7 and 5.3); the other Gas
+    // doors refuse the key.
+    let traegt_termin = !command.starts_with("geli.") && !ablehnung_kuendigung
+        || matches!(
+            command,
+            mako_markt::commands::GELI_BEENDIGUNG_ZUORDNUNG_BESTAETIGEN
+                | mako_markt::commands::GELI_KUENDIGUNG_BESTAETIGEN
+        );
+    if let Some(termin) = antwort.termin.filter(|_| traegt_termin) {
         payload["termin"] = serde_json::Value::String(
             termin
                 .format(time::macros::format_description!("[year][month][day]"))
@@ -1468,6 +1578,15 @@ async fn fetch_vertrag(
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
+
+/// Whether the Bestätigung of `trigger_pid` states the LFA's Vorjahresverbrauch:
+/// a Strom 55017 at a verbrauchende Marktlokation (`[480]`, UTILMD AHB Strom
+/// 2.2 Kap. 8.1, S. 63) and every Gas 44017 (UTILMD AHB Gas 1.2 Kap. 5.3,
+/// S. 33–34).
+fn schuldet_vorjahresverbrauch(trigger_pid: u32, lokationsart: Option<Lokationsart>) -> bool {
+    (trigger_pid == KUENDIGUNG.trigger_pid && lokationsart == Some(Lokationsart::VerbrauchendeMalo))
+        || trigger_pid == KUENDIGUNG_GAS.trigger_pid
+}
 
 #[cfg(test)]
 mod tests {
@@ -1925,7 +2044,7 @@ mod tests {
         let a = d.as_antwort().expect("answer");
         assert_eq!(a.code, "A09");
         assert!(a.zustimmung, "refusing this blocks every LFW24 switch");
-        assert_eq!(a.termin, Some(date!(2026 - 12 - 31)));
+        assert_eq!(a.termin, Some(date!(2027 - 01 - 01)));
     }
 
     /// The ordinary Stilllegung decides its own Vorlauffrist instead of
@@ -2107,7 +2226,7 @@ mod tests {
         assert_eq!(lage.vertragsende, None);
         assert_eq!(
             lage.naechstmoeglicher_kuendigungstermin,
-            Some(date!(2026 - 12 - 31))
+            Some(date!(2027 - 01 - 01))
         );
     }
 
@@ -2124,12 +2243,12 @@ mod tests {
             lage_from_versorgung(&beendigung_anfrage(), Some(&vs), &eigen()),
             &serde_json::json!({
                 "vertrag": {
-                    // The Laufzeit happens to end on the requested date …
-                    "vertragsende": "2026-09-01",
+                    // The Laufzeit ends as the requested day begins …
+                    "vertragsende": "2026-08-31",
                     // … but nobody has terminated anything.
                     "kuendigung_zum": serde_json::Value::Null,
                 },
-                "naechstmoeglicher_kuendigungstermin": "2026-09-01",
+                "naechstmoeglicher_kuendigungstermin": "2026-08-31",
             }),
             termin,
         );
@@ -2145,7 +2264,7 @@ mod tests {
         let lage = apply_vertrag(
             lage_from_versorgung(&beendigung_anfrage(), Some(&vs), &eigen()),
             &serde_json::json!({
-                "vertrag": { "vertragsende": "2027-12-31", "kuendigung_zum": "2026-09-01" },
+                "vertrag": { "vertragsende": "2027-12-31", "kuendigung_zum": "2026-08-31" },
             }),
             termin,
         );
@@ -2212,7 +2331,7 @@ mod tests {
             lage_from_versorgung(&beendigung_anfrage(), Some(&vs), &eigen()),
             &serde_json::json!({
                 "vertrag": { "vertragsende": serde_json::Value::Null },
-                "naechstmoeglicher_kuendigungstermin": "2026-09-01",
+                "naechstmoeglicher_kuendigungstermin": "2026-08-31",
             }),
             termin,
         );
@@ -2432,6 +2551,23 @@ mod tests {
     /// requested one: it exists precisely to say the contract is still bound at
     /// the date the LFN asked for.
     #[test]
+    fn the_kuendigung_bestaetigung_owes_the_vorjahresverbrauch_where_the_column_lists_it() {
+        assert!(schuldet_vorjahresverbrauch(
+            KUENDIGUNG.trigger_pid,
+            Some(Lokationsart::VerbrauchendeMalo)
+        ));
+        assert!(!schuldet_vorjahresverbrauch(KUENDIGUNG.trigger_pid, None));
+        assert!(schuldet_vorjahresverbrauch(
+            KUENDIGUNG_GAS.trigger_pid,
+            None
+        ));
+        assert!(!schuldet_vorjahresverbrauch(
+            55_007,
+            Some(Lokationsart::VerbrauchendeMalo)
+        ));
+    }
+
+    #[test]
     fn the_gas_kuendigung_uses_gas_codes() {
         let vs = make_vs(LieferStatus::Beliefert, Some(OWN));
         let termin = Some(date!(2026 - 09 - 01));
@@ -2454,8 +2590,87 @@ mod tests {
             .cloned()
             .expect("answer");
         assert_eq!(a.code, "Z12");
-        assert_eq!(a.termin, Some(date!(2027 - 12 - 31)));
+        assert_eq!(a.termin, Some(date!(2028 - 01 - 01)));
         assert!(a.ebd.is_none(), "the Gas MIG names no Codeliste in DE 1131");
+    }
+
+    /// An Ablehnung Kündigung sends the contract facts its code states, by the
+    /// keys makod reads, and no `termin`, which makod refuses there.
+    #[test]
+    fn an_ablehnung_kuendigung_states_the_facts_of_its_code() {
+        let angaben = kuendigungsangaben(&serde_json::json!({
+            "vertrag": {
+                "kuendigung_zum": "2026-12-31",
+                "kuendigung_grund": "LIEFERANTENWECHSEL",
+                "kuendigungsbestaetigung_am": "2026-08-01",
+            },
+            "naechstmoeglicher_kuendigungstermin": "2027-12-31",
+            "kuendigungsfrist": { "zzrb": "01MT" },
+        }));
+        let ablehnung = |code: &str| LfAntwort {
+            zustimmung: false,
+            code: code.to_owned(),
+            bedeutung: String::new(),
+            pruefschritt: 0,
+            ebd: None,
+            termin: Some(date!(2027 - 12 - 31)),
+            bemerkung: None,
+            bilanzkreis: None,
+        };
+        let keys = [
+            "bestaetigtes_ende",
+            "bestaetigt_gegenueber",
+            "abweichender_termin",
+            "kuendigungsfrist",
+        ];
+        for (process, code, stated) in [
+            (KUENDIGUNG, "A05", &keys[..]),
+            (KUENDIGUNG, "A06", &keys[2..]),
+            (KUENDIGUNG, "A08", &[]),
+            (KUENDIGUNG_GAS, "Z12", &keys[..]),
+            (KUENDIGUNG_GAS, "Z34", &keys[..2]),
+        ] {
+            let (command, body) = answer_payload(
+                process,
+                &beendigung_anfrage(),
+                &ablehnung(code),
+                None,
+                &angaben,
+            );
+            let held: Vec<&str> = keys.into_iter().filter(|k| body.get(k).is_some()).collect();
+            assert_eq!(held, stated, "{command} {code}: {body}");
+            assert!(body.get("termin").is_none(), "{command} {code}: {body}");
+        }
+        let (_, body) = answer_payload(
+            KUENDIGUNG,
+            &beendigung_anfrage(),
+            &ablehnung("A05"),
+            None,
+            &angaben,
+        );
+        assert_eq!(body["bestaetigtes_ende"], "2027-01-01");
+        assert_eq!(body["bestaetigt_gegenueber"], "lieferant");
+        assert_eq!(body["abweichender_termin"], "2028-01-01");
+        assert_eq!(body["kuendigungsfrist"], "01MT");
+    }
+
+    /// A termination on file is no „bestätigtes" one until its Bestätigung is.
+    #[test]
+    fn an_unconfirmed_termination_is_a_missing_fact() {
+        let vertrag = |bestaetigt: Option<&str>| {
+            kuendigungsangaben(&serde_json::json!({ "vertrag": {
+                "kuendigung_zum": "2026-12-31",
+                "kuendigung_grund": "UMZUG",
+                "kuendigungsbestaetigung_am": bestaetigt,
+            }}))
+        };
+        assert_eq!(vertrag(None).fehlt(55_016, "A04"), Kuendigungsangaben::ENDE);
+        let confirmed = vertrag(Some("2026-08-01"));
+        assert!(confirmed.fehlt(55_016, "A04").is_empty());
+        assert_eq!(
+            confirmed.bestaetigt_gegenueber,
+            Some(BestaetigtGegenueber::Kunde)
+        );
     }
 
     /// Without that date there is nothing to put in the Muss segment, and

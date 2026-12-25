@@ -2,16 +2,21 @@
 
 use super::CommandsApiState;
 use axum::extract::{Path, State};
+use mako_engine::sperrung_lf::{ExecutionStatus, SperrungLfEvent};
 use mako_engine::{
     event_store::EventStore as _,
     ids::{ProcessId, StreamId},
     workflow::Workflow,
 };
-use mako_gpke::sperrung_lf::{
-    ExecutionStatus, GpkeSperrungLfWorkflow, SperrungLfEvent, WORKFLOW_NAME,
-};
+use mako_gpke::sperrung_lf::GpkeSperrungLfWorkflow;
 use mako_service::{ApiError, ApiResult};
 use std::sync::Arc;
+
+/// The LF's order workflows. Both store the same events.
+const WORKFLOWS: [&str; 2] = [
+    mako_gpke::sperrung_lf::WORKFLOW_NAME,
+    mako_geli_gas::sperrung_lf::WORKFLOW_NAME,
+];
 
 #[derive(serde::Serialize, utoipa::ToSchema)]
 pub struct SupplierExecution {
@@ -41,21 +46,26 @@ pub(super) async fn get_execution(
         .cedar
         .authenticate(&headers)
         .ok_or(ApiError::Unauthorized)?;
-    if !state.cedar.authorize_process_read(
-        &identity,
-        &crate::cedar_authz::ProcessResource {
-            tenant: &state.tenant,
-            workflow: WORKFLOW_NAME,
-            rolle: Some("LF"),
-        },
-    ) {
+    // An order in a Sparte the caller may not read answers like an unknown one.
+    let mut readable = WORKFLOWS.to_vec();
+    readable.retain(|workflow| {
+        state.cedar.authorize_process_read(
+            &identity,
+            &crate::cedar_authz::ProcessResource {
+                tenant: &state.tenant,
+                workflow,
+                rolle: Some("LF"),
+            },
+        )
+    });
+    if readable.is_empty() {
         return Err(ApiError::forbidden(
             "ReadProcess denied for this supplier order",
         ));
     }
     let id =
         uuid::Uuid::parse_str(&id).map_err(|_| ApiError::unprocessable("invalid process_id"))?;
-    read_execution(&state, ProcessId::from(id))
+    read_execution(&state, ProcessId::from(id), &readable)
         .await
         .map(axum::Json)
 }
@@ -64,6 +74,7 @@ pub(super) async fn get_execution(
 async fn read_execution(
     state: &CommandsApiState,
     process: ProcessId,
+    readable: &[&str],
 ) -> ApiResult<SupplierExecution> {
     let history = state
         .store
@@ -77,7 +88,7 @@ async fn read_execution(
     };
     let first = history
         .first()
-        .filter(|e| e.workflow_id.name.as_ref() == WORKFLOW_NAME)
+        .filter(|e| readable.contains(&e.workflow_id.name.as_ref()))
         .ok_or_else(unknown)?;
     let SperrungLfEvent::AuftragInitiiert {
         instruction,

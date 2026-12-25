@@ -483,7 +483,7 @@ pub(super) async fn dispatch_esa_bestellung(
     if matches.len() > 1 {
         return Err(DispatchError::AmbiguousProcess {
             business_key,
-            count: matches.len(),
+            candidates: matches.iter().map(|(id, _)| id.process_id).collect(),
         });
     }
     let (identity, current) = matches.pop().ok_or(DispatchError::ProcessNotFound {
@@ -544,7 +544,7 @@ pub(super) async fn dispatch_esa_stornierung(
     if matches.len() > 1 {
         return Err(DispatchError::AmbiguousProcess {
             business_key: process_key,
-            count: matches.len(),
+            candidates: matches.iter().map(|(id, _)| id.process_id).collect(),
         });
     }
     let (identity, subscription) = matches.pop().ok_or(DispatchError::ProcessNotFound {

@@ -283,19 +283,15 @@ quotation shows the § 4 figure too, and quotes a year without one with a
 
 | Tax | Rate | Supply years |
 |---|---|---|
-| Stromsteuer | 2,05 ct/kWh (§ 3 StromStG) | 2021–2026 |
+| Stromsteuer | 2,05 ct/kWh (§ 3 StromStG) | 2003–2026 |
 | Stromsteuer | 0,1 ct/kWh (§ 16 Abs. 2 StromStG) | 2027 only |
-| Stromsteuer, Fahrstrom | 1,142 ct/kWh (§ 9 Abs. 2); 0,1 ct/kWh in 2027 (§ 16 Abs. 3) | 2021–2027 |
-| Stromsteuer, Landstrom | 0,05 ct/kWh (§ 9 Abs. 3 StromStG) | 2021–2027 |
+| Stromsteuer, Fahrstrom | 1,142 ct/kWh (§ 9 Abs. 2); 0,1 ct/kWh in 2027 (§ 16 Abs. 3) | 2004–2027 |
+| Stromsteuer, Landstrom | 0,05 ct/kWh (§ 9 Abs. 3 StromStG) | 2012–2027 |
 | Energiesteuer Erdgas | 0,55 ct/kWh_Hs (§ 2 Abs. 3 Satz 1 Nr. 4 EnergieStG) | 2021–2027 |
 
 The rates come from the [`abgaben`](https://hupe1980.github.io/abgaben/) crate,
-which names each source and the day it was read.
-
-> [!WARNING]
-> The Bundestag and the Bundesrat have passed the 2027 Stromsteuer
-> (Haushaltsbegleitgesetz 2027, BR-Drucksache 688/26). Check that it is in the
-> Bundesgesetzblatt before you issue the first bill for 2027.
+which names each source and the day it was read. The 2027 Stromsteuer is
+Art. 15 of the Haushaltsbegleitgesetz 2027 (BGBl. 2026 I Nr. 393).
 
 **A bill across 31.12.2026 is split.** billingd bills the days of 2026 at
 2,05 ct/kWh and those of 2027 at 0,1 ct/kWh, each line with its own provision.
@@ -1078,7 +1074,7 @@ One envelope, `{ "error": { "code", "message", … } }`:
 | `VERIFY_TOKEN_NOT_FOUND` | 404 | The record carries no verify token |
 | `NOT_AN_ORIGINAL` | 422 | A Storno is recomputed through its original |
 | `ZEITRAUM_UEBERSCHREITET_SATZGRENZE` | 422 | Period straddles a Stichtag |
-| `RATE_REFUSED` | 422 | No lawful statutory rate for the period (e.g. a 2028 tax, a 2027 nEHS price) |
+| `RATE_REFUSED` | 422 | No lawful statutory rate for the period (e.g. a 2028 tax, a 2028 nEHS price) |
 | `VALIDATION_BLOCKED` | 422 | The engine refused; the body lists every blocking warning |
 | `SECT41A_NO_LASTGANG` | 422 | Dynamic tariff without interval data |
 | `NO_METER_DATA`, `NO_ACTIVE_PRODUCT` | 422 | edmd / productd has nothing |

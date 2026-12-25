@@ -28,8 +28,10 @@ struct AnfrageBody {
     anfrage_nummer: Option<String>,
 }
 
-/// Body of `geli.geschaeftsdatenanfrage.beantworten`: the NB's Stammdaten,
-/// carried whole as it holds them; the AHB profile checks what renders.
+/// Body of `geli.geschaeftsdatenanfrage.beantworten`. The answer to a
+/// Lieferant (44035) is the Marktlokation's record marktd holds on the
+/// Stichtag; `stammdaten` carries the answer to a Messstellenbetreiber
+/// (44060) whole, and replaces marktd's record where it is given.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AntwortBody {
@@ -37,8 +39,12 @@ struct AntwortBody {
     anfragender_mp_id: MarktpartnerId,
     /// The ORDERS' `BGM` DE 1004.
     anfrage_nummer: String,
-    /// The Stammdaten the UTILMD 44035 / 44060 transmits.
-    stammdaten: mako_engine::payload::Stammdaten,
+    /// The day whose record the answer states, `YYYY-MM-DD`; today when absent.
+    #[serde(default)]
+    stichtag: Option<String>,
+    /// The Stammdaten the UTILMD transmits, segment by segment.
+    #[serde(default)]
+    stammdaten: Option<mako_engine::payload::Stammdaten>,
 }
 
 /// Body of `geli.geschaeftsdatenanfrage.ablehnen`.
@@ -195,17 +201,38 @@ async fn dispatch_antwort(
     let current =
         super::current_state::<GeliGasGeschaeftsdatenanfrageWorkflow>(state, &key, WORKFLOW_NAME)
             .await?;
-    if !matches!(current.offen(), GdaGasState::Offen(_)) {
+    let GdaGasState::Offen(anfrage) = current.offen() else {
         return Err(DispatchError::InvalidPayload(format!(
             "the Geschäftsdatenanfrage {} of {} is not open for an answer (state {})",
             body.anfrage_nummer,
             body.anfragender_mp_id,
             current.status_str()
         )));
-    }
+    };
+    let stammdaten = match body.stammdaten {
+        Some(stammdaten) => stammdaten,
+        None if anfrage.anfragender_rolle == Anfragender::Lf => {
+            let stichtag = match body.stichtag.as_deref() {
+                Some(raw) => super::eog_stammdaten::stichtag(raw)?,
+                None => mako_fristen::heute(),
+            };
+            let sd = super::eog_stammdaten::lesen(state, &anfrage.lokation_id, stichtag).await?;
+            super::eog_stammdaten::gas_44035(&sd)?
+        }
+        // The 44060 is the Messlokation's record — Turnusablesung, Zählertyp
+        // and -größe, Befestigungsart, Messwerterfassung (UTILMD AHB Gas 1.2
+        // Kap. 5.14) — which marktd does not hold.
+        None => {
+            return Err(DispatchError::NotImplemented(
+                "the answer 44060 to a Messstellenbetreiber is not assembled from marktd: \
+                 pass \"stammdaten\""
+                    .to_owned(),
+            ));
+        }
+    };
     let cmd = GdaGasCommand::SendAntwort {
         message_ref: MessageRef::new(uuid::Uuid::new_v4().simple().to_string()),
-        stammdaten: body.stammdaten,
+        stammdaten,
     };
     dispatch_to_process_in_version::<GeliGasGeschaeftsdatenanfrageWorkflow, _>(
         state,

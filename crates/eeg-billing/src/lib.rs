@@ -96,7 +96,8 @@ pub use error::SettlementError;
 pub use foerderdauer::{
     SECT51A_SOLAR_FACTOR_DENOMINATOR, calculate_pflichtzahlung, compute_billing_days_fraction,
     foerderendedatum_eeg, foerderendedatum_eeg_ausschreibung, foerderendedatum_repowering,
-    kwk_eligible_kwh, kwk_max_kwh, pflichtzahlung_verjaehrt_am, sect52a_netztrennung_erforderlich,
+    foerderendedatum_wind_ausschreibung, kwk_eligible_kwh, kwk_max_kwh,
+    pflichtzahlung_verjaehrt_am, sect52a_netztrennung_erforderlich,
     verguetungszeitraum_verlaengerung_qh, wind_onshore_korrekturfaktor_corrected_aw,
 };
 pub use formula::calculate_settlement;

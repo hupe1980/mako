@@ -46,11 +46,10 @@
 //!
 //! ## Invoicing commands (`gpke.abrechnung.*`)
 //!
-//! These carry flat scalar fields (`document_id`, `document_code`,
-//! `document_date`, and on an Abweisung `antwort_code` / `antwort_codeliste` /
-//! `ablehnungsgrund`), not a BO4E `Rechnung`. `makod` renders only the INVOIC
-//! envelope with an empty `UNS+D` detail section; a document with positions is
-//! built and gated by `billingd`, `invoicd` or `netzbilanzd`.
+//! These answer an inbound INVOIC by its `invoice_ref`, with flat scalar
+//! fields (`remadv_ref`, and on an Abweisung `ablehnungsgrund`, `antwort_code` /
+//! `antwort_codeliste`), not a BO4E `Rechnung`. An outgoing document with
+//! positions is built and gated by `billingd`, `invoicd` or `netzbilanzd`.
 
 use mako_engine::envelope::Akteur;
 use mako_engine::process::RunOptions;
@@ -88,11 +87,7 @@ use mako_gpke::{
     GpkeLfAbmeldungWorkflow, GpkeLfAnmeldungWorkflow, GpkeSupplierChangeWorkflow,
     LfAnmeldungCommand, SupplierChangeCommand,
 };
-use mako_gpke::{
-    GpkeSperrungLfWorkflow, GpkeSperrungWorkflow, SPERRUNG_LF_ANFRAGE_PIDS,
-    SPERRUNG_LF_ANTWORT_WINDOW_LABEL, SPERRUNG_LF_WORKFLOW_NAME, SPERRUNG_WORKFLOW_NAME,
-    SperrungCommand, SperrungLfCommand,
-};
+use mako_gpke::{GpkeSperrungWorkflow, SPERRUNG_WORKFLOW_NAME, SperrungCommand};
 use mako_invoic::InvoicCommand;
 use mako_mabis::{BillingCommand, MabisBillingWorkflow};
 use mako_markt::repository::{
@@ -540,6 +535,7 @@ mod invoic_stellen;
 mod lf_anmeldung_gas;
 mod lieferbeginn_receipts;
 mod supplier_execution;
+mod supplier_order;
 pub(crate) use lieferbeginn_receipts::has_signed_confirmation;
 mod billing_offer;
 mod emob;
@@ -602,7 +598,12 @@ mod neuanlage_tests;
 #[cfg(test)]
 mod outbound_answer_tests;
 #[cfg(test)]
+mod payload_tests;
+#[cfg(test)]
 mod spawn_tests;
+#[cfg(test)]
+#[path = "../../../tests/it/stammdaten_fixture.rs"]
+mod stammdaten_fixture;
 
 pub use handler::*;
 pub use registry::*;
@@ -623,6 +624,7 @@ use netzbilanz::*;
 use netzzugang::*;
 use redispatch_eiv::*;
 use stornierung::*;
+use supplier_order::*;
 use wim::*;
 
 /// Return the current BDEW format-version `WorkflowId` for `gpke-lf-anmeldung`.
@@ -912,7 +914,7 @@ where
         _ => {
             return Err(DispatchError::AmbiguousProcess {
                 business_key: business_key.to_owned(),
-                count: active.len(),
+                candidates: active,
             });
         }
     };
@@ -972,6 +974,43 @@ where
     dispatch_to_identity::<W, F>(state, identity, extra_keys, make_command).await
 }
 
+/// Check what an answer body states beside its Antwortcode.
+///
+/// Every answer door takes one body — the code, the tree it was resolved in,
+/// its DE 1131 and the Cluster — so a caller never needs to know which door
+/// fixes the tree. A stated `antwort_tree` or `antwort_codeliste` must name the
+/// tree the door resolved the code in, and a stated `zustimmung` must agree
+/// with the code's Cluster: either disagreement means the caller meant an
+/// answer this door is not about to send.
+fn antwort_rahmen(
+    payload: &serde_json::Value,
+    tree: &str,
+    zustimmung: bool,
+) -> Result<(), DispatchError> {
+    for key in ["antwort_tree", "antwort_codeliste"] {
+        if let Some(stated) = payload.get(key)
+            && stated.as_str() != Some(tree)
+        {
+            return Err(DispatchError::InvalidPayload(format!(
+                "\"{key}\" {stated} does not name {tree}, the tree this command answers in"
+            )));
+        }
+    }
+    if let Some(stated) = payload.get("zustimmung")
+        && stated.as_bool() != Some(zustimmung)
+    {
+        return Err(DispatchError::InvalidPayload(format!(
+            "\"zustimmung\" {stated} contradicts the Antwortcode, which {tree} publishes as {}",
+            if zustimmung {
+                "a Zustimmung"
+            } else {
+                "an Ablehnung"
+            }
+        )));
+    }
+    Ok(())
+}
+
 async fn decision_identity(
     state: &CommandsApiState,
     key: &str,
@@ -1004,16 +1043,7 @@ where
     // The Belegnummern land in the same write as the command's events: an
     // answer that references only this Belegnummer has no other way back to
     // the process, so the key must be durable exactly when the message is.
-    let keys: Vec<mako_engine::event_store::CorrelationEntry> = extra_keys
-        .iter()
-        .filter(|k| !k.is_empty())
-        .map(|k| mako_engine::event_store::CorrelationEntry {
-            tenant_id: state.tenant_id,
-            tag: (*k).to_owned(),
-            process_id,
-            identity: identity.clone(),
-        })
-        .collect();
+    let keys = correlation_entries(state, &identity, extra_keys);
     let format_version = identity.workflow_id.format_version.clone();
     let process = mako_engine::process::Process::<
         W,
@@ -1051,7 +1081,7 @@ where
     F: FnOnce(&W::State, &mako_engine::version::FormatVersion) -> Result<W::Command, DispatchError>,
 {
     let identity = find_identity(state, business_key, workflow_name).await?;
-    dispatch_to_identity_in_version::<W, F>(state, identity, make_command).await
+    dispatch_to_identity_in_version::<W, F>(state, identity, &[], make_command).await
 }
 
 fn answering_strom_msb(state: &CommandsApiState) -> Result<&str, DispatchError> {
@@ -1099,9 +1129,11 @@ fn select_market_reference(
     })
 }
 
+/// `extra_keys` as in [`dispatch_to_identity`].
 async fn dispatch_to_identity_in_version<W, F>(
     state: &CommandsApiState,
     identity: mako_engine::ids::ProcessIdentity,
+    extra_keys: &[&str],
     make_command: F,
 ) -> Result<DispatchOutcome, DispatchError>
 where
@@ -1111,6 +1143,7 @@ where
     F: FnOnce(&W::State, &mako_engine::version::FormatVersion) -> Result<W::Command, DispatchError>,
 {
     let process_id = identity.process_id;
+    let keys = correlation_entries(state, &identity, extra_keys);
     let format_version = identity.workflow_id.format_version.clone();
     let process = mako_engine::process::Process::<
         W,
@@ -1125,11 +1158,30 @@ where
     process
         .run(
             domain_cmd,
-            befehls_optionen()?.snapshot(&state.snapshot_store, state.snapshot_interval),
+            befehls_optionen()?
+                .correlations(&keys)
+                .snapshot(&state.snapshot_store, state.snapshot_interval),
         )
         .await?;
 
     Ok(DispatchOutcome::Dispatched { process_id })
+}
+
+/// The non-empty `keys` as entries written with a command's events.
+fn correlation_entries(
+    state: &CommandsApiState,
+    identity: &mako_engine::ids::ProcessIdentity,
+    keys: &[&str],
+) -> Vec<mako_engine::event_store::CorrelationEntry> {
+    keys.iter()
+        .filter(|k| !k.is_empty())
+        .map(|k| mako_engine::event_store::CorrelationEntry {
+            tenant_id: state.tenant_id,
+            tag: (*k).to_owned(),
+            process_id: identity.process_id,
+            identity: identity.clone(),
+        })
+        .collect()
 }
 
 /// Inside a rehearsal a resumed process is not run: the workflow's pure
@@ -1193,7 +1245,7 @@ async fn correlated_owner(
         [owner] => Ok(Some(owner.clone())),
         _ => Err(DispatchError::AmbiguousProcess {
             business_key: business_key.to_owned(),
-            count: owners.len(),
+            candidates: owners.iter().map(|id| id.process_id).collect(),
         }),
     }
 }

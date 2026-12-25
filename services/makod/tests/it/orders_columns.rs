@@ -30,6 +30,18 @@ fn sendable(entry: &PendingOutbox) -> String {
     text
 }
 
+/// Who sends each Anforderung (ORDERS AHB 1.1b Kap. 5.1–5.5, PID overview
+/// 4.0): the renderer refuses a PID its sending party's role may not send.
+fn sending_role(pid: u64) -> &'static str {
+    match pid {
+        17201 | 17202 | 17210 | 17211 => "LF",
+        17203 | 17204 | 17207 => "BKV",
+        17205 | 17206 => "NB",
+        17208 => "UNB",
+        other => panic!("no sending role stated for {other}"),
+    }
+}
+
 /// Render `entry` as the outbox worker does; the wire text and the gate's
 /// report.
 fn rendered(entry: &PendingOutbox) -> (String, edi_energy::EdiEnergyReport) {
@@ -44,9 +56,12 @@ fn rendered(entry: &PendingOutbox) -> (String, edi_energy::EdiEnergyReport) {
         entry.recipient.clone(),
         entry.payload.clone(),
     );
+    let pid = entry.payload["pid"]
+        .as_u64()
+        .expect("the entry names its PID");
     let registry = MpIdRegistry::from_config(&[PartyConfig {
         mp_id: LF.to_owned(),
-        roles: vec!["LF".to_owned()],
+        roles: vec![sending_role(pid).to_owned()],
         primary: true,
         agency: None,
         as4: None,

@@ -61,6 +61,170 @@ pub struct FixedSupplyTerm {
     pub reason: String,
 }
 
+/// Whom the LFA confirmed a termination to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BestaetigtGegenueber {
+    /// `SG4 DTM+Z05` „gegenüber Kunde bestätigtes Kündigungsdatum".
+    Kunde,
+    /// `SG4 DTM+Z06` „gegenüber Lieferant bestätigtes Kündigungsdatum".
+    Lieferant,
+}
+
+/// The contract facts an Ablehnung Kündigung (55018, 44018) states beside its
+/// code. processd writes them, makod's command door reads them, and
+/// [`Self::pruefe`] is the one rule on which code states which.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Kuendigungsangaben {
+    /// The end of supply the LFA has already confirmed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bestaetigtes_ende: Option<time::Date>,
+    /// Whom it was confirmed to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bestaetigt_gegenueber: Option<BestaetigtGegenueber>,
+    /// `SG4 DTM+157` — the date the contract can still be terminated to on the
+    /// day the answer goes out (Hinweis `[581]`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub abweichender_termin: Option<time::Date>,
+    /// `SG4 DTM+Z01`. A Frist to a Termin (`03MT`) runs to
+    /// [`Self::abweichender_termin`], which `SG4 DTM+Z10` restates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kuendigungsfrist: Option<crate::payload::Kuendigungsfrist>,
+}
+
+impl Kuendigungsangaben {
+    /// The keys, as commands and the approval queue name them.
+    pub const ENDE: [&'static str; 2] = ["bestaetigtes_ende", "bestaetigt_gegenueber"];
+    /// See [`Self::ENDE`].
+    pub const KUENDBARKEIT: [&'static str; 2] = ["abweichender_termin", "kuendigungsfrist"];
+
+    /// The facts the answer to `request_pid` under `code` must state.
+    ///
+    /// Strom: the confirmed end beside `A04`/`A05`/`A13`/`A14` (`[351]`), the
+    /// next possible date and the Frist beside `A05`/`A06`/`A14`/`A15`
+    /// (`[352]`) — UTILMD AHB Strom 2.2 Kap. 8.1, S. 59–61. Gas: the confirmed
+    /// end beside `Z34` (`[15]`), date and Frist beside `Z12` (`[16]`) —
+    /// UTILMD AHB Gas 1.2 Kap. 5.3, S. 30–32.
+    #[must_use]
+    pub fn pflicht(request_pid: u32, code: &str) -> Vec<&'static str> {
+        let (ende, kuendbarkeit) = match request_pid {
+            55_016 => (
+                matches!(code, "A04" | "A05" | "A13" | "A14"),
+                matches!(code, "A05" | "A06" | "A14" | "A15"),
+            ),
+            44_016 => (code == "Z34", code == "Z12"),
+            _ => (false, false),
+        };
+        let mut felder = Vec::new();
+        if ende {
+            felder.extend(Self::ENDE);
+        }
+        if kuendbarkeit {
+            felder.extend(Self::KUENDBARKEIT);
+        }
+        felder
+    }
+
+    /// Keep what the answer under `code` states and drop the rest. A Gas `Z12`
+    /// keeps a confirmed end it does not have to state (Soll, `[17]`).
+    #[must_use]
+    pub fn fuer(mut self, request_pid: u32, code: &str) -> Self {
+        let pflicht = Self::pflicht(request_pid, code);
+        // Half a pair says nothing the segment could carry.
+        let soll = (request_pid, code) == (44_016, "Z12")
+            && self.bestaetigtes_ende.is_some()
+            && self.bestaetigt_gegenueber.is_some();
+        if !soll && !pflicht.contains(&Self::ENDE[0]) {
+            self.bestaetigtes_ende = None;
+            self.bestaetigt_gegenueber = None;
+        }
+        if !pflicht.contains(&Self::KUENDBARKEIT[0]) {
+            self.abweichender_termin = None;
+            self.kuendigungsfrist = None;
+        }
+        self
+    }
+
+    /// The facts of [`Self::pflicht`] this holds none of.
+    #[must_use]
+    pub fn fehlt(&self, request_pid: u32, code: &str) -> Vec<&'static str> {
+        Self::pflicht(request_pid, code)
+            .into_iter()
+            .filter(|f| match *f {
+                "bestaetigtes_ende" => self.bestaetigtes_ende.is_none(),
+                "bestaetigt_gegenueber" => self.bestaetigt_gegenueber.is_none(),
+                "abweichender_termin" => self.abweichender_termin.is_none(),
+                _ => self.kuendigungsfrist.is_none(),
+            })
+            .collect()
+    }
+
+    /// Whether the answer to `request_pid` under `code` may go out with these
+    /// facts.
+    ///
+    /// # Errors
+    ///
+    /// Names the missing or surplus fact, or a Strom Frist to the end of a
+    /// month, quarter, half-year or year whose date is no Monatserster
+    /// (`[85]`/`[87]`).
+    pub fn pruefe(&self, request_pid: u32, code: &str) -> Result<(), String> {
+        let column = if request_pid == 44_016 {
+            "UTILMD AHB Gas 1.2 Kap. 5.3, S. 30–32"
+        } else {
+            "UTILMD AHB Strom 2.2 Kap. 8.1, S. 59–61"
+        };
+        let fehlt = self.fehlt(request_pid, code);
+        if !fehlt.is_empty() {
+            return Err(format!(
+                "an Ablehnung Kündigung with {code} states {} ({column})",
+                fehlt.join(", ")
+            ));
+        }
+        if self.clone().fuer(request_pid, code) != *self {
+            return Err(format!(
+                "an Ablehnung Kündigung with {code} does not carry every contract fact stated \
+                 beside it ({column})"
+            ));
+        }
+        if let (55_016, Some(termin), Some(frist)) = (
+            request_pid,
+            self.abweichender_termin,
+            &self.kuendigungsfrist,
+        ) && frist.endet_mit_monat()
+            && termin.day() != 1
+        {
+            return Err(format!(
+                "the Kündigungsfrist {} runs to the end of a month, so abweichender_termin is a \
+                 Monatserster, not {termin} ({column}, [85], [87])",
+                frist.as_str()
+            ));
+        }
+        Ok(())
+    }
+
+    /// Write the facts into the outbound payload.
+    pub fn trage_ein(&self, payload: &mut crate::payload::UtilmdPayload) {
+        if let (Some(ende), Some(gegenueber)) = (self.bestaetigtes_ende, self.bestaetigt_gegenueber)
+        {
+            let ende = Some(ende.to_string());
+            match gegenueber {
+                BestaetigtGegenueber::Kunde => payload.kunde_bestaetigtes_ende = ende,
+                BestaetigtGegenueber::Lieferant => payload.lieferant_bestaetigtes_ende = ende,
+            }
+        }
+        if let Some(termin) = self.abweichender_termin {
+            payload.process_date = Some(termin.to_string());
+            payload.dtm_qualifier = Some("157".to_owned());
+            payload.kuendigungstermin = self
+                .kuendigungsfrist
+                .as_ref()
+                .filter(|f| f.nennt_termin())
+                .map(|_| crate::payload::Kuendigungstermin::am(termin));
+        }
+        payload.kuendigungsfrist.clone_from(&self.kuendigungsfrist);
+    }
+}
+
 /// The `SG4` facts an LF-answered Vorgang carries beyond its Lokations-ID.
 ///
 /// Every LF tree branches on at least one of them, so a

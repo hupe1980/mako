@@ -214,11 +214,18 @@ pub async fn project(state: &ObsState, event: &serde_json::Value) -> Result<Proj
             Some(_) => return Err(ObsError::ConflictingProjection(process_id)),
             None => Some(AnswerContext::Unresolved),
         }
-    } else if matches!(pid, 55_168 | 44_168) && ce_type == mako_events::mako::PROCESS_INITIATED {
+    } else if mako_wim::DEVICE_CHANGE_PIDS.contains(&pid)
+        && ce_type == mako_events::mako::PROCESS_INITIATED
+    {
+        let answered_by = if crate::msb_module::NB_ANSWERED_PIDS.contains(&pid) {
+            "NB"
+        } else {
+            "MSB"
+        };
         if supplied.is_none() {
             Some(AnswerContext::Unresolved)
         } else if workflow_name == "wim-device-change"
-            && mdm_role.as_deref() == Some("MSB")
+            && mdm_role.as_deref() == Some(answered_by)
             && crate::msb_module::MsbWechselPayload::parse(event).is_some()
         {
             Some(AnswerContext::Owed)

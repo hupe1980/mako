@@ -22,19 +22,20 @@
           "enfg_grundlage": "ZG1",
           "enfg_grund": null,
           "stammdaten": {}
-        }
+        },
+        "produktpaket": null
       }
     },
     "events": [
       {
-        "event_id": "19cc6cb3-d57a-4712-a27c-264315a2dac8",
-        "stream_id": "process/7885ae60-036d-5632-82ec-8a6aec810656/691ccf4f-97b9-4643-a909-62f65c51798f",
+        "event_id": "b465a1a6-166f-4067-9a75-8ed3621f7770",
+        "stream_id": "process/7885ae60-036d-5632-82ec-8a6aec810656/501e2566-0b4f-41f4-bb35-59ee16b5a7c0",
         "sequence_number": 1,
-        "timestamp": "2026-12-13T20:25:48.749204Z",
-        "correlation_id": "496e8f6b-d503-43a2-b52f-66d8b4b96156",
+        "timestamp": "2026-12-24T19:19:30.153069Z",
+        "correlation_id": "600c1ded-eb7a-4967-8306-6d535cccdf53",
         "causation_id": null,
-        "conversation_id": "5fff5218-2f8b-41e1-ba0a-2cab0afe06b6",
-        "process_id": "691ccf4f-97b9-4643-a909-62f65c51798f",
+        "conversation_id": "296e98a3-a446-43ad-908c-158db6eaa511",
+        "process_id": "501e2566-0b4f-41f4-bb35-59ee16b5a7c0",
         "tenant_id": "7885ae60-036d-5632-82ec-8a6aec810656",
         "workflow_id": {
           "name": "gpke-lf-anmeldung",
@@ -46,6 +47,7 @@
           "type": "Initiated",
           "data": {
             "pruefidentifikator": 55001,
+            "vorgangsnummer": "SUPPLIER-TX",
             "location_id": "51238696781",
             "sender": "4012345000023",
             "receiver": "9900357000004",
@@ -90,6 +92,7 @@
     "state": {
       "Pending": {
         "pruefidentifikator": 55001,
+        "vorgangsnummer": "SUPPLIER-TX",
         "location_id": "51238696781",
         "sender": "4012345000023",
         "receiver": "9900357000004",
@@ -115,19 +118,20 @@
         "bilanzkreis": "11XBK-LF-------9",
         "transaktionsgrund_ergaenzung": "ZW4",
         "tranchengroesse": null,
-        "kundendaten": null
+        "kundendaten": null,
+        "produktpaket": null
       }
     },
     "events": [
       {
-        "event_id": "3d577903-5055-45ba-b7e1-400506baa9a9",
-        "stream_id": "process/7885ae60-036d-5632-82ec-8a6aec810656/2902d288-6e1d-4de5-8a9e-8a967442eed8",
+        "event_id": "e669aac3-a5b6-41f0-a58b-5c089d7be5d9",
+        "stream_id": "process/7885ae60-036d-5632-82ec-8a6aec810656/6624874f-2f47-4f28-a764-98789fea1ec2",
         "sequence_number": 1,
-        "timestamp": "2026-12-13T20:25:48.751854Z",
-        "correlation_id": "eda1726c-00c2-47cb-85a2-77e6665ad31e",
+        "timestamp": "2026-12-24T19:19:30.157133Z",
+        "correlation_id": "53ba2703-49ca-4618-b1ce-3d90ac29419d",
         "causation_id": null,
-        "conversation_id": "d1fe7151-690f-4a66-8a41-c621117256b9",
-        "process_id": "2902d288-6e1d-4de5-8a9e-8a967442eed8",
+        "conversation_id": "eda03586-00ed-44f9-89cf-3db4253d15d1",
+        "process_id": "6624874f-2f47-4f28-a764-98789fea1ec2",
         "tenant_id": "7885ae60-036d-5632-82ec-8a6aec810656",
         "workflow_id": {
           "name": "gpke-lf-anmeldung",
@@ -139,6 +143,7 @@
           "type": "Initiated",
           "data": {
             "pruefidentifikator": 55016,
+            "vorgangsnummer": "SUPPLIER-TX",
             "location_id": "51238696781",
             "sender": "4012345000023",
             "receiver": "4012345000047",
@@ -181,6 +186,7 @@
     "state": {
       "Pending": {
         "pruefidentifikator": 55016,
+        "vorgangsnummer": "SUPPLIER-TX",
         "location_id": "51238696781",
         "sender": "4012345000023",
         "receiver": "4012345000047",
@@ -200,7 +206,7 @@
         "sender": "4012345000023",
         "receiver": "9900357000004",
         "location_id": "51238696781",
-        "document_date": "202612132025+00",
+        "document_date": "202612241919+00",
         "process_date": "20251001",
         "fixed_term": null,
         "bilanzierungsgebiet": null,
@@ -215,21 +221,21 @@
         "produktpaket_id": "1",
         "kunde_name": null,
         "kunde_namensformat": null,
-        "message_ref": "19cc6cb3d57a47",
+        "message_ref": "b465a1a6166f40",
         "validation_passed": true,
         "validation_errors": []
       }
     },
     "events": [
       {
-        "event_id": "48f0be99-bb04-428b-aad6-9573fe3ac7d9",
-        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/7f8cd797-b5c5-457d-9825-67377537ab93",
+        "event_id": "608ac0fd-2341-4960-9bd2-2c1b9320af3a",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/313a14b8-351e-4f65-bf98-49844426b96d",
         "sequence_number": 1,
-        "timestamp": "2026-12-13T20:25:48.754984Z",
-        "correlation_id": "13b7377b-2165-4b03-9699-9030bc21b167",
+        "timestamp": "2026-12-24T19:19:30.16047Z",
+        "correlation_id": "7ac10341-a492-41e3-ba9c-857d27d2b13c",
         "causation_id": null,
-        "conversation_id": "fe391a95-9c29-4009-8052-c922c18f0a28",
-        "process_id": "7f8cd797-b5c5-457d-9825-67377537ab93",
+        "conversation_id": "3a638b39-a44c-40e5-8c59-655bd175a448",
+        "process_id": "313a14b8-351e-4f65-bf98-49844426b96d",
         "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
         "workflow_id": {
           "name": "gpke-supplier-change",
@@ -243,12 +249,12 @@
             "location_id": "51238696781",
             "new_supplier": "4012345000023",
             "grid_operator": "9900357000004",
-            "document_date": "202612132025+00",
+            "document_date": "202612241919+00",
             "process_date": "20251001",
             "transaktionsgrund": null,
             "transaktionsgrund_ergaenzung": null,
             "tranchengroesse_prozent": null,
-            "message_ref": "19cc6cb3d57a47",
+            "message_ref": "b465a1a6166f40",
             "vorgangsnummer": "",
             "produktpaket_id": "1",
             "pruefidentifikator": 55001
@@ -257,21 +263,21 @@
         "verlauf": {
           "richtung": "eingang",
           "pid": 55001,
-          "message_ref": "19cc6cb3d57a47"
+          "message_ref": "b465a1a6166f40"
         },
         "akteur": {
           "art": "system"
         }
       },
       {
-        "event_id": "c001b353-5b2a-4003-a3f9-c26f703a422a",
-        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/7f8cd797-b5c5-457d-9825-67377537ab93",
+        "event_id": "fa113782-8be5-4de4-ada2-0481b0cf5b4f",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/313a14b8-351e-4f65-bf98-49844426b96d",
         "sequence_number": 2,
-        "timestamp": "2026-12-13T20:25:48.754984Z",
-        "correlation_id": "13b7377b-2165-4b03-9699-9030bc21b167",
+        "timestamp": "2026-12-24T19:19:30.16047Z",
+        "correlation_id": "7ac10341-a492-41e3-ba9c-857d27d2b13c",
         "causation_id": null,
-        "conversation_id": "fe391a95-9c29-4009-8052-c922c18f0a28",
-        "process_id": "7f8cd797-b5c5-457d-9825-67377537ab93",
+        "conversation_id": "3a638b39-a44c-40e5-8c59-655bd175a448",
+        "process_id": "313a14b8-351e-4f65-bf98-49844426b96d",
         "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
         "workflow_id": {
           "name": "gpke-supplier-change",
@@ -282,7 +288,7 @@
         "payload": {
           "type": "ValidationPassed",
           "data": {
-            "message_ref": "19cc6cb3d57a47"
+            "message_ref": "b465a1a6166f40"
           }
         },
         "verlauf": {
@@ -330,7 +336,7 @@
         "payload": {
           "sender": "9900357000004",
           "receiver": "4012345000023",
-          "orig_message_ref": "19cc6cb3d57a47"
+          "orig_message_ref": "b465a1a6166f40"
         },
         "deliver_after": null,
         "payload_schema": null,
@@ -346,7 +352,7 @@
         "location_id": "51238696781",
         "new_supplier": "4012345000023",
         "grid_operator": "9900357000004",
-        "document_date": "202612132025+00",
+        "document_date": "202612241919+00",
         "process_date": "20251001",
         "displacements": null,
         "lfa_lieferende": null,
@@ -356,7 +362,7 @@
         "tranchengroesse_prozent": null,
         "produktpaket_id": "1",
         "vorgangsnummer": "",
-        "message_ref": "19cc6cb3d57a47"
+        "message_ref": "b465a1a6166f40"
       }
     }
   },
@@ -382,14 +388,14 @@
     },
     "events": [
       {
-        "event_id": "c11df1c2-4a3b-4443-84ea-a0a6c202023d",
-        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/7f8cd797-b5c5-457d-9825-67377537ab93",
+        "event_id": "e070d4c5-656f-4667-afc9-9cdb2f174fb6",
+        "stream_id": "process/f521f352-7cef-5322-a675-743e63cef514/313a14b8-351e-4f65-bf98-49844426b96d",
         "sequence_number": 3,
-        "timestamp": "2026-12-13T20:25:48.755742Z",
-        "correlation_id": "a2386683-d6db-4729-a050-3babb27e523e",
+        "timestamp": "2026-12-24T19:19:30.161235Z",
+        "correlation_id": "687b8bd8-1882-4656-9a14-4013b97162c4",
         "causation_id": null,
-        "conversation_id": "e375b321-beb0-4062-ab01-8e333d9125d3",
-        "process_id": "7f8cd797-b5c5-457d-9825-67377537ab93",
+        "conversation_id": "cba1028b-c789-456a-b7b8-30a565ce9771",
+        "process_id": "313a14b8-351e-4f65-bf98-49844426b96d",
         "tenant_id": "f521f352-7cef-5322-a675-743e63cef514",
         "workflow_id": {
           "name": "gpke-supplier-change",
@@ -480,9 +486,9 @@
         "sender": "4012345000023",
         "receiver": "4012345000047",
         "location_id": "51238696781",
-        "document_date": "202612132025+00",
+        "document_date": "202612241919+00",
         "process_date": "20251001",
-        "message_ref": "3d577903505545",
+        "message_ref": "e669aac3a5b641",
         "vorgang": {
           "transaktionsgrund": null,
           "transaktionsgrund_ergaenzung": null,
@@ -501,14 +507,14 @@
     },
     "events": [
       {
-        "event_id": "775e981e-5d9e-4c46-a770-855a139e3e9d",
-        "stream_id": "process/f3642254-7847-5c4c-a4f9-3adfc02b7315/d7748231-ebfd-4a9c-ab72-4c48b75bd333",
+        "event_id": "2f751375-e7dc-4f31-814b-27cee2dc0365",
+        "stream_id": "process/f3642254-7847-5c4c-a4f9-3adfc02b7315/8a181d8c-bd0f-4696-b566-ab7af29c994e",
         "sequence_number": 1,
-        "timestamp": "2026-12-13T20:25:48.757484Z",
-        "correlation_id": "7f48951d-ded7-46a0-88cb-c950c978dba3",
+        "timestamp": "2026-12-24T19:19:30.162908Z",
+        "correlation_id": "872c403f-6f2c-457d-bb4f-f2b8600d9432",
         "causation_id": null,
-        "conversation_id": "5f011d0e-6464-49cb-a16a-3b252210bf96",
-        "process_id": "d7748231-ebfd-4a9c-ab72-4c48b75bd333",
+        "conversation_id": "0a55191d-92a8-4c3c-a714-6f2a3eaacc63",
+        "process_id": "8a181d8c-bd0f-4696-b566-ab7af29c994e",
         "tenant_id": "f3642254-7847-5c4c-a4f9-3adfc02b7315",
         "workflow_id": {
           "name": "gpke-kuendigung",
@@ -522,9 +528,9 @@
             "location_id": "51238696781",
             "sender": "4012345000023",
             "receiver": "4012345000047",
-            "document_date": "202612132025+00",
+            "document_date": "202612241919+00",
             "process_date": "20251001",
-            "message_ref": "3d577903505545",
+            "message_ref": "e669aac3a5b641",
             "pruefidentifikator": 55016,
             "vorgangsnummer": null
           }
@@ -532,21 +538,21 @@
         "verlauf": {
           "richtung": "eingang",
           "pid": 55016,
-          "message_ref": "3d577903505545"
+          "message_ref": "e669aac3a5b641"
         },
         "akteur": {
           "art": "system"
         }
       },
       {
-        "event_id": "a875be8a-1eee-4803-87c1-3904d7281968",
-        "stream_id": "process/f3642254-7847-5c4c-a4f9-3adfc02b7315/d7748231-ebfd-4a9c-ab72-4c48b75bd333",
+        "event_id": "f6dad3c9-a2c9-4e66-9b68-8242b523fac7",
+        "stream_id": "process/f3642254-7847-5c4c-a4f9-3adfc02b7315/8a181d8c-bd0f-4696-b566-ab7af29c994e",
         "sequence_number": 2,
-        "timestamp": "2026-12-13T20:25:48.757484Z",
-        "correlation_id": "7f48951d-ded7-46a0-88cb-c950c978dba3",
+        "timestamp": "2026-12-24T19:19:30.162908Z",
+        "correlation_id": "872c403f-6f2c-457d-bb4f-f2b8600d9432",
         "causation_id": null,
-        "conversation_id": "5f011d0e-6464-49cb-a16a-3b252210bf96",
-        "process_id": "d7748231-ebfd-4a9c-ab72-4c48b75bd333",
+        "conversation_id": "0a55191d-92a8-4c3c-a714-6f2a3eaacc63",
+        "process_id": "8a181d8c-bd0f-4696-b566-ab7af29c994e",
         "tenant_id": "f3642254-7847-5c4c-a4f9-3adfc02b7315",
         "workflow_id": {
           "name": "gpke-kuendigung",
@@ -557,7 +563,7 @@
         "payload": {
           "type": "ValidationPassed",
           "data": {
-            "message_ref": "3d577903505545"
+            "message_ref": "e669aac3a5b641"
           }
         },
         "verlauf": {
@@ -595,7 +601,7 @@
         "payload": {
           "sender": "4012345000047",
           "receiver": "4012345000023",
-          "orig_message_ref": "3d577903505545"
+          "orig_message_ref": "e669aac3a5b641"
         },
         "deliver_after": null,
         "payload_schema": null,
@@ -611,7 +617,7 @@
         "location_id": "51238696781",
         "sender": "4012345000023",
         "receiver": "4012345000047",
-        "document_date": "202612132025+00",
+        "document_date": "202612241919+00",
         "process_date": "20251001",
         "pruefidentifikator": 55016,
         "vorgangsnummer": null
@@ -631,20 +637,21 @@
           "ebd": "E_0614",
           "zustimmung": true,
           "bemerkung": null,
-          "termin": null
+          "termin": null,
+          "vorjahresverbrauch_kwh": 3250
         }
       }
     },
     "events": [
       {
-        "event_id": "c620300e-43c5-4789-ae93-a94c52c2099f",
-        "stream_id": "process/f3642254-7847-5c4c-a4f9-3adfc02b7315/d7748231-ebfd-4a9c-ab72-4c48b75bd333",
+        "event_id": "33686f33-4ec7-4bce-a481-5dcceab03d08",
+        "stream_id": "process/f3642254-7847-5c4c-a4f9-3adfc02b7315/8a181d8c-bd0f-4696-b566-ab7af29c994e",
         "sequence_number": 3,
-        "timestamp": "2026-12-13T20:25:48.758162Z",
-        "correlation_id": "5dc1d261-2bbe-4ebb-9cc5-e8140d712e69",
+        "timestamp": "2026-12-24T19:19:30.163706Z",
+        "correlation_id": "2afa6d75-d927-4001-8efb-e9be3c29fa7d",
         "causation_id": null,
-        "conversation_id": "7d29839f-d3e1-42b6-8d99-9863e7de60a0",
-        "process_id": "d7748231-ebfd-4a9c-ab72-4c48b75bd333",
+        "conversation_id": "00d6ece8-8b25-415e-b830-4c000c3be908",
+        "process_id": "8a181d8c-bd0f-4696-b566-ab7af29c994e",
         "tenant_id": "f3642254-7847-5c4c-a4f9-3adfc02b7315",
         "workflow_id": {
           "name": "gpke-kuendigung",
@@ -662,7 +669,8 @@
               "ebd": "E_0614",
               "zustimmung": true,
               "bemerkung": null,
-              "termin": null
+              "termin": null,
+              "vorjahresverbrauch_kwh": 3250
             }
           }
         },
@@ -688,7 +696,25 @@
           "pid": 55017,
           "sender": "4012345000047",
           "receiver": "4012345000023",
-          "malo": "51238696781",
+          "stammdaten": {
+            "bloecke": [
+              {
+                "seq": "Z01",
+                "segmente": [
+                  {
+                    "tag": "QTY",
+                    "elemente": [
+                      [
+                        "Z09",
+                        "3250",
+                        "KWH"
+                      ]
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
           "process_date": "20251001",
           "antwort_code": "A09",
           "antwort_codeliste": "E_0614"
@@ -708,7 +734,7 @@
           "location_id": "51238696781",
           "sender": "4012345000023",
           "receiver": "4012345000047",
-          "document_date": "202612132025+00",
+          "document_date": "202612241919+00",
           "process_date": "20251001",
           "pruefidentifikator": 55016,
           "vorgangsnummer": null
@@ -728,7 +754,7 @@
         "response_pid": 55003,
         "accepted": false,
         "reason": "Stammdaten nicht bekannt",
-        "response_ref": "c11df1c24a3b44",
+        "response_ref": "e070d4c5656f46",
         "antwort": {
           "code": "A07",
           "codeliste": "E_0622"
@@ -737,14 +763,14 @@
     },
     "events": [
       {
-        "event_id": "40b48b95-57ef-4356-9116-c3fa257ba5c4",
-        "stream_id": "process/7885ae60-036d-5632-82ec-8a6aec810656/691ccf4f-97b9-4643-a909-62f65c51798f",
+        "event_id": "6ac681e3-841f-405a-aecb-c48c35cf445f",
+        "stream_id": "process/7885ae60-036d-5632-82ec-8a6aec810656/501e2566-0b4f-41f4-bb35-59ee16b5a7c0",
         "sequence_number": 2,
-        "timestamp": "2026-12-13T20:25:48.759131Z",
-        "correlation_id": "f8f31a2d-4c8d-4790-bbfb-e15446ae97f6",
+        "timestamp": "2026-12-24T19:19:30.164827Z",
+        "correlation_id": "8e8cbefb-4b5c-42ab-8ee6-2514dda643ee",
         "causation_id": null,
-        "conversation_id": "b7213a00-9a51-4b04-a719-3a962b184bee",
-        "process_id": "691ccf4f-97b9-4643-a909-62f65c51798f",
+        "conversation_id": "1c500ac3-0c8b-4546-b758-cb3698caf2e9",
+        "process_id": "501e2566-0b4f-41f4-bb35-59ee16b5a7c0",
         "tenant_id": "7885ae60-036d-5632-82ec-8a6aec810656",
         "workflow_id": {
           "name": "gpke-lf-anmeldung",
@@ -758,7 +784,7 @@
             "response_pid": 55003,
             "accepted": false,
             "reason": "Stammdaten nicht bekannt",
-            "response_ref": "c11df1c24a3b44",
+            "response_ref": "e070d4c5656f46",
             "antwort": {
               "code": "A07",
               "codeliste": "E_0622"
@@ -768,7 +794,7 @@
         "verlauf": {
           "richtung": "eingang",
           "pid": 55003,
-          "message_ref": "c11df1c24a3b44"
+          "message_ref": "e070d4c5656f46"
         },
         "antwort": {
           "code": "A07",
@@ -819,7 +845,7 @@
         "response_pid": 55017,
         "accepted": true,
         "reason": null,
-        "response_ref": "c620300e43c547",
+        "response_ref": "33686f334ec74b",
         "antwort": {
           "code": "A09",
           "codeliste": "E_0614"
@@ -828,14 +854,14 @@
     },
     "events": [
       {
-        "event_id": "95b1e9bb-a7c1-4669-a914-9b994eb7ba6b",
-        "stream_id": "process/7885ae60-036d-5632-82ec-8a6aec810656/2902d288-6e1d-4de5-8a9e-8a967442eed8",
+        "event_id": "6c0154d2-a094-4162-b5b1-4bba9f297f62",
+        "stream_id": "process/7885ae60-036d-5632-82ec-8a6aec810656/6624874f-2f47-4f28-a764-98789fea1ec2",
         "sequence_number": 2,
-        "timestamp": "2026-12-13T20:25:48.75969Z",
-        "correlation_id": "c330bc47-717d-427a-904f-c6b2bbead2a4",
+        "timestamp": "2026-12-24T19:19:30.165351Z",
+        "correlation_id": "0e72d316-6808-4221-a9a2-6ca69af048bd",
         "causation_id": null,
-        "conversation_id": "597dca37-d9e6-4209-a8ff-efa1c67858cb",
-        "process_id": "2902d288-6e1d-4de5-8a9e-8a967442eed8",
+        "conversation_id": "ef21c54b-9ddb-4a95-b0e5-8fbaa3540135",
+        "process_id": "6624874f-2f47-4f28-a764-98789fea1ec2",
         "tenant_id": "7885ae60-036d-5632-82ec-8a6aec810656",
         "workflow_id": {
           "name": "gpke-lf-anmeldung",
@@ -849,7 +875,7 @@
             "response_pid": 55017,
             "accepted": true,
             "reason": null,
-            "response_ref": "c620300e43c547",
+            "response_ref": "33686f334ec74b",
             "antwort": {
               "code": "A09",
               "codeliste": "E_0614"
@@ -859,7 +885,7 @@
         "verlauf": {
           "richtung": "eingang",
           "pid": 55017,
-          "message_ref": "c620300e43c547"
+          "message_ref": "33686f334ec74b"
         },
         "antwort": {
           "code": "A09",
@@ -896,6 +922,7 @@
     "state": {
       "Active": {
         "pruefidentifikator": 55016,
+        "vorgangsnummer": "SUPPLIER-TX",
         "location_id": "51238696781",
         "sender": "4012345000023",
         "receiver": "4012345000047",

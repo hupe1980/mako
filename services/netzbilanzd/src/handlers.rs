@@ -786,34 +786,35 @@ async fn dispatch_one(
     let rechnung = billing::fuer_die_invoic(rechnung, &settlement);
     let payload =
         serde_json::to_value(&rechnung).map_err(|e| ApiError::Internal(anyhow::Error::new(e)))?;
+    // makod derives the PID and the Sparte from the Rechnung and refuses a key
+    // the command does not read, so the body carries only what it reads.
+    let mut body = serde_json::json!({
+        // The business key the inbound REMADV correlates on. It has to be the
+        // number printed on the document the counterparty received, and makod
+        // rejects the command without it.
+        "invoice_ref":     row.rechnungsnummer,
+        "sender_mp_id":    row.sender_mp_id,
+        "recipient_mp_id": row.recipient_mp_id,
+        "rechnung":        payload,
+        "zugehoeriges_dokument":   kopf.zugehoeriges_dokument,
+        "preise_mp_id":            kopf.preise_mp_id,
+        "rechnungstyp":            kopf.rechnungstyp,
+        "ausfuehrungsdatum":       kopf.ausfuehrungsdatum.map(|d| d.to_string()),
+        "original_rechnungsdatum": original_rechnungsdatum,
+    });
+    // The MSB-Rechnung alone names whom it bills (31009 goes to NB, LF or ESA).
+    if let SettlementRequest::Msb(msb) = &settlement {
+        body["payer_role"] = serde_json::json!(msb.empfaenger_rolle.code());
+    }
     let accepted = makod
         .post_command(
             &format!("netzbilanzd-invoic-{id}"),
             &mako_markt::makod_client::ForwardCommand {
                 command: command.to_owned(),
                 marktrolle: Some(marktrolle_for(pid, &row.sparte).to_owned()),
-                malo_id: Some(row.malo_id.clone()),
+                malo_id: None,
                 melo_id: None,
-                payload: serde_json::json!({
-                    // The business key the inbound REMADV correlates on. It has
-                    // to be the number printed on the document the counterparty
-                    // received, and makod rejects the command without it.
-                    "invoice_ref":     row.rechnungsnummer,
-                    "sender_mp_id":    row.sender_mp_id,
-                    "recipient_mp_id": row.recipient_mp_id,
-                    "payer_role": match &settlement {
-                        SettlementRequest::Msb(msb) => Some(msb.empfaenger_rolle.code()),
-                        _ => None,
-                    },
-                    "pid":             pid,
-                    "sparte":          row.sparte,
-                    "rechnung":        payload,
-                    "zugehoeriges_dokument":   kopf.zugehoeriges_dokument,
-                    "preise_mp_id":            kopf.preise_mp_id,
-                    "rechnungstyp":            kopf.rechnungstyp,
-                    "ausfuehrungsdatum":       kopf.ausfuehrungsdatum.map(|d| d.to_string()),
-                    "original_rechnungsdatum": original_rechnungsdatum,
-                }),
+                payload: body,
             },
         )
         .await

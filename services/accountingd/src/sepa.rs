@@ -31,13 +31,14 @@
 
 // ── Re-exports from the sepa crate ────────────────────────────────────────────
 
+pub use sepa::ReasonCode;
 pub use sepa::camt::{AccountRef, BatchInfo, CashEntry, EntryDetail, EntryStatus};
 pub use sepa::camt029::{Camt029Document, CancellationStatus, ResolutionOutcome, parse_camt029};
 pub use sepa::camt055::{
     Camt055Builder, CancellationEntry, CancellationGroup, CancellationReason, OriginalMessage,
 };
 pub use sepa::pain001::{CreditTransferKind, ExecutionMoment};
-pub use sepa::pain002::{ReasonCode, TransactionStatus, VerificationOutcome};
+pub use sepa::pain002::{TransactionStatus, VerificationOutcome};
 pub use sepa::pain007::{
     OriginalCollection, Pain007Builder, ReversalEntry, ReversalGroup, ReversalReason,
 };
@@ -208,16 +209,16 @@ impl AddressParts {
         };
         let mut addr = PostalAddress::new(town, country)?;
         if let Some(v) = &self.street {
-            addr = addr.street(v.clone());
+            addr = addr.with_street(v.clone());
         }
         if let Some(v) = &self.building_number {
-            addr = addr.building_number(v.clone());
+            addr = addr.with_building_number(v.clone());
         }
         if let Some(v) = &self.post_code {
-            addr = addr.post_code(v.clone());
+            addr = addr.with_post_code(v.clone());
         }
         if let Some(v) = &self.country_subdivision {
-            addr = addr.country_subdivision(v.clone());
+            addr = addr.with_country_subdivision(v.clone());
         }
         Ok(Some(addr))
     }
@@ -477,7 +478,7 @@ pub fn build_pain_008(
     ];
 
     let mut builder =
-        Pain008Builder::new(creditor.name, msg_id.clone(), IsoDateTime::now()).schema(schema);
+        Pain008Builder::new(creditor.name, msg_id.clone(), IsoDateTime::now()).with_schema(schema);
     let mut groups_info = Vec::new();
     let mut entries_info = Vec::new();
     let mut total_ct = 0i64;
@@ -511,11 +512,11 @@ pub fn build_pain_008(
             // creditor identity is not cloned once per group.
             let mut group =
                 DirectDebitGroup::new(creditor.name, &creditor_iban, &creditor_id, collection_iso)
-                    .scheme(scheme)
-                    .sequence_type(seq_type)
-                    .payment_info_id(payment_info_id.clone());
+                    .with_scheme(scheme)
+                    .with_sequence_type(seq_type)
+                    .with_payment_info_id(payment_info_id.clone());
             if let Some(address) = creditor_address.clone() {
-                group = group.creditor_address(address);
+                group = group.with_creditor_address(address);
             }
 
             let mut group_ct = 0i64;
@@ -766,10 +767,10 @@ pub fn build_pain_001(
 
     let mut group = CreditTransferGroup::new(debtor.name, &debtor_iban, execution_iso);
     if instant {
-        group = group.kind(CreditTransferKind::Instant);
+        group = group.with_kind(CreditTransferKind::Instant);
     }
     if let Some(address) = debtor_address {
-        group = group.debtor_address(address);
+        group = group.with_debtor_address(address);
     }
     for item in entries {
         let creditor_iban = validate_iban(item.iban)
@@ -787,7 +788,7 @@ pub fn build_pain_001(
     }
 
     Pain001Builder::new(debtor.name, msg_id, IsoDateTime::now())
-        .schema(schema)
+        .with_schema(schema)
         .add_group(group)
         .build()
         .map_err(|e| anyhow::anyhow!("pain.001 validation failed: {e}"))
@@ -905,7 +906,7 @@ pub fn build_pain_007(
     let msg_id = format!("RV-{}", &unique[..24]);
     let payment_info_id = format!("{msg_id}-01");
     let mut group = ReversalGroup::new(first.original_payment_info_id)
-        .reversal_payment_info_id(payment_info_id.clone());
+        .with_reversal_payment_info_id(payment_info_id.clone());
     let mut total_ct = 0i64;
 
     for r in reversals {
@@ -921,19 +922,19 @@ pub fn build_pain_007(
             .map_err(|e| anyhow::anyhow!("collection date {} invalid: {e}", r.collection_date))?;
 
         let mut original = OriginalCollection::new(r.mandate_ref, signed_iso)
-            .collection_date(collection_iso)
-            .creditor_id(creditor_id.clone())
+            .with_collection_date(collection_iso)
+            .with_creditor_id(creditor_id.clone())
             // The DK subset makes `SvcLvl`/`LclInstrm`/`SeqTp` an all-or-nothing
             // block, so a half-filled one is unconstructible rather than
             // schema-invalid — and the pair must agree with the original
             // collection, scheme included.
-            .payment_type(scheme_of(r.scheme), sequence_type_of(r.sequence_type))
-            .debtor(r.debtor_name, debtor_iban)
-            .creditor(creditor.name, creditor_iban.clone());
+            .with_payment_type(scheme_of(r.scheme), sequence_type_of(r.sequence_type))
+            .with_debtor(r.debtor_name, debtor_iban)
+            .with_creditor(creditor.name, creditor_iban.clone());
         if let Some(bic_str) = r.debtor_bic
             && let Ok(bic) = validate_bic(bic_str)
         {
-            original = original.debtor_agent(bic);
+            original = original.with_debtor_agent(bic);
         }
 
         let mut entry = ReversalEntry::new(
@@ -943,7 +944,7 @@ pub fn build_pain_007(
             original,
         );
         if let Some(amount) = r.reversed_amount_ct {
-            entry = entry.reversed_amount(amount);
+            entry = entry.with_reversed_amount(amount);
         }
         total_ct += r.reversed_amount_ct.unwrap_or(r.original_amount_ct);
         group = group.add_entry(entry);
@@ -955,7 +956,7 @@ pub fn build_pain_007(
         IsoDateTime::now(),
         first.original_msg_id,
     )
-    .original_schema(original_schema)
+    .with_original_schema(original_schema)
     .add_group(group);
 
     let xml = builder
@@ -1054,7 +1055,7 @@ pub fn build_camt_055(
     )
     // One case per recall, named after it: a follow-up refers to the
     // investigation rather than opening a second one.
-    .case_id(assignment_id.clone());
+    .with_case_id(assignment_id.clone());
 
     let (scope_label, entry_count, total_ct) = match scope {
         RecallScope::WholeMessage => {
@@ -1077,7 +1078,7 @@ pub fn build_camt_055(
                 for e in group_entries {
                     group = group.add_entry(
                         CancellationEntry::new(e.end_to_end_id, reason.clone())
-                            .original_amount(e.amount_ct),
+                            .with_original_amount(e.amount_ct),
                     );
                 }
                 builder = builder.add_group(group);

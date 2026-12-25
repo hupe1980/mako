@@ -463,7 +463,7 @@ pub fn lieferbeginn_body(
 
 /// The `processd` Lieferende task for one component.
 ///
-/// **The dedupe key carries the Lieferende**, as the reading orders' keys carry
+/// **The dedupe key carries the end date**, as the reading orders' keys carry
 /// `geplant_am`: a Kündigung withdrawn and re-issued to a new date is a new
 /// obligation, and a key without the date makes `ON CONFLICT DO NOTHING` drop
 /// it while the NB hears the withdrawn date. A replay of the same date still
@@ -473,20 +473,25 @@ pub fn lieferbeginn_body(
 /// `end-supply` takes `lieferende_datum` (ISO-8601), `end-supply-gas` a
 /// `YYYYMMDD` `process_date`; both carry the Transaktionsgrund `grund` decides
 /// ([`crate::domain::Kuendigungsgrund::abmeldung_transaktionsgrund`]).
+///
+/// Both dates are the Abmeldung's `DTM+93`: the day the supply ends at its
+/// Tagesbeginn, one after the component's `lieferende`. The last day sent as
+/// it stands ends the supply a day early.
 #[must_use]
 pub fn lieferende(
     komp_id: Uuid,
     sparte: &str,
     malo_id: &str,
-    lieferende: Date,
+    zum: mako_fristen::ende::EndeZum,
     grund: crate::domain::Kuendigungsgrund,
 ) -> Task {
+    let zum = zum.tag();
     let payload = if sparte == "GAS" {
         processd_call(
             "end-supply-gas",
             serde_json::json!({
                 "malo_id": malo_id,
-                "process_date": compact_date(lieferende),
+                "process_date": compact_date(zum),
                 "transaktionsgrund": grund.abmeldung_transaktionsgrund(),
             }),
         )
@@ -495,7 +500,7 @@ pub fn lieferende(
             "end-supply",
             serde_json::json!({
                 "malo_id": malo_id,
-                "lieferende_datum": lieferende.to_string(),
+                "lieferende_datum": zum.to_string(),
                 "transaktionsgrund": grund.abmeldung_transaktionsgrund(),
             }),
         )
@@ -504,7 +509,7 @@ pub fn lieferende(
         kind: TaskKind::Lieferende,
         komp_id: Some(komp_id),
         payload,
-        dedupe_key: format!("LIEFERENDE:{komp_id}:{lieferende}"),
+        dedupe_key: format!("LIEFERENDE:{komp_id}:{zum}"),
     }
 }
 
@@ -963,7 +968,7 @@ async fn apply_follow_up(conn: &mut sqlx::PgConnection, delivered: &Delivered) -
         // The Anmeldung reached `processd`: the component is `ANGEMELDET`.
         Some(TaskKind::Lieferbeginn) => {
             let process_id = process_id()?;
-            crate::pg::update_komponente_status(
+            if crate::pg::update_komponente_status(
                 &mut *conn,
                 komp_id,
                 "ANGEMELDET",
@@ -972,22 +977,56 @@ async fn apply_follow_up(conn: &mut sqlx::PgConnection, delivered: &Delivered) -
                 None,
                 None,
             )
-            .await?;
+            .await?
+            {
+                return Ok(());
+            }
+            // The contract ended the component while this Anmeldung was on
+            // its way: the process exists at `processd`, so the component
+            // names it and a person storniert it there. Dropped, the
+            // Netzbetreiber's answer would find no component at all.
+            if let Some(k) =
+                crate::pg::storno_anmeldung_nachtragen(&mut *conn, komp_id, process_id).await?
+            {
+                let tenant = k.tenant.clone();
+                crate::events::storno_marktprozess_melden(
+                    conn,
+                    &tenant,
+                    &k,
+                    crate::events::Marktprozessstand {
+                        vorgang: crate::events::Marktvorgang::Anmeldung,
+                        stand: crate::events::StornoMarktprozess::Offen,
+                        antwortcode: None,
+                        codeliste: None,
+                        cause: None,
+                    },
+                )
+                .await?;
+            }
             Ok(())
         }
         // The Kündigung reached `processd`: its process is what the old
         // supplier's answer is matched by.
         Some(TaskKind::KuendigungVorversorger) => {
             let process_id = process_id()?;
-            sqlx::query(
-                "UPDATE vertragskomponenten
-                    SET kuendigung_process_id = $2, updated_at = now()
-                  WHERE id = $1 AND kuendigung_process_id IS NULL",
-            )
-            .bind(komp_id)
-            .bind(process_id)
-            .execute(&mut *conn)
-            .await?;
+            if let Some(k) =
+                crate::pg::kuendigung_process_nachtragen(&mut *conn, komp_id, process_id).await?
+            {
+                let tenant = k.tenant.clone();
+                crate::events::storno_marktprozess_melden(
+                    conn,
+                    &tenant,
+                    &k,
+                    crate::events::Marktprozessstand {
+                        vorgang: crate::events::Marktvorgang::KuendigungVorversorger,
+                        stand: crate::events::StornoMarktprozess::Offen,
+                        antwortcode: None,
+                        codeliste: None,
+                        cause: None,
+                    },
+                )
+                .await?;
+            }
             Ok(())
         }
         // The reading order reached `edmd`: keep the trail from a
@@ -1304,17 +1343,37 @@ mod tests {
         assert_eq!(k.anschrift.unwrap().strasse.as_deref(), Some("Werkstraße"));
     }
 
+    fn zum(letzter_tag: Date) -> mako_fristen::ende::EndeZum {
+        mako_fristen::ende::LetzterTag::new(letzter_tag)
+            .ende_zum()
+            .expect("in range")
+    }
+
+    /// A supply whose last day is 31.12. is abgemeldet zum 01.01.: a successor
+    /// beginning that day follows without a gap and without an overlap.
+    #[test]
+    fn the_abmeldung_names_the_day_after_the_last_day_of_supply() {
+        let strom = lieferende(
+            Uuid::nil(),
+            "STROM",
+            "51238696012",
+            zum(date!(2026 - 12 - 31)),
+            crate::domain::Kuendigungsgrund::Ordentlich,
+        );
+        assert_eq!(strom.payload["body"]["lieferende_datum"], "2027-01-01");
+    }
+
     #[test]
     fn a_gas_lieferende_carries_a_compact_date() {
         let t = lieferende(
             Uuid::nil(),
             "GAS",
             "51238696012",
-            date!(2026 - 12 - 31),
+            zum(date!(2026 - 12 - 31)),
             crate::domain::Kuendigungsgrund::Ordentlich,
         );
         assert_eq!(t.payload["endpoint"], "end-supply-gas");
-        assert_eq!(t.payload["body"]["process_date"], "20261231");
+        assert_eq!(t.payload["body"]["process_date"], "20270101");
         assert_eq!(t.payload["body"]["transaktionsgrund"], "ZT5");
         assert!(t.payload["body"].get("zaehlpunkt").is_none());
         assert!(t.payload["body"].get("lieferende_datum").is_none());
@@ -1335,7 +1394,7 @@ mod tests {
                 komp,
                 "STROM",
                 "51238696012",
-                d,
+                zum(d),
                 crate::domain::Kuendigungsgrund::Ordentlich,
             )
         };

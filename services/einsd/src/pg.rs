@@ -62,7 +62,7 @@ pub struct AnlageUpsertRequest {
     /// Date of the BNetzA award notification (`CCYY-MM-DD`).
     #[serde(default)]
     pub zuschlag_datum: Option<String>,
-    /// Date of the awarded tender round (YYYY-MM-DD), required for EEG tender settlement.
+    /// Date of the awarded tender round (YYYY-MM-DD), required for EEG tender settlement and for registering tendered onshore wind. For tendered onshore wind it must not lie after `zuschlag_datum`.
     #[serde(default)]
     pub gebotstermin: Option<String>,
     /// §39n EEG 2023 — Innovationsausschreibung (fixed market premium).
@@ -640,8 +640,10 @@ pub async fn upsert_anlage(
     // §25 Abs. 1 EEG 2023: 20 years, extended to 31 December of the twentieth
     // year where the anzulegender Wert is *gesetzlich bestimmt*. A plant whose
     // AW came out of a BNetzA tender does not get Satz 2 and ends on the exact
-    // anniversary. A Vollrepowering is a fresh Inbetriebnahme (§3 Nr. 30) and
-    // restarts the clock.
+    // anniversary — for onshore wind from the latest start § 36i allows, so
+    // `validate::check` requires its zuschlag_datum and gebotstermin. A
+    // Vollrepowering is a fresh Inbetriebnahme (§3 Nr. 30) and restarts the
+    // clock.
     //
     // KWKG is a different statute: § 8 caps the Zuschlag of *every* KWK plant in
     // Vollbenutzungsstunden (Abs. 1–3) and caps each calendar year separately
@@ -670,6 +672,17 @@ pub async fn upsert_anlage(
         Some(
             eeg_billing::foerderendedatum_repowering(basis)
                 .context("compute repowering foerderendedatum")?,
+        )
+    } else if let Some(zuschlag_am) =
+        zuschlag_datum.filter(|_| is_ausschreibung && req.erzeugungsart == "WIND_ONSHORE")
+    {
+        Some(
+            eeg_billing::foerderendedatum_wind_ausschreibung(
+                inbetriebnahme,
+                gebotstermin.context("a tendered WIND_ONSHORE plant needs gebotstermin")?,
+                zuschlag_am,
+            )
+            .context("compute wind tender foerderendedatum")?,
         )
     } else if is_ausschreibung {
         Some(

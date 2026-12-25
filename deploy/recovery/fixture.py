@@ -61,7 +61,11 @@ def _delivery(db, mode):
 def receiver_contacts():
     """Count handled HTTP attempts and queued TCP connections while the receiver is idle."""
     global _received_contacts
-    while select.select([_listener], [], [], 0)[0]:
+    # A loopback connect can return before its connection is readable on the
+    # listener; a zero-timeout first poll would miss a contact still settling.
+    settle = 0.2
+    while select.select([_listener], [], [], settle)[0]:
+        settle = 0
         try:
             connection, _ = _listener.accept()
         except ConnectionAbortedError:

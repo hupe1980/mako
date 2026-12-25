@@ -707,8 +707,8 @@ fn a_msb_gas_deployment_routes_the_anfrage_sperrung_to_the_gmsb() {
 }
 
 /// An inbound Gas 17116 opens the gMSB's process on the Marktlokation. The
-/// gMSB's Frist is set by the AWH Sperrprozesse Gas, which is not mirrored, so
-/// no window is registered.
+/// gMSB owes its answer within 3 WT (AWH Sperrprozesse Gas V1.0 Kap. 3.2.2
+/// Nr. 4, S. 11), so exactly that window is registered.
 #[tokio::test]
 async fn an_inbound_gas_anfrage_sperrung_opens_the_gmsbs_process() {
     use mako_geli_gas::sperrung_msb::{
@@ -724,6 +724,10 @@ async fn an_inbound_gas_anfrage_sperrung_opens_the_gmsbs_process() {
     assert!(
         matches!(outcome, IngestOutcome::Spawned { .. }),
         "{outcome:?}"
+    );
+    assert_eq!(
+        deadlines_labelled(&store, mako_geli_gas::sperrung_msb::ANTWORT_WINDOW_LABEL).await,
+        vec![mako_fristen::antwort::antwort_deadline(17_116, eingang).unwrap()]
     );
     let ids = processes_on(&store, MALO, WORKFLOW_NAME).await;
     assert_eq!(ids.len(), 1, "one gMSB process on the MaLo");

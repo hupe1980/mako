@@ -1461,7 +1461,7 @@ impl EinsdMcpHandler {
                  1. POST /api/v1/anlagen:\n\
                     settlement_model: AUSSCHREIBUNG\n\
                     zuschlagswert_ct: the awarded AW in ct/kWh\n\
-                    gebotstermin: the awarded round for §51; zuschlag_datum: the award notification\n\
+                    gebotstermin: the awarded round for §51 (required for tendered onshore wind, §36i, and there not after zuschlag_datum); zuschlag_datum: the award notification\n\
                     ausschreibungs_zuschlag_id: the BNetzA Zuschlag reference\n\
                     zuschlag_erloeschen_datum: the §36e/§37e/§39e deadline, if one applies\n\
                     ist_innovationsausschreibung / ist_buergerenergie where they apply\n\n\

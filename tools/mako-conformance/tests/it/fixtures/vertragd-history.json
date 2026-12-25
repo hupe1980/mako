@@ -369,6 +369,22 @@
     "codeliste": null,
     "reaktion": "angemeldet"
   },
+  "de.mako.vertrag.kuendigung-vorversorger.storniert": {
+    "vertrag_id": "00000000-0000-4000-8000-000000000001",
+    "vertrags_nr": "REF-V1",
+    "customer_id": "00000000-0000-4000-8000-000000000002",
+    "erp_contract_id": null,
+    "bestellreferenz": null,
+    "komp_id": "00000000-0000-4000-8000-000000000003",
+    "sparte": "STROM",
+    "malo_id": "51238696012",
+    "lieferbeginn": "2026-04-01",
+    "vorversorger_mp_id": "9900357000004",
+    "kuendigung_zum": "2026-06-30",
+    "antwortcode": "E15",
+    "codeliste": null,
+    "reaktion": "gehalten"
+  },
   "de.mako.vertrag.kuendigung-widerrufen": {
     "profile": "product-lifecycle@1",
     "product": {
@@ -405,8 +421,39 @@
     "codeliste": "E_0622",
     "reason": null
   },
+  "de.mako.vertrag.lieferbeginn.storniert": {
+    "vertrag_id": "00000000-0000-4000-8000-000000000001",
+    "vertrags_nr": "REF-V1",
+    "customer_id": "00000000-0000-4000-8000-000000000002",
+    "erp_contract_id": null,
+    "bestellreferenz": null,
+    "komp_id": "00000000-0000-4000-8000-000000000003",
+    "sparte": "STROM",
+    "malo_id": "51238696012",
+    "lieferbeginn": "2026-04-01",
+    "anlass": "marktantwort",
+    "antwortcode": "E15",
+    "codeliste": "S_0086"
+  },
+  "de.mako.vertrag.stornierung.marktprozess": {
+    "vertrag_id": "00000000-0000-4000-8000-000000000001",
+    "vertrags_nr": "REF-V1",
+    "customer_id": "00000000-0000-4000-8000-000000000002",
+    "erp_contract_id": null,
+    "bestellreferenz": null,
+    "komp_id": "00000000-0000-4000-8000-000000000003",
+    "sparte": "STROM",
+    "malo_id": "51238696012",
+    "lieferbeginn": "2026-04-01",
+    "vorgang": "anmeldung",
+    "process_id": "00000000-0000-4000-8000-000000000004",
+    "stand": "bestaetigt",
+    "antwortcode": null,
+    "codeliste": null
+  },
   "de.mako.vertrag.lieferbeginn.bestaetigt": {
     "profile": "product-lifecycle@1",
+    "client_reference": "WEB-2026-000123",
     "product": {
       "id": "00000000-0000-4000-8000-000000000001",
       "number": "REF-V1"
@@ -425,7 +472,7 @@
         "vertrags_nr": "REF-V1",
         "customer_id": "00000000-0000-4000-8000-000000000002",
         "erp_contract_id": null,
-        "bestellreferenz": null,
+        "bestellreferenz": "WEB-2026-000123",
         "komp_id": "00000000-0000-4000-8000-000000000003",
         "sparte": "STROM",
         "malo_id": "51238696012",

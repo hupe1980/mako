@@ -103,7 +103,13 @@ fn the_automatic_44014_is_the_body_makods_door_reads() {
     let fakten = EogFakten::fuer(&cfg, &ANMELDUNG_EOG_GAS, Some(BG));
     assert_eq!(fakten.fehlt(), None, "every fact resolves: {fakten:?}");
 
-    let (command, body) = answer_payload(p.process, &p.anfrage, &zustimmung(), Some(&fakten));
+    let (command, body) = answer_payload(
+        p.process,
+        &p.anfrage,
+        &zustimmung(),
+        Some(&fakten),
+        &Default::default(),
+    );
     assert_eq!(command, GELI_EOG_BESTAETIGEN);
     let body: GeliEogBestaetigen =
         mako_service::json_from_value(body).expect("geli.eog.bestaetigen body");
@@ -157,7 +163,13 @@ fn the_ablehnung_carries_no_eog_facts() {
         zustimmung: false,
         ..zustimmung()
     };
-    let (_, body) = answer_payload(p.process, &p.anfrage, &ablehnung, Some(&fakten));
+    let (_, body) = answer_payload(
+        p.process,
+        &p.anfrage,
+        &ablehnung,
+        Some(&fakten),
+        &Default::default(),
+    );
     for key in [
         "bilanzkreis",
         "abrechnungsintervall_monate",

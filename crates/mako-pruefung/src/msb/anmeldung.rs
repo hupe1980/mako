@@ -76,7 +76,7 @@ pub fn pruefe_anmeldung(
     }
 
     // Kap. 2.3.2 Nr. 2 Ziff. 1 — the Versicherung.
-    if !anfrage.versicherung_liegt_vor {
+    if anfrage.versicherung_liegt_vor == Some(false) {
         return MsbEntscheidung::Reject(RejectReason::new(
             tree,
             code("ZB6"),
@@ -89,6 +89,14 @@ pub fn pruefe_anmeldung(
     // Kap. 2.3.2 Nr. 2 Ziff. 2 — the Mindestvorlaufzeit.
     if let Some(decision) = pruefe_vorlauf(anfrage, eingangsdatum, cal) {
         return decision;
+    }
+
+    if anfrage.versicherung_liegt_vor.is_none() {
+        return MsbEntscheidung::Escalate {
+            reason: "Die Anmeldung nennt keine Versicherung über die Beauftragung durch den \
+                     Anschlussnutzer (SG4 AGR+9:Z04, Kann) — kläre sie oder lehne mit ZB6 ab"
+                .to_owned(),
+        };
     }
 
     // Kap. 2.3.2 Nr. 2 Ziff. 3 — the Rahmenvertrag nach § 9 Abs. 1 Nr. 3 MsbG.
@@ -205,7 +213,7 @@ mod tests {
             msbn_mp_id: "9900000000003".to_owned(),
             gewuenschter_zuordnungsbeginn: beginn,
             einrichtungsart: art,
-            versicherung_liegt_vor: true,
+            versicherung_liegt_vor: Some(true),
             melo_bekannt: Some(true),
             msb_rahmenvertrag: Some(RahmenvertragBefund::Abgeschlossen),
         }
@@ -274,7 +282,7 @@ mod tests {
     fn a_missing_versicherung_is_zb6() {
         let beginn = d(2026, Month::June, 1);
         let mut a = anfrage(Einrichtungsart::BestehenderMessstellenbetrieb, beginn);
-        a.versicherung_liegt_vor = false;
+        a.versicherung_liegt_vor = Some(false);
         let uet = mako_fristen::sub_werktage(beginn, 15, CAL);
         assert_eq!(pruefe_anmeldung(&a, uet, CAL).antwortcode(), Some("ZB6"));
     }

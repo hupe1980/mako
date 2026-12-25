@@ -180,6 +180,9 @@ impl<S: ScenarioStore> MockGnb<S> {
                     obligations: vec![],
                     displacements: None,
                     stammdaten: mako_engine::payload::Stammdaten::default(),
+                    termin: None,
+                    kuendigungsangaben: mako_engine::lf_vorgang::Kuendigungsangaben::default(),
+                    ablehnung: mako_geli_gas::lieferbeginn::AnmeldungAblehnung::default(),
                 },
                 RunOptions::system(),
             )

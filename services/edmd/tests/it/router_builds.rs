@@ -1783,7 +1783,7 @@ async fn signed_gateway_state_matches_the_installation_and_discards_household_me
         "datacontenttype":"application/json","dataclassification":"confidential","dataregulation":"GDPR","datacategory":"standard",
         "authid":"operator","authtype":"user","partitionkey":"gateway:0e5453540000000001",
         "data":{"gateway":"0e5453540000000001","identification":"ETST0000000001","revision":3,"active":true,
-        "tr_edition":"2.0","certificate_expires":"2028-10-02T08:14:00Z","state":{"read_at":"2026-11-30T06:50:02Z",
+        "tr_edition":"2.0","tr_certificate":"BSI-K-TR-1234-2026","certificate_expires":"2028-10-02T08:14:00Z","state":{"read_at":"2026-11-30T06:50:02Z",
         "manufacturer":"TST","firmware":"1.4.2","clock":{"synchronized":true,"current_time":"2026-11-30T06:50:02Z"},
         "security_module":{"root_certificates":[],"administrator_keys":[]},"firmware_update":"idle",
         "meters":[{"identification":"EMH12345678","last_seen":"2026-11-30T06:49:40Z"}]}}});
@@ -1835,4 +1835,5 @@ async fn signed_gateway_state_matches_the_installation_and_discards_household_me
         response.1["imsys"]["certificate_expires"],
         "2028-10-02T08:14:00Z"
     );
+    assert_eq!(response.1["imsys"]["tr_certificate"], "BSI-K-TR-1234-2026");
 }

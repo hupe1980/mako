@@ -128,17 +128,30 @@ export function FaktFelder({
         className="flex flex-col gap-1"
       >
         <Label className="text-caption text-text-2">{f.bezeichnung}</Label>
-        <Input maxLength={64} spellCheck={false} className={`${FELD} font-mono`} />
+        <Input
+          type={DATUM.has(f.feld) ? "date" : "text"}
+          maxLength={64}
+          spellCheck={false}
+          inputMode={GANZZAHL.has(f.feld) ? "numeric" : undefined}
+          className={`${FELD} font-mono`}
+        />
       </TextField>
     ),
   );
 }
+
+/** The free facts that are a calendar day. */
+const DATUM = new Set(["abweichender_termin", "bestaetigtes_ende"]);
+
+/** The free facts that are a whole number (`SG9 QTY+Z09`: ≥ 0, no decimals). */
+const GANZZAHL = new Set(["vorjahresverbrauch_kwh"]);
 
 /** Every fact holds a value — one of its listed values where it lists any. */
 export function faktenVollstaendig(fakten: Fakt[], werte: Record<string, string>): boolean {
   return fakten.every((f) => {
     const w = werte[f.feld]?.trim() ?? "";
     if (f.feld === "stammdaten") return readMasterData(w) !== null;
+    if (GANZZAHL.has(f.feld)) return /^\d+$/.test(w);
     return f.werte.length ? f.werte.some((x) => x.wert === w) : w.length > 0;
   });
 }

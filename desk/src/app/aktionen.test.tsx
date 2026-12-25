@@ -545,6 +545,46 @@ describe("the action registry", () => {
     expect(palette).toEqual(view);
   });
 
+  it("asks for the date and the Kündigungsfrist only beside the code that states them", async () => {
+    const posts: Post[] = [];
+    const freigabe = {
+      ...FREIGABE,
+      pid: 55039,
+      marktrolle: "MSB",
+      grund: "Kündigung MSB",
+      codes_ablehnen: {
+        ebd: "E_0200",
+        codes: [
+          { code: "Z12", bedeutung: "Ablehnung Vertragsbindung" },
+          { code: "ZC9", bedeutung: "Keine Zuordnung" },
+        ],
+      },
+      fakten_ablehnen: [
+        { feld: "abweichender_termin", bezeichnung: "Termin", werte: [], nur_codes: ["Z12"] },
+        { feld: "kuendigungsfrist", bezeichnung: "Frist", werte: [], nur_codes: ["Z12"] },
+      ],
+    };
+    vi.stubGlobal("fetch", deskFetch(posts, { freigabe }));
+    await open("/freigaben?id=q-1");
+    await screen.findByRole("heading", { name: /Kündigung MSB/ });
+    fireEvent.click(screen.getByRole("radio", { name: "Ablehnen" }));
+    fireEvent.click(screen.getByRole("radio", { name: /ZC9/ }));
+    expect(screen.queryByLabelText("Termin")).toBeNull();
+    fireEvent.click(screen.getByRole("radio", { name: /Z12/ }));
+    const senden = screen.getByRole("button", { name: "Ablehnen" });
+    fireEvent.change(screen.getByLabelText("Termin"), { target: { value: "2027-04-30" } });
+    expect(senden.hasAttribute("disabled")).toBe(true);
+    fireEvent.change(screen.getByLabelText("Frist"), { target: { value: "03MQ" } });
+    await waitFor(() => expect(senden.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(senden);
+    flush();
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]).toMatchObject({
+      url: "/svc/processd/api/v1/queue/q-1/reject",
+      body: { antwort_code: "Z12", abweichender_termin: "2027-04-30", kuendigungsfrist: "03MQ" },
+    });
+  });
+
   it("sends a Disput's Beilegen from ⌘K exactly as its view does", async () => {
     localStorage.setItem("mako-desk.rolle", "lieferant");
     const view: Post[] = [];

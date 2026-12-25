@@ -811,6 +811,7 @@ async fn gesamtvorgang_answer_resumes_only_the_addressed_report() {
                     melo_id: MeLo::new(MELO),
                     process_date: "20260316".into(),
                     message_ref: MessageRef::new(report),
+                    angaben: Default::default(),
                 },
                 RunOptions::system().correlations(&[key]),
             )

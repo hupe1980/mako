@@ -270,7 +270,7 @@ CREATE TABLE bilanzierungen (
     abwicklungsmodell         TEXT,                   -- MODELL_1 | MODELL_2
     -- Who aggregates, derived from the PAIR above. `Aggregationsverantwortung`
     -- has two members and cannot say that the responsibility *ruht*, which is
-    -- the e-mobility Modell 2 state (AWH to BK6-20-160 §1.6.2) and is encoded
+    -- the e-mobility Modell 2 state (AWH to BK6-20-160 Kap. 1.6.2) and is encoded
     -- on the wire as an ABSENT field — indistinguishable from "not stated"
     -- unless `abwicklungsmodell` is read with it.
     aggregationszustaendigkeit TEXT

@@ -474,6 +474,23 @@ fn anchored(mut v: Voraussetzung, layouts: &[super::model::SegmentNode]) -> Vora
     v
 }
 
+/// The DE 2379 code a Voraussetzung asks of the DTM it stands on — „Wenn im
+/// selben Segment im DE2379 der Code 303 vorhanden ist" (UTILMD), „Wenn im
+/// DE2379 dieses Segments der Code 303 vorhanden" (UTILTS), „Wenn DE2379 = 303"
+/// (INSRPT). The clause names no segment, so it is read against that DTM.
+fn own_date_format(text: &str) -> Option<&str> {
+    let text = text.trim_end_matches('.');
+    let code = text
+        .strip_prefix("Wenn im selben Segment im DE2379 der Code ")
+        .and_then(|t| t.strip_suffix(" vorhanden ist"))
+        .or_else(|| {
+            text.strip_prefix("Wenn im DE2379 dieses Segments der Code ")
+                .and_then(|t| t.strip_suffix(" vorhanden"))
+        })
+        .or_else(|| text.strip_prefix("Wenn DE2379 = "))?;
+    (!code.is_empty() && code.chars().all(|c| c.is_ascii_alphanumeric())).then_some(code)
+}
+
 fn in_group(structure: &Structure, node: Option<NodeId>) -> String {
     match node {
         Some(n) => format!(" in {}", structure.group(n).unwrap_or("?")),
@@ -1149,6 +1166,12 @@ impl<'a, 'd> Ctx<'a, 'd> {
                         .component_str(0, 1)
                         .is_some_and(|channel| values.iter().any(|v| v == channel));
                     return Ok(Truth::from(matches != negate));
+                }
+                if let Some(seg) = segment
+                    && seg.tag == "DTM"
+                    && let Some(format) = self.conditions.get(id).and_then(|t| own_date_format(t))
+                {
+                    return Ok(Truth::from(seg.component_str(0, 2) == Some(format)));
                 }
                 self.truth(id, instance, causes)
             })

@@ -1,6 +1,6 @@
 +++
 title = "Preisobergrenze Smart Meter — was darf ein iMSys kosten?"
-description = "Was dich ein intelligentes Messsystem nach § 30 MsbG im Jahr höchstens kostet — aus Verbrauch, PV oder Wallbox und einer § 14a-Einrichtung — und was der Netzbetreiber dazu zahlt."
+description = "Was dich ein Smart Meter (iMSys) nach § 30 MsbG im Jahr höchstens kostet: nach Verbrauch, PV, Wallbox und § 14a-Einrichtung, mit dem Anteil des Netzbetreibers."
 template = "validator-tool.html"
 path = "de/rechner/smart-meter"
 
@@ -8,7 +8,7 @@ path = "de/rechner/smart-meter"
 tool = "pog"
 family = "rechner"
 translated_from = "content/rechner-pog.md"
-source_sha256 = "9c8462ea3861afbee7ef7a1bb0a01d10b878074aceccdef42e122e1362059aad"
+source_sha256 = "8fad4a5ae1d0e09a941162fd934dcec3fa72df6742877355d12b53ce12592a95"
 
 [extra.ui]
 privacy = "Läuft in deinem Browser · nichts verlässt diesen Tab"

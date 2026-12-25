@@ -768,6 +768,12 @@ pub async fn insert_widerruf(
 
 /// Set a withdrawn contract `WIDERRUFEN` and close its supply bookkeeping.
 ///
+/// `WIDERRUFEN` replaces whatever status the contract's components derive —
+/// `STORNIERT`, or `ABGELEHNT` beside a component the market refused.
+/// `vor_lieferbeginn` says the Widerruf ended the contract before supply
+/// began: nothing is left to deliver, so the contract is completed here. One
+/// whose supply still has to end is completed by the closing worker.
+///
 /// # Errors
 ///
 /// Propagates storage errors.
@@ -775,14 +781,18 @@ pub async fn vertrag_widerrufen(
     conn: &mut sqlx::PgConnection,
     tenant: &str,
     vertrag_id: Uuid,
+    vor_lieferbeginn: bool,
 ) -> Result<()> {
     sqlx::query(
         "UPDATE versorgungsvertraege
-            SET status = 'WIDERRUFEN', auto_renewal = false, updated_at = now()
+            SET status = 'WIDERRUFEN', auto_renewal = false, updated_at = now(),
+                completed_at = CASE WHEN $3 THEN COALESCE(completed_at, now())
+                                    ELSE completed_at END
           WHERE tenant = $1 AND id = $2",
     )
     .bind(tenant)
     .bind(vertrag_id)
+    .bind(vor_lieferbeginn)
     .execute(&mut *conn)
     .await?;
     sqlx::query(

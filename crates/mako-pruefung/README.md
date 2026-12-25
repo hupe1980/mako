@@ -20,6 +20,8 @@ Use `answer_trees()` to list outbound PIDs and decision trees for the enabled ro
 
 Invoice tree lookup takes the recipient’s sector. For shared PIDs 31001–31003, only an established Strom sector selects the Strom decision tree. For WiM 31003, look up an invoice refusal under `E_0259` and a cancellation refusal under `E_0261`.
 
+A Netzbetreiber's COMDIS 29001 upholds a refused invoice with a code from `S_0109` (Netznutzung Strom, tree `E_0452`, EBD 4.3 Kap. 6.10.4, S. 157–159), `G_0089` (Netznutzung Gas, tree `E_3035`, Kap. 13.22.2.1, S. 760–762), `E_0504` (sonstige Leistung Strom, Kap. 6.11.2, S. 229–235) or `E_1008` (sonstige Leistung, Sperrprozesse Gas, Kap. 18.1.2, S. 802–806) — the four NB → LF lists of COMDIS AHB 1.0h Kap. 9, S. 8. `codes::lies` reads the code under the list DE 1082 carries, and `codes::korrektheit_vorbedingung` states which refusal of the previous REMADV an `S_0109` or `G_0089` code answers. The catalogue reads such an answer; no walk decides one.
+
 ## Example
 
 ```rust

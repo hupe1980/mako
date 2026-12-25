@@ -2,11 +2,113 @@
 
 Versioned changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [0.59.1] — unreleased
+## [0.60.0] — 2026-12-25
+
+### Breaking
+
+**Commands and APIs**
+
+- makod refuses a command `payload` key the command does not read, as `422 invalid_payload`. Each `CommandDescriptor` states its keys.
+- makod's `409 ambiguous_process` names the open processes in `candidates` in place of `count`.
+- `gpke.kuendigung.bestaetigen` requires `vorjahresverbrauch_kwh` on a verbrauchende Marktlokation and refuses it elsewhere (UTILMD AHB Strom 2.2 Kap. 8.1, S. 63, `[480]`). `geli.kuendigung.bestaetigen` always requires it (UTILMD AHB Gas 1.2 Kap. 5.3, S. 33–34).
+- `gpke.kuendigung.ablehnen` and `geli.kuendigung.ablehnen` require the contract facts of their Antwortcode (`bestaetigtes_ende`, `abweichender_termin`, `kuendigungsfrist`) and refuse a `termin`.
+- `geli.lieferbeginn.ablehnen` requires the facts beside `Z35`, `A04` and `ZC5`, and refuses them beside any other code.
+- `gpke.eog.ablehnen` takes its code in `antwort_code`, not in `reason`.
+- `gpke.stornierung.bestaetigen` and `.ablehnen` require `marktrolle` (`NB` or `LF`).
+- `wim.geraetewechsel.beauftragen` requires `pid` and the facts the order's column makes Muss, with `beauftragung: true` on an Anmeldung unless its Transaktionsgrund is `ZJ4`. `.bestaetigen` requires `stammdaten` on a Kündigung, an Anmeldung and a Verpflichtungsanfrage; `.ablehnen` requires `kuendigungsfrist` with a `Z12` on a Kündigung. The MCP prompt `wim-geraetewechsel` takes `pid`.
+- makod refuses an ORDERS that names no `sender` where the deployment holds several of its PID's sending roles under different MP-IDs, and one published in both Sparten without a `sparte`.
+- makod's renderer refuses a `transaktionsgrund_ergaenzung` on a Strom column that lists none.
+- makod raises `de.mako.engine.process.initiated` for every received MSB-Wechsel order, not only the Verpflichtungsanfrage. The `process.completed` of a Stammdatenänderung carries `sender`.
+- A stored end of supply is the last supplied day. `zuordnungsende`, marktd's `lieferende` and `gap_from` are one day earlier for the same message.
+- vertragd's Stornierung, contract creation and Kündigung-beim-Vorversorger routes admit `LF` and `ADMIN` only.
+- vertragd's contract Stornierung stores the status its components derive, so a contract with a refused component ends `ABGELEHNT`. Any other contract status answers `409` with `vertrag_nicht_stornierbar` or `vertrag_ohne_offene_komponente`.
+- vertragd's `kuendigung_status` gains `STORNIERT`, and `order@1` reports a fully cancelled order as `cancelled` / `withdrawn`.
+- einsd refuses a tendered `WIND_ONSHORE` plant without `zuschlag_datum` and `gebotstermin`, or with a Gebotstermin after the Zuschlag (§ 100 Abs. 8 EEG 2027, BGBl. 2026 I Nr. 426, S. 45). The schema holds the same rule.
+
+**Crates**
+
+- `mako-engine`: the LF side of the Sperrprozess is one workflow, `sperrung_lf::SperrungLfWorkflow<S>`, for Strom and Gas. The `GasSperrungLf*` types are gone and `ExecutionStatus::from_sts` takes the Sparte first. `UtilmdPayload` gains the fields for Kündigung, Beauftragung and Lieferbeginn in Bearbeitung.
+- `mako-gpke`: `LfAnmeldungEvent::Initiated` and `LfAnmeldungData` carry the Anfrage's `vorgangsnummer`, and the Anmeldung gains the state `Storniert` with its commands and events. `LfAntwort` gains `vorjahresverbrauch_kwh` and `kuendigungsangaben`; `EogCommand::SendAntwort` gains `bemerkung`.
+- `mako-geli-gas`: `GasSupplierChangeCommand::SendAntwort` gains `termin`, `kuendigungsangaben` and `ablehnung`. The gMSB's Sperrung event, state and command gain the lapse of the answer window.
+- `mako-wim`: the `DeviceChangeCommand` variants carry the order's `angaben`, `beauftragung`, `messlokation`, `vertragsbindung` and `stammdaten`. `ConfirmGmsbAssignment` is gone.
+- `mako-pruefung`: `AnmeldungMsb::versicherung_liegt_vor` is `Option<bool>`; `None` escalates.
+- `mako-invoic`: `ReceiveRemadv` and `ReceiveComdis` take the `AJT` codes of the message as `mako_engine::envelope::Antwortcode`.
+- `mako-markt`: the feature `paket-input` is `utilmd-input` and gates every UTILMD decoder.
+
+### Added
+
+- A gas supplier orders a disconnection (`geli.sperrung.beauftragen`), a reconnection (`geli.entsperrung.beauftragen`) and cancels either (`geli.sperrung.stornieren`). The GNB's IFTSTA 21039 reaches the order, and `GET /api/v1/processes/{id}/supplier-execution` answers for both Sparten (BDEW-AWH Sperrprozesse Gas V1.0 Kap. 3.2–3.4).
+- `gpke.stornierung.initiieren`: a Strom Lieferant withdraws its own unanswered Anmeldung, Abmeldung or Kündigung with UTILMD 55022 (GPKE Teil 4 Kap. 5). A 55023 frees the Marktlokation; a 55024 leaves the Anfrage waiting. The Altlieferant answers the Stornierung of a Kündigung it received.
+- vertragd announces `de.mako.vertrag.lieferbeginn.storniert`, with `anlass`, for each component storniert before supply began, and `de.mako.vertrag.kuendigung-vorversorger.storniert` for a confirmed Stornierung of the Kündigung beim Vorversorger.
+- `de.mako.vertrag.stornierung.marktprozess` names each market process that was still with its receiver when its contract ended, and what became of it. `/stornieren` lists them under `marktprozesse_offen`. vertragd records who storniert a contract and when.
+- A received Änderung der Lokationsbündelstruktur (UTILMD 55173 / 55175) changes the bündel marktd holds, one Verwendungszeitraum after the other. A message that breaks the AHB is answered with an APERAK `Z29`.
+- makod refuses to render a PID the sending party's role may not send. `edi_energy::kommunikation` reads the roles from the Anwendungsübersicht der Prüfidentifikatoren 4.0.
+- `geli.geschaeftsdatenanfrage.beantworten` builds the 44035 to a Lieferant from the record marktd holds on `stichtag` (UTILMD AHB Gas 1.2 Kap. 5.13).
+- The 44017 carries the Vorjahresverbrauch, the Kunde des LF and the Marktlokationsanschrift. processd queues every 55017 and 44017 that owes the Vorjahresverbrauch, and the operator states it over HTTP, MCP or in the Desk.
+- An Ablehnung Kündigung states its contract facts end to end: processd takes them from vertragd and asks an operator for a missing one.
+- An operator answers an MSB-Wechsel order with `Z01`, `Z12` or `Z14` from processd's queue. `GET /api/v1/messstellenvertraege/{melo_id}/{msb_mp_id}` states the effective notice period, `wirksame_kuendigungsfrist_monate`.
+- makod sends an MSB-Wechsel Kündigung „zum nächstmöglichen Termin" and an Ende MSB as an Aufhebung einer zukünftigen Zuordnung.
+- `gpke.eog.ablehnen` sends the note beside `A99`, and an `A50` / `A57` Ablehnung carries the LFA's own code in `SG4 STS+Z35`.
+- The Gas LFA states its own Vertragsende with `termin` on `geli.beendigung-zuordnung.bestaetigen` and `geli.kuendigung.bestaetigen`.
+- Every answer door takes one answer body, checks a stated tree and Zustimmung against the code, and accepts `process_id`. The Gas LF doors refuse a Bestätigung carrying an Ablehnungscode, and the reverse.
+- A received Nicht-Zahlungsavis and COMDIS 29001 say why: the process keeps every `AJT` code and the Verlauf states the first. `mako-pruefung` catalogues the four NB → LF lists of COMDIS AHB 1.0h Kap. 9 (`E_0452`, `E_3035`, `E_0504`, `E_1008`).
+- `eeg_billing::foerderendedatum_wind_ausschreibung`: support of tendered onshore wind starts at the latest 36 months after the award (§ 36i EEG 2027), or 30 months under § 36i EEG 2023.
+- `mako_gpke::eog::Ausfallgrund` and `mako_fristen::vorlauf::eog_ankuendigung_spaetestens` for the NB's Ankündigung 55013.
+- makod's outbound conformance sweep accounts for every published Prüfidentifikator: each is rendered and held to its profile, or named as still without a case.
+
+### Changed
+
+- `abgaben` 0.4 and `eeg` 0.7: the 2027 Stromsteuer and the EEG 2027 are cited from the Bundesgesetzblatt, and `grid-billing` reads every Stromsteuer year from 2003 on from `abgaben`.
+- `gwa-events` and `smgw-wan` 0.11, `en16931` and `en16931-formats` 0.15, `agentplane` 0.66, `sepa` 0.12. `GET /api/v1/smgw/{malo_id}` shows a gateway's TR-03109-1 certificate, and an invoice's EN 16931 model holds its accounts under `credit_transfers`.
+- vertragd's contract Stornierung ends only a component still waiting on its Anmeldung.
+- `pid-overview.json` is imported from the Lesefassung Stand 19.11.2026.
+
+### Security
+
+- marktd applies a received Stammdatenänderung only from its Verantwortlicher: `data.sender` must hold the PID's sending role for the object on every day the change takes effect. Anyone else gets `403`. Before, any partner AS4 admitted could rewrite any object's master data.
 
 ### Fixed
 
-- `mako-seed` posts the events it sends in marktd's place under marktd's `source`. processd and vertragd refuse any other producer (`event_source_invalid`), so `just dev` and `just demo` stopped at the neighbouring Netzbetreiber's answers with a 401.
+**Supplier switch**
+
+- A supply ended a day early at the Netzbetreiber and a day late in the books: a contract's last day was sent as the `DTM+93`, which names the day after it. Both directions convert now, processd's Kündigung answers included.
+- An Ersatzversorgung contract ends on the last day of its three months (§ 38 Abs. 4 Satz 1 EnWG), not a day later.
+- Every 55017 was AHB-invalid: it named no Transaktionsgrund and carried a Marktlokation its column does not list. A 55018 and 44018 lacked the dates their columns make Muss, and a 44018 under `A03` / `A04` names no Marktlokation.
+- An answer to a Kündigung „zum nächstmöglichen Termin" states its date in `DTM+471`, and makod reads a received one from there.
+- A Gas Ablehnung Anmeldung 44003 leaves with what its code makes Muss (UTILMD AHB Gas 1.2 Kap. 5.6). The pre-send gate stopped it, and the LFN never learned of the refusal.
+- processd's `A50` Ablehnung reaches the LFN and its `gpke.eog.ablehnen` the NB; makod refused both.
+- The 55008 and 55009 carry no Transaktionsgrundergänzung (UTILMD AHB Strom 2.2 Kap. 8.10).
+
+**Contracts**
+
+- vertragd applies a confirmed Stornierung of an Anmeldung (55023 / 44023), which it answered with `422` until the delivery was given up.
+- A contract Stornierung or Widerruf no longer lets a queued Kündigung or a held Anmeldung leave afterwards.
+- vertragd records and announces a market answer that arrives after its contract or its Antwortfrist ended. It dropped them, so a Marktlokation could be zugeordnet with no contract and nobody told.
+- A storage failure inside the contract Stornierung is a `500` with an `error_id`, not a `409` with the error's text.
+
+**MSB-Wechsel**
+
+- A received Kündigung, Anmeldung or Ende MSB, Strom and Gas, reaches processd and the operator's queue. makod announced nothing, so its answer window lapsed unseen.
+- A received Gas order that names only the Gerätenummer or an address opens a process instead of a dead letter; the operator states the Messlokation with the answer.
+- Every WiM MSB-Wechsel message makod sends passes its profile, under every published Transaktionsgrund and answer code.
+- processd reads `Z33` as the Außerbetriebnahme and `ZG9` / `ZH1` / `ZH2` as an Aufhebung, offers no `Z01` on a Verpflichtungsanfrage, and holds a Bestätigung for its `stammdaten`. `ZZB` is no Transaktionsgrund of an Ende MSB.
+- makod's MCP prompt for the WiM Gas Anmeldung lists the codes `E_2002` publishes.
+
+**Sperrung**
+
+- The gMSB's answer to an Anfrage Sperrung is due within 3 Werktage, and its silence counts as consent (BDEW-AWH Sperrprozesse Gas V1.0 Kap. 3.2.2 Nr. 4, S. 11). It had no window.
+- An unanswered Sperr- or Entsperrauftrag announces its missed Frist to the supplier, in both Sparten.
+
+**Other**
+
+- An ORDERS without a `sender` goes out under the role the Anwendungsübersicht names: 17121 under the NB, 17135 under the MSB, 17007 and 17008 under the ESA.
+- `edi-energy` evaluates the UTILMD, UTILTS and INSRPT conditions on DE 2379 against the date at hand, not every date.
+- einsd pays a tendered wind turbine commissioned after the § 36i limit from that limit, not from its commissioning.
+- processd and netzbilanzd send only the keys makod reads.
+- makod's dead letter for a held COMDIS 29001 names `invoice`, as the ingest outcome does.
+- `just dev` and `just demo` complete their seed: `mako-seed` posts its stand-in events under marktd's `source`.
+- The recovery drill's held-receiver check waits for a contact still settling before it counts.
+- `check-known-wrong` refuses a `§` on any BDEW Anwendungshilfe, and `validate-ebd-codes` counts only the codes a Codeliste publishes.
 
 ## [0.59.0] — 2026-12-22
 
@@ -293,7 +395,6 @@ Versioned changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 - **Breaking.** GPKE supplier rejection events carry ordered validation findings. Replay preserves each stored v1 rejection as one finding. The default workflow reader rejects unrecognized schema versions. UTILTS 25001 counts Messlokation steps within their transaction and period when checking addition.
 
-
 - **Breaking.** EEG billing uses `eeg` 0.4. The run-length lookup returns a result. Historical multi-block settlements apply the EEG 2021 grouping change on 27 July and hold ambiguous monthly quantities.
 
 - **Breaking.** APERAK acknowledgements carry their own document number. `AperakBuilder::document_id` sets it. BGM 312 and 313 select the AHB column, and APERAK events omit `pid`. COMDIS owns PIDs 29001 and 29002.
@@ -302,7 +403,7 @@ Versioned changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 - **Breaking.** Invoice tree lookup now takes the sector. Gas and unknown-sector 31001–31003 invoices cannot select a Strom tree. Invoicd holds unresolved refusals. The demo shows the Gas tariff deviation in the held-receipt queue. Header findings precede position findings on Netznutzungsrechnungen, and position refusals retain each original line number on REMADV 33004. Time-based invoice positions require a representable product of quantity and duration.
 - Vertragd requires a konto supply-site binding for a suspension and rejects generator bindings.
 - **Breaking.** Accountingd replaces `[eeg] auto_payout` with `payout_mode` (`manual`, `automatic` or `konto`). The first recorded plant-month receipt fixes its payout owner.
-- **Breaking.** UTILMD Produktpaket builders require a validated `StromBilanzkreis`. Electricity balance groups accept X- and Y-EICs across contract, MaBiS and makotest inputs. Gas uses its MGV code.
+- **Breaking.** UTILMD Produktpaket builders require a validated `BilanzkreisId`. Electricity balance groups accept X- and Y-EICs across contract, MaBiS and makotest inputs. Gas uses its MGV code.
 - The EDI@Energy segment layouts cover every published MIG slot, including repeated status reasons and SEQ action code DE 1229.
 - Deadline registration and cancellation retry concurrent counter updates. Rescheduling retains a single scheduler entry.
 - Workflow migrations refuse to save a snapshot that the target workflow cannot reconstruct from its events. Concurrent appends keep the snapshot sequence aligned with its contents.

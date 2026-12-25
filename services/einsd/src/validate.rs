@@ -135,6 +135,51 @@ pub fn check(req: &AnlageUpsertRequest) -> Result<(), String> {
         _ => {}
     }
 
+    // § 36i EEG starts the support of tendered onshore wind a fixed number of
+    // months after the award at the latest. Without the award's date the end of
+    // support cannot be derived, and the anniversary would pay too long.
+    if req.erzeugungsart == "WIND_ONSHORE"
+        && req.ausschreibungs_zuschlag_id.is_some()
+        && req.zuschlag_datum.is_none()
+    {
+        return Err(
+            "a WIND_ONSHORE plant with an ausschreibungs_zuschlag_id needs \
+             zuschlag_datum: § 36i EEG starts its 20 years a fixed number of \
+             months after the award was announced at the latest"
+                .to_owned(),
+        );
+    }
+    // § 100 Abs. 8 EEG 2027 reads § 36i by the award's Gebotstermin. The award's
+    // date in its place would read a round before a new EEG under the later one.
+    if req.erzeugungsart == "WIND_ONSHORE"
+        && req.ausschreibungs_zuschlag_id.is_some()
+        && req.gebotstermin.is_none()
+    {
+        return Err(
+            "a WIND_ONSHORE plant with an ausschreibungs_zuschlag_id needs \
+             gebotstermin: the EEG its § 36i is read from follows the round the \
+             award came from (§ 100 Abs. 8 EEG 2027)"
+                .to_owned(),
+        );
+    }
+    // The Gebotstermin is the day the bidding closes (§ 3 Nr. 25 EEG 2023) and
+    // the bids are opened after it (§ 32 Abs. 1 Satz 2), so no award precedes
+    // its round. Swapped dates would count the § 36i months from the wrong day
+    // and could pick the wrong EEG under § 100 Abs. 8 EEG 2027. A date that does
+    // not parse is refused where the registration is written.
+    if req.erzeugungsart == "WIND_ONSHORE"
+        && req.ausschreibungs_zuschlag_id.is_some()
+        && let Some((gebotstermin, zuschlag_datum)) =
+            iso_date(req.gebotstermin.as_deref()).zip(iso_date(req.zuschlag_datum.as_deref()))
+        && gebotstermin > zuschlag_datum
+    {
+        return Err(format!(
+            "gebotstermin {gebotstermin} lies after zuschlag_datum {zuschlag_datum}: \
+             an award follows the Gebotstermin of its round (§ 3 Nr. 25 and § 32 \
+             Abs. 1 Satz 2 EEG 2023)"
+        ));
+    }
+
     // ── Technology and statute must agree ────────────────────────────────────
     if let Some(basis) = crate::pg::parse_pilot_wind_basis(req.pilot_wind_basis.as_deref())
         .map_err(|e| format!("{e:#}"))?
@@ -189,6 +234,11 @@ pub struct KwkLitC {
     pub bimschg_genehmigung: Option<time::Date>,
     /// lit. c bb — verbindliche Bestellung am.
     pub verbindliche_bestellung: Option<time::Date>,
+}
+
+/// A `CCYY-MM-DD` date, or `None` where the field is absent or does not parse.
+fn iso_date(value: Option<&str>) -> Option<time::Date> {
+    time::Date::parse(value?, &time::format_description::well_known::Iso8601::DATE).ok()
 }
 
 /// Refuse a KWKG Zuschlag the plant has no § 6 Abs. 1 Satz 1 Nr. 1 KWKG claim
@@ -357,6 +407,68 @@ mod tests {
         };
         let err = check(&req).expect_err("must be refused");
         assert!(err.contains("ausschreibungs_zuschlag_id"), "{err}");
+    }
+
+    /// Without it the end of support would be the anniversary of a late
+    /// commissioning, years past what § 36i pays.
+    #[test]
+    fn tendered_onshore_wind_states_the_date_of_its_award() {
+        let wind = |zuschlag_datum: Option<&str>| AnlageUpsertRequest {
+            settlement_model: models::AUSSCHREIBUNG.to_owned(),
+            erzeugungsart: "WIND_ONSHORE".to_owned(),
+            ausschreibungs_zuschlag_id: Some("WIN-2024-001234".to_owned()),
+            zuschlagswert_ct: Some(dec!(7.35)),
+            zuschlag_datum: zuschlag_datum.map(str::to_owned),
+            gebotstermin: Some("2024-05-01".to_owned()),
+            ..solar()
+        };
+        let err = check(&wind(None)).expect_err("must be refused");
+        assert!(err.contains("zuschlag_datum"), "{err}");
+        assert!(check(&wind(Some("2024-06-20"))).is_ok());
+    }
+
+    /// The Gebotstermin selects the EEG the end of support is read from; the
+    /// award's date in its place would read a round before a new EEG under it.
+    #[test]
+    fn tendered_onshore_wind_states_its_gebotstermin() {
+        let wind = |gebotstermin: Option<&str>| AnlageUpsertRequest {
+            settlement_model: models::AUSSCHREIBUNG.to_owned(),
+            erzeugungsart: "WIND_ONSHORE".to_owned(),
+            ausschreibungs_zuschlag_id: Some("WIN-2024-001234".to_owned()),
+            zuschlagswert_ct: Some(dec!(7.35)),
+            zuschlag_datum: Some("2024-06-20".to_owned()),
+            gebotstermin: gebotstermin.map(str::to_owned),
+            ..solar()
+        };
+        let err = check(&wind(None)).expect_err("must be refused");
+        assert!(err.contains("gebotstermin"), "{err}");
+        assert!(check(&wind(Some("2024-05-01"))).is_ok());
+    }
+
+    /// An award follows the Gebotstermin of its round. Swapped dates count the
+    /// § 36i months from the wrong day.
+    #[test]
+    fn tendered_onshore_wind_is_awarded_after_its_gebotstermin() {
+        let wind = |gebotstermin: &str, zuschlag_datum: &str| AnlageUpsertRequest {
+            settlement_model: models::AUSSCHREIBUNG.to_owned(),
+            erzeugungsart: "WIND_ONSHORE".to_owned(),
+            ausschreibungs_zuschlag_id: Some("WIN-2024-001234".to_owned()),
+            zuschlagswert_ct: Some(dec!(7.35)),
+            zuschlag_datum: Some(zuschlag_datum.to_owned()),
+            gebotstermin: Some(gebotstermin.to_owned()),
+            ..solar()
+        };
+        let err = check(&wind("2024-06-20", "2024-05-01")).expect_err("must be refused");
+        assert!(err.contains("gebotstermin 2024-06-20"), "{err}");
+        assert!(err.contains("zuschlag_datum 2024-05-01"), "{err}");
+        assert!(check(&wind("2024-05-01", "2024-06-20")).is_ok());
+        assert!(check(&wind("2024-05-01", "2024-05-01")).is_ok());
+        // Another technology's dates are not this rule's to read.
+        let solar_tender = AnlageUpsertRequest {
+            erzeugungsart: solar().erzeugungsart,
+            ..wind("2024-06-20", "2024-05-01")
+        };
+        assert!(check(&solar_tender).is_ok());
     }
 
     #[test]

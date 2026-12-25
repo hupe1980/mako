@@ -85,7 +85,7 @@ pub enum Richtung {
 /// the meaning without any workflow's types.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Antwortcode {
-    /// DE 9013 — the code (`A02`, `E15`, `Z12`, …).
+    /// DE 9013 (`STS`) or DE 4465 (`AJT`) — the code (`A02`, `E15`, `Z12`, …).
     pub code: String,
     /// DE 1131 / DE 1082 — the Codeliste on the wire (`E_0622`, `S_0090`,
     /// `G_0051`), or the tree the workflow answers from; `None` where the

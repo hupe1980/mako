@@ -411,14 +411,15 @@ pub(crate) async fn handle_command(
         }
         Err(DispatchError::AmbiguousProcess {
             business_key,
-            count,
+            candidates,
         }) => {
             return ApiError::conflict_with(
                 "ambiguous_process",
                 format!(
-                    "{count} processes match {business_key:?}. Check the transaction reference."
+                    "{} open processes match {business_key:?}. Select one with process_id.",
+                    candidates.len()
                 ),
-                serde_json::json!({ "business_key": business_key, "count": count }),
+                serde_json::json!({ "business_key": business_key, "candidates": candidates }),
             )
             .into_response();
         }
@@ -604,6 +605,7 @@ pub(super) async fn dispatch_command_als(
         workflow = desc.workflow.unwrap_or("-"),
         "dispatching command"
     );
+    desc.payload.check(payload)?;
     let outcome = (desc.dispatch)(state, payload).await;
     if matches!(outcome, Ok(DispatchOutcome::Spawned { .. })) {
         EngineMetrics::global()

@@ -49,12 +49,12 @@ export const PROBEN: ProbeArt[] = [
   {
     command: "gpke.lieferende.anmelden",
     pid: "55004",
-    beispiel: { malo_id: MALO, lieferende_datum: "2026-12-31", transaktionsgrund: "ZT5" },
+    beispiel: { malo_id: MALO, lieferende_datum: "2027-01-01", transaktionsgrund: "ZT5" },
   },
   {
     command: "gpke.kuendigung.anmelden",
     pid: "55016",
-    beispiel: { malo_id: MALO, kuendigung_datum: "2026-12-31", lfa_mp_id: "9905550000010" },
+    beispiel: { malo_id: MALO, kuendigung_datum: "2027-01-01", lfa_mp_id: "9905550000010" },
   },
   {
     command: "geli.lieferbeginn.anmelden",

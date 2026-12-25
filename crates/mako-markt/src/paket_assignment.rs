@@ -161,7 +161,7 @@ pub struct AcceptedPaketSource {
 }
 
 /// Decode associated SG6 Z49/Z53 and SG8 Z01 groups, refusing missing or ambiguous values.
-#[cfg(feature = "paket-input")]
+#[cfg(feature = "utilmd-input")]
 #[must_use = "invalid Paket assignments must be refused"]
 pub fn decode_paket_changes(
     message: &edi_energy::messages::utilmd::UtilmdMessage,

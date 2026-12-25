@@ -370,7 +370,10 @@ pub async fn rehearse(
 
     let (outcome, outbox) = PROBE
         .scope(RefCell::new(None), async {
-            let outcome = super::in_rolle(&marktrolle, (desc.dispatch)(state, payload)).await;
+            let outcome = match desc.payload.check(payload) {
+                Ok(()) => super::in_rolle(&marktrolle, (desc.dispatch)(state, payload)).await,
+                Err(refusal) => Err(refusal),
+            };
             let outbox = PROBE.with(|cell| cell.borrow_mut().take());
             (outcome, outbox)
         })

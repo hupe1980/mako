@@ -33,6 +33,7 @@ import { Skeleton } from "../design/Skeleton";
 import { SourceChip } from "../design/SourceChip";
 import type { Instant } from "../format/brands";
 import { formatBusinessDate, formatInstant } from "../format/date";
+import { faktenZumCode } from "../format/fakt";
 import { formatDecimal } from "../format/money";
 import { type Katalog, useT } from "../i18n";
 import { useVorschlaege } from "../inbox/quellen";
@@ -367,7 +368,7 @@ export function Entscheiden({
 
             {gewaehlteAktion?.fakten && gewaehlteAktion.fakten.length > 0 && (
               <FaktFelder
-                fakten={gewaehlteAktion.fakten}
+                fakten={faktenZumCode(gewaehlteAktion.fakten, code)}
                 werte={fakten}
                 onChange={(feld, wert) => setFakten({ ...fakten, [feld]: wert })}
               />

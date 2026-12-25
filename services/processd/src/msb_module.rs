@@ -23,7 +23,7 @@
 //!   → GET /api/v1/msb-rahmenvertraege/check       ← marktd (Rahmenvertrag § 9 MsbG,
 //!                                                    per Sparte, NB, MSBN, Zuordnungsbeginn)
 //!   → mako_pruefung::msb::pruefe_{anmeldung,kuendigung,abmeldung}
-//!       Accept   → wim.geraetewechsel.bestaetigen [if auto_accept]
+//!       Accept   → wim.geraetewechsel.bestaetigen [Ende MSB, if auto_accept]
 //!                  else approval_queue with the WiM Frist
 //!       Reject   → wim.geraetewechsel.ablehnen with the EBD Antwortcode
 //!       Escalate → approval_queue with the WiM Frist
@@ -37,6 +37,9 @@
 //!   only a genuine 404 may become a `ZC9`.
 //! - **The Frist runs from the Übertragungstag**, which the CloudEvent carries
 //!   in `time`. Parsing time would restart every window on a redelivery.
+//! - **A Bestätigung that carries the answering party's record waits for it.**
+//!   Every one but the Bestätigung Ende MSB states `stammdaten`, so an Accept
+//!   is queued with the fact named, `auto_accept` or not.
 //! - **The Antwortcode comes from the process's own Entscheidungsbaum.** No WiM
 //!   tree publishes the GPKE codes `A02` or `A05`; a code from the wrong tree
 //!   is unparseable at the counterparty, not a softer rejection.
@@ -138,8 +141,11 @@ pub struct MsbWechselPayload {
     pub process_id: uuid::Uuid,
     pub pid: u32,
     pub malo_id: Option<String>,
+    /// Empty where a Gas order names the Gerät or only an address.
     pub melo_id: String,
-    pub market_reference: Option<mako_service::market_reference::MarketReference>,
+    /// The meter the order names, where it does.
+    pub geraetenummer: Option<String>,
+    pub market_reference: mako_service::market_reference::MarketReference,
     /// MP-ID of the MSB that sent the order — the MSBN on 55039/55042, the
     /// MSBA on 55051.
     pub msb_mp_id: String,
@@ -152,9 +158,10 @@ pub struct MsbWechselPayload {
     pub prozessdatum: Option<time::Date>,
     /// `SG4 STS+7` Transaktionsgrund, where the message carried one.
     pub transaktionsgrund: Option<String>,
-    /// Whether the order carries the Versicherung über die Beauftragung
-    /// (Kap. 2.3.2 Nr. 1 Ziff. 2).
-    pub versicherung: bool,
+    /// Whether the order carries the Versicherung (Kap. 2.3.2 Nr. 1 Ziff. 2):
+    /// `SG4 AGR+9:Z04` for the Beauftragung, or the Transaktionsgrund `ZJ4`
+    /// for a gMSB taking over for the iMS-Umbau. `None` when it states neither.
+    pub versicherung: Option<bool>,
     /// `SG4 DTM+471` — the Kündigung asks for the „nächstmöglicher Termin"
     /// rather than a fixed date. The two are answered differently
     /// (Kap. 2.2.1), so they cannot collapse into one optional date.
@@ -184,20 +191,16 @@ impl MsbWechselPayload {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_owned();
-        let msb_mp_id = data
-            .get("new_msb")
-            .or_else(|| data.get("msb_mp_id"))
-            .or_else(|| data.get("nmsb_mp_id"))
-            .or_else(|| data.get("sender"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_owned();
-        let nb_mp_id = data
-            .get("grid_operator")
-            .or_else(|| data.get("nb_mp_id"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_owned();
+        let text = |k: &str| data[k].as_str().unwrap_or_default().to_owned();
+        // The NB answers an Anmeldung and an Ende, and sent the
+        // Verpflichtungsanfrage; a Kündigung runs between the two MSB.
+        let nb_answers = NB_ANSWERED_PIDS.contains(&pid);
+        let msb_mp_id = text("partner_mp_id");
+        let nb_mp_id = match pid {
+            _ if nb_answers => text("own_mp_id"),
+            55_168 | 44_168 => text("partner_mp_id"),
+            _ => String::new(),
+        };
         let prozessdatum = data
             .get("process_date")
             .or_else(|| data.get("prozessdatum"))
@@ -207,56 +210,55 @@ impl MsbWechselPayload {
             .get("transaktionsgrund")
             .and_then(|v| v.as_str())
             .map(ToOwned::to_owned);
-        let versicherung = data
-            .get("versicherung")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false);
+        let versicherung = (data["beauftragung"] == true
+            || transaktionsgrund.as_deref() == Some("ZJ4"))
+        .then_some(true);
         let naechstmoeglicher_termin = data
             .get("naechstmoeglicher_termin")
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false);
-        if matches!(pid, 55_168 | 44_168)
-            && (data["answer_context"] != "owed"
-                || data["own_role"] != "MSB"
-                || data["sparte"] != if pid == 44_168 { "GAS" } else { "STROM" }
-                || ["melo_id", "vorgangsnummer", "own_mp_id", "partner_mp_id"]
-                    .iter()
-                    .any(|k| data[*k].as_str().is_none_or(|v| v.trim().is_empty()))
-                || data["own_mp_id"] == data["partner_mp_id"])
+        // A Gas Anmeldung for a Neuanlage, or one naming a Gerät, states no
+        // Messlokation; every other field addresses the answer.
+        if data["answer_context"] != "owed"
+            || data["own_role"] != if nb_answers { "NB" } else { "MSB" }
+            || data["sparte"] != if pid < 50_000 { "GAS" } else { "STROM" }
+            || ["vorgangsnummer", "own_mp_id", "partner_mp_id"]
+                .iter()
+                .any(|k| data[*k].as_str().is_none_or(|v| v.trim().is_empty()))
+            || data["own_mp_id"] == data["partner_mp_id"]
+            || matches!(pid, 55_168 | 44_168) && melo_id.trim().is_empty()
         {
             return None;
         }
-        let market_reference =
-            if matches!(pid, 55_168 | 44_168) || data.get("market_reference").is_some() {
-                use mako_service::market_reference::{Direction, MarketReference};
-                let reference: MarketReference =
-                    serde_json::from_value(data["market_reference"].clone()).ok()?;
-                let (sender, receiver) = match pid {
-                    55_168 | 44_168 => ("NB", "MSB"),
-                    55_039 | 44_039 => ("MSB", "MSB"),
-                    _ => ("MSB", "NB"),
-                };
-                if !reference.is_valid()
-                    || reference.direction != Direction::Inbound
-                    || reference.pruefidentifikator.as_deref() != Some(pid.to_string().as_str())
-                    || reference.sender.role != sender
-                    || reference.receiver.role != receiver
-                    || data["partner_mp_id"] != reference.sender.id
-                    || data["own_mp_id"] != reference.receiver.id
-                    || reference.transaction.as_deref() != data["vorgangsnummer"].as_str()
-                {
-                    return None;
-                }
-                Some(reference)
-            } else {
-                None
+        let market_reference = {
+            use mako_service::market_reference::{Direction, MarketReference};
+            let reference: MarketReference =
+                serde_json::from_value(data["market_reference"].clone()).ok()?;
+            let (sender, receiver) = match pid {
+                55_168 | 44_168 => ("NB", "MSB"),
+                55_039 | 44_039 => ("MSB", "MSB"),
+                _ => ("MSB", "NB"),
             };
+            if !reference.is_valid()
+                || reference.direction != Direction::Inbound
+                || reference.pruefidentifikator.as_deref() != Some(pid.to_string().as_str())
+                || reference.sender.role != sender
+                || reference.receiver.role != receiver
+                || data["partner_mp_id"] != reference.sender.id
+                || data["own_mp_id"] != reference.receiver.id
+                || reference.transaction.as_deref() != data["vorgangsnummer"].as_str()
+            {
+                return None;
+            }
+            reference
+        };
         Some(Self {
             market_reference,
             process_id,
             pid,
             malo_id,
             melo_id,
+            geraetenummer: data["geraetenummer"].as_str().map(str::to_owned),
             msb_mp_id,
             nb_mp_id,
             prozessdatum,
@@ -331,6 +333,9 @@ pub enum MsbDecisionOutcome {
         reason: String,
         /// The date the Ablehnung points the sender at (`Z12`, `Z34`, `E17`).
         abweichender_termin: Option<time::Date>,
+        /// The contract's notice period a `Z12` states beside that date
+        /// (`SG4 DTM+Z01`, UTILMD AHB Strom 2.2 Kap. 10.1, S. 672, `[16]`).
+        kuendigungsfrist: Option<mako_engine::payload::Kuendigungsfrist>,
     },
     /// Requires a human.
     Escalate {
@@ -351,6 +356,7 @@ impl From<mako_pruefung::msb::MsbEntscheidung> for MsbDecisionOutcome {
                 antwortcode: r.antwort.antwortcode.clone(),
                 reason: format!("{}: {}", r.antwort.bedeutung, r.detail),
                 abweichender_termin: r.antwort.abweichender_termin,
+                kuendigungsfrist: None,
             },
             E::Escalate { reason } => Self::Escalate { reason },
         }
@@ -464,7 +470,15 @@ async fn evaluate(
     // A MeLo-less order names no object the tree can be run against.
     if payload.melo_id.is_empty() {
         return Ok(MsbDecisionOutcome::Escalate {
-            reason: "In der Nachricht fehlt die Messlokation. Prüfe die Zuordnung zum Messstellenbetrieb.".into(),
+            reason: match &payload.geraetenummer {
+                Some(nr) => format!(
+                    "Die Nachricht nennt keine Messlokation, nur das Gerät {nr}. Suche die \
+                     Messlokation dazu und gib sie mit der Antwort an."
+                ),
+                None => "Die Nachricht nennt keine Messlokation, nur eine Anschrift. Suche die \
+                         Messlokation dazu und gib sie mit der Antwort an."
+                    .to_owned(),
+            },
         });
     }
 
@@ -504,6 +518,20 @@ async fn evaluate(
         }
 
         // ── Ende MSB (55051) — the NB answers, E_0202 ─────────────────────
+        55_051 | 44_051
+            if payload
+                .transaktionsgrund
+                .as_deref()
+                .is_some_and(mako_wim::geraetewechsel::ist_aufhebung) =>
+        {
+            Ok(MsbDecisionOutcome::Escalate {
+                reason: format!(
+                    "Der MSB hebt seine zukünftige Zuordnung zur Messlokation {} ab {prozessdatum} \
+                     auf. Prüfe, ob das der bestätigte Zuordnungsbeginn ist.",
+                    payload.melo_id
+                ),
+            })
+        }
         55_051 | 44_051 => {
             // „Die Messlokation war dem MSB nicht zugeordnet" is the Fehlerfall
             // of Kap. 2.4.1, so the question is which MSB holds the
@@ -540,7 +568,10 @@ async fn evaluate(
                 kuendigungstermin: kuendigungstermin(payload, prozessdatum),
                 vertragslage: vertragslage(vertrag.as_ref()),
             };
-            Ok(msb::pruefe_kuendigung(&anfrage).into())
+            Ok(mit_kuendigungsfrist(
+                msb::pruefe_kuendigung(&anfrage).into(),
+                vertrag.as_ref(),
+            ))
         }
 
         pid => Ok(MsbDecisionOutcome::Escalate {
@@ -551,6 +582,42 @@ async fn evaluate(
                 mako_wim::antwort_frist_werktage(pid).unwrap_or(0),
             ),
         }),
+    }
+}
+
+/// An Ablehnung `Z12` with the notice period `vertragd` computed its date
+/// from; without one the answer cannot be sent, so a person decides.
+fn mit_kuendigungsfrist(
+    outcome: MsbDecisionOutcome,
+    vertrag: Option<&serde_json::Value>,
+) -> MsbDecisionOutcome {
+    match outcome {
+        MsbDecisionOutcome::Reject {
+            antwortcode,
+            reason,
+            abweichender_termin,
+            ..
+        } if antwortcode == "Z12" => {
+            let frist = vertrag
+                .and_then(|v| v["wirksame_kuendigungsfrist_monate"].as_u64())
+                .and_then(|m| u32::try_from(m).ok())
+                .and_then(mako_engine::payload::Kuendigungsfrist::rollierend_monate);
+            if frist.is_none() {
+                return MsbDecisionOutcome::Escalate {
+                    reason: format!(
+                        "{reason}. Die Kündigungsfrist des Vertrags fehlt, ohne sie geht die \
+                         Ablehnung Z12 nicht heraus."
+                    ),
+                };
+            }
+            MsbDecisionOutcome::Reject {
+                antwortcode,
+                reason,
+                abweichender_termin,
+                kuendigungsfrist: frist,
+            }
+        }
+        other => other,
     }
 }
 
@@ -767,9 +834,9 @@ fn einrichtungsart(transaktionsgrund: Option<&str>) -> mako_pruefung::msb::Einri
 fn abmeldegrund(transaktionsgrund: Option<&str>) -> mako_pruefung::msb::Abmeldegrund {
     use mako_pruefung::msb::Abmeldegrund as A;
     match transaktionsgrund {
-        // Stilllegung / Außerbetriebnahme der Messlokation — reported after the
-        // fact, so it has no lead time at all.
-        Some("ZG9" | "ZH1" | "ZH2") => A::Ausserbetriebnahme,
+        // „Auszug wegen Stilllegung" — reported after the fact, so it has no
+        // lead time at all.
+        Some("Z33") => A::Ausserbetriebnahme,
         Some("E01") => A::AnschlussnutzerWechsel,
         _ => A::VertragsEnde,
     }
@@ -795,8 +862,12 @@ async fn dispatch(
                 melo_id = %payload.melo_id,
                 "processd MSB: Bestätigung"
             );
-            if cfg.auto_accept {
-                let (command_name, marktrolle) = geraetewechsel_answer_command(payload.pid, true);
+            let (command_name, marktrolle) = geraetewechsel_answer_command(payload.pid, true);
+            // A Bestätigung that carries the Messlokation's record waits for a
+            // person to state it: processd holds none.
+            let braucht_stammdaten =
+                crate::pg::approval::requires_assignment_data(payload.pid as i32, command_name);
+            if cfg.auto_accept && !braucht_stammdaten {
                 post_answer(
                     makod,
                     payload,
@@ -805,6 +876,7 @@ async fn dispatch(
                     antwortcode,
                     None,
                     *abweichender_termin,
+                    None,
                     "accept",
                 )
                 .await
@@ -817,7 +889,12 @@ async fn dispatch(
                     payload,
                     queue,
                     format!(
-                        "auto_accept ist aus — die Prüfung ergibt Bestätigung {antwortcode} für {}",
+                        "{} — die Prüfung ergibt Bestätigung {antwortcode} für {}",
+                        if braucht_stammdaten {
+                            "Die Bestätigung braucht die Stammdaten der Messlokation"
+                        } else {
+                            "auto_accept ist aus"
+                        },
                         msb_wechsel_process_name(payload.pid)
                     ),
                     Some(answer_body(
@@ -825,6 +902,7 @@ async fn dispatch(
                         antwortcode,
                         None,
                         *abweichender_termin,
+                        None,
                     )),
                 )
                 .await
@@ -835,6 +913,7 @@ async fn dispatch(
             antwortcode,
             reason,
             abweichender_termin,
+            kuendigungsfrist,
         } => {
             info!(
                 process_id = %payload.process_id,
@@ -852,6 +931,7 @@ async fn dispatch(
                 antwortcode,
                 Some(reason),
                 *abweichender_termin,
+                kuendigungsfrist.as_ref(),
                 "reject",
             )
             .await
@@ -872,11 +952,11 @@ async fn dispatch(
 /// The body of a Bestätigung or Ablehnung — what the automatic path posts and
 /// what a held Accept is frozen with on the approval queue.
 fn answer_address(payload: &MsbWechselPayload) -> serde_json::Value {
-    let mut address =
-        serde_json::json!({"process_id":payload.process_id,"melo_id":payload.melo_id});
-    if let Some(reference) = &payload.market_reference {
-        address["market_reference"] = serde_json::json!(reference);
+    let mut address = serde_json::json!({"process_id": payload.process_id});
+    if !payload.melo_id.is_empty() {
+        address["melo_id"] = payload.melo_id.as_str().into();
     }
+    address["market_reference"] = serde_json::json!(payload.market_reference);
     address
 }
 
@@ -885,8 +965,12 @@ fn answer_body(
     antwortcode: &str,
     bemerkung: Option<&String>,
     abweichender_termin: Option<time::Date>,
+    kuendigungsfrist: Option<&mako_engine::payload::Kuendigungsfrist>,
 ) -> serde_json::Value {
     let mut body = answer_address(payload);
+    if let Some(frist) = kuendigungsfrist {
+        body["kuendigungsfrist"] = frist.as_str().into();
+    }
     body["antwortcode"] = antwortcode.into();
     body["auto_stp"] = true.into();
     if let Some(text) = bemerkung {
@@ -916,9 +1000,16 @@ async fn post_answer(
     antwortcode: &str,
     bemerkung: Option<&String>,
     abweichender_termin: Option<time::Date>,
+    kuendigungsfrist: Option<&mako_engine::payload::Kuendigungsfrist>,
     idem_kind: &str,
 ) -> anyhow::Result<()> {
-    let body = answer_body(payload, antwortcode, bemerkung, abweichender_termin);
+    let body = answer_body(
+        payload,
+        antwortcode,
+        bemerkung,
+        abweichender_termin,
+        kuendigungsfrist,
+    );
     let cmd = mako_markt::makod_client::ForwardCommand {
         marktrolle: Some(marktrolle.to_owned()),
         command: command_name.to_owned(),
@@ -1086,12 +1177,45 @@ mod tests {
     use time::Month;
     use uuid::Uuid;
 
+    /// `process.initiated` as makod publishes it for an owed answer; `data`
+    /// overrides the addressed context.
     fn ev(pid: u32, data: serde_json::Value, time: &str) -> serde_json::Value {
+        let own_role = if NB_ANSWERED_PIDS.contains(&pid) {
+            "NB"
+        } else {
+            "MSB"
+        };
+        let partner_role = if matches!(pid, 55_168 | 44_168) {
+            "NB"
+        } else {
+            "MSB"
+        };
+        let mut merged = serde_json::json!({
+            "own_mp_id": "9900987654321",
+            "partner_mp_id": "9900357000004",
+            "own_role": own_role,
+            "sparte": if pid < 50_000 { "GAS" } else { "STROM" },
+            "answer_context": "owed",
+            "vorgangsnummer": "vorgang-1",
+        });
+        for (k, v) in data.as_object().unwrap() {
+            merged[k] = v.clone();
+        }
+        if merged["market_reference"].is_null() {
+            merged["market_reference"] = serde_json::json!({
+                "sender": { "role": partner_role, "id": merged["partner_mp_id"] },
+                "receiver": { "role": own_role, "id": merged["own_mp_id"] },
+                "direction": "inbound",
+                "document": "BGM-1",
+                "transaction": merged["vorgangsnummer"],
+                "pruefidentifikator": pid.to_string(),
+            });
+        }
         serde_json::json!({
             "makopid": pid,
             "subject": Uuid::new_v4().to_string(),
             "time": time,
-            "data": data,
+            "data": merged,
         })
     }
 
@@ -1165,10 +1289,8 @@ mod tests {
     #[test]
     fn a_stilllegung_has_no_lead_time_and_a_shorter_weiterverpflichtung() {
         use mako_pruefung::msb::Abmeldegrund as A;
-        for grund in ["ZG9", "ZH1", "ZH2"] {
-            assert_eq!(abmeldegrund(Some(grund)), A::Ausserbetriebnahme, "{grund}");
-            assert!(!abmeldegrund(Some(grund)).hat_mindestvorlauffrist());
-        }
+        assert_eq!(abmeldegrund(Some("Z33")), A::Ausserbetriebnahme);
+        assert!(!abmeldegrund(Some("Z33")).hat_mindestvorlauffrist());
         assert_eq!(abmeldegrund(Some("E01")), A::AnschlussnutzerWechsel);
         assert_eq!(
             abmeldegrund(Some("E01")).max_weiterverpflichtung_monate(),
@@ -1358,7 +1480,7 @@ mod tests {
                 msbn_mp_id: "9900000000003".to_owned(),
                 gewuenschter_zuordnungsbeginn: beginn,
                 einrichtungsart: msb::Einrichtungsart::BestehenderMessstellenbetrieb,
-                versicherung_liegt_vor: versicherung,
+                versicherung_liegt_vor: Some(versicherung),
                 melo_bekannt: bekannt,
                 msb_rahmenvertrag: Some(msb::RahmenvertragBefund::Abgeschlossen),
             };
@@ -1397,7 +1519,7 @@ mod tests {
                 msbn_mp_id: "9900000000003".to_owned(),
                 gewuenschter_zuordnungsbeginn: beginn,
                 einrichtungsart: msb::Einrichtungsart::BestehenderMessstellenbetrieb,
-                versicherung_liegt_vor: true,
+                versicherung_liegt_vor: Some(true),
                 melo_bekannt: Some(true),
                 msb_rahmenvertrag: Some(msb::RahmenvertragBefund::Abgeschlossen),
             },
@@ -1563,10 +1685,9 @@ mod tests {
             serde_json::json!({
                 "malo_id": "51238696012",
                 "melo_id": "DE0001234567890123456789012345678",
-                "new_msb": "9900357000004",
-                "grid_operator": nb,
+                "own_mp_id": nb,
                 "process_date": "2026-04-01",
-                "versicherung": true,
+                "beauftragung": true,
             }),
             "2026-03-02T08:30:00Z",
         ))
@@ -1667,17 +1788,20 @@ mod tests {
         );
     }
 
-    /// An order that names no NB has no contract to look up: the Vertragslage
-    /// is unknown and the Anmeldung escalates — never a confirmation, and no
-    /// lookup under a key `marktd` would refuse on every redelivery.
+    /// An order under a code that is no 13-digit MP-ID has no contract to look
+    /// up: the Vertragslage is unknown and the Anmeldung escalates — never a
+    /// confirmation, and no lookup under a key `marktd` would refuse on every
+    /// redelivery.
     #[tokio::test]
-    async fn an_order_without_an_nb_escalates_without_a_lookup() {
+    async fn an_order_under_a_malformed_mp_id_escalates_without_a_lookup() {
         let stub = Stub {
             abgeschlossen: true,
             ..Stub::default()
         };
         let marktd = stub_marktd(stub.clone()).await;
-        let outcome = evaluate(&msb_cfg(), &anmeldung(55_042, ""), &marktd)
+        let mut order = anmeldung(55_042, "9900987654321");
+        order.nb_mp_id = "99009876".to_owned();
+        let outcome = evaluate(&msb_cfg(), &order, &marktd)
             .await
             .expect("no marktd failure");
         assert!(
@@ -1685,6 +1809,102 @@ mod tests {
             "{outcome:?}"
         );
         assert!(stub.asked.lock().unwrap().is_empty());
+    }
+
+    /// An Anmeldung that states neither the Beauftragung nor `ZJ4` escalates:
+    /// `ZB6` refuses a Versicherung that is absent, and an order that is silent
+    /// about it is a question for a person.
+    #[tokio::test]
+    async fn an_anmeldung_silent_about_the_versicherung_escalates() {
+        let marktd = stub_marktd(Stub {
+            abgeschlossen: true,
+            ..Stub::default()
+        })
+        .await;
+        let mut order = anmeldung(55_042, "9900987654321");
+        order.versicherung = None;
+        let outcome = evaluate(&msb_cfg(), &order, &marktd).await.unwrap();
+        assert!(
+            matches!(outcome, MsbDecisionOutcome::Escalate { .. }),
+            "{outcome:?}"
+        );
+    }
+
+    /// The Aufhebung einer zukünftigen Zuordnung names a confirmed Beginn, not
+    /// a Zuordnungsende, so the 20 WT Vorlauf of the Ende does not apply and a
+    /// person compares the date.
+    #[tokio::test]
+    async fn an_aufhebung_is_not_measured_as_an_ende() {
+        let marktd = stub_marktd(Stub::default()).await;
+        for grund in ["ZG9", "ZH1", "ZH2"] {
+            let order = MsbWechselPayload::parse(&ev(
+                55_051,
+                serde_json::json!({
+                    "melo_id": "DE0001234567890123456789012345678",
+                    "process_date": "2026-03-04",
+                    "transaktionsgrund": grund,
+                }),
+                "2026-03-02T08:30:00Z",
+            ))
+            .expect("parses");
+            let outcome = evaluate(&msb_cfg(), &order, &marktd).await.unwrap();
+            let MsbDecisionOutcome::Escalate { reason } = outcome else {
+                panic!("{grund}: {outcome:?}")
+            };
+            assert!(reason.contains("Zuordnungsbeginn"), "{reason}");
+        }
+    }
+
+    /// `Z12` states the Kündigungsfrist beside the date; without one the
+    /// Ablehnung does not validate, so it goes to a person.
+    #[test]
+    fn a_z12_carries_the_contracts_kuendigungsfrist_or_escalates() {
+        let z12 = || MsbDecisionOutcome::Reject {
+            antwortcode: "Z12".to_owned(),
+            reason: "Vertragsbindung".to_owned(),
+            abweichender_termin: None,
+            kuendigungsfrist: None,
+        };
+        let vertrag = serde_json::json!({ "wirksame_kuendigungsfrist_monate": 1 });
+        assert!(matches!(
+            mit_kuendigungsfrist(z12(), Some(&vertrag)),
+            MsbDecisionOutcome::Reject {
+                kuendigungsfrist: Some(_),
+                ..
+            }
+        ));
+        assert!(matches!(
+            mit_kuendigungsfrist(z12(), Some(&serde_json::json!({}))),
+            MsbDecisionOutcome::Escalate { .. }
+        ));
+    }
+
+    /// An event whose context does not address this order is not read: every
+    /// one of the eight PIDs names its own pair of roles.
+    #[test]
+    fn every_order_is_read_only_with_its_own_roles() {
+        for &pid in NB_ANSWERED_PIDS.iter().chain(MSB_ANSWERED_PIDS) {
+            let event = ev(
+                pid,
+                serde_json::json!({ "melo_id": "DE0001234567890123456789012345678" }),
+                "2026-03-02T08:30:00Z",
+            );
+            assert!(MsbWechselPayload::parse(&event).is_some(), "{pid}");
+            for (pointer, wrong) in [
+                ("/data/own_role", "LF"),
+                ("/data/answer_context", "not_owed"),
+                ("/data/market_reference/sender/role", "LF"),
+                ("/data/partner_mp_id", "9900000000003"),
+                ("/data/vorgangsnummer", "vorgang-2"),
+            ] {
+                let mut wrong_event = event.clone();
+                *wrong_event.pointer_mut(pointer).unwrap() = wrong.into();
+                assert!(
+                    MsbWechselPayload::parse(&wrong_event).is_none(),
+                    "{pid}: {pointer}"
+                );
+            }
+        }
     }
 
     /// A Gas contract still to be adapted to the Fassung GeLi Gas 3.0 Tenor 15

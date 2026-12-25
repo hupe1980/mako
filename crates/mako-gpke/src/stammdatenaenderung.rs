@@ -127,13 +127,13 @@ impl StammdatenObjekt {
         })
     }
 
-    /// Whether `marktd` holds typed columns this object's Änderung patches.
+    /// Whether `marktd` holds what this object's Änderung patches.
     ///
-    /// The Lokationsbündelstruktur and the Daten auf individuelle Bestellung
-    /// have none, so their Änderung is answered without an apply intent.
+    /// The Daten auf individuelle Bestellung have nothing there, so their
+    /// Änderung is answered without an apply intent.
     #[must_use]
     pub fn hat_marktd_spalten(self) -> bool {
-        !matches!(self, Self::Lokationsbuendel | Self::IndividuelleBestellung)
+        self != Self::IndividuelleBestellung
     }
 
     /// Stable wire label.
@@ -614,10 +614,10 @@ mod paket_tests;
 /// Build the `ProcessCompleted` outbox payload that drives the marktd apply.
 ///
 /// Emitted for any object carrying a non-empty patch; `marktd` dispatches by the
-/// `objekt` marker to the matching typed-column patch (`patch_stammdaten` on the
-/// MaLo/MeLo/NeLo/Tranche repository). The `malo_id` key carries the object's own
-/// location id (the SG5 `LOC`/IDE object id), which is the MaLo id for MaLo
-/// objects and the MeLo/NeLo/Tranche id otherwise.
+/// `objekt` marker to that object's write. The `malo_id` key carries the
+/// object's own location id (the SG5 `LOC`/IDE object id) — the MaLo for a
+/// Marktlokation and a Lokationsbündel — and `sender` the Verantwortlicher
+/// whose authority marktd checks.
 fn apply_outbox(data: &StammdatenData, patch: &serde_json::Value) -> PendingOutbox {
     PendingOutbox::new(
         "ProcessCompleted",
@@ -626,11 +626,27 @@ fn apply_outbox(data: &StammdatenData, patch: &serde_json::Value) -> PendingOutb
             "pid":             data.pruefidentifikator.as_u32(),
             "malo_id":         data.location_id.as_str(),
             "objekt":          data.objekt.as_str(),
+            "sender":          data.sender.as_str(),
             "aenderungsdatum": data.aenderungsdatum,
             "stammdaten_patch": patch,
             "paket": data.paket,
         }),
     )
+}
+
+/// Whether `patch` is exactly `{"lokationsbuendel": <BuendelAenderung>}` — the
+/// one shape a 55173 / 55175 apply intent carries.
+fn ist_buendel_patch(patch: &serde_json::Value) -> bool {
+    patch.as_object().is_some_and(|o| {
+        o.len() == 1
+            && o.get("lokationsbuendel").is_some_and(|b| {
+                serde_json::from_value::<mako_markt::lokationsbuendel::BuendelAenderung>(b.clone())
+                    .is_ok_and(|b| {
+                        !b.zeitraeume.is_empty()
+                            && b.zeitraeume.iter().all(|z| !z.objekte.is_empty())
+                    })
+            })
+    })
 }
 
 /// GPKE Teil 4 Stammdatenänderung workflow (PIDs 55615–55694, 55109/55110).
@@ -838,6 +854,13 @@ impl Workflow for GpkeStammdatenaenderungWorkflow {
                     return Ok(WorkflowOutput::with_outbox(events, outbox));
                 }
 
+                // A Verstoss is answered above; a message that passed carries
+                // its decoded bündel or never reaches the workflow.
+                if objekt == StammdatenObjekt::Lokationsbuendel && !ist_buendel_patch(&patch) {
+                    return Err(WorkflowError::rejected(format!(
+                        "PID {pid} requires the decoded Lokationsbündelstruktur as its only patch",
+                    )));
+                }
                 events.push(StammdatenEvent::ValidationPassed {
                     message_ref: message_ref.clone(),
                 });
@@ -852,12 +875,11 @@ impl Workflow for GpkeStammdatenaenderungWorkflow {
                     .caused_by(1),
                 ];
 
-                // Apply the extracted attribute change to marktd. Object-generic:
-                // any object with a non-empty patch emits an `objekt`-tagged
-                // apply intent, and `marktd` routes it to the matching
-                // typed-column `patch_stammdaten` (MaLo/MeLo/NeLo/Tranche). SR/TR
-                // carry no grounded generic attributes (source-gated), so their
-                // patch is empty and they are acknowledged without an apply.
+                // Apply the extracted change to marktd: any object with a
+                // non-empty patch emits an `objekt`-tagged apply intent, which
+                // `marktd` routes to that object's columns — a Lokationsbündel to
+                // its objects' Objektcodes and its edges' structure code. An
+                // empty patch is acknowledged without an apply.
                 if paket.is_some()
                     || objekt.hat_marktd_spalten()
                         && patch.as_object().is_some_and(|o| !o.is_empty())
@@ -1199,7 +1221,8 @@ mod tests {
             assert!(!is_aenderung_pid(pid) && rueckmeldung_pid_for(pid).is_none());
             assert!(!STAMMDATEN_PAIRS.iter().any(|(_, r, _)| *r == pid), "{pid}");
         }
-        assert!(!StammdatenObjekt::Lokationsbuendel.hat_marktd_spalten());
+        assert!(StammdatenObjekt::Lokationsbuendel.hat_marktd_spalten());
+        assert!(!StammdatenObjekt::IndividuelleBestellung.hat_marktd_spalten());
         assert_eq!(StammdatenObjekt::Lokationsbuendel.loc_qualifier(), None);
     }
 
@@ -1277,6 +1300,46 @@ mod tests {
             out.outbox[1].payload["stammdaten_patch"]["netzebene"],
             "NSP"
         );
+    }
+
+    /// A received Änderung der Lokationsbündelstruktur is applied to marktd:
+    /// its one patch is the decoded bündel, and anything else is refused
+    /// rather than acknowledged without the structure.
+    #[test]
+    fn a_received_bundle_change_is_applied_and_a_hollow_one_refused() {
+        let buendel = serde_json::json!({ "lokationsbuendel": { "zeitraeume": [{
+            "ab": "2027-01-01",
+            "struktur": "9992000000026",
+            "objekte": [{ "typ": "MALO", "id": "51238696012", "objektcode": "9992000001016" }],
+        }]}});
+        let with_verdict = |patch: serde_json::Value, ok: bool| {
+            let mut cmd = receive_malo_cmd(patch, ok);
+            if let StammdatenCommand::ReceiveAenderung { pid: p, .. } = &mut cmd {
+                *p = pid(55173);
+            }
+            GpkeStammdatenaenderungWorkflow::handle(&StammdatenState::New, cmd)
+        };
+        let with = |patch| with_verdict(patch, true);
+        let out = with(buendel.clone()).unwrap();
+        assert_eq!(out.outbox[1].message_type.as_ref(), "ProcessCompleted");
+        assert_eq!(out.outbox[1].payload["objekt"], "LOKATIONSBUENDEL");
+        assert_eq!(out.outbox[1].payload["stammdaten_patch"], buendel);
+
+        let mut extra = buendel.clone();
+        extra["netzebene"] = "NSP".into();
+        for hollow in [
+            serde_json::json!({}),
+            extra,
+            serde_json::json!({ "lokationsbuendel": { "zeitraeume": [] }}),
+            serde_json::json!({ "lokationsbuendel": { "zeitraeume": [{
+                "ab": "2027-01-01", "struktur": null, "objekte": [] }]}}),
+        ] {
+            assert!(with(hollow.clone()).is_err(), "{hollow}");
+        }
+
+        // A message that fails the AHB carries no bündel, and is answered.
+        let out = with_verdict(serde_json::json!({}), false).unwrap();
+        assert_eq!(out.outbox[0].payload["error_code"], "Z29");
     }
 
     #[test]

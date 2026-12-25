@@ -107,15 +107,7 @@ async fn door(command: &str, body: &serde_json::Value) -> (Vec<String>, String, 
     let sent = utilmd(&state).await;
     assert_eq!(sent.len(), 1, "{command}: one UTILMD");
     let edi = wire(&sent[0]);
-    let parsed = edi_energy::parse(&edi.chars().map(|c| c as u8).collect::<Vec<u8>>())
-        .expect("the UTILMD parses back");
-    let report = edi_energy::EdiEnergyMessage::validate_on_date(&parsed, mako_fristen::heute())
-        .expect("validates");
-    let mut found: Vec<String> = report
-        .errors()
-        .iter()
-        .map(|e| e.message.to_string())
-        .collect();
+    let mut found = crate::orchestrator::edifact_renderer::sending_refusals(&edi);
     if !found.is_empty() {
         found.push(edi.replace('\'', "'\n"));
     }
@@ -294,6 +286,7 @@ async fn a_55004_from_the_door_passes_its_profile() {
             found.join("\n")
         );
         assert_eq!(recipient, NB_MP_ID);
+        assert!(edi.contains("RFF+Z13:55004'"), "{edi}");
         assert!(
             edi.contains(&format!("STS+7++{grund}+{ergaenzung}'")),
             "{edi}"
@@ -356,6 +349,7 @@ async fn a_55016_goes_to_the_altlieferant_and_passes_its_profile() {
     let (found, recipient, edi) = door("gpke.kuendigung.anmelden", &body).await;
     assert!(found.is_empty(), "55016:\n{}", found.join("\n"));
     assert_eq!(recipient, LFA_MP_ID);
+    assert!(edi.contains("RFF+Z13:55016'"), "{edi}");
     assert!(edi.contains(&format!("NAD+MR+{LFA_MP_ID}::293'")), "{edi}");
 
     let state = lf_state().await;
@@ -637,4 +631,210 @@ async fn continuation_pins_the_operator_at_berlin_midnight() {
     assert!(utilmd(&state).await.is_empty());
     resume(&body).await.unwrap();
     assert_eq!(&*utilmd(&state).await[0].recipient, NB_MP_ID);
+}
+
+/// The Lieferant withdraws an unanswered Anfrage of each category with a
+/// 55022 its column accepts, and the receiver's 55023 / 55024 reaches that
+/// Anfrage by the 55022's `IDE+24` and `BGM` category alone (UTILMD AHB Strom
+/// 2.2 Kap. 9.6): a 55023 withdraws it, a 55024 leaves it waiting. An answer
+/// naming another Vorgang, another category or another party reaches nothing.
+#[tokio::test]
+async fn the_lf_withdraws_an_unanswered_anfrage_and_applies_the_addressed_answer() {
+    use crate::ingest_dispatcher::{EdifactIngestDispatcher, IngestOutcome};
+    use edi_energy::profile::SkeletonParties;
+    use mako_gpke::lf_anmeldung::{GpkeLfAnmeldungWorkflow, LfAnmeldungState};
+
+    let abmeldung = serde_json::json!({
+        "malo_id": MALO_ID, "lieferende_datum": "2026-12-31", "transaktionsgrund": "ZT5"
+    });
+    let kuendigung = serde_json::json!({
+        "malo_id": MALO_ID, "kuendigung_datum": "2026-12-31", "lfa_mp_id": LFA_MP_ID
+    });
+    for (request, respondent, body, date_field, category) in [
+        (
+            55001,
+            NB_MP_ID,
+            anmeldung(Some("E03")),
+            "lieferbeginn_datum",
+            "E01",
+        ),
+        (55004, NB_MP_ID, abmeldung, "lieferende_datum", "E02"),
+        (55016, LFA_MP_ID, kuendigung, "kuendigung_datum", "E35"),
+    ] {
+        for (pid, code) in [(55_023, "E15"), (55_024, "ZE1")] {
+            let state = lf_state().await;
+            let storno = serde_json::json!({ "malo_id": MALO_ID });
+            let nothing_open = dispatch_command(
+                &state,
+                mako_engine::envelope::Akteur::System,
+                "gpke.stornierung.initiieren",
+                &storno,
+            )
+            .await;
+            assert!(
+                matches!(&nothing_open, Err(DispatchError::InvalidPayload(m)) if m.contains("no unanswered Anfrage")),
+                "{nothing_open:?}"
+            );
+            let DispatchOutcome::Spawned {
+                process_id: expected,
+            } = als(
+                mako_engine::envelope::Akteur::System,
+                gpke::dispatch_lf_anmeldung(&state, &body, request, date_field),
+            )
+            .await
+            .unwrap()
+            else {
+                panic!("expected the Anfrage {request}")
+            };
+            let original = utilmd(&state).await[0].payload["vorgangsnummer"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let outcome = dispatch_command(
+                &state,
+                mako_engine::envelope::Akteur::System,
+                "gpke.stornierung.initiieren",
+                &storno,
+            )
+            .await
+            .unwrap();
+            assert!(
+                matches!(outcome, DispatchOutcome::Dispatched { process_id } if process_id == expected),
+                "{request}: the 55022 belongs to its Anfrage"
+            );
+            let sent = utilmd(&state).await;
+            let cancellation = sent
+                .iter()
+                .find(|msg| msg.payload["pid"] == 55_022)
+                .expect("the 55022 is queued");
+            assert_eq!(cancellation.recipient.as_ref(), respondent, "{request}");
+            let edi = wire(cancellation);
+            let found = crate::orchestrator::edifact_renderer::sending_refusals(&edi);
+            assert!(found.is_empty(), "{request}: {found:#?}\n{edi}");
+            assert!(edi.contains(&format!("BGM+{category}+")), "{edi}");
+            assert!(edi.contains(&format!("RFF+ACW:{original}'")), "{edi}");
+            assert!(edi.contains("STS+7++E05'"), "{edi}");
+            let tn = cancellation.payload["vorgangsnummer"].as_str().unwrap();
+            // A second 55022 waits for the answer to the first.
+            assert!(
+                dispatch_command(
+                    &state,
+                    mako_engine::envelope::Akteur::System,
+                    "gpke.stornierung.initiieren",
+                    &storno,
+                )
+                .await
+                .is_err(),
+                "{request}: one Stornierung at a time"
+            );
+
+            let code_id = edi_energy::Pruefidentifikator::new(pid).unwrap();
+            let profile = edi_energy::ReleaseRegistry::global()
+                .all_profiles()
+                .iter()
+                .filter(|profile| profile.has_anwendungsfall(code_id))
+                .max_by_key(|profile| profile.valid_from())
+                .unwrap();
+            let bytes = profile
+                .skeleton_interchange(
+                    profile.anwendungsfall(pid).unwrap(),
+                    &SkeletonParties {
+                        sender: respondent.into(),
+                        receiver: LF_MP_ID.into(),
+                    },
+                )
+                .unwrap();
+            let skeleton = String::from_utf8_lossy(&bytes).into_owned();
+            let set = |wire: &str, segment: &str, value: &str| {
+                let (head, rest) = wire
+                    .split_once(segment)
+                    .unwrap_or_else(|| panic!("{pid} lacks {segment}: {wire}"));
+                let (_, tail) = rest.split_once('\'').unwrap();
+                format!("{head}{segment}{value}'{tail}")
+            };
+            let liste = mako_gpke::lf_stornierung::codeliste(pid).unwrap();
+            let answer = set(&skeleton, "RFF+TN:", tn);
+            let answer = set(&answer, "STS+E01++", &format!("{code}:{liste}"));
+            let (head, rest) = answer.split_once("BGM+").unwrap();
+            let (_, tail) = rest.split_once('+').unwrap();
+            let answer = format!("{head}BGM+{category}+{tail}");
+            let other_category = if category == "E01" { "E02" } else { "E01" };
+            let dispatcher = EdifactIngestDispatcher::new(
+                state.store.clone(),
+                state.snapshot_store.clone(),
+                100,
+                state.tenant_id,
+            );
+            for (wire, matching) in [
+                (answer.replace(tn, &original), false),
+                (answer.replace(respondent, "9908888000001"), false),
+                (
+                    answer.replace(
+                        &format!("BGM+{category}+"),
+                        &format!("BGM+{other_category}+"),
+                    ),
+                    false,
+                ),
+                (answer.replace("RFF+TN:", "RFF+ACW:"), false),
+                (answer.clone(), true),
+            ] {
+                let msg = edi_energy::parse(wire.as_bytes()).unwrap();
+                let verdict = dispatcher
+                    .dispatch(
+                        &msg,
+                        mako_gpke::lf_anmeldung::WORKFLOW_NAME,
+                        pid,
+                        time::OffsetDateTime::now_utc(),
+                    )
+                    .await;
+                if matching {
+                    assert!(
+                        matches!(verdict, Ok(IngestOutcome::Dispatched { process_id, .. }) if process_id == expected),
+                        "{request}/{pid}: {verdict:?}\n{wire}"
+                    );
+                } else {
+                    assert!(
+                        matches!(verdict, Err(_) | Ok(IngestOutcome::Skipped { .. })),
+                        "{request}/{pid}: {verdict:?}"
+                    );
+                }
+            }
+            let identity = find_identity(&state, MALO_ID, mako_gpke::lf_anmeldung::WORKFLOW_NAME)
+                .await
+                .unwrap();
+            let current =
+                mako_engine::process::Process::<GpkeLfAnmeldungWorkflow, _>::from_identity(
+                    state.store.clone(),
+                    identity,
+                )
+                .state()
+                .await
+                .unwrap();
+            if pid == 55_023 {
+                assert!(
+                    matches!(current, LfAnmeldungState::Storniert(_)),
+                    "{request}: {current:?}"
+                );
+                // The withdrawn Anfrage no longer holds the Marktlokation.
+                als(
+                    mako_engine::envelope::Akteur::System,
+                    gpke::dispatch_lf_anmeldung(&state, &body, request, date_field),
+                )
+                .await
+                .unwrap_or_else(|e| panic!("{request}: a new Anfrage after the 55023: {e:?}"));
+            } else {
+                assert!(
+                    matches!(current, LfAnmeldungState::Pending(_)),
+                    "{request}: {current:?}"
+                );
+                assert_eq!(
+                    current
+                        .stornierung()
+                        .and_then(|s| s.antwort.as_ref())
+                        .map(|a| a.code.as_str()),
+                    Some(code)
+                );
+            }
+        }
+    }
 }

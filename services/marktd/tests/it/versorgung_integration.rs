@@ -1614,9 +1614,10 @@ async fn fall_b_announces_the_uncovered_interval() {
         .iter()
         .find(|e| e.ce_type == mako_events::markt::VERSORGUNG_GAP_DETECTED)
         .expect("a Fall-b confirmation must announce the interval it leaves");
-    // Half-open at both ends the way the Lieferende route reports it: the first
-    // unsupplied day, and the day supply resumes.
-    assert_eq!(gap.data["gap_from"], "2026-09-16");
+    // The LFA ends zum 15.09., so the 14.09. is the last supplied day. Half-open
+    // the way the Lieferende route reports it: the first unsupplied day, and
+    // the day supply resumes.
+    assert_eq!(gap.data["gap_from"], "2026-09-15");
     assert_eq!(gap.data["gap_until"], "2026-10-01");
     assert_eq!(gap.data["malo_id"], m.to_string());
 
@@ -1736,7 +1737,7 @@ async fn the_nbs_55002_in_fall_b_opens_the_gap() {
     }
     tx.commit().await.expect("commit");
     assert_eq!(gaps.len(), 1, "one interval, announced once");
-    assert_eq!(gaps[0].data["gap_from"], "2026-09-16");
+    assert_eq!(gaps[0].data["gap_from"], "2026-09-15");
     assert_eq!(gaps[0].data["gap_until"], "2026-10-01");
 
     // The Bestätigung made the LFN the supplier of record.
@@ -2084,6 +2085,9 @@ fn gnb_answers_a_gas_anmeldung(
             obligations: vec![],
             displacements: None,
             stammdaten: mako_engine::payload::Stammdaten::default(),
+            termin: None,
+            kuendigungsangaben: mako_engine::lf_vorgang::Kuendigungsangaben::default(),
+            ablehnung: mako_geli_gas::lieferbeginn::AnmeldungAblehnung::default(),
         },
     )
     .expect("the answer is queued");
@@ -2288,7 +2292,7 @@ async fn a_55005_from_both_sides_announces_the_gap_once() {
                 location_id: MaLo::new(MALO),
                 document_date: "20261020".to_owned(),
                 fixed_term: None,
-                process_date: "20261130".to_owned(),
+                process_date: "20261201".to_owned(),
                 bilanzierungsgebiet: None,
                 bilanzkreis: None,
                 bilanzierungsmethode: None,
@@ -2338,10 +2342,11 @@ async fn a_55005_from_both_sides_announces_the_gap_once() {
             LfAnmeldungState::New,
             &LfAnmeldungEvent::Initiated {
                 pruefidentifikator: Pruefidentifikator::new(55_004).expect("pid"),
+                vorgangsnummer: "T-1".to_owned(),
                 location_id: MaLo::new(MALO),
                 sender: MarktpartnerCode::new("9911111111111"),
                 receiver: MarktpartnerCode::new(NB),
-                process_date: "20261130".to_owned(),
+                process_date: "20261201".to_owned(),
             },
         );
         let out = W::handle(
@@ -2385,7 +2390,7 @@ fn nb_ends_the_zuordnung(antwort: Option<u32>) -> Vec<(&'static str, u32, serde_
             sender: MarktpartnerCode::new(NB),
             receiver: MarktpartnerCode::new("9911111111111"),
             location_id: MaLo::new(MALO),
-            zuordnungsende: "20261130".to_owned(),
+            zuordnungsende: "20261201".to_owned(),
             transaktionsgrund: "ZQ7".to_owned(),
             transaktionsgrund_ergaenzung: "ZW4".to_owned(),
             vorgangsnummer: "VG-1".to_owned(),
@@ -2442,6 +2447,8 @@ async fn an_unanswered_55007_ends_the_supply_on_the_zuordnungsende() {
     let vs = PgVersorgungsStatusRepository::new(pool.clone());
     let after = vs.find(&malo(), TENANT).await.expect("find").expect("row");
     assert_eq!(after.lf_mp_id(), None, "the LF's Zuordnung ended");
+    // Ended zum 01.12.: the 30.11. is the last supplied day, so a successor
+    // beginning on 01.12. does not overlap it.
     assert_eq!(after.lieferende, Some(date!(2026 - 11 - 30)));
     assert!(
         derived
@@ -2484,7 +2491,7 @@ async fn a_supply_event_without_its_nb_never_records_the_tenant() {
 
     let (pool, _pg) = crate::test_pool().await;
     let m = malo();
-    let lieferende = serde_json::json!({ "pid":55005,"malo_id": m.to_string(), "process_date": "20261031", "old_supplier":"9911111111111","accepted":true,"outcome":"accepted" });
+    let lieferende = serde_json::json!({ "pid":55005,"malo_id": m.to_string(), "process_date": "20261101", "old_supplier":"9911111111111","accepted":true,"outcome":"accepted" });
 
     // No NB anywhere: the Lieferende is skipped, no row is written.
     let mut tx = pool.begin().await.expect("begin");
@@ -2559,7 +2566,7 @@ async fn signed_lieferende_requires_one_supplier_and_complete_evidence() {
         "specversion":"1.0","id":uuid::Uuid::new_v4(),"subject":uuid::Uuid::new_v4(),
         "source":mako_service::cloudevent::engine_source(OWNER),"type":mako_events::mako::PROCESS_COMPLETED,
         "time":"2026-10-10T08:00:00Z","makopid":55005,
-        "data":{"pid":55005,"malo_id":MALO,"old_supplier":"9911111111111","process_date":"20261031","accepted":true,"outcome":"accepted"}
+        "data":{"pid":55005,"malo_id":MALO,"old_supplier":"9911111111111","process_date":"20261101","accepted":true,"outcome":"accepted"}
     });
     for (path, value, status) in [
         ("/source", json!(mako_service::source("edmd", OWNER)), 401),

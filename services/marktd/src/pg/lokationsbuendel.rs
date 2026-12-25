@@ -14,8 +14,8 @@ use mako_markt::{
     domain::Lokationstyp,
     error::MdmError,
     lokationsbuendel::{
-        BuendelAngaben, BuendelObjekt, BuendelZaehler, BuendelZuordnung, MaloLokationsbuendel,
-        Profilverfahren,
+        BuendelAenderung, BuendelAngaben, BuendelObjekt, BuendelZaehler, BuendelZeitraum,
+        BuendelZuordnung, MaloLokationsbuendel, Profilverfahren,
     },
 };
 use sqlx::{PgPool, Row};
@@ -87,6 +87,141 @@ impl PgLokationsbuendelRepository {
         .await
         .map_err(super::write_error)?;
         Ok(())
+    }
+
+    /// Apply a received Änderung der Lokationsbündelstruktur (UTILMD 55173 /
+    /// 55175) on the caller's transaction, one Zeitraum after the other in
+    /// date order: from each Zeitraum's begin `ab`, every edge between two of
+    /// its objects valid on `ab` carries its structure — an edge that began
+    /// earlier is closed at `ab` and continued by one with the new code, so a
+    /// read before `ab` still sees the old structure. An object's Objektcode
+    /// (none under `RFF+Z39`) is undated, so it is the last Zeitraum's.
+    /// Returns whether marktd held any object.
+    ///
+    /// # Errors
+    ///
+    /// [`MdmError::Internal`] on a SQL failure.
+    pub async fn apply_aenderung_tx(
+        conn: &mut sqlx::PgConnection,
+        tenant: &str,
+        aenderung: &BuendelAenderung,
+    ) -> Result<bool, MdmError> {
+        super::formula::lock(conn, tenant)
+            .await
+            .map_err(super::write_error)?;
+        let mut zeitraeume: Vec<&BuendelZeitraum> = aenderung.zeitraeume.iter().collect();
+        zeitraeume.sort_by_key(|z| z.ab);
+        let mut held = false;
+        for zeitraum in zeitraeume {
+            held |= Self::apply_zeitraum_tx(conn, tenant, zeitraum).await?;
+        }
+        Ok(held)
+    }
+
+    /// One Zeitraum of [`Self::apply_aenderung_tx`], under its lock.
+    async fn apply_zeitraum_tx(
+        conn: &mut sqlx::PgConnection,
+        tenant: &str,
+        zeitraum: &BuendelZeitraum,
+    ) -> Result<bool, MdmError> {
+        let ab = zeitraum.ab;
+        let mut held = 0;
+        for o in &zeitraum.objekte {
+            let sql = match o.typ {
+                Lokationstyp::Malo => {
+                    r"UPDATE malo SET lokationsbuendel_objektcode = $2,
+                          data = CASE WHEN $2::text IS NULL THEN data - 'lokationsbuendelObjektcode'
+                                      ELSE jsonb_set(data, '{lokationsbuendelObjektcode}', to_jsonb($2::text)) END,
+                          updated_at = now()
+                      WHERE malo_id = $1"
+                }
+                Lokationstyp::Melo => {
+                    r"UPDATE melo SET lokationsbuendel_objektcode = $2,
+                          data = CASE WHEN $2::text IS NULL THEN data - 'lokationsbuendelObjektcode'
+                                      ELSE jsonb_set(data, '{lokationsbuendelObjektcode}', to_jsonb($2::text)) END,
+                          updated_at = now()
+                      WHERE melo_id = $1"
+                }
+                Lokationstyp::Nelo => {
+                    r"UPDATE nelo SET
+                          data = CASE WHEN $2::text IS NULL THEN data - 'lokationsbuendelObjektcode'
+                                      ELSE jsonb_set(data, '{lokationsbuendelObjektcode}', to_jsonb($2::text)) END,
+                          updated_at = now()
+                      WHERE nelo_id = $1 AND tenant = $3"
+                }
+                Lokationstyp::Tr => {
+                    r"UPDATE technische_ressourcen SET
+                          data = CASE WHEN $2::text IS NULL THEN data - 'lokationsbuendelObjektcode'
+                                      ELSE jsonb_set(data, '{lokationsbuendelObjektcode}', to_jsonb($2::text)) END,
+                          updated_at = now()
+                      WHERE tr_id = $1 AND tenant = $3"
+                }
+                // No `SEQ+Z58` names a Steuerbare Ressource.
+                Lokationstyp::Sr => continue,
+            };
+            // `malo` and `melo` rows carry no tenant: their IDs are global.
+            let query = sqlx::query(sql).bind(&o.id).bind(o.objektcode.as_deref());
+            let query = if matches!(o.typ, Lokationstyp::Nelo | Lokationstyp::Tr) {
+                query.bind(tenant)
+            } else {
+                query
+            };
+            held += query
+                .execute(&mut *conn)
+                .await
+                .map_err(super::write_error)?
+                .rows_affected();
+        }
+        let ids: Vec<&str> = zeitraum.objekte.iter().map(|o| o.id.as_str()).collect();
+        // Edges that begin on `ab` take the code in place; earlier ones are
+        // closed at `ab` and continued. `ON CONFLICT DO NOTHING` leaves an
+        // edge already continued on `ab` to the in-place update.
+        sqlx::query(
+            r"WITH alt AS (
+                  SELECT id, valid_to FROM lokationszuordnungen
+                  WHERE tenant = $1 AND von_id = ANY($2) AND nach_id = ANY($2)
+                    AND (valid_from IS NULL OR valid_from < $3)
+                    AND (valid_to IS NULL OR valid_to > $3)
+                    AND lokationsbuendelcode IS DISTINCT FROM $4
+                  FOR UPDATE
+              ), closed AS (
+                  UPDATE lokationszuordnungen z SET valid_to = $3, updated_at = now()
+                  FROM alt WHERE z.id = alt.id
+                  RETURNING z.tenant, z.von_id, z.von_typ, z.nach_id, z.nach_typ,
+                            alt.valid_to AS bis, z.data
+              )
+              INSERT INTO lokationszuordnungen
+                  (tenant, von_id, von_typ, nach_id, nach_typ, valid_from, valid_to,
+                   lokationsbuendelcode, data, updated_at)
+              SELECT tenant, von_id, von_typ, nach_id, nach_typ, $3, bis, $4,
+                     CASE WHEN $4::text IS NULL THEN data - 'lokationsbuendelcode'
+                          ELSE jsonb_set(data, '{lokationsbuendelcode}', to_jsonb($4::text)) END,
+                     now()
+              FROM closed
+              ON CONFLICT DO NOTHING",
+        )
+        .bind(tenant)
+        .bind(&ids)
+        .bind(ab)
+        .bind(zeitraum.struktur.as_deref())
+        .execute(&mut *conn)
+        .await
+        .map_err(super::write_error)?;
+        sqlx::query(
+            r"UPDATE lokationszuordnungen SET lokationsbuendelcode = $4,
+                  data = CASE WHEN $4::text IS NULL THEN data - 'lokationsbuendelcode'
+                              ELSE jsonb_set(data, '{lokationsbuendelcode}', to_jsonb($4::text)) END,
+                  updated_at = now()
+              WHERE tenant = $1 AND von_id = ANY($2) AND nach_id = ANY($2) AND valid_from = $3",
+        )
+        .bind(tenant)
+        .bind(&ids)
+        .bind(ab)
+        .bind(zeitraum.struktur.as_deref())
+        .execute(&mut *conn)
+        .await
+        .map_err(super::write_error)?;
+        Ok(held > 0)
     }
 
     /// The Lokationsbündel of `malo_id` on `stichtag`; `None` when marktd

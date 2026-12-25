@@ -1,11 +1,11 @@
 +++
 title = "Validator — EDIFACT-Nachricht prüfen"
-description = "UTILMD, MSCONS, APERAK, INVOIC oder ORDERS im Browser prüfen: jedes Segment benannt, jeder Befund an seiner Zeile, die Fristen für CONTRL und APERAK. Nichts verlässt den Tab."
+description = "UTILMD, MSCONS, APERAK, INVOIC oder ORDERS im Browser prüfen: jedes Segment benannt, jeder Befund an seiner Zeile, dazu die Fristen. Nichts verlässt den Tab."
 template = "validator.html"
 
 [extra]
 translated_from = "content/validator.md"
-source_sha256 = "1950e6f21536f404c244a2a43ba7183b8740d086e0773d3b21f8e6d5767a1a8c"
+source_sha256 = "5ccd8c7e66cc131845d6fddba2f4afa6365b6dd6a58d69e7c2d275feaf54a907"
 
 [extra.ui]
 parent_occurrence = "Wiederholung {n} der übergeordneten Gruppe"

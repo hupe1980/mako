@@ -1226,6 +1226,16 @@ impl Workflow for GpkeSupplierChangeWorkflow {
                         // `FTX+ACB` — the Erläuterung the catch-all codes
                         // require and every Ablehnung benefits from.
                         bemerkung: antwort.bemerkung.clone(),
+                        // `SG4 STS+Z35` — the LFA's code beside `A50` / `A57`.
+                        dritter_antwortcode: antwort
+                            .dritter
+                            .as_ref()
+                            .map(|d| d.antwortcode.clone()),
+                        dritter_referenz_lokation: antwort
+                            .dritter
+                            .as_ref()
+                            .and_then(|d| d.referenz_lokation.clone()),
+                        dritter_objekt: antwort.dritter.as_ref().and_then(|d| d.objekt.clone()),
                         // `BGM` DE 1001 — `E02` on the Abmeldungs-Antworten.
                         document_code: Some(form.map_or("E01", |f| f.document_code).to_owned()),
                         ..Default::default()

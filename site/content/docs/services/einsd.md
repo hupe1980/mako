@@ -268,7 +268,7 @@ A plant commissioned before 2027 is paid in January 2027 as in December. The
 EEG 2027 needs the Commission's approval only for a new claim: § 104 Abs. 1
 reserves its payment rules „soweit sie Strom aus Anlagen betreffen, für den nach
 diesem Gesetz nach dem 31. Dezember 2026 ein Anspruch begründet wird"
-(BT-Drs. 21/9691 S. 135).
+(BGBl. 2026 I Nr. 426 S. 46).
 
 | The claim | From 2027 | Law |
 |---|---|---|
@@ -392,7 +392,17 @@ window, 8,60 ct × 0,99 = 8,51 ct gross AW − 0,4 ct = **8,11 ct**.
 `foerderendedatum` is derived for an **EEG** plant: 31 December of year + 20 for
 statutory plants (§ 25 Abs. 1 Satz 2 EEG; 2024-06-01 → `2044-12-31`), the exact
 anniversary for an Ausschreibungsanlage (`ausschreibungs_zuschlag_id` set;
-`2044-06-01`). A **KWKG plant has none** — `foerderendedatum` is `NULL`; it ends
+`2044-06-01`). For tendered onshore wind the 20 years start at the latest
+36 months after `zuschlag_datum`, even when the turbine is commissioned later
+(§ 36i EEG 2027). An award of a Gebotstermin before 01.01.2027 keeps the limit
+of the § 36i that governs the plant where that limit had run out before
+01.01.2027 (§ 100 Abs. 8 EEG 2027); § 36i EEG 2023 sets it at 30 months.
+Registering one without `zuschlag_datum` or `gebotstermin` is refused (`422`):
+the Gebotstermin decides which EEG's § 36i applies. A `gebotstermin` after the
+`zuschlag_datum` is refused too, because the bids are opened after the
+Gebotstermin (§ 3 Nr. 25 and § 32 Abs. 1 Satz 2 EEG 2023). The schema holds a
+direct write to the same rule — both dates present and in that order (`CHECK
+wind_onshore_zuschlag_termine` on `eeg_anlagen`). A **KWKG plant has none** — `foerderendedatum` is `NULL`; it ends
 on `kwk_foerderdauer_h`, given directly or derived from `kwk_anlagenart` (+
 `kwk_kostenanteil`). Every reader must handle `NULL`.
 
@@ -1249,7 +1259,7 @@ the `malo_id` it feeds
 |---|---|
 | Identity and status | `einspeiser_id` (FK, not null), `status`, `settlement_state`, `inbetriebnahme_typ`, `foerderendedatum` (nullable), `foerderung_alert_sent_at` |
 | Rate | `settlement_model`, `verguetungsform`, `verguetungssatz_ct` (`CHECK >= 0`), `direktverm_aw_ct`, `zuschlagswert_ct`, `mieter_zuschlag_ct`, `leistung_kwp` (`CHECK > 0`), `capacity_blocks` |
-| Tender | `ausschreibungs_zuschlag_id`, `zuschlag_datum`, `gebotstermin` (awarded round for §§ 51, 51b), `zuschlag_erloeschen_datum` (§§ 36e / 37e / 39e; expiry derived per period, distinct from § 35a Entwertung), `is_biogas_sect51b` |
+| Tender | `ausschreibungs_zuschlag_id`, `zuschlag_datum`, `gebotstermin` (awarded round for §§ 51, 51b and, for onshore wind, § 36i), `zuschlag_erloeschen_datum` (§§ 36e / 37e / 39e; expiry derived per period, distinct from § 35a Entwertung), `is_biogas_sect51b` |
 | § 9 / § 52 | `sect9_fernsteuerbarkeit`, `sect9_begrenzung_60`, `wechselrichterleistung_va`, `fernsteuerbarkeit_datum`, `mastr_*`, `mastr_violation_start`, `last_veraeusserungsform_switch` |
 | § 51 | `negative_price_qh_gesamt`, `pilot_wind_basis`, `sect51_optin_erklaert_am` |
 | § 23b, § 100 Abs. 7 | `verguetungsanspruch_ende_2020`, `imesys_rollout_datum` |

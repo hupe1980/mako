@@ -1413,8 +1413,9 @@ impl<S, R> UtilmdTransactionBuilder<S, R> {
 ///
 /// Read off the Anwendungsfall tables of UTILMD AHB Strom 2.2 and Gas 1.2: in
 /// SG4 every date qualifier is `303` (`CCYYMMDDHHMMZZZ`, zone `+00` by
-/// condition `[931]`) except two — `154` „Annahmedatum eines Angebots" is
-/// `102` and `Z10` „Kündigungstermin" is `106`. The date-only qualifiers those
+/// condition `[931]`) except three — `154` „Annahmedatum eines Angebots" is
+/// `102`, `Z10` „Kündigungstermin" is `106` and `Z01` „Kündigungsfrist" is
+/// `Z01`. The date-only qualifiers those
 /// AHBs do carry (`752`, `Z09`, `Z20`, `Z21`, `Z22`) all sit in **SG6**, which
 /// this builder writes through a different path.
 ///

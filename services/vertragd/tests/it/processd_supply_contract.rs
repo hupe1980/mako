@@ -235,17 +235,15 @@ fn a_strom_activation_reaches_processd_with_its_grund() {
 #[test]
 fn every_lieferende_body_is_the_request_processd_reads() {
     let komp = Uuid::nil();
-    let strom = lieferende(
-        komp,
-        "STROM",
-        MALO,
-        date!(2027 - 06 - 30),
-        Kuendigungsgrund::Ordentlich,
-    );
+    // A supply to 30.06. is abgemeldet zum 01.07.
+    let zum = mako_fristen::ende::LetzterTag::new(date!(2027 - 06 - 30))
+        .ende_zum()
+        .expect("in range");
+    let strom = lieferende(komp, "STROM", MALO, zum, Kuendigungsgrund::Ordentlich);
     let (endpoint, body) = call(&strom.payload);
     assert_eq!(endpoint, "end-supply");
     let req: EndSupplyRequest = mako_service::json_from_value(body).expect("end-supply body");
-    assert_eq!(req.lieferende_datum, "2027-06-30");
+    assert_eq!(req.lieferende_datum, "2027-07-01");
     assert_eq!(req.transaktionsgrund, "ZT5");
 
     for (grund, code) in [
@@ -254,13 +252,13 @@ fn every_lieferende_body_is_the_request_processd_reads() {
         (Kuendigungsgrund::Lieferantenwechsel, "ZT5"),
         (Kuendigungsgrund::Umzug, "E01"),
     ] {
-        let gas = lieferende(komp, "GAS", MALO, date!(2027 - 06 - 30), grund);
+        let gas = lieferende(komp, "GAS", MALO, zum, grund);
         let (endpoint, body) = call(&gas.payload);
         assert_eq!(endpoint, "end-supply-gas");
         let req: EndSupplyGasRequest =
             mako_service::json_from_value(body).expect("end-supply-gas body");
         assert_eq!(req.malo_id, MALO);
-        assert_eq!(req.process_date, "20270630");
+        assert_eq!(req.process_date, "20270701");
         assert_eq!(req.transaktionsgrund, code, "{grund:?}");
     }
 }

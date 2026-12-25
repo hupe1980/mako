@@ -1783,17 +1783,19 @@ async fn import_cash_entries(
             let counterparty_iban = detail
                 .and_then(|d| d.counterparty_iban.as_deref())
                 .unwrap_or("");
-            let end_to_end_id = detail.and_then(|d| d.end_to_end_id.as_deref());
+            let end_to_end_id = detail.and_then(|d| d.refs.end_to_end_id.as_deref());
             // `AddtlTxInf` / `AddtlNtryInf` carry the bank's own statement text;
             // for an entry with no `NtryDtls` the latter is often the only
             // remittance information in the file.
-            let reference = detail
-                .and_then(|d| {
-                    d.reference
+            let remittance = detail.and_then(|d| d.remittance.text());
+            let reference = remittance
+                .as_deref()
+                .or(detail.and_then(|d| {
+                    d.refs
+                        .end_to_end_id
                         .as_deref()
-                        .or(d.end_to_end_id.as_deref())
                         .or(d.additional_info.as_deref())
-                })
+                }))
                 .or(entry.additional_info.as_deref())
                 .unwrap_or("camt import");
             let Some(date) = entry
@@ -1911,7 +1913,8 @@ async fn import_cash_entries(
             // collections with returns, and `CashEntry::is_return` answers for
             // the aggregate. Reading the aggregate here mislabelled the event
             // for every transaction in a mixed batch.
-            let return_reason = detail.and_then(|d| d.return_reason_code.as_deref());
+            let return_reason =
+                detail.and_then(|d| d.return_reason.as_ref().map(sepa::ReasonCode::as_code));
             let is_return = return_reason.is_some() || signed_ct < 0;
             let entry_type = if is_return {
                 "BANKRUECKLAST"
@@ -6668,9 +6671,10 @@ pub async fn import_pain002(
             // Both references are `0..1`; a bank may echo either. A report that
             // names neither is unattributable and must not be guessed at.
             let Some(reference) = tx
-                .original_end_to_end_id
+                .refs
+                .end_to_end_id
                 .as_deref()
-                .or(tx.original_instruction_id.as_deref())
+                .or(tx.refs.instruction_id.as_deref())
             else {
                 unmatched += 1;
                 continue;
@@ -7610,7 +7614,7 @@ pub async fn import_camt029(
         // of the run still in flight; a named one closes exactly what it named.
         let named: Option<Vec<String>> = (recall.scope == "ENTRIES").then(|| {
             doc.transactions()
-                .filter_map(|t| t.original_end_to_end_id.clone())
+                .filter_map(|t| t.refs.end_to_end_id.clone())
                 .collect()
         });
         match crate::pg::mark_entries_recalled(

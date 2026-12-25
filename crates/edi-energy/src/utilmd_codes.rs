@@ -123,6 +123,8 @@ pub mod dtm {
     pub const ENDE_ZUM: &str = "93";
     /// `DTM+Z05` — gegenüber Kunde bestätigtes Vertragsende (Nr. 00022).
     pub const BESTAETIGTES_VERTRAGSENDE: &str = "Z05";
+    /// `DTM+Z06` — gegenüber Lieferant bestätigtes Vertragsende (Nr. 00022).
+    pub const LIEFERANT_BESTAETIGTES_VERTRAGSENDE: &str = "Z06";
     /// `DTM+157` — Änderung zum / Gültigkeit, Beginndatum (Nr. 00023).
     pub const AENDERUNG_ZUM: &str = "157";
     /// `DTM+471` — Ende zum nächstmöglichen Termin (Nr. 00024).
@@ -145,14 +147,21 @@ pub mod dtm {
     pub const KUENDIGUNGSFRIST: &str = "Z01";
     /// `DTM+Z10` — Kündigungstermin des Vertrags (Nr. 00029).
     pub const KUENDIGUNGSTERMIN: &str = "Z10";
+    /// `DTM+Z07` — Lieferbeginndatum in Bearbeitung, Muss on a Gas Ablehnung
+    /// Anmeldung 44003 beside `ZC5` (UTILMD AHB Gas 1.2 Kap. 5.6, S. 45,
+    /// Bedingung `[36]`).
+    pub const LIEFERBEGINN_IN_BEARBEITUNG: &str = "Z07";
+    /// `DTM+Z08` — Datum für nächste Bearbeitung, beside `ZC5` like `Z07`.
+    pub const NAECHSTE_BEARBEITUNG: &str = "Z08";
     /// `DTM+137` — Dokumenten-/Nachrichtendatum (message header).
     pub const NACHRICHTENDATUM: &str = "137";
 
     /// DE 2379 — the format code the builder writes for an `SG4 DTM` with
     /// this DE 2005 qualifier.
     ///
-    /// `154` is `102` (`CCYYMMDD`) and `Z10` `106` (`MMDD`); every other
-    /// process date is `303`, whose value is the UTC instant at which the
+    /// `154` is `102` (`CCYYMMDD`), `Z10` `106` (`MMDD`) and `Z01` its own
+    /// `Z01` (`ZZRB`, a notice period and no date); every other process date
+    /// is `303`, whose value is the UTC instant at which the
     /// German day begins (Allgemeine Festlegungen V6.1d Kap. 3.1) — a caller
     /// holding a calendar date converts it before handing it over.
     #[must_use]
@@ -160,6 +169,7 @@ pub mod dtm {
         match qualifier {
             UET_LIEFERANMELDUNG => "102",
             KUENDIGUNGSTERMIN => "106",
+            KUENDIGUNGSFRIST => "Z01",
             _ => "303",
         }
     }
@@ -1232,6 +1242,19 @@ pub struct DritterAntwortStatus {
 }
 
 impl DritterAntwortStatus {
+    /// The Gas form — the LFA's `G_0009` code on an Ablehnung Anmeldung 44003
+    /// beside `Z35` (UTILMD AHB Gas 1.2 Kap. 5.6, S. 46, Bedingungen `[84]` /
+    /// `[368]`). Wire form: `STS+Z35++Z12:G_0009'`.
+    #[must_use]
+    pub fn gas(code: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            codeliste: CODELISTE_ABLEHNUNG_ABMELDEANFRAGE_GAS.to_owned(),
+            referenz_lokation: None,
+            objekt: None,
+        }
+    }
+
     /// The verbrauchende form — code and Codeliste only (PID 55003).
     #[must_use]
     pub fn verbrauchend(code: impl Into<String>) -> Self {
@@ -1263,6 +1286,10 @@ impl DritterAntwortStatus {
 /// The EBD a `SG4 STS+Z35` always names in DE 1131 — the tree the LFA answered
 /// the Anfrage zur Beendigung der Zuordnung from.
 pub const EBD_BEENDIGUNG_ZUORDNUNG: &str = "E_0624";
+
+/// DE 1131 of a Gas `SG4 STS+Z35`: the Codeliste the LFA refuses an
+/// Abmeldeanfrage 44010 from.
+pub const CODELISTE_ABLEHNUNG_ABMELDEANFRAGE_GAS: &str = "G_0009";
 
 /// The `E_0623` Ablehnungscodes that make a `SG4 STS+Z35` **Muss**.
 ///

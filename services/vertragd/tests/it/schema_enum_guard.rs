@@ -260,3 +260,193 @@ fn kuendigung_status_matches_its_check_list() {
         KuendigungStatus::from_db,
     );
 }
+
+/// Every statement that writes or compares a mark on a component the
+/// contract ended binds it from `StornoMarktprozess::as_db`, so each mark's
+/// CHECK must list each stand the enum writes — an unlisted one is refused by
+/// Postgres inside the Stornierung — and no stand the enum does not write,
+/// which no transition would ever move.
+#[test]
+fn the_storno_marks_match_their_check_lists() {
+    use vertragd::events::StornoMarktprozess;
+    for column in STORNO_MARKEN {
+        assert_pinned(
+            column,
+            StornoMarktprozess::ALL,
+            StornoMarktprozess::as_db,
+            StornoMarktprozess::from_db,
+        );
+    }
+}
+
+/// The mark columns: one per market process a component can have with its
+/// receiver when its contract ends it.
+const STORNO_MARKEN: [&str; 2] = ["storno_anmeldung", "storno_kuendigung"];
+
+/// Every string literal of a Rust source, comments skipped: plain, byte and
+/// raw strings, each whole — a statement's continuation lines included.
+fn string_literals(src: &str) -> Vec<String> {
+    let c: Vec<char> = src.chars().collect();
+    let at = |i: usize| c.get(i).copied();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < c.len() {
+        match c[i] {
+            '/' if at(i + 1) == Some('/') => {
+                while i < c.len() && c[i] != '\n' {
+                    i += 1;
+                }
+            }
+            '/' if at(i + 1) == Some('*') => {
+                let mut depth = 1;
+                i += 2;
+                while i < c.len() && depth > 0 {
+                    if c[i] == '/' && at(i + 1) == Some('*') {
+                        depth += 1;
+                        i += 2;
+                    } else if c[i] == '*' && at(i + 1) == Some('/') {
+                        depth -= 1;
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+            'r' if matches!(at(i + 1), Some('"' | '#'))
+                && !(i > 0 && (c[i - 1].is_alphanumeric() || c[i - 1] == '_')) =>
+            {
+                let mut hashes = 0;
+                let mut j = i + 1;
+                while at(j) == Some('#') {
+                    hashes += 1;
+                    j += 1;
+                }
+                if at(j) != Some('"') {
+                    // `r#ident`, a raw identifier.
+                    i = j;
+                    continue;
+                }
+                j += 1;
+                let start = j;
+                let closes = |j: usize| c[j] == '"' && (1..=hashes).all(|n| at(j + n) == Some('#'));
+                while j < c.len() && !closes(j) {
+                    j += 1;
+                }
+                out.push(c[start..j.min(c.len())].iter().collect());
+                i = j + 1 + hashes;
+            }
+            '"' => {
+                let mut literal = String::new();
+                i += 1;
+                while i < c.len() && c[i] != '"' {
+                    if c[i] == '\\' {
+                        literal.push(c[i]);
+                        i += 1;
+                    }
+                    if let Some(ch) = at(i) {
+                        literal.push(ch);
+                    }
+                    i += 1;
+                }
+                out.push(literal);
+                i += 1;
+            }
+            // A char literal — `'"'`, `'\''` — or a lifetime.
+            '\'' if at(i + 1) == Some('\\') => {
+                i += 3;
+                while i < c.len() && c[i] != '\'' {
+                    i += 1;
+                }
+                i += 1;
+            }
+            '\'' if at(i + 2) == Some('\'') => i += 3,
+            _ => i += 1,
+        }
+    }
+    out
+}
+
+/// The string literals of `src` that name a mark column and spell one of its
+/// stands as an SQL literal.
+fn literal_stands(src: &str) -> Vec<String> {
+    string_literals(src)
+        .into_iter()
+        .filter(|sql| STORNO_MARKEN.iter().any(|column| sql.contains(column)))
+        .filter(|sql| {
+            vertragd::events::StornoMarktprozess::ALL
+                .iter()
+                .any(|stand| sql.contains(&format!("'{}'", stand.as_db())))
+        })
+        .collect()
+}
+
+/// The statements that read or move a mark must take its values from the
+/// enum the CHECKs are held against: a literal beside them is a second list,
+/// and one that drifts decides a transition the guard above cannot see. Held
+/// over every whole string literal of the service's sources that names a
+/// mark column, so a stand on a statement's continuation line is found too.
+#[test]
+fn the_storno_mark_statements_bind_the_enum() {
+    fn walk(dir: &std::path::Path, files: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("read src") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                walk(&path, files);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                files.push(path);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut files,
+    );
+    let mut statements = 0;
+    for file in &files {
+        let src = std::fs::read_to_string(file).expect("read source");
+        statements += string_literals(&src)
+            .iter()
+            .filter(|sql| STORNO_MARKEN.iter().any(|column| sql.contains(column)))
+            .count();
+        let found = literal_stands(&src);
+        assert!(
+            found.is_empty(),
+            "{} spells a stand of a Stornierung mark as an SQL literal — bind \
+             StornoMarktprozess::as_db(): {found:#?}",
+            file.display()
+        );
+    }
+    for must in ["pg/vertraege.rs", "handlers/market.rs", "outbound.rs"] {
+        assert!(
+            files.iter().any(|f| f.ends_with(must)),
+            "{must} not scanned"
+        );
+    }
+    assert!(statements >= 6, "only {statements} mark statements found");
+}
+
+/// The guard reads whole literals: a stand on a continuation line, in a raw
+/// string or after a comment that holds a quote is refused, and a bound
+/// statement, a comment and another column's literal are not.
+#[test]
+fn the_storno_mark_guard_reads_whole_literals() {
+    let planted = [
+        "sqlx::query(\n    \"UPDATE vertragskomponenten\n        SET storno_kuendigung = $2\n      WHERE id = $1\n        AND storno_anmeldung = 'OFFEN'\",\n)",
+        "sqlx::query(r#\"UPDATE k SET storno_anmeldung =\n 'BEENDET'\"#)",
+        "// it's \"quoted\"\nlet c = '\"';\nq(\"SELECT 1 FROM k WHERE storno_kuendigung\n   IN ('BESTAETIGT')\")",
+    ];
+    for src in planted {
+        assert_eq!(literal_stands(src).len(), 1, "not refused: {src}");
+    }
+    let clean = [
+        "sqlx::query(\"UPDATE k SET storno_anmeldung = $2\n WHERE id = $1 AND status = 'STORNIERT'\")",
+        "// storno_anmeldung = 'OFFEN'\nlet x = 1;",
+        "/* \"storno_kuendigung = 'OFFEN'\" */",
+        "q(\"SELECT 1 FROM k WHERE kuendigung_status = 'BESTAETIGT'\")",
+        "q(\"storno_anmeldung\"); q(\"'OFFEN'\")",
+    ];
+    for src in clean {
+        assert!(literal_stands(src).is_empty(), "refused: {src}");
+    }
+}

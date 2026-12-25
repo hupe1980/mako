@@ -1,0 +1,132 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "vertrag_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "vertrags_nr": {
+      "type": "string"
+    },
+    "customer_id": {
+      "type": "string",
+      "description": "The Kunde the contract is with — the customer number of the portfolio\nroute.",
+      "format": "uuid"
+    },
+    "erp_contract_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The caller's contract reference, where the contract was created with one."
+    },
+    "bestellreferenz": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The front end's order reference, where the contract came from an order."
+    },
+    "komp_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "sparte": {
+      "type": "string"
+    },
+    "malo_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "lieferbeginn": {
+      "type": "string",
+      "description": "The day supply begins, as the contract holds it.",
+      "format": "date"
+    },
+    "vorgang": {
+      "$ref": "#/$defs/Marktvorgang",
+      "description": "Whether `process_id` is the component's Anmeldung or its Kündigung\nbeim Vorversorger. A component with both is announced once for each."
+    },
+    "process_id": {
+      "type": "string",
+      "description": "`processd`'s process of `vorgang`."
+    },
+    "stand": {
+      "$ref": "#/$defs/StornoMarktprozess"
+    },
+    "antwortcode": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The Antwortcode of the answer `stand` rests on, where it carried one;\nalways absent under `offen`."
+    },
+    "codeliste": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The Entscheidungsbaum or Codeliste that defines `antwortcode`."
+    }
+  },
+  "required": [
+    "vertrag_id",
+    "vertrags_nr",
+    "customer_id",
+    "erp_contract_id",
+    "bestellreferenz",
+    "komp_id",
+    "sparte",
+    "malo_id",
+    "lieferbeginn",
+    "vorgang",
+    "process_id",
+    "stand",
+    "antwortcode",
+    "codeliste"
+  ],
+  "description": "The `data` of `de.mako.vertrag.stornierung.marktprozess`: the market\nprocess of a component the contract ended, for the person who has to act\non it.",
+  "title": "StornierungMarktprozess",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "Marktvorgang": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "anmeldung",
+          "description": "The Anmeldung at the Netzbetreiber (UTILMD 55001 / 44001)."
+        },
+        {
+          "type": "string",
+          "const": "kuendigung_vorversorger",
+          "description": "The Kündigung at the old supplier (UTILMD 55016 / 44016)."
+        }
+      ],
+      "description": "Which market process of a component the contract's end left with its\nreceiver. A component can have both at once."
+    },
+    "StornoMarktprozess": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "offen",
+          "description": "No answer yet: the process is still to be storniert in `processd`."
+        },
+        {
+          "type": "string",
+          "const": "bestaetigt",
+          "description": "The receiver confirmed it — before the contract ended the component\nor after. An Anmeldung: the Marktlokation is zugeordnet to this\nLieferant with no contract behind it. A Kündigung: the customer's old\nsupply contract ends with no new one behind it. Either is still to be\nstorniert in `processd`."
+        },
+        {
+          "type": "string",
+          "const": "beendet",
+          "description": "The receiver refused the process or confirmed its Stornierung:\nnothing is left to do."
+        }
+      ],
+      "description": "Where the market process of a component stands that was already with the\nmarket when the contract ended the component."
+    }
+  },
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.vertrag.stornierung.marktprozess.json"
+}

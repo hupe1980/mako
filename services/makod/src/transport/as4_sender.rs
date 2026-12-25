@@ -518,10 +518,8 @@ impl As4Sender for BdewAs4Sender {
             //
             // In integrated deployments (e.g. Stadtwerke operating as both NB and
             // MSB, or GNB and gMSB under the same MP-ID), the NB-side workflow emits
-            // outbox messages addressed to the same MP-ID as the operator itself:
-            //
-            //   • ORDERS 17116 (Anfrage Sperrung, NB → MSB / GNB → gMSB)
-            //   • ORDERS 17134/17135 (Konfiguration, NB → MSB)
+            // outbox messages addressed to the same MP-ID as the operator itself,
+            // such as ORDERS 17134/17135 (Konfiguration, NB → MSB).
             //
             // When a loopback handle is wired (combined-role deployment with
             // EdifactApiState carrying a dispatcher), the message is rendered to

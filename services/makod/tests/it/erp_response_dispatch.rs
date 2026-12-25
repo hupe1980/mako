@@ -1387,3 +1387,62 @@ async fn a_gas_eog_answer_is_validated_against_e_3008() {
         );
     }
 }
+
+/// An `A50` Ablehnung restates the LFA's own code in `SG4 STS+Z35` (UTILMD AHB
+/// Strom Bedingung `[356]`): the door carries `dritter_antwortcode` onto the
+/// 55003, refuses the Ablehnung without it, refuses it beside any other code,
+/// and refuses a body whose `zustimmung` contradicts the code's Cluster.
+#[tokio::test]
+async fn an_a50_refusal_restates_the_lfa_answer_and_the_door_refuses_every_other_shape() {
+    use mako_engine::envelope::Akteur;
+    use mako_engine::outbox::OutboxStore as _;
+    use makod::commands_api::{DispatchError, dispatch_command};
+    let state = make_state(&["NB"]).await;
+    let malo_id = "51238696806";
+    let process_id = spawn_supplier_change(&state.store, state.tenant_id, malo_id, 55001).await;
+    let command = "gpke.lieferbeginn.ablehnen";
+    let refused = async |payload: serde_json::Value| match dispatch_command(
+        &state,
+        Akteur::System,
+        command,
+        &payload,
+    )
+    .await
+    {
+        Err(DispatchError::InvalidPayload(message)) => message,
+        other => panic!("{payload}: {other:?}"),
+    };
+    let a50 = serde_json::json!({
+        "malo_id": malo_id, "antwort_code": "A50", "antwort_tree": "E_0623",
+    });
+
+    assert!(refused(a50.clone()).await.contains("dritter_antwortcode"));
+    let beside_a05 = serde_json::json!({
+        "malo_id": malo_id, "antwort_code": "A05", "antwort_codeliste": "E_0622",
+        "dritter_antwortcode": "A35",
+    });
+    assert!(refused(beside_a05.clone()).await.contains("A50 or A57"));
+    let mut contradicting = a50.clone();
+    contradicting["dritter_antwortcode"] = "A35".into();
+    contradicting["zustimmung"] = true.into();
+    assert!(refused(contradicting).await.contains("zustimmung"));
+
+    let mut restated = a50;
+    restated["dritter_antwortcode"] = "A35".into();
+    restated["zustimmung"] = false.into();
+    dispatch_command(&state, Akteur::System, command, &restated)
+        .await
+        .expect("an A50 with the LFA's code is sent");
+    let sent = state
+        .store
+        .pending_now(100)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|m| {
+            m.process_id == process_id && &*m.message_type == "UTILMD" && m.payload["pid"] == 55_003
+        })
+        .expect("the 55003 is queued");
+    assert_eq!(sent.payload["antwort_code"], "A50");
+    assert_eq!(sent.payload["dritter_antwortcode"], "A35");
+}

@@ -2,33 +2,33 @@
 //!
 //! Covers both sides of the gas disconnection / reconnection process:
 //!
-//! - **`geli-gas-sperrung-lf`** — LF-side: LF initiates a Sperrauftrag (ORDERS 17115)
-//!   or Entsperrauftrag (ORDERS 17117), then awaits the GNB's ORDRSP.
-//! - **`geli-gas-sperrung-nb`** — GNB-side: GNB receives the Anweisung from LF,
-//!   optionally forwards to gMSB (ORDERS 17116), receives gMSB response
-//!   (ORDRSP 19118/19119), and confirms execution to the LF.
-//!
-//! # APERAK Frist
-//!
-//! the window the Prüfidentifikator publishes — 1 Werktag for the
-//! Sperr-/Entsperrauftrag. Saturdays, Sundays and federal public
-//! holidays are not Werktage.
+//! - **`geli-gas-sperrung-lf`** — LF side: the LF sends a Sperrauftrag (ORDERS
+//!   17115) or Entsperrauftrag (ORDERS 17117) and awaits the GNB's ORDRSP. The
+//!   state machine is [`mako_engine::sperrung_lf`], which `mako-gpke` exercises
+//!   step by step; the cases here hold what Gas decides — the Sparte its orders
+//!   state, the Entscheidungsbäume a 21039 names, and its window label.
+//! - **`geli-gas-sperrung-nb`** — GNB side: the GNB receives the Anweisung,
+//!   asks the gMSB (ORDERS 17116) and reads its ORDRSP 19118/19119.
 //!
 //! # Regulatory basis
 //!
-//! BK7-24-01-009 (Beschluss 12.09.2025) — GeLi Gas 3.0.
+//! BDEW-AWH Sperrprozesse Gas V1.0 (22.09.2022) Kap. 3.2–3.4. GeLi Gas 3.0
+//! (BK7-24-01-009) contains no Sperrprozess.
 
 use mako_engine::process::RunOptions;
 use mako_engine::{
     event_store::InMemoryEventStore,
     ids::{DeadlineId, TenantId},
+    payload::{RestorationHours, SupplierInstruction, SupplierOrderTiming},
     process::Process,
     types::{MaLo, MarktpartnerCode, MessageRef, Pruefidentifikator},
     version::WorkflowId,
+    workflow::Workflow as _,
 };
+use mako_geli_gas::sperrung_lf::{SperrungLfCommand, SperrungLfState};
 use mako_geli_gas::{
-    GELI_GAS_SPERRUNG_NB_ANTWORT_WINDOW_LABEL, GasSperrungLfCommand, GasSperrungLfState,
-    GasSperrungNbCommand, GasSperrungNbState, GeliGasSperrungLfWorkflow, GeliGasSperrungNbWorkflow,
+    GELI_GAS_SPERRUNG_NB_ANTWORT_WINDOW_LABEL, GasSperrungNbCommand, GasSperrungNbState,
+    GeliGasSperrungLfWorkflow, GeliGasSperrungNbWorkflow,
 };
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
@@ -67,254 +67,124 @@ fn pid(n: u32) -> Pruefidentifikator {
 
 // ── LF-side tests ─────────────────────────────────────────────────────────────
 
-/// New → AuftragGesendet: initiate a Gas-Sperrauftrag (ORDERS 17115).
-#[tokio::test]
-async fn lf_initiate_sperrauftrag_transitions_to_auftrag_gesendet() {
-    let p = lf_process();
-
-    p.run(
-        GasSperrungLfCommand::InitiateSperrung {
-            pid: pid(17115),
-            gnb_gln: lf_gnb(),
-            location_id: malo(),
-            message_ref: msg("LF-SPERR-001"),
-            gesendet_am: time::OffsetDateTime::UNIX_EPOCH,
+fn initiate(timing: SupplierOrderTiming) -> SperrungLfCommand {
+    SperrungLfCommand::InitiateSperrung {
+        issued_at: time::macros::datetime!(2026-10-15 09:00 UTC),
+        lf_mp_id: MarktpartnerCode::new("9870012345678"),
+        instruction: SupplierInstruction {
+            contact: serde_json::from_value(serde_json::json!({
+                "name": "Supply desk",
+                "channels": [{"qualifier": "EM", "address": "supply@example.org"}]
+            }))
+            .expect("contact"),
+            timing,
         },
-        RunOptions::system(),
-    )
-    .await
-    .expect("InitiateSperrung must succeed from New");
-
-    let state = p.state().await.expect("state");
-    assert!(
-        matches!(state, GasSperrungLfState::AuftragGesendet(_)),
-        "expected AuftragGesendet, got: {state:?}",
-    );
+        nb_mp_id: lf_gnb(),
+        location_id: malo(),
+        message_ref: msg("LF-SPERR-001"),
+    }
 }
 
-/// New → AuftragGesendet: initiate a Gas-Entsperrauftrag (ORDERS 17117).
+/// The order and its Stornierung state the Sparte Gas, which picks the sending
+/// Marktrolle and the Entscheidungsbäume; the GNB's Bestätigung leaves the
+/// order cancellable (AWH Kap. 3.4.1, S. 21).
 #[tokio::test]
-async fn lf_initiate_entsperrauftrag_transitions_to_auftrag_gesendet() {
-    let p = lf_process();
+async fn lf_orders_and_cancellations_state_the_sparte_gas() {
+    for (timing, code) in [
+        (
+            SupplierOrderTiming::EarliestStart(time::macros::datetime!(2026-11-02 08:00 UTC)),
+            17115,
+        ),
+        (
+            SupplierOrderTiming::Restore(RestorationHours::WorkingHours),
+            17117,
+        ),
+    ] {
+        let order =
+            GeliGasSperrungLfWorkflow::handle(&SperrungLfState::default(), initiate(timing))
+                .expect("order");
+        let orders = &order.outbox[0].payload;
+        assert_eq!(
+            (&orders["pid"], &orders["sparte"]),
+            (&code.into(), &"gas".into())
+        );
 
-    p.run(
-        GasSperrungLfCommand::InitiateSperrung {
-            pid: pid(17117),
-            gnb_gln: lf_gnb(),
-            location_id: malo(),
-            message_ref: msg("LF-ENTSPERR-001"),
-            gesendet_am: time::OffsetDateTime::UNIX_EPOCH,
-        },
-        RunOptions::system(),
-    )
-    .await
-    .expect("InitiateSperrung (Entsperrauftrag) must succeed from New");
-
-    let state = p.state().await.expect("state");
-    assert!(
-        matches!(state, GasSperrungLfState::AuftragGesendet(_)),
-        "expected AuftragGesendet for Entsperrauftrag, got: {state:?}",
-    );
+        let p = lf_process();
+        p.run(initiate(timing), RunOptions::system())
+            .await
+            .expect("order");
+        p.run(
+            SperrungLfCommand::ReceiveOrdrsp {
+                pid: pid(19116),
+                is_confirmed: true,
+                message_ref: msg("GNB-ORDRSP-001"),
+                sender: lf_gnb(),
+                reason: None,
+            },
+            RunOptions::system(),
+        )
+        .await
+        .expect("confirmed");
+        let confirmed = p.state().await.expect("state");
+        let storno = GeliGasSperrungLfWorkflow::handle(
+            &confirmed,
+            SperrungLfCommand::SendStornierung {
+                message_ref: msg("LF-STORNO-001"),
+            },
+        )
+        .expect("a confirmed order is still cancellable");
+        let ordchg = &storno.outbox[0].payload;
+        assert_eq!(
+            (&ordchg["pid"], &ordchg["sparte"]),
+            (&39000.into(), &"gas".into())
+        );
+    }
 }
 
-/// Happy path: New → AuftragGesendet → OrdrspBestaetigt.
-#[tokio::test]
-async fn lf_happy_path_sperrauftrag_bestaetigt() {
-    let p = lf_process();
-
-    p.run(
-        GasSperrungLfCommand::InitiateSperrung {
-            pid: pid(17115),
-            gnb_gln: lf_gnb(),
-            location_id: malo(),
-            message_ref: msg("LF-SPERR-002"),
-            gesendet_am: time::OffsetDateTime::UNIX_EPOCH,
-        },
-        RunOptions::system(),
-    )
-    .await
-    .expect("initiate");
-
-    // GNB confirms (ORDRSP 19116)
-    p.run(
-        GasSperrungLfCommand::ReceiveOrdrsp {
-            pid: pid(19116),
-            is_confirmed: true,
-            message_ref: msg("GNB-ORDRSP-001"),
-            sender: lf_gnb(),
-            reason: None,
-        },
-        RunOptions::system(),
-    )
-    .await
-    .expect("ReceiveOrdrsp (Bestätigung) must succeed from AuftragGesendet");
-
-    let state = p.state().await.expect("state");
-    assert!(
-        matches!(state, GasSperrungLfState::OrdrspBestaetigt(_)),
-        "expected OrdrspBestaetigt, got: {state:?}",
-    );
-    assert!(state.is_terminal(), "OrdrspBestaetigt must be terminal");
+/// Each Sparte reads a 21039 out of its own trees: `E_1003`/`E_1002` and
+/// `E_1005` for Gas (EBD 4.3 Kap. 18.2.4, 18.2.3 and 18.3.2).
+#[test]
+fn a_21039_is_read_out_of_the_trees_of_its_sparte() {
+    use mako_engine::{sperrung_lf::ExecutionStatus, types::Sparte};
+    let read = |sparte, qualifier, code, tree| {
+        ExecutionStatus::from_sts(sparte, qualifier, "Z14", code, tree)
+    };
+    for (qualifier, code, gas, strom, order) in [
+        ("Z37", "A07", "E_1003", "E_0472", 17115),
+        ("Z38", "A01", "E_1005", "E_0499", 17117),
+    ] {
+        let executed = Some((order, ExecutionStatus::Executed));
+        assert_eq!(read(Sparte::Gas, qualifier, code, gas), executed);
+        assert_eq!(read(Sparte::Strom, qualifier, code, strom), executed);
+        assert_eq!(read(Sparte::Gas, qualifier, code, strom), None);
+        assert_eq!(read(Sparte::Strom, qualifier, code, gas), None);
+    }
 }
 
-/// LF-side: GNB rejects Sperrauftrag → OrdrspAbgelehnt.
-#[tokio::test]
-async fn lf_rejection_transitions_to_ordrsp_abgelehnt() {
-    let p = lf_process();
-
-    p.run(
-        GasSperrungLfCommand::InitiateSperrung {
-            pid: pid(17115),
-            gnb_gln: lf_gnb(),
-            location_id: malo(),
-            message_ref: msg("LF-SPERR-003"),
-            gesendet_am: time::OffsetDateTime::UNIX_EPOCH,
-        },
-        RunOptions::system(),
-    )
-    .await
-    .expect("initiate");
-
-    p.run(
-        GasSperrungLfCommand::ReceiveOrdrsp {
-            pid: pid(19117),
-            is_confirmed: false,
-            message_ref: msg("GNB-ORDRSP-002"),
-            sender: lf_gnb(),
-            reason: Some("Keine Zuständigkeit für diese Marktlokation".to_owned()),
-        },
-        RunOptions::system(),
-    )
-    .await
-    .expect("ReceiveOrdrsp (Ablehnung) must succeed from AuftragGesendet");
-
-    let state = p.state().await.expect("state");
-    assert!(
-        matches!(state, GasSperrungLfState::OrdrspAbgelehnt { .. }),
-        "expected OrdrspAbgelehnt, got: {state:?}",
-    );
-    assert!(state.is_terminal(), "OrdrspAbgelehnt must be terminal");
-}
-
-/// LF-side: send Stornierung before GNB responds → StornierungGesendet.
-#[tokio::test]
-async fn lf_stornierung_before_ordrsp() {
-    let p = lf_process();
-
-    p.run(
-        GasSperrungLfCommand::InitiateSperrung {
-            pid: pid(17115),
-            gnb_gln: lf_gnb(),
-            location_id: malo(),
-            message_ref: msg("LF-SPERR-004"),
-            gesendet_am: time::OffsetDateTime::UNIX_EPOCH,
-        },
-        RunOptions::system(),
-    )
-    .await
-    .expect("initiate");
-
-    p.run(
-        GasSperrungLfCommand::SendStornierung {
-            message_ref: msg("LF-STORNO-001"),
-        },
-        RunOptions::system(),
-    )
-    .await
-    .expect("SendStornierung must succeed from AuftragGesendet");
-
-    let state = p.state().await.expect("state");
-    assert!(
-        matches!(state, GasSperrungLfState::StornierungGesendet(_)),
-        "expected StornierungGesendet, got: {state:?}",
-    );
-}
-
-/// LF-side: full Stornierung accepted path → StornoBestaetigt.
-#[tokio::test]
-async fn lf_stornierung_accepted_path() {
-    let p = lf_process();
-
-    p.run(
-        GasSperrungLfCommand::InitiateSperrung {
-            pid: pid(17115),
-            gnb_gln: lf_gnb(),
-            location_id: malo(),
-            message_ref: msg("LF-SPERR-005"),
-            gesendet_am: time::OffsetDateTime::UNIX_EPOCH,
-        },
-        RunOptions::system(),
-    )
-    .await
-    .expect("initiate");
-
-    p.run(
-        GasSperrungLfCommand::SendStornierung {
-            message_ref: msg("LF-STORNO-002"),
-        },
-        RunOptions::system(),
-    )
-    .await
-    .expect("stornierung");
-
-    // GNB confirms stornierung (ORDRSP 19128)
-    p.run(
-        GasSperrungLfCommand::ReceiveStornoOrdrsp {
-            pid: pid(19128),
-            is_confirmed: true,
-            message_ref: msg("GNB-STORNO-001"),
-            sender: lf_gnb(),
-        },
-        RunOptions::system(),
-    )
-    .await
-    .expect("ReceiveStornoOrdrsp (Bestätigung) must succeed from StornierungGesendet");
-
-    let state = p.state().await.expect("state");
-    assert!(
-        matches!(state, GasSperrungLfState::StornoBestaetigt(_)),
-        "expected StornoBestaetigt, got: {state:?}",
-    );
-    assert!(state.is_terminal(), "StornoBestaetigt must be terminal");
-}
-
-/// LF-side: the GNB's answer window lapses → `FristAbgelaufen`, still open for
-/// the GNB's late ORDRSP.
+/// The GNB's answer window is Gas's own label; its lapse leaves the order
+/// waiting for the GNB.
 #[tokio::test]
 async fn lf_timeout_is_a_frist_breach() {
     let p = lf_process();
-
     p.run(
-        GasSperrungLfCommand::InitiateSperrung {
-            pid: pid(17115),
-            gnb_gln: lf_gnb(),
-            location_id: malo(),
-            message_ref: msg("LF-SPERR-006"),
-            gesendet_am: time::OffsetDateTime::UNIX_EPOCH,
-        },
+        initiate(SupplierOrderTiming::Restore(RestorationHours::WorkingHours)),
         RunOptions::system(),
     )
     .await
-    .expect("initiate");
-
+    .expect("order");
     p.run(
-        GasSperrungLfCommand::TimeoutExpired {
+        SperrungLfCommand::TimeoutExpired {
             deadline_id: DeadlineId::new(),
             label: Box::from(mako_geli_gas::sperrung_lf::ANTWORT_WINDOW_LABEL),
         },
         RunOptions::system(),
     )
     .await
-    .expect("TimeoutExpired must succeed from AuftragGesendet");
-
+    .expect("lapse");
     let state = p.state().await.expect("state");
     assert!(
-        matches!(state, GasSperrungLfState::FristAbgelaufen { .. }),
-        "expected FristAbgelaufen, got: {state:?}",
-    );
-    assert!(
-        !state.is_terminal(),
-        "a lapsed window leaves the Gas-Sperrauftrag waiting for the GNB"
+        matches!(state, SperrungLfState::FristAbgelaufen { .. }) && !state.is_terminal(),
+        "{state:?}"
     );
 }
 

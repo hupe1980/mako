@@ -797,7 +797,7 @@ impl Workflow for GpkeNeuanlageWorkflow {
                     neuanlage_response_pid(data.pruefidentifikator.as_u32(), accepted);
                 // Geschäftsvorfall 3 builds a Tranche, and its Bestätigung
                 // names it (`SG5 LOC+Z21` and `SG8 SEQ+Z15` Muss behind `ZW2`,
-                // Bedingung `[478]`, S. 113, 119); no other answer lists either.
+                // Bedingung `[478]`, S. 114, 120); no other answer lists either.
                 let geschaeftsvorfall_3 = accepted
                     && data.pruefidentifikator.as_u32() == NEUANLAGE_ERZEUGEND_PID
                     && antwort

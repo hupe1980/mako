@@ -1,6 +1,6 @@
 +++
 title = "Validator — check an EDIFACT message"
-description = "Check a UTILMD, MSCONS, APERAK, INVOIC or ORDERS message in your browser: every segment named, every finding on its line, the CONTRL and APERAK due times. Nothing leaves the tab."
+description = "Check a UTILMD, MSCONS, APERAK, INVOIC or ORDERS message in your browser: each segment named, each finding on its line, the answer Fristen. Nothing leaves the tab."
 template = "validator.html"
 
 [extra.ui]

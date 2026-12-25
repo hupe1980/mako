@@ -1,0 +1,32 @@
+{#- The landing page's questions, from the front matter (`section.extra.faq`):
+    the visible answers and the FAQPage data are one text. Answers are plain
+    text, so the structured data needs no markup removed. -#}
+<section class="features section-pad alt" aria-labelledby="faq">
+  <div class="wrap">
+    <h2 id="faq">{{ section.extra.faq_title }}</h2>
+    <dl class="faq">
+      {%- for q in section.extra.faq %}
+      <div>
+        <dt>{{ q.question }}</dt>
+        <dd>{{ q.answer }}{% if q.path %} <a href="{{ get_url(path=q.path, lang=q.lang | default(value=lang)) | safe }}">{{ q.link }} →</a>{% endif %}</dd>
+      </div>
+      {%- endfor %}
+    </dl>
+  </div>
+</section>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "inLanguage": {{ lang | json_encode | safe }},
+  "mainEntity": [
+    {%- for q in section.extra.faq %}
+    {
+      "@type": "Question",
+      "name": {{ q.question | json_encode | safe }},
+      "acceptedAnswer": { "@type": "Answer", "text": {{ q.answer | json_encode | safe }} }
+    }{% if not loop.last %},{% endif %}
+    {%- endfor %}
+  ]
+}
+</script>

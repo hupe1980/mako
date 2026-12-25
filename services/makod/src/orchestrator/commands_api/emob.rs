@@ -491,7 +491,7 @@ where
     let cmd = ModellwechselCommand::SendAntwort {
         antwort: Box::new(answer),
     };
-    dispatch_to_identity_in_version::<W, _>(state, identity, |current, fv| {
+    dispatch_to_identity_in_version::<W, _>(state, identity, &[], |current, fv| {
         let out = W::handle(current, cmd.clone()).map_err(|e| DispatchError::Engine(e.into()))?;
         super::eog_stammdaten::refuse_what_the_gate_refuses(state, fv, &out.outbox)?;
         Ok(cmd)

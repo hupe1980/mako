@@ -658,6 +658,8 @@ impl Workflow for GpkeDatenabrufWorkflow {
                         location: malo.as_ref().map(|m| m.as_str().to_owned()),
                         message_ref: Some(message_ref.as_str().to_owned()),
                         document_id: Some(message_ref.as_str().to_owned()),
+                        // 17102 is published for both Sparten; this is GPKE.
+                        sparte: Some(mako_engine::types::Sparte::Strom),
                         ..Default::default()
                     },
                     &payload,

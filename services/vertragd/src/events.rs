@@ -12,11 +12,14 @@
 //! | `de.mako.vertrag.aktiv` | All components NB-confirmed, billing may start |
 //! | `de.mako.vertrag.lieferbeginn.bestaetigt` | The grid operator confirmed one component's Anmeldung; with the Lieferbeginn and the caller's references |
 //! | `de.mako.vertrag.lieferbeginn.abgelehnt` | The grid operator refused one component's Anmeldung; with the Antwortcode and its Codeliste |
+//! | `de.mako.vertrag.lieferbeginn.storniert` | One component's Lieferbeginn is storniert — confirmed by the receiver (55023/44023) or made on the contract; `anlass` says which. A contract left `STORNIERT` also announces its product `cancelled` |
+//! | `de.mako.vertrag.stornierung.marktprozess` | The contract ended a component while its Anmeldung or its Kündigung beim Vorversorger (`vorgang`) was with the market — one event per process; `stand` is `offen` (to be storniert in `processd`), `bestaetigt` (the receiver confirmed it) or `beendet` |
 //! | `de.mako.vertrag.ersatzversorgung.begonnen` | An Ersatzversorgung contract was written — from the NB's 55013 or the contract route |
 //! | `de.mako.vertrag.zuordnung.beendet` | The NB ended this supplier's Zuordnung (55037/44037); the component's Lieferende is the Zuordnungsende |
 //! | `de.mako.vertrag.kuendigung-neulieferant.eingegangen` | A new supplier's Kündigung reached this deployment as the old supplier (55016/44016) |
 //! | `de.mako.vertrag.kuendigung-vorversorger.bestaetigt` | The previous supplier confirmed the Kündigung sent on the customer's behalf |
 //! | `de.mako.vertrag.kuendigung-vorversorger.abgelehnt` | It refused, with the Antwortcode's class and whether the Anmeldung went out |
+//! | `de.mako.vertrag.kuendigung-vorversorger.storniert` | It confirmed the Stornierung of the Kündigung; the Anmeldung waits for a person |
 //! | `de.mako.vertrag.gekuendigt` | Contract termination recorded, including each child in a Rahmenvertrag cascade |
 //! | `de.mako.vertrag.kuendigung` | Kündigung accepted, Lieferende dispatched |
 //! | `de.mako.vertrag.kuendigung-widerrufen` | Kündigung withdrawn before Lieferende |
@@ -39,7 +42,9 @@ mod order;
 mod withdrawal;
 pub use lifecycle::*;
 pub use order::{CheckoutFact, checkout_event};
-pub(crate) use order::{MarketConfirmation, MarketRefusal, accepted_events, market_order_event};
+pub(crate) use order::{
+    MarketConfirmation, MarketRefusal, MarketWithdrawal, accepted_events, market_order_event,
+};
 pub(crate) use withdrawal::withdrawal_events;
 
 use serde_json::Value;
@@ -227,6 +232,180 @@ impl mako_service::EventPayload for LieferbeginnAbgelehnt {
     const TYPE: &'static str = mako_events::vertrag::LIEFERBEGINN_ABGELEHNT;
 }
 
+/// What ended a component's Lieferbeginn before supply began.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StornierungsAnlass {
+    /// The receiver confirmed the Stornierung of the Anmeldung — UTILMD 55023
+    /// (Strom) or 44023 (Gas). The market process is over.
+    Marktantwort,
+    /// The contract, or this component of it, was storniert in this service.
+    /// An Anmeldung that already left for the market is not withdrawn by it
+    /// and may still be answered.
+    Vertragsstornierung,
+}
+
+/// Contract and component of a Lieferbeginn storniert before supply began,
+/// with what ended it.
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct LieferbeginnStorniert {
+    #[serde(flatten)]
+    pub vertrag: Vertragsbezug,
+    #[serde(flatten)]
+    pub komponente: Komponentenbezug,
+    /// Whether the market confirmed the Stornierung or the contract was
+    /// storniert here; only `marktantwort` says the market process ended.
+    pub anlass: StornierungsAnlass,
+    /// The receiver's Antwortcode, where its answer carried one; always
+    /// absent under `vertragsstornierung`.
+    pub antwortcode: Option<String>,
+    /// The Codeliste that defines `antwortcode`.
+    pub codeliste: Option<String>,
+}
+
+impl mako_service::EventPayload for LieferbeginnStorniert {
+    const TYPE: &'static str = mako_events::vertrag::LIEFERBEGINN_STORNIERT;
+}
+
+/// Which market process of a component the contract's end left with its
+/// receiver. A component can have both at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Marktvorgang {
+    /// The Anmeldung at the Netzbetreiber (UTILMD 55001 / 44001).
+    Anmeldung,
+    /// The Kündigung at the old supplier (UTILMD 55016 / 44016).
+    KuendigungVorversorger,
+}
+
+/// Where the market process of a component stands that was already with the
+/// market when the contract ended the component.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StornoMarktprozess {
+    /// No answer yet: the process is still to be storniert in `processd`.
+    Offen,
+    /// The receiver confirmed it — before the contract ended the component
+    /// or after. An Anmeldung: the Marktlokation is zugeordnet to this
+    /// Lieferant with no contract behind it. A Kündigung: the customer's old
+    /// supply contract ends with no new one behind it. Either is still to be
+    /// storniert in `processd`.
+    Bestaetigt,
+    /// The receiver refused the process or confirmed its Stornierung:
+    /// nothing is left to do.
+    Beendet,
+}
+
+impl StornoMarktprozess {
+    /// Every variant.
+    pub const ALL: &'static [Self] = &[Self::Offen, Self::Bestaetigt, Self::Beendet];
+
+    #[must_use]
+    pub const fn as_db(self) -> &'static str {
+        match self {
+            Self::Offen => "OFFEN",
+            Self::Bestaetigt => "BESTAETIGT",
+            Self::Beendet => "BEENDET",
+        }
+    }
+
+    /// Parse the column value.
+    #[must_use]
+    pub fn from_db(s: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|v| v.as_db() == s)
+    }
+
+    /// Whether an answer moves a mark standing at `self` to `nach`: `OFFEN`
+    /// moves to either answer, and `BESTAETIGT` only on to `BEENDET` — the
+    /// confirmed Stornierung of a process its receiver had confirmed.
+    #[must_use]
+    pub const fn bewegt_sich_nach(self, nach: Self) -> bool {
+        matches!(
+            (self, nach),
+            (Self::Offen, Self::Bestaetigt | Self::Beendet) | (Self::Bestaetigt, Self::Beendet)
+        )
+    }
+}
+
+/// The `data` of `de.mako.vertrag.stornierung.marktprozess`: the market
+/// process of a component the contract ended, for the person who has to act
+/// on it.
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct StornierungMarktprozess {
+    #[serde(flatten)]
+    pub vertrag: Vertragsbezug,
+    #[serde(flatten)]
+    pub komponente: Komponentenbezug,
+    /// Whether `process_id` is the component's Anmeldung or its Kündigung
+    /// beim Vorversorger. A component with both is announced once for each.
+    pub vorgang: Marktvorgang,
+    /// `processd`'s process of `vorgang`.
+    pub process_id: String,
+    pub stand: StornoMarktprozess,
+    /// The Antwortcode of the answer `stand` rests on, where it carried one;
+    /// always absent under `offen`.
+    pub antwortcode: Option<String>,
+    /// The Entscheidungsbaum or Codeliste that defines `antwortcode`.
+    pub codeliste: Option<String>,
+}
+
+impl mako_service::EventPayload for StornierungMarktprozess {
+    const TYPE: &'static str = mako_events::vertrag::STORNIERUNG_MARKTPROZESS;
+}
+
+/// Where one market process of a component the contract ended stands, and
+/// what put it there.
+pub(crate) struct Marktprozessstand<'a> {
+    pub vorgang: Marktvorgang,
+    pub stand: StornoMarktprozess,
+    pub antwortcode: Option<String>,
+    pub codeliste: Option<String>,
+    /// The inbound event that moved it, where one did.
+    pub cause: Option<&'a str>,
+}
+
+/// Announce, in the caller's transaction, where market process `s.vorgang`
+/// of component `k` stands after the contract ended it.
+///
+/// # Errors
+///
+/// Storage and serialization errors.
+#[must_use = "the announcement is part of the transaction"]
+pub(crate) async fn storno_marktprozess_melden(
+    tx: &mut sqlx::PgConnection,
+    tenant: &str,
+    k: &crate::pg::VertragskomponenteRow,
+    s: Marktprozessstand<'_>,
+) -> anyhow::Result<()> {
+    let process_id = match s.vorgang {
+        Marktvorgang::Anmeldung => k.mako_process_id.clone(),
+        Marktvorgang::KuendigungVorversorger => k.kuendigung_process_id.clone(),
+    }
+    .ok_or_else(|| anyhow::anyhow!("component {} names no process of {:?}", k.id, s.vorgang))?;
+    let fact = StornierungMarktprozess {
+        vertrag: crate::pg::vertraege::vertragsbezug(tx, k.vertrag_id, tenant).await?,
+        komponente: Komponentenbezug {
+            komp_id: k.id,
+            sparte: k.sparte.clone(),
+            malo_id: k.malo_id.clone(),
+            lieferbeginn: k.lieferbeginn.to_string(),
+        },
+        vorgang: s.vorgang,
+        process_id,
+        stand: s.stand,
+        antwortcode: s.antwortcode,
+        codeliste: s.codeliste,
+    };
+    let mut event = typed_event(k.vertrag_id, tenant, &fact)?;
+    if let Some(cause) = s.cause {
+        event = event.extension("causationid", cause);
+    }
+    mako_service::outbox::enqueue(&mut *tx, &event).await?;
+    Ok(())
+}
+
 /// Contract and market details of an Ersatzversorgung start.
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
 pub struct ErsatzversorgungBegonnen {
@@ -254,8 +433,8 @@ pub struct ZuordnungBeendet {
     pub vertrag: Vertragsbezug,
     #[serde(flatten)]
     pub komponente: Komponentenbezug,
-    /// The Zuordnungsende the Netzbetreiber stated (`DTM+93`), now the
-    /// component's Lieferende.
+    /// The last day of supply: the day before the Zuordnungsende the
+    /// Netzbetreiber stated (`DTM+93`), now the component's Lieferende.
     #[schemars(extend("format" = "date"))]
     pub zuordnungsende: String,
     /// `SG4 STS+7` — why the Zuordnung ended.
@@ -336,6 +515,29 @@ impl mako_service::EventPayload for KuendigungVorversorgerAbgelehnt {
     const TYPE: &'static str = mako_events::vertrag::KUENDIGUNG_VORVERSORGER_ABGELEHNT;
 }
 
+/// The `data` of `de.mako.vertrag.kuendigung-vorversorger.storniert`.
+#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct KuendigungVorversorgerStorniert {
+    #[serde(flatten)]
+    pub vertrag: Vertragsbezug,
+    #[serde(flatten)]
+    pub komponente: Komponentenbezug,
+    /// The previous supplier that confirmed the Stornierung.
+    pub vorversorger_mp_id: String,
+    /// The end of the old contract the stornierte Kündigung named.
+    #[schemars(extend("format" = "date"))]
+    pub kuendigung_zum: String,
+    pub antwortcode: Option<String>,
+    pub codeliste: Option<String>,
+    /// Always `gehalten`: a person releases or withdraws the Anmeldung.
+    pub reaktion: crate::kuendigung_vorversorger::Reaktion,
+}
+
+impl mako_service::EventPayload for KuendigungVorversorgerStorniert {
+    const TYPE: &'static str = mako_events::vertrag::KUENDIGUNG_VORVERSORGER_STORNIERT;
+}
+
 /// A typed `de.mako.vertrag.*` event of one contract: subject and `correlationid`
 /// the Vertrag.
 ///
@@ -380,10 +582,13 @@ fn event_schemas() -> Vec<(&'static str, Value)> {
         mako_service::cloudevent::event_schema::<TarifwechselGeplant>(),
         mako_service::cloudevent::event_schema::<order::MarketConfirmation>(),
         mako_service::cloudevent::event_schema::<order::MarketRefusal>(),
+        mako_service::cloudevent::event_schema::<order::MarketWithdrawal>(),
+        mako_service::cloudevent::event_schema::<StornierungMarktprozess>(),
         mako_service::cloudevent::event_schema::<EmergencySupplyStarted>(),
         mako_service::cloudevent::event_schema::<ZuordnungBeendet>(),
         mako_service::cloudevent::event_schema::<KuendigungVorversorgerBestaetigt>(),
         mako_service::cloudevent::event_schema::<KuendigungVorversorgerAbgelehnt>(),
+        mako_service::cloudevent::event_schema::<KuendigungVorversorgerStorniert>(),
         mako_service::cloudevent::event_schema::<KuendigungNeulieferantEingegangen>(),
     ]
 }

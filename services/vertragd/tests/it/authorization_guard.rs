@@ -349,6 +349,63 @@ fn each_action_has_a_local_operator_with_the_required_role() {
     }
 }
 
+/// A supply contract is the Lieferant's: creating one queues the Lieferant's
+/// Anmeldung and Kündigung beim Vorversorger, and its Stornierung ends the
+/// online order it came from. An MSB or ESA credential of the tenant must
+/// neither start nor cancel one — a credential that could start what it
+/// cannot cancel leaves a contract nobody of its role can take back.
+#[test]
+fn an_msb_or_esa_credential_cancels_no_supply_contract() {
+    let enforcer = enforcer();
+    for role in ["MSB", "ESA"] {
+        let principal = CedarPrincipal {
+            roles: vec![role.to_owned()],
+            ..operator()
+        };
+        for action in ["create-vertrag", "stornieren-vertrag"] {
+            assert!(
+                enforcer.check(&principal, action, TENANT).is_err(),
+                "{role} reaches {action}"
+            );
+        }
+        assert!(
+            enforcer.check(&principal, "read-vertrag", TENANT).is_ok(),
+            "{role} is an operator role of this policy"
+        );
+    }
+    for role in ["LF", "ADMIN"] {
+        let principal = CedarPrincipal {
+            roles: vec![role.to_owned()],
+            ..operator()
+        };
+        for action in ["create-vertrag", "stornieren-vertrag"] {
+            assert!(
+                enforcer.check(&principal, action, TENANT).is_ok(),
+                "{role} cannot reach {action}"
+            );
+        }
+    }
+    let vertraege = src("handlers/vertraege.rs");
+    for (handler, action) in [
+        ("create", "create-vertrag"),
+        ("kuendigung_vorversorger_freigeben", "create-vertrag"),
+        ("stornieren", "stornieren-vertrag"),
+        (
+            "kuendigung_vorversorger_zurueckziehen",
+            "stornieren-vertrag",
+        ),
+    ] {
+        let start = vertraege
+            .find(&format!("pub async fn {handler}("))
+            .unwrap_or_else(|| panic!("{handler} is defined"));
+        assert!(
+            compact(item_source(&vertraege, start))
+                .contains(&format!("authorize(&enforcer,&claims,\"{action}\"")),
+            "{handler} does not authorize the Lieferant-only action {action}"
+        );
+    }
+}
+
 #[test]
 fn a_token_from_another_tenant_reaches_nothing() {
     let enforcer = enforcer();

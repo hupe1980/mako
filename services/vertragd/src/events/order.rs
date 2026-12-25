@@ -292,11 +292,30 @@ impl EventPayload for MarketConfirmation {
 #[schemars(extend("x-dataschemas" = serde_json::json!({"order@1":"urn:open-utility-stack:order:1"})))]
 pub(crate) enum MarketRefusal {
     Order(OrderChange<super::LieferbeginnAbgelehnt>),
-    Operator(super::LieferbeginnAbgelehnt),
+    /// The component of a contract that was not created from an order.
+    Native(super::LieferbeginnAbgelehnt),
 }
 
 impl EventPayload for MarketRefusal {
     const TYPE: &'static str = super::LieferbeginnAbgelehnt::TYPE;
+}
+
+#[derive(Serialize, schemars::JsonSchema)]
+#[serde(untagged)]
+#[schemars(extend("x-dataschemas" = serde_json::json!({
+    "order@1":"urn:open-utility-stack:order:1",
+    "product-lifecycle@1":"urn:open-utility-stack:product-lifecycle:1"
+})))]
+pub(crate) enum MarketWithdrawal {
+    Order(OrderChange<super::LieferbeginnStorniert>),
+    /// The contract is `STORNIERT` as a whole: its product ends `cancelled`.
+    Product(super::ProductTransition<super::LieferbeginnStorniert>),
+    /// The component of a contract that was not created from an order.
+    Native(super::LieferbeginnStorniert),
+}
+
+impl EventPayload for MarketWithdrawal {
+    const TYPE: &'static str = super::LieferbeginnStorniert::TYPE;
 }
 
 pub(crate) trait MarketFact: EventPayload {
@@ -317,12 +336,18 @@ impl MarketFact for super::LieferbeginnAbgelehnt {
         MarketRefusal::Order(change)
     }
 }
+impl MarketFact for super::LieferbeginnStorniert {
+    type Envelope = MarketWithdrawal;
+    fn order(change: OrderChange<Self>) -> Self::Envelope {
+        MarketWithdrawal::Order(change)
+    }
+}
 pub(crate) fn market_order_event<P: MarketFact>(
     tenant: &str,
     order: &crate::pg::bestellungen::BestellungRow,
     components: &[crate::pg::VertragskomponenteRow],
     location: Option<&str>,
-    cause: &str,
+    cause: Option<&str>,
     fact: P,
 ) -> anyhow::Result<CloudEvent> {
     let points = order.items()?;
@@ -365,6 +390,11 @@ pub(crate) fn market_order_event<P: MarketFact>(
         OrderState::InProgress
     } else if delivered == items.len() {
         OrderState::Completed
+    } else if items
+        .iter()
+        .all(|item| matches!(item.state, OrderState::Cancelled))
+    {
+        OrderState::Cancelled
     } else if delivered == 0 {
         OrderState::Failed
     } else {
@@ -376,6 +406,10 @@ pub(crate) fn market_order_event<P: MarketFact>(
     {
         Some(OrderReason {
             code: ReasonCode::MarketRejected,
+        })
+    } else if matches!(state, OrderState::Cancelled) {
+        Some(OrderReason {
+            code: ReasonCode::Withdrawn,
         })
     } else if matches!(state, OrderState::Partial | OrderState::Failed) {
         Some(OrderReason {
@@ -402,7 +436,7 @@ pub(crate) fn market_order_event<P: MarketFact>(
             }),
         },
     };
-    Ok(classify(
+    let event = classify(
         CloudEvent::typed(
             mako_service::source("vertragd", tenant),
             order.bestellreferenz.as_str(),
@@ -412,6 +446,10 @@ pub(crate) fn market_order_event<P: MarketFact>(
         tenant,
         order.id,
         order.id,
-    )
-    .extension("causationid", cause))
+    );
+    // Without an inbound event the order stays the cause `classify` names.
+    Ok(match cause {
+        Some(cause) => event.extension("causationid", cause),
+        None => event,
+    })
 }

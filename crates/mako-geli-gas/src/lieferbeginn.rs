@@ -174,6 +174,116 @@ pub struct GasDecommissioning {
     pub balancing_end: Option<String>,
 }
 
+/// The facts an Ablehnung Anmeldung 44003 states beside its code (UTILMD AHB
+/// Gas 1.2 Kap. 5.6, S. 45–47, 65). processd writes them, makod's command
+/// door reads them, and [`Self::pruefe`] is the one rule on which code states
+/// which.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AnmeldungAblehnung {
+    /// `SG4 STS+Z35` — the code the LFA refused the Abmeldeanfrage 44010
+    /// with, Muss beside `Z35` (Bedingung `[84]`; `[368]`: „Es sind alle Codes
+    /// aus der Codeliste G_0009 erlaubt").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lfa_antwortcode: Option<String>,
+    /// `SG12 NAD+VY` — the Altlieferant beside `Z35` (`[566]`), the
+    /// nachfolgende Netzbetreiber beside `A04` (`[643]`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beteiligter: Option<MarktpartnerCode>,
+    /// `SG4 DTM+Z07` — the Lieferbeginn the Anmeldung in Bearbeitung asks
+    /// for, Muss beside `ZC5` (`[36]`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lieferbeginn_in_bearbeitung: Option<time::Date>,
+    /// `SG4 DTM+Z08` — the day the GNB takes Anmeldungen for the Marktlokation
+    /// again, Muss beside `ZC5` (`[36]`): „ab welchem Zeitpunkt der NB nach
+    /// den vorgegebenen Fristläufen des Use-Cases „Lieferbeginn" spätestens
+    /// wieder Anmeldungen für diese MaLo entgegennimmt" (AWH GeLi Gas 1.2
+    /// Kap. 2.2.1 Nr. 1.3, S. 26).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub naechste_bearbeitung: Option<time::Date>,
+}
+
+impl AnmeldungAblehnung {
+    /// The keys, as commands and the approval queue name them.
+    pub const KEYS: [&'static str; 4] = [
+        "lfa_antwortcode",
+        "beteiligter",
+        "lieferbeginn_in_bearbeitung",
+        "naechste_bearbeitung",
+    ];
+
+    /// The keys a 44003 under `code` states; none on every other code.
+    #[must_use]
+    pub fn verlangt(code: &str) -> &'static [&'static str] {
+        match code {
+            "Z35" => &["lfa_antwortcode", "beteiligter"],
+            "A04" => &["beteiligter"],
+            "ZC5" => &["lieferbeginn_in_bearbeitung", "naechste_bearbeitung"],
+            _ => &[],
+        }
+    }
+
+    /// Refuses a 44003 short of a fact its code states, a fact its code does
+    /// not state, any fact on another answer, and an LFA code `G_0009` does
+    /// not publish.
+    ///
+    /// # Errors
+    ///
+    /// Names the key and the rule.
+    pub fn pruefe(&self, wire_pid: u32, code: &str) -> Result<(), String> {
+        let verlangt = if wire_pid == 44_003 {
+            Self::verlangt(code)
+        } else {
+            &[]
+        };
+        let gesetzt = [
+            self.lfa_antwortcode.is_some(),
+            self.beteiligter.is_some(),
+            self.lieferbeginn_in_bearbeitung.is_some(),
+            self.naechste_bearbeitung.is_some(),
+        ];
+        for (key, gesetzt) in Self::KEYS.into_iter().zip(gesetzt) {
+            match (verlangt.contains(&key), gesetzt) {
+                (true, false) => {
+                    return Err(format!(
+                        "an Ablehnung Anmeldung 44003 under {code} states \"{key}\" (UTILMD AHB \
+                         Gas 1.2 Kap. 5.6)"
+                    ));
+                }
+                (false, true) => {
+                    return Err(format!(
+                        "\"{key}\" is not a fact of the {wire_pid} under {code} (UTILMD AHB Gas \
+                         1.2 Kap. 5.6)"
+                    ));
+                }
+                _ => {}
+            }
+        }
+        if let Some(lfa) = self.lfa_antwortcode.as_deref()
+            && !mako_pruefung::codes::codes_im_cluster(
+                mako_pruefung::codes::EBD_ABMELDUNGSANFRAGE_GAS,
+                mako_pruefung::codes::Cluster::Ablehnung,
+            )
+            .any(|c| c.code == lfa)
+        {
+            return Err(format!(
+                "\"lfa_antwortcode\" {lfa:?} is no Ablehnung of the Abmeldeanfrage (Codeliste \
+                 G_0009)"
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// `YYYYMMDD`, the form every date on a UTILMD payload has.
+fn wire_tag(tag: time::Date) -> String {
+    format!(
+        "{:04}{:02}{:02}",
+        tag.year(),
+        u8::from(tag.month()),
+        tag.day()
+    )
+}
+
 /// The day the 44011 was received and its reported exclusive end boundary.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct GasFreigabe {
@@ -1058,6 +1168,24 @@ pub enum GasSupplierChangeCommand {
         /// read from marktd and completed with the LF's own facts at the door.
         /// Empty on every other answer.
         stammdaten: Stammdaten,
+        /// `SG4 DTM+93` / `DTM+471` — the LFA's own date on a Bestätigung
+        /// 44011 or 44017, `YYYYMMDD`; `None` restates the Anfrage's.
+        ///
+        /// The 44011 marks `DTM+93` „Datum Vertragsende" Muss (UTILMD AHB Gas
+        /// 1.2 Kap. 5.7, S. 67) and the 44017 marks it, or beside a
+        /// „nächstmöglich" Kündigung `DTM+471`, Muss (Kap. 5.3, S. 30–31). A `Z01`
+        /// „Zustimmung mit Terminänderung" or an `E15` names the date the
+        /// contract really ends, which is the LFA's answer and not the date it
+        /// was asked about. Refused on every other answer.
+        termin: Option<String>,
+        /// The contract facts a 44018 states beside its code; empty on every
+        /// other answer.
+        #[cfg_attr(feature = "testing", serde(default))]
+        kuendigungsangaben: mako_engine::lf_vorgang::Kuendigungsangaben,
+        /// The facts a 44003 states beside `Z35`, `A04` or `ZC5`; empty on
+        /// every other answer.
+        #[cfg_attr(feature = "testing", serde(default))]
+        ablehnung: AnmeldungAblehnung,
     },
     /// GNB initiates a GNB-side process (initiator role).
     ///
@@ -1895,6 +2023,9 @@ impl Workflow for GeliGasSupplierChangeWorkflow {
                 obligations,
                 displacements,
                 stammdaten,
+                termin,
+                kuendigungsangaben,
+                ablehnung,
             } => {
                 let data = match state {
                     GasSupplierChangeState::ValidationPassed(d) => d,
@@ -1914,6 +2045,30 @@ impl Workflow for GeliGasSupplierChangeWorkflow {
                 // The answer PID is what goes on the wire; `anfrage_pid` is
                 // kept for correlation and audit.
                 let wire_pid = response_pid.map_or(anfrage_pid, |p| p.as_u32());
+                if termin.is_some() && !matches!(wire_pid, 44_011 | 44_017) {
+                    return Err(WorkflowError::rejected(format!(
+                        "a Termin of the LFA's own rides the Bestätigung 44011 or 44017 alone, \
+                         not the {wire_pid}"
+                    )));
+                }
+                ablehnung
+                    .pruefe(wire_pid, &antwort_code)
+                    .map_err(WorkflowError::validation)?;
+                if wire_pid == 44_018 {
+                    kuendigungsangaben
+                        .pruefe(anfrage_pid, &antwort_code)
+                        .map_err(WorkflowError::validation)?;
+                } else if kuendigungsangaben
+                    != mako_engine::lf_vorgang::Kuendigungsangaben::default()
+                {
+                    return Err(WorkflowError::rejected(format!(
+                        "the contract facts of an Ablehnung Kündigung ride the 44018 alone, not \
+                         the {wire_pid}"
+                    )));
+                }
+                if wire_pid == 44_017 {
+                    bestaetigung_kuendigung_vollstaendig(&stammdaten)?;
+                }
 
                 // The typed payload the UTILMD renderer reads; the answer
                 // flows back the way the request came.
@@ -1922,7 +2077,7 @@ impl Workflow for GeliGasSupplierChangeWorkflow {
                     .gas_anmeldung
                     .as_deref()
                     .and_then(|f| f.fixed_term.clone());
-                let outbox_payload = UtilmdPayload {
+                let mut outbox_payload = UtilmdPayload {
                     pid: wire_pid,
                     bilanzierungsende: match wire_pid {
                         44_002 if bilanzierungsbeginn.is_some() => {
@@ -1934,9 +2089,35 @@ impl Workflow for GeliGasSupplierChangeWorkflow {
                     fixed_term,
                     sender: data.receiver.as_str().to_owned(),
                     receiver: Some(data.sender.as_str().to_owned()),
-                    malo: Some(data.malo_id.as_str().to_owned()),
+                    // `A03`/`A04` say no Marktlokation was identified, so the
+                    // 44018 names none (`[361]`, UTILMD AHB Gas 1.2 Kap. 5.3,
+                    // S. 33) — and neither does a 44003 under `A03`/`A17`
+                    // (`[362]`, Kap. 5.6, S. 47).
+                    malo: (!matches!(
+                        (wire_pid, antwort_code.as_str()),
+                        (44_018, "A03" | "A04") | (44_003, "A03" | "A17")
+                    ))
+                    .then(|| data.malo_id.as_str().to_owned()),
+                    dritter_antwortcode: ablehnung.lfa_antwortcode.clone(),
+                    beteiligte_marktpartner: ablehnung
+                        .beteiligter
+                        .iter()
+                        .map(|mp| mp.as_str().to_owned())
+                        .collect(),
+                    lieferbeginn_in_bearbeitung: ablehnung
+                        .lieferbeginn_in_bearbeitung
+                        .map(wire_tag),
+                    naechste_bearbeitung: ablehnung.naechste_bearbeitung.map(wire_tag),
                     document_date: Some(data.document_date.clone()),
-                    process_date: Some(data.process_date.clone()),
+                    process_date: Some(termin.unwrap_or_else(|| data.process_date.clone())),
+                    // The 44017 restates the date in the qualifier the 44016
+                    // used: `DTM+93` „Ende zum" is Muss only „Wenn SG4 DTM+471
+                    // … nicht vorhanden" and never beside `Z01` (Bedingungen
+                    // `[12]`/`[13]`), and `DTM+471` is Muss „Wenn SG4 DTM+93 …
+                    // nicht vorhanden" (`[18]`; UTILMD AHB Gas 1.2 Kap. 5.3,
+                    // S. 30–31). `Z01` only answers a „nächstmöglich" Kündigung.
+                    dtm_qualifier: (wire_pid == 44_017 && v.naechstmoeglicher_termin.is_some())
+                        .then(|| "471".to_owned()),
                     // `SG4 STS+E01` — Muss on every Antwortnachricht; the
                     // renderer writes the one Codeliste the column names.
                     antwort_code: Some(antwort_code.clone()),
@@ -1960,6 +2141,7 @@ impl Workflow for GeliGasSupplierChangeWorkflow {
                     ..UtilmdPayload::default()
                 };
 
+                kuendigungsangaben.trage_ein(&mut outbox_payload);
                 if beendigung.is_some() && wire_pid != 44_002 {
                     return Err(WorkflowError::rejected(
                         "only a confirmed Gas Anmeldung opens a linked 44037",
@@ -2591,6 +2773,48 @@ impl Projection for GasSupplierChangeProjection {
 
 // ── Unit tests ────────────────────────────────────────────────────────────────
 
+/// A Bestätigung Kündigung 44017 carries `SG8 SEQ+Z01` with `SG9 QTY+Z09`
+/// Vorjahresverbrauch, `SG12 NAD+Z09` Kunde des LF and `SG12 NAD+DP`
+/// Marktlokationsanschrift, all Muss (UTILMD AHB Gas 1.2 Kap. 5.3, S. 33–35).
+fn bestaetigung_kuendigung_vollstaendig(stammdaten: &Stammdaten) -> Result<(), WorkflowError> {
+    let qualifier = |s: &mako_engine::payload::StammdatenSegment, tag: &str, q: &str| {
+        s.tag == tag
+            && s.elemente
+                .first()
+                .and_then(|e| e.first())
+                .is_some_and(|v| v == q)
+    };
+    let missing: Vec<&str> = [
+        (
+            "SG8 SEQ+Z01 with SG9 QTY+Z09 Vorjahresverbrauch",
+            stammdaten
+                .bloecke
+                .iter()
+                .any(|b| b.seq == "Z01" && b.segmente.iter().any(|s| qualifier(s, "QTY", "Z09"))),
+        ),
+        (
+            "SG12 NAD+Z09 Kunde des LF",
+            stammdaten.sg12.iter().any(|s| qualifier(s, "NAD", "Z09")),
+        ),
+        (
+            "SG12 NAD+DP Marktlokationsanschrift",
+            stammdaten.sg12.iter().any(|s| qualifier(s, "NAD", "DP")),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(what, present)| (!present).then_some(what))
+    .collect();
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(WorkflowError::validation(format!(
+            "a Bestätigung Kündigung 44017 carries {} — UTILMD AHB Gas 1.2 Kap. 5.3 makes them \
+             Muss",
+            missing.join(", ")
+        )))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use mako_engine::ids::DeadlineId;
@@ -2894,6 +3118,9 @@ mod tests {
                 obligations: vec![],
                 displacements: None,
                 stammdaten: Stammdaten::default(),
+                termin: None,
+                kuendigungsangaben: mako_engine::lf_vorgang::Kuendigungsangaben::default(),
+                ablehnung: AnmeldungAblehnung::default(),
             },
         )
         .unwrap();
@@ -2935,6 +3162,9 @@ mod tests {
                 obligations: vec![],
                 displacements: None,
                 stammdaten: Stammdaten::default(),
+                termin: None,
+                kuendigungsangaben: mako_engine::lf_vorgang::Kuendigungsangaben::default(),
+                ablehnung: AnmeldungAblehnung::default(),
             },
         )
         .unwrap();
@@ -2966,6 +3196,9 @@ mod tests {
                 obligations: vec![],
                 displacements: None,
                 stammdaten: Stammdaten::default(),
+                termin: None,
+                kuendigungsangaben: mako_engine::lf_vorgang::Kuendigungsangaben::default(),
+                ablehnung: AnmeldungAblehnung::default(),
             },
         )
         .unwrap();
@@ -3000,6 +3233,9 @@ mod tests {
                 obligations: vec![],
                 displacements: None,
                 stammdaten: Stammdaten::default(),
+                termin: None,
+                kuendigungsangaben: mako_engine::lf_vorgang::Kuendigungsangaben::default(),
+                ablehnung: AnmeldungAblehnung::default(),
             },
         )
         .unwrap();
@@ -3239,7 +3475,10 @@ mod tests {
                 bemerkung: None,
                 obligations: vec![],
                 displacements: None,
-                stammdaten: Stammdaten::default(),
+                stammdaten: kuendigung_stammdaten(),
+                termin: None,
+                kuendigungsangaben: mako_engine::lf_vorgang::Kuendigungsangaben::default(),
+                ablehnung: AnmeldungAblehnung::default(),
             },
         )
         .unwrap();
@@ -3248,6 +3487,161 @@ mod tests {
             GasSupplierChangeEvent::AntwortGesendet { response_pid: Some(p), accepted: true, .. }
             if p.as_u32() == 44017
         ));
+    }
+
+    /// What a 44017 restates: the Vorjahresverbrauch, the Kunde des LF and
+    /// the Marktlokationsanschrift (UTILMD AHB Gas 1.2 Kap. 5.3, S. 33–35).
+    fn kuendigung_stammdaten() -> Stammdaten {
+        use mako_engine::payload::{StammdatenBlock, StammdatenSegment};
+        let seg = |tag: &str, el: &[&[&str]]| StammdatenSegment {
+            tag: tag.to_owned(),
+            elemente: el
+                .iter()
+                .map(|e| e.iter().map(|s| (*s).to_owned()).collect())
+                .collect(),
+        };
+        Stammdaten {
+            bloecke: vec![StammdatenBlock {
+                seq: "Z01".to_owned(),
+                zeitraum_id: None,
+                segmente: vec![seg("QTY", &[&["Z09", "18000", "KWH"]])],
+            }],
+            sg12: vec![
+                seg(
+                    "NAD",
+                    &[
+                        &["Z09"],
+                        &[],
+                        &[],
+                        &["Erika Mustermann", "", "", "", "", "Z01"],
+                    ],
+                ),
+                seg(
+                    "NAD",
+                    &[
+                        &["DP"],
+                        &[],
+                        &[],
+                        &[],
+                        &["Hauptstr. 1"],
+                        &["Musterstadt"],
+                        &[],
+                        &["12345"],
+                        &["DE"],
+                    ],
+                ),
+            ],
+            ..Stammdaten::default()
+        }
+    }
+
+    /// The 44017 is refused without any of the three Muss facts.
+    #[test]
+    fn a_44017_without_its_stammdaten_is_refused() {
+        let full = kuendigung_stammdaten();
+        let mut ohne_menge = full.clone();
+        ohne_menge.bloecke.clear();
+        let mut ohne_kunde = full.clone();
+        ohne_kunde.sg12.remove(0);
+        let mut ohne_anschrift = full;
+        ohne_anschrift.sg12.pop();
+        for (stammdaten, what) in [
+            (ohne_menge, "QTY+Z09"),
+            (ohne_kunde, "NAD+Z09"),
+            (ohne_anschrift, "NAD+DP"),
+        ] {
+            let mut cmd = lfa_antwort(true, "E15", None);
+            if let GasSupplierChangeCommand::SendAntwort { stammdaten: s, .. } = &mut cmd {
+                *s = stammdaten;
+            }
+            let err = GeliGasSupplierChangeWorkflow::handle(&received(44016, None), cmd)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(what), "{what}: {err}");
+        }
+    }
+
+    fn lfa_antwort(accepted: bool, code: &str, termin: Option<&str>) -> GasSupplierChangeCommand {
+        GasSupplierChangeCommand::SendAntwort {
+            bilanzierungsbeginn: None,
+            beendigung: None,
+            accepted,
+            antwort_code: code.to_owned(),
+            antwort_ebd: None,
+            bemerkung: None,
+            obligations: vec![],
+            displacements: None,
+            stammdaten: if accepted {
+                kuendigung_stammdaten()
+            } else {
+                Stammdaten::default()
+            },
+            termin: termin.map(str::to_owned),
+            kuendigungsangaben: mako_engine::lf_vorgang::Kuendigungsangaben::default(),
+            ablehnung: AnmeldungAblehnung::default(),
+        }
+    }
+
+    fn received(p: u32, naechstmoeglich: Option<&str>) -> GasSupplierChangeState {
+        let mut cmd = receive_cmd(p, true);
+        if let GasSupplierChangeCommand::ReceiveUtilmd { vorgang, .. } = &mut cmd {
+            vorgang.naechstmoeglicher_termin = naechstmoeglich.map(str::to_owned);
+        }
+        let state = GasSupplierChangeState::default();
+        let out = GeliGasSupplierChangeWorkflow::handle(&state, cmd).unwrap();
+        apply_all(state, &out.events)
+    }
+
+    /// A 44017 restates the date in the qualifier the 44016 used, and a `Z01`
+    /// names the LFA's own date: `DTM+471` answers a „nächstmöglich"
+    /// Kündigung (UTILMD AHB Gas 1.2 Kap. 5.3, S. 30–31, Bedingungen `[12]`,
+    /// `[13]`, `[18]`).
+    #[test]
+    fn a_44017_restates_the_kuendigung_date_in_its_own_qualifier() {
+        let out = GeliGasSupplierChangeWorkflow::handle(
+            &received(44016, Some("20250301")),
+            lfa_antwort(true, "Z01", Some("20250630")),
+        )
+        .unwrap();
+        let p = &out.outbox[0].payload;
+        assert_eq!(p["pid"], 44017);
+        assert_eq!(p["dtm_qualifier"], "471");
+        assert_eq!(p["process_date"], "20250630");
+
+        let out = GeliGasSupplierChangeWorkflow::handle(
+            &received(44016, None),
+            lfa_antwort(true, "E15", None),
+        )
+        .unwrap();
+        let p = &out.outbox[0].payload;
+        assert!(
+            p.get("dtm_qualifier").is_none(),
+            "a fixed-date Kündigung keeps DTM+93"
+        );
+        assert_eq!(p["process_date"], "20250301");
+    }
+
+    /// The 44011's Muss `DTM+93` carries the LFA's own Vertragsende when it
+    /// states one (UTILMD AHB Gas 1.2 Kap. 5.7, S. 67); no Ablehnung takes one.
+    #[test]
+    fn the_lfa_states_its_own_date_on_a_bestaetigung_alone() {
+        let out = GeliGasSupplierChangeWorkflow::handle(
+            &received(44010, None),
+            lfa_antwort(true, "E15", Some("20250331")),
+        )
+        .unwrap();
+        let p = &out.outbox[0].payload;
+        assert_eq!(p["pid"], 44011);
+        assert_eq!(p["process_date"], "20250331");
+        assert!(p.get("dtm_qualifier").is_none());
+
+        for (anfrage, code) in [(44016, "Z12"), (44010, "Z12")] {
+            let refused = GeliGasSupplierChangeWorkflow::handle(
+                &received(anfrage, None),
+                lfa_antwort(false, code, Some("20250331")),
+            );
+            assert!(refused.is_err(), "{anfrage}: an Ablehnung takes no Termin");
+        }
     }
 
     // ── Bestandsliste (44019) — one-way ──────────────────────────────────────
@@ -3295,6 +3689,9 @@ mod tests {
                 obligations: vec![],
                 displacements: None,
                 stammdaten: Stammdaten::default(),
+                termin: None,
+                kuendigungsangaben: mako_engine::lf_vorgang::Kuendigungsangaben::default(),
+                ablehnung: AnmeldungAblehnung::default(),
             },
         )
         .unwrap();
@@ -3360,6 +3757,9 @@ mod tests {
                 obligations: vec![],
                 displacements: None,
                 stammdaten: Stammdaten::default(),
+                termin: None,
+                kuendigungsangaben: mako_engine::lf_vorgang::Kuendigungsangaben::default(),
+                ablehnung: AnmeldungAblehnung::default(),
             },
         )
         .unwrap();
@@ -3473,6 +3873,9 @@ mod tests {
                 obligations: vec![],
                 displacements: None,
                 stammdaten: Stammdaten::default(),
+                termin: None,
+                kuendigungsangaben: mako_engine::lf_vorgang::Kuendigungsangaben::default(),
+                ablehnung: AnmeldungAblehnung::default(),
             },
         )
         .unwrap();
@@ -3503,6 +3906,9 @@ mod tests {
                 obligations: vec![],
                 displacements: None,
                 stammdaten: Stammdaten::default(),
+                termin: None,
+                kuendigungsangaben: mako_engine::lf_vorgang::Kuendigungsangaben::default(),
+                ablehnung: AnmeldungAblehnung::default(),
             },
         )
         .unwrap();
@@ -3598,6 +4004,9 @@ mod tests {
                 obligations: vec![],
                 displacements: None,
                 stammdaten: Stammdaten::default(),
+                termin: None,
+                kuendigungsangaben: mako_engine::lf_vorgang::Kuendigungsangaben::default(),
+                ablehnung: AnmeldungAblehnung::default(),
             },
         )
         .unwrap();
@@ -3646,6 +4055,119 @@ mod tests {
         }
     }
 
+    // ── The Ablehnung Anmeldung states the facts of its code ─────────────────
+
+    /// The 44003 a GNB sends under `code` with `ablehnung`.
+    fn ablehnung_44003(
+        code: &str,
+        ablehnung: AnmeldungAblehnung,
+    ) -> Result<UtilmdPayload, WorkflowError> {
+        let state = apply_all(
+            GasSupplierChangeState::default(),
+            &GeliGasSupplierChangeWorkflow::handle(
+                &GasSupplierChangeState::default(),
+                receive_cmd(44_001, true),
+            )
+            .unwrap()
+            .events,
+        );
+        let out = GeliGasSupplierChangeWorkflow::handle(
+            &state,
+            GasSupplierChangeCommand::SendAntwort {
+                bilanzierungsbeginn: None,
+                beendigung: None,
+                accepted: false,
+                antwort_code: code.to_owned(),
+                antwort_ebd: Some("E_3005".to_owned()),
+                bemerkung: None,
+                obligations: vec![],
+                displacements: None,
+                stammdaten: Stammdaten::default(),
+                termin: None,
+                kuendigungsangaben: mako_engine::lf_vorgang::Kuendigungsangaben::default(),
+                ablehnung,
+            },
+        )?;
+        let utilmd = out
+            .outbox
+            .iter()
+            .find(|o| &*o.message_type == "UTILMD")
+            .expect("the 44003");
+        Ok(serde_json::from_value(utilmd.payload.clone()).expect("a UTILMD payload"))
+    }
+
+    /// **A 44003 states what its code asks for and nothing its code does not**
+    /// (UTILMD AHB Gas 1.2 Kap. 5.6, S. 45–47, 65): a refusal short of a Muss
+    /// segment is stopped at the pre-send gate, so the LFN never learns it was
+    /// refused.
+    #[test]
+    fn an_ablehnung_anmeldung_states_the_facts_of_its_code() {
+        let lfa = || Some(MarktpartnerCode::new("9800000000003"));
+        let z35 = AnmeldungAblehnung {
+            lfa_antwortcode: Some("Z12".to_owned()),
+            beteiligter: lfa(),
+            ..AnmeldungAblehnung::default()
+        };
+        let a04 = AnmeldungAblehnung {
+            beteiligter: lfa(),
+            ..AnmeldungAblehnung::default()
+        };
+        let zc5 = AnmeldungAblehnung {
+            lieferbeginn_in_bearbeitung: Some(time::macros::date!(2025 - 03 - 01)),
+            naechste_bearbeitung: Some(time::macros::date!(2025 - 01 - 21)),
+            ..AnmeldungAblehnung::default()
+        };
+
+        let p = ablehnung_44003("Z35", z35.clone()).unwrap();
+        assert_eq!(p.dritter_antwortcode.as_deref(), Some("Z12"));
+        assert_eq!(p.beteiligte_marktpartner, ["9800000000003"]);
+        let p = ablehnung_44003("A04", a04.clone()).unwrap();
+        assert_eq!(p.beteiligte_marktpartner, ["9800000000003"]);
+        assert!(p.malo.is_some());
+        let p = ablehnung_44003("ZC5", zc5.clone()).unwrap();
+        assert_eq!(p.lieferbeginn_in_bearbeitung.as_deref(), Some("20250301"));
+        assert_eq!(p.naechste_bearbeitung.as_deref(), Some("20250121"));
+
+        // `[362]`: no Meldepunkt beside „keine Identifizierung" and
+        // „Mehrfachidentifizierung".
+        for code in ["A03", "A17"] {
+            let p = ablehnung_44003(code, AnmeldungAblehnung::default()).unwrap();
+            assert_eq!(p.malo, None, "{code}");
+        }
+        assert!(
+            ablehnung_44003("A16", AnmeldungAblehnung::default())
+                .unwrap()
+                .malo
+                .is_some()
+        );
+
+        // Short of a fact, with a fact of another code, with a code `G_0009`
+        // does not publish: refused.
+        for code in ["Z35", "A04", "ZC5"] {
+            ablehnung_44003(code, AnmeldungAblehnung::default()).unwrap_err();
+        }
+        ablehnung_44003("Z35", a04.clone()).unwrap_err();
+        ablehnung_44003("A04", z35.clone()).unwrap_err();
+        ablehnung_44003("E17", zc5).unwrap_err();
+        ablehnung_44003(
+            "Z35",
+            AnmeldungAblehnung {
+                lfa_antwortcode: Some("E15".to_owned()),
+                ..z35.clone()
+            },
+        )
+        .unwrap_err();
+        // …and on no other answer.
+        z35.pruefe(44_006, "Z35").unwrap_err();
+        for code in ["Z35", "A04", "ZC5"] {
+            assert!(
+                AnmeldungAblehnung::verlangt(code)
+                    .iter()
+                    .all(|k| AnmeldungAblehnung::KEYS.contains(k))
+            );
+        }
+    }
+
     // ── The answer names its tree ─────────────────────────────────────────────
 
     /// The answer a party sends out of `anfrage`, with the code and the tree
@@ -3677,6 +4199,9 @@ mod tests {
                 obligations: vec![],
                 displacements: None,
                 stammdaten: Stammdaten::default(),
+                termin: None,
+                kuendigungsangaben: mako_engine::lf_vorgang::Kuendigungsangaben::default(),
+                ablehnung: AnmeldungAblehnung::default(),
             },
         )
         .unwrap()
@@ -3736,6 +4261,9 @@ mod tests {
                 obligations: vec![],
                 displacements: None,
                 stammdaten: Stammdaten::default(),
+                termin: None,
+                kuendigungsangaben: mako_engine::lf_vorgang::Kuendigungsangaben::default(),
+                ablehnung: AnmeldungAblehnung::default(),
             },
         )
         .expect_err("E_3019 answers a Lieferende, not a Lieferbeginn");

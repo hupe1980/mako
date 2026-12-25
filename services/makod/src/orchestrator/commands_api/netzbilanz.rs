@@ -168,6 +168,7 @@ pub(super) fn cmd_wim_correctness_notice<'a>(
         dispatch_to_identity_in_version::<WimInvoicWorkflow, _>(
             state,
             identity,
+            &[],
             |current, version| {
                 let mako_invoic::InvoicState::PaymentDisputed {
                     data,

@@ -212,7 +212,7 @@ impl Default for EegGesetz {
 /// The last commissioning day a tabled EEG Fassung governs: **31 December 2026**.
 ///
 /// A plant keeps the EEG in force at its commissioning. The EEG 2027
-/// (BT-Drs. 21/9691) is not tabled, so [`EegGesetz::from_inbetriebnahme_year`]
+/// (BGBl. 2026 I Nr. 426) is not tabled, so [`EegGesetz::from_inbetriebnahme_year`]
 /// answers `None` for a later year, and [`crate::calculate_settlement`] refuses
 /// the settlement as [`crate::SettlementStatus::FassungNichtTabelliert`] — unless
 /// an award from an earlier Gebotstermin keeps the plant on the EEG 2023
@@ -476,7 +476,7 @@ const EEG2023_AB: time::Date = time::macros::date!(2023 - 01 - 01);
 
 /// What an EEG payment claim rests on.
 ///
-/// § 100 Abs. 1 EEG 2027 (BT-Drs. 21/9691 S. 129) keeps the EEG in the version
+/// § 100 Abs. 1 EEG 2027 (BGBl. 2026 I Nr. 426 S. 44) keeps the EEG in the version
 /// of 31.12.2026 for a plant commissioned before 01.01.2027 **or** whose
 /// anzulegender Wert a tender with an earlier Gebotstermin set; the earlier of
 /// the two dates therefore decides.
@@ -516,7 +516,7 @@ impl Anspruch {
 
 /// The recorded state-aid approval of the EEG 2027.
 ///
-/// § 104 Abs. 1 (BT-Drs. 21/9691 S. 135) lets the reserved provisions be
+/// § 104 Abs. 1 (BGBl. 2026 I Nr. 426 S. 46) lets the reserved provisions be
 /// applied „erst nach der beihilferechtlichen Genehmigung durch die
 /// Europäische Kommission und nur nach Maßgabe dieser Genehmigung"; Abs. 2 has
 /// it announced in the Bundesanzeiger. Whether a rule lies inside the
@@ -608,7 +608,7 @@ impl Beihilfevorbehalt<'_> {
 ///
 /// It holds the listed provisions only „soweit sie Strom aus Anlagen betreffen,
 /// für den nach diesem Gesetz nach dem 31. Dezember 2026 ein Anspruch
-/// begründet wird" (BT-Drs. 21/9691 S. 135). A plant already supported keeps
+/// begründet wird" (BGBl. 2026 I Nr. 426 S. 46). A plant already supported keeps
 /// being paid in 2027 without any approval. An unknown period is held.
 #[must_use]
 pub fn beihilfevorbehalt<'a>(

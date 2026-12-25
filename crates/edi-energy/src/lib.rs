@@ -70,6 +70,9 @@ pub mod builders;
 /// A Konsultationsfassung loaded beside the binding profiles, and the
 /// verdict comparison that lists the messages it would refuse.
 pub mod candidate;
+/// Which Marktrolle sends a Prüfidentifikator (Anwendungsübersicht der
+/// Prüfidentifikatoren 4.0, Tabelle 1).
+pub mod kommunikation;
 /// Concrete EDI@Energy message type structs, one sub-module per message type.
 pub mod messages;
 /// The loaded MIG/AHB profiles: message structure, Prüfschablonen, Bedingungen.

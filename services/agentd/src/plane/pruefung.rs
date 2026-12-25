@@ -207,6 +207,7 @@ fn fehler(e: &agentplane::tools::ToolError) -> (String, String) {
         ToolError::Refused { detail, .. } | ToolError::ToolFailed { detail, .. } => {
             (fehlercode(detail), detail.clone())
         }
+        ToolError::Changed { .. } => ("changed_after_handoff".to_owned(), e.to_string()),
         ToolError::Malformed { detail, .. } => ("unreadable_answer".to_owned(), detail.clone()),
         ToolError::Unreachable { detail, .. } | ToolError::TimedOut { detail, .. } => {
             ("unreachable".to_owned(), detail.clone())

@@ -1,0 +1,117 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "vertrag_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "vertrags_nr": {
+      "type": "string"
+    },
+    "customer_id": {
+      "type": "string",
+      "description": "The Kunde the contract is with — the customer number of the portfolio\nroute.",
+      "format": "uuid"
+    },
+    "erp_contract_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The caller's contract reference, where the contract was created with one."
+    },
+    "bestellreferenz": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The front end's order reference, where the contract came from an order."
+    },
+    "komp_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "sparte": {
+      "type": "string"
+    },
+    "malo_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "lieferbeginn": {
+      "type": "string",
+      "description": "The day supply begins, as the contract holds it.",
+      "format": "date"
+    },
+    "vorversorger_mp_id": {
+      "type": "string",
+      "description": "The previous supplier that confirmed the Stornierung."
+    },
+    "kuendigung_zum": {
+      "type": "string",
+      "description": "The end of the old contract the stornierte Kündigung named.",
+      "format": "date"
+    },
+    "antwortcode": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "codeliste": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "reaktion": {
+      "$ref": "#/$defs/Reaktion",
+      "description": "Always `gehalten`: a person releases or withdraws the Anmeldung."
+    }
+  },
+  "required": [
+    "vertrag_id",
+    "vertrags_nr",
+    "customer_id",
+    "erp_contract_id",
+    "bestellreferenz",
+    "komp_id",
+    "sparte",
+    "malo_id",
+    "lieferbeginn",
+    "vorversorger_mp_id",
+    "kuendigung_zum",
+    "antwortcode",
+    "codeliste",
+    "reaktion"
+  ],
+  "description": "The `data` of `de.mako.vertrag.kuendigung-vorversorger.storniert`.",
+  "title": "KuendigungVorversorgerStorniert",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "Reaktion": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "angemeldet",
+          "description": "The Anmeldung goes out with this answer, or already did — on the\nlapse of the Antwortfrist or a person's release."
+        },
+        {
+          "type": "string",
+          "const": "gehalten",
+          "description": "The Anmeldung stays held for a person."
+        },
+        {
+          "type": "string",
+          "const": "entfallen",
+          "description": "The component ended `STORNIERT` before the answer: no Anmeldung is\nleft to send or to hold."
+        }
+      ],
+      "description": "Whether the Anmeldung goes out after the answer."
+    }
+  },
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.vertrag.kuendigung-vorversorger.storniert.json"
+}

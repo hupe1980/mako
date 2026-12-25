@@ -181,6 +181,10 @@ pub struct Fakt {
     pub bezeichnung: String,
     /// Allowed choices, empty for an operator-supplied value.
     pub werte: Vec<FaktWert>,
+    /// The Antwortcodes the fact is stated with; absent for a fact every
+    /// answer states. Beside any other code it is refused.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nur_codes: Vec<String>,
 }
 
 /// One admissible value of a [`Fakt`].
@@ -191,73 +195,148 @@ pub struct FaktWert {
     pub bedeutung: String,
 }
 
+/// The wording of a contract fact an answer states beside its code.
+#[must_use]
+pub(crate) fn vertragsangabe(feld: &str) -> &'static str {
+    match feld {
+        "bestaetigtes_ende" => "bereits bestätigtes Vertragsende",
+        "bestaetigt_gegenueber" => "wem das Vertragsende bestätigt wurde",
+        "abweichender_termin" => "Termin, den die Antwort nennt",
+        _ => "Kündigungsfrist des Vertrags",
+    }
+}
+
 /// The facts `command` still needs over `frozen`, described for the view.
-fn fakten(pid: i32, command: Option<&str>, frozen: Option<&serde_json::Value>) -> Vec<Fakt> {
+fn fakten(
+    pid: i32,
+    command: Option<&str>,
+    frozen: Option<&serde_json::Value>,
+    codes: Option<&CodeAuswahl>,
+) -> Vec<Fakt> {
     let Some(command) = command else {
         return Vec::new();
     };
+    let mut fakten = Vec::new();
     if crate::pg::approval::requires_assignment_data(pid, command)
         && !frozen.is_some_and(|body| body["stammdaten"].is_object())
     {
-        return vec![Fakt {
+        fakten.push(Fakt {
             feld: "stammdaten".into(),
             bezeichnung: "Stammdaten der Messlokation".into(),
             werte: vec![],
-        }];
+            nur_codes: vec![],
+        });
     }
-    fehlende_fakten(command, frozen)
-        .into_iter()
-        .map(|feld| {
-            let wert = |wert: &str, bedeutung: &str| FaktWert {
-                wert: wert.to_owned(),
-                bedeutung: bedeutung.to_owned(),
-            };
-            let (bezeichnung, werte) = match feld {
-                "nachricht"
-                    if command == mako_markt::commands::WIM_PREISANFRAGE_ANFRAGE_ABLEHNEN =>
-                {
-                    ("IFTSTA", Vec::new())
-                }
-                "nachricht" => ("QUOTES", Vec::new()),
-                "versorgungsart" => (
-                    "Versorgungsart (SG10 CCI+Z36)",
-                    vec![
-                        wert("ZD0", "Grundversorgung (§ 36 EnWG)"),
-                        wert("ZC9", "Ersatzversorgung (§ 38 EnWG)"),
-                        wert("ZE3", "vertragliche Ersatzbelieferung"),
-                    ],
-                ),
-                "abrechnungsintervall_monate" => (
-                    "Abrechnungsintervall des LF in Monaten (SG6 DTM+Z20)",
-                    mako_markt::commands::ABRECHNUNGSINTERVALLE_MONATE
-                        .iter()
-                        .map(|n| {
-                            let text = if *n == 1 {
-                                "1 Monat".to_owned()
-                            } else {
-                                format!("{n} Monate")
-                            };
-                            wert(&n.to_string(), &text)
-                        })
-                        .collect(),
-                ),
-                "enfg" => (
-                    "Grundlage zur Verringerung der Umlagen nach EnFG (SG8 SEQ+Z75 CCI+Z61; \
-                     beside ZF9 the Grund der Privilegierung, SG10 CAV)",
-                    crate::pg::approval::enfg_werte()
-                        .iter()
-                        .map(|(w, b)| wert(w, b))
-                        .collect(),
-                ),
-                _ => ("Bilanzkreis des LF", Vec::new()),
-            };
-            Fakt {
-                feld: feld.to_owned(),
-                bezeichnung: bezeichnung.to_owned(),
-                werte,
+    let liefervertrag = crate::pg::approval::ablehnung_kuendigung(command);
+    let frozen_code = frozen.and_then(frozen_code);
+    for feld in [
+        "bestaetigtes_ende",
+        "bestaetigt_gegenueber",
+        "abweichender_termin",
+        "kuendigungsfrist",
+    ] {
+        let mut bezeichnung = vertragsangabe(feld).to_owned();
+        let mut werte = vec![];
+        match feld {
+            "bestaetigt_gegenueber" => {
+                werte = [("kunde", "dem Kunden"), ("lieferant", "einem Lieferanten")]
+                    .map(|(wert, bedeutung)| FaktWert {
+                        wert: wert.to_owned(),
+                        bedeutung: bedeutung.to_owned(),
+                    })
+                    .to_vec();
             }
-        })
-        .collect()
+            "kuendigungsfrist" if liefervertrag => bezeichnung.push_str(
+                " (01MR: ein Monat, jederzeit · 03MQ: zum Quartalsende · 01MT: zum genannten Termin)",
+            ),
+            "kuendigungsfrist" => bezeichnung.push_str(
+                " (03MR: drei Monate, jederzeit · 03MQ: zum Quartalsende · 03MT+0930: zum 30.09.)",
+            ),
+            _ => {}
+        }
+        // Beside a frozen code the fact belongs to the answer, unless frozen too.
+        if let Some(code) = frozen_code {
+            if crate::pg::approval::fakten_zum_code(pid, command, code).contains(&feld)
+                && frozen.is_none_or(|body| body.get(feld).is_none())
+            {
+                fakten.push(Fakt {
+                    feld: feld.into(),
+                    bezeichnung,
+                    werte,
+                    nur_codes: vec![],
+                });
+            }
+            continue;
+        }
+        let nur_codes: Vec<String> = codes
+            .into_iter()
+            .flat_map(|a| &a.codes)
+            .filter(|c| crate::pg::approval::fakten_zum_code(pid, command, &c.code).contains(&feld))
+            .map(|c| c.code.clone())
+            .collect();
+        if !nur_codes.is_empty() {
+            fakten.push(Fakt {
+                feld: feld.into(),
+                bezeichnung,
+                werte,
+                nur_codes,
+            });
+        }
+    }
+    fakten.extend(fehlende_fakten(command, frozen).into_iter().map(|feld| {
+        let wert = |wert: &str, bedeutung: &str| FaktWert {
+            wert: wert.to_owned(),
+            bedeutung: bedeutung.to_owned(),
+        };
+        let (bezeichnung, werte) = match feld {
+            "nachricht" if command == mako_markt::commands::WIM_PREISANFRAGE_ANFRAGE_ABLEHNEN => {
+                ("IFTSTA", Vec::new())
+            }
+            "nachricht" => ("QUOTES", Vec::new()),
+            "versorgungsart" => (
+                "Versorgungsart (SG10 CCI+Z36)",
+                vec![
+                    wert("ZD0", "Grundversorgung (§ 36 EnWG)"),
+                    wert("ZC9", "Ersatzversorgung (§ 38 EnWG)"),
+                    wert("ZE3", "vertragliche Ersatzbelieferung"),
+                ],
+            ),
+            "abrechnungsintervall_monate" => (
+                "Abrechnungsintervall des LF in Monaten (SG6 DTM+Z20)",
+                mako_markt::commands::ABRECHNUNGSINTERVALLE_MONATE
+                    .iter()
+                    .map(|n| {
+                        let text = if *n == 1 {
+                            "1 Monat".to_owned()
+                        } else {
+                            format!("{n} Monate")
+                        };
+                        wert(&n.to_string(), &text)
+                    })
+                    .collect(),
+            ),
+            "enfg" => (
+                "Grundlage zur Verringerung der Umlagen nach EnFG (SG8 SEQ+Z75 CCI+Z61; \
+                     beside ZF9 the Grund der Privilegierung, SG10 CAV)",
+                crate::pg::approval::enfg_werte()
+                    .iter()
+                    .map(|(w, b)| wert(w, b))
+                    .collect(),
+            ),
+            crate::pg::approval::VORJAHRESVERBRAUCH => {
+                ("Vorjahresverbrauch in kWh (SG9 QTY+Z09)", Vec::new())
+            }
+            "melo_id" => ("Messlokation", Vec::new()),
+            _ => ("Bilanzkreis des LF", Vec::new()),
+        };
+        Fakt {
+            feld: feld.to_owned(),
+            bezeichnung: bezeichnung.to_owned(),
+            werte,
+            nur_codes: vec![],
+        }
+    }));
+    fakten
 }
 
 /// `list_pending_approvals`' answer.
@@ -300,6 +379,15 @@ fn auswahl(ebd: &str, cluster: Cluster) -> Option<CodeAuswahl> {
         ebd: ebd.to_owned(),
         codes,
     })
+}
+
+/// `auswahl` without the codes no answer to `pid` can be given under.
+fn sendbar(pid: i32, mut auswahl: CodeAuswahl) -> CodeAuswahl {
+    let pid = u32::try_from(pid).unwrap_or_default();
+    auswahl
+        .codes
+        .retain(|c| mako_wim::geraetewechsel::antwort_code_zulaessig(pid, &c.code));
+    auswahl
 }
 
 /// The tree an operator's Bestätigung draws from, given the tree the module
@@ -373,6 +461,15 @@ impl Freigabe {
         let art = Self::art_von(entry);
         let antwort = Self::held_answer(entry);
         let approve_command = entry.decision_command(true).ok().flatten();
+        let codes_freigeben = approve_command
+            .and_then(|_| erwarteter_code(entry, true))
+            .and_then(|(tree, cluster)| auswahl(tree, cluster))
+            .map(|a| sendbar(entry.pid, a));
+        let codes_ablehnen = entry
+            .reject_command
+            .as_ref()
+            .and_then(|_| erwarteter_code(entry, false))
+            .and_then(|(tree, cluster)| auswahl(tree, cluster));
         Self {
             id: entry.id.to_string(),
             process_id: entry.process_id.to_string(),
@@ -384,20 +481,20 @@ impl Freigabe {
             tranche_review: entry.tranche_review.clone(),
             art,
             antwort,
-            codes_freigeben: approve_command
-                .and_then(|_| erwarteter_code(entry, true))
-                .and_then(|(tree, cluster)| auswahl(tree, cluster)),
-            codes_ablehnen: entry
-                .reject_command
-                .as_ref()
-                .and_then(|_| erwarteter_code(entry, false))
-                .and_then(|(tree, cluster)| auswahl(tree, cluster)),
-            fakten_freigeben: fakten(entry.pid, approve_command, entry.answer_payload.as_ref()),
+            fakten_freigeben: fakten(
+                entry.pid,
+                approve_command,
+                entry.answer_payload.as_ref(),
+                codes_freigeben.as_ref(),
+            ),
             fakten_ablehnen: fakten(
                 entry.pid,
                 entry.reject_command.as_deref(),
                 entry.reject_payload.as_ref(),
+                codes_ablehnen.as_ref(),
             ),
+            codes_freigeben,
+            codes_ablehnen,
             bemerkung_freigeben: approve_command.is_some_and(crate::pg::approval::accepts_note),
             bemerkung_ablehnen: entry
                 .reject_command

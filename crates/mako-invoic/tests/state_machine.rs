@@ -200,6 +200,7 @@ async fn send_invoic_without_a_message_is_refused() {
 
 fn remadv(p: u32) -> InvoicCommand {
     InvoicCommand::ReceiveRemadv {
+        antworten: Vec::new(),
         pid: pid(p),
         remadv_ref: MessageRef::new("REM-2026-001"),
         recipient: issuer(),
@@ -432,6 +433,7 @@ async fn a_comdis_announces_the_second_round() {
     let ran = p
         .run(
             InvoicCommand::ReceiveComdis {
+                antwort: None,
                 original: original_invoice(),
                 comdis_ref: MessageRef::new("COMDIS-1"),
             },
@@ -480,6 +482,7 @@ async fn a_comdis_reopens_the_answer_for_a_second_round() {
     // The issuer insists.
     p.run(
         InvoicCommand::ReceiveComdis {
+            antwort: None,
             original: original_invoice(),
             comdis_ref: MessageRef::new("COMDIS-1"),
         },
@@ -530,6 +533,7 @@ async fn the_second_round_may_refuse_again() {
     .unwrap();
     p.run(
         InvoicCommand::ReceiveComdis {
+            antwort: None,
             original: original_invoice(),
             comdis_ref: MessageRef::new("COMDIS-1"),
         },
@@ -570,6 +574,7 @@ async fn the_second_round_may_refuse_again() {
     assert!(
         p.run(
             InvoicCommand::ReceiveComdis {
+                antwort: None,
                 original: original_invoice(),
                 comdis_ref: MessageRef::new("COMDIS-2"),
             },
@@ -745,6 +750,7 @@ async fn a_family_without_comdis_refuses_one() {
     let err = p
         .run(
             InvoicCommand::ReceiveComdis {
+                antwort: None,
                 original: original_invoice(),
                 comdis_ref: MessageRef::new("COM-1"),
             },
@@ -766,6 +772,7 @@ async fn a_comdis_is_refused_in_the_issuers_states() {
     let err = p
         .run(
             InvoicCommand::ReceiveComdis {
+                antwort: None,
                 original: original_invoice(),
                 comdis_ref: MessageRef::new("COM-1"),
             },
@@ -781,6 +788,7 @@ async fn a_comdis_is_refused_in_the_issuers_states() {
     assert!(
         p.run(
             InvoicCommand::ReceiveComdis {
+                antwort: None,
                 original: original_invoice(),
                 comdis_ref: MessageRef::new("COM-1"),
             },
@@ -825,6 +833,7 @@ async fn only_a_previously_disputed_invoice_accepts_a_correctness_notice() {
         let result = p
             .run(
                 InvoicCommand::ReceiveComdis {
+                    antwort: None,
                     original: original_invoice(),
                     comdis_ref: MessageRef::new("COM-1"),
                 },
@@ -848,6 +857,7 @@ async fn a_comdis_before_any_invoice_is_refused() {
     assert!(
         p.run(
             InvoicCommand::ReceiveComdis {
+                antwort: None,
                 original: original_invoice(),
                 comdis_ref: MessageRef::new("COM-1"),
             },
@@ -1019,6 +1029,7 @@ async fn the_second_payer_round_keeps_the_original_payment_date_and_closes_once(
         antwort: None,
     };
     let notice = |reference| InvoicCommand::ReceiveComdis {
+        antwort: None,
         original: mako_invoic::InvoiceParties {
             sender: issuer(),
             recipient: payer(),
@@ -1067,4 +1078,118 @@ async fn the_second_payer_round_keeps_the_original_payment_date_and_closes_once(
     .await
     .unwrap();
     assert_eq!(p.state().await.unwrap().label(), "Disputed");
+}
+
+/// A Nicht-Zahlungsavis states why: every `AJT` the payer sent is on the
+/// event, code and EBD together, and the envelope's answer is the first
+/// (REMADV MIG 2.9e, SG7 `AJT` DE 4465 / DE 1082, S. 20). Without them the
+/// issuer's history shows a refusal and not what it objected to.
+#[tokio::test]
+async fn a_refusing_remadv_keeps_its_antwortcodes_on_the_event() {
+    use mako_engine::envelope::Antwortcode;
+    use mako_invoic::InvoicEvent;
+
+    let p = process::<BothRoles>();
+    p.run(send(31009), RunOptions::system()).await.unwrap();
+    let mut refusal = remadv(33003);
+    let InvoicCommand::ReceiveRemadv { antworten, .. } = &mut refusal else {
+        unreachable!()
+    };
+    *antworten = vec![
+        Antwortcode::new("A02", Some("E_0406")),
+        Antwortcode::new("A70", Some("E_0406")),
+    ];
+    let ran = p.run(refusal, RunOptions::system()).await.unwrap();
+    let event: InvoicEvent = serde_json::from_value(ran.events[0].payload.clone()).unwrap();
+    let InvoicEvent::RemadvReceived { antworten, .. } = &event else {
+        panic!("expected RemadvReceived");
+    };
+    assert_eq!(
+        antworten,
+        &[
+            Antwortcode::new("A02", Some("E_0406")),
+            Antwortcode::new("A70", Some("E_0406")),
+        ]
+    );
+    assert_eq!(
+        ran.events[0].antwort,
+        Some(Antwortcode::new("A02", Some("E_0406")))
+    );
+}
+
+/// The COMDIS 29001 names the reason the issuer holds its invoice correct in
+/// `SG3 AJT` (COMDIS MIG 1.0g, S. 16–17); the payer's event keeps it.
+#[tokio::test]
+async fn a_received_comdis_keeps_its_antwortcode_on_the_event() {
+    use mako_engine::envelope::Antwortcode;
+    use mako_invoic::InvoicEvent;
+
+    let p = process::<BothRoles>();
+    p.run(receive(31009, true), RunOptions::system())
+        .await
+        .unwrap();
+    p.run(
+        InvoicCommand::DisputeInvoice {
+            message_ref: MessageRef::new("REMADV-1"),
+            reason: "Preis weicht ab".to_owned(),
+            antwort: None,
+        },
+        RunOptions::system(),
+    )
+    .await
+    .unwrap();
+    let ran = p
+        .run(
+            InvoicCommand::ReceiveComdis {
+                antwort: Some(Antwortcode::new("Z58", Some("S_0109"))),
+                original: original_invoice(),
+                comdis_ref: MessageRef::new("COMDIS-1"),
+            },
+            RunOptions::system(),
+        )
+        .await
+        .unwrap();
+    let event: InvoicEvent = serde_json::from_value(ran.events[0].payload.clone()).unwrap();
+    assert!(matches!(
+        &event,
+        InvoicEvent::ComdisAbLehnungReceived { antwort: Some(a), .. }
+            if a == &Antwortcode::new("Z58", Some("S_0109"))
+    ));
+    assert_eq!(
+        ran.events[0].antwort,
+        Some(Antwortcode::new("Z58", Some("S_0109")))
+    );
+}
+
+/// A stored history written without the answer fields replays: both are
+/// optional on the record, so a `RemadvReceived` or `ComdisAblehnungReceived`
+/// that names no `AJT` deserialises to none.
+#[test]
+fn events_recorded_without_an_antwortcode_still_deserialise() {
+    use mako_invoic::InvoicEvent;
+
+    let remadv: InvoicEvent = serde_json::from_value(serde_json::json!({
+        "type": "RemadvReceived",
+        "data": {
+            "pid": 33002,
+            "remadv_ref": "REM-1",
+            "sender": "9900987654321",
+            "is_confirmed": false,
+            "comdis_due": null,
+        }
+    }))
+    .unwrap();
+    assert!(matches!(
+        remadv,
+        InvoicEvent::RemadvReceived { antworten, .. } if antworten.is_empty()
+    ));
+    let comdis: InvoicEvent = serde_json::from_value(serde_json::json!({
+        "type": "ComdisAbLehnungReceived",
+        "data": { "comdis_ref": "COMDIS-1" }
+    }))
+    .unwrap();
+    assert!(matches!(
+        comdis,
+        InvoicEvent::ComdisAbLehnungReceived { antwort: None, .. }
+    ));
 }

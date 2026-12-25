@@ -153,6 +153,7 @@ async fn dispatch_gpke_anfrage_sperrung_antwort(
     dispatch_to_identity_in_version::<GpkeSperrungMsbWorkflow, _>(
         state,
         identity,
+        &[],
         move |current, fv| {
             use mako_engine::workflow::Workflow as _;
             let out = GpkeSperrungMsbWorkflow::handle(current, cmd.clone())
@@ -221,6 +222,7 @@ async fn dispatch_geli_anfrage_sperrung_antwort(
     dispatch_to_identity_in_version::<GeliGasSperrungMsbWorkflow, _>(
         state,
         identity,
+        &[],
         move |current, fv| {
             use mako_engine::workflow::Workflow as _;
             let out = GeliGasSperrungMsbWorkflow::handle(current, cmd.clone())
@@ -540,6 +542,7 @@ async fn dispatch_gpke_datenabruf_ablehnung(
     dispatch_to_identity_in_version::<GpkeDatenabrufMsbWorkflow, _>(
         state,
         identity,
+        &[],
         move |current, fv| {
             use mako_engine::workflow::Workflow as _;
             let out = GpkeDatenabrufMsbWorkflow::handle(current, cmd.clone())
@@ -952,6 +955,7 @@ async fn dispatch_gpke_konfiguration_antwort(
     dispatch_to_identity_in_version::<GpkeKonfigurationAenderungWorkflow, _>(
         state,
         identity,
+        &[],
         move |current, fv| {
             use mako_engine::workflow::Workflow as _;
             let out = GpkeKonfigurationAenderungWorkflow::handle(current, cmd.clone())
@@ -1841,6 +1845,7 @@ pub(super) fn cmd_wim_geraeteuebernahme_beantworten<'a>(
         super::dispatch_to_identity_in_version::<WimGeraeteubernahmeWorkflow, _>(
             s,
             identity,
+            &[],
             move |current, fv| {
                 let out = WimGeraeteubernahmeWorkflow::handle(current, cmd.clone())
                     .map_err(|e| DispatchError::Engine(e.into()))?;

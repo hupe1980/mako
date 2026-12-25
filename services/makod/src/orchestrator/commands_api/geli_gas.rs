@@ -1096,6 +1096,7 @@ pub(super) async fn dispatch_geli_gas_antwort(
             entry.cluster.label(),
         )));
     };
+    antwort_rahmen(payload, tree, zustimmung)?;
     if zustimmung != positive {
         return Err(DispatchError::InvalidPayload(format!(
             "Antwortcode {antwort_code:?} is a{} in {tree}, but the command asks for a{}. \
@@ -1124,6 +1125,11 @@ pub(super) async fn dispatch_geli_gas_antwort(
              pass \"bemerkung\""
         )));
     }
+
+    let ablehnung = anmeldung_ablehnung(payload)?;
+    ablehnung
+        .pruefe(response_pid_code, &antwort_code)
+        .map_err(DispatchError::InvalidPayload)?;
 
     // The tree the code was resolved in rides the event, so the Verlauf
     // reads its wording: a Lieferbeginn is answered from two.
@@ -1271,6 +1277,7 @@ pub(super) async fn dispatch_geli_gas_antwort(
     dispatch_to_identity_in_version::<GeliGasSupplierChangeWorkflow, _>(
         state,
         identity,
+        &[],
         move |current, fv| {
             let beendigung = match inquiry.as_ref() {
                 Some(inquiry) => {
@@ -1319,6 +1326,9 @@ pub(super) async fn dispatch_geli_gas_antwort(
                 obligations: vec![],
                 displacements,
                 stammdaten,
+                termin: None,
+                kuendigungsangaben: mako_engine::lf_vorgang::Kuendigungsangaben::default(),
+                ablehnung,
             };
             if confirmation {
                 use mako_engine::workflow::Workflow as _;
@@ -1330,6 +1340,26 @@ pub(super) async fn dispatch_geli_gas_antwort(
         },
     )
     .await
+}
+
+/// The facts an Ablehnung Anmeldung 44003 states beside its code, read off
+/// the command payload.
+///
+/// | Field | Type | Beside | Segment |
+/// |---|---|---|---|
+/// | `lfa_antwortcode` | `G_0009` code | `Z35` | `SG4 STS+Z35` |
+/// | `beteiligter` | MP-ID | `Z35` Altlieferant · `A04` nachfolgender NB | `SG12 NAD+VY` |
+/// | `lieferbeginn_in_bearbeitung`, `naechste_bearbeitung` | `YYYY-MM-DD` | `ZC5` | `SG4 DTM+Z07` / `DTM+Z08` |
+fn anmeldung_ablehnung(
+    payload: &serde_json::Value,
+) -> Result<mako_geli_gas::lieferbeginn::AnmeldungAblehnung, DispatchError> {
+    let stated: serde_json::Map<_, _> = mako_geli_gas::lieferbeginn::AnmeldungAblehnung::KEYS
+        .iter()
+        .filter_map(|k| Some(((*k).to_owned(), payload.get(*k)?.clone())))
+        .collect();
+    serde_json::from_value(stated.into()).map_err(|e| {
+        DispatchError::InvalidPayload(format!("facts of an Ablehnung Anmeldung 44003: {e}"))
+    })
 }
 
 /// The Gas Codeliste that governs an answer PID, when the caller does not name
@@ -1457,8 +1487,15 @@ pub(super) fn cmd_sonstige_leistung_rechnung_ablehnen<'a>(
 pub(super) async fn dispatch_geli_abmeldung_nb_antwort(
     state: &CommandsApiState,
     payload: &serde_json::Value,
+    positive: bool,
 ) -> Result<DispatchOutcome, DispatchError> {
-    dispatch_geli_lf_antwort(state, payload, mako_pruefung::codes::EBD_ABMELDUNG_GAS).await
+    dispatch_geli_lf_antwort(
+        state,
+        payload,
+        mako_pruefung::codes::EBD_ABMELDUNG_GAS,
+        positive,
+    )
+    .await
 }
 
 pub(super) fn cmd_geli_abmeldung_nb_bestaetigen<'a>(
@@ -1467,7 +1504,7 @@ pub(super) fn cmd_geli_abmeldung_nb_bestaetigen<'a>(
 ) -> std::pin::Pin<
     Box<dyn std::future::Future<Output = Result<DispatchOutcome, DispatchError>> + Send + 'a>,
 > {
-    Box::pin(dispatch_geli_abmeldung_nb_antwort(s, p))
+    Box::pin(dispatch_geli_abmeldung_nb_antwort(s, p, true))
 }
 
 pub(super) fn cmd_geli_abmeldung_nb_ablehnen<'a>(
@@ -1476,18 +1513,20 @@ pub(super) fn cmd_geli_abmeldung_nb_ablehnen<'a>(
 ) -> std::pin::Pin<
     Box<dyn std::future::Future<Output = Result<DispatchOutcome, DispatchError>> + Send + 'a>,
 > {
-    Box::pin(dispatch_geli_abmeldung_nb_antwort(s, p))
+    Box::pin(dispatch_geli_abmeldung_nb_antwort(s, p, false))
 }
 
 /// Dispatch the supplier's answer to a **Abmeldungsanfrage des NB** (44011/44012).
 pub(super) async fn dispatch_geli_abmeldungsanfrage_antwort(
     state: &CommandsApiState,
     payload: &serde_json::Value,
+    positive: bool,
 ) -> Result<DispatchOutcome, DispatchError> {
     dispatch_geli_lf_antwort(
         state,
         payload,
         mako_pruefung::codes::EBD_ABMELDUNGSANFRAGE_GAS,
+        positive,
     )
     .await
 }
@@ -1498,7 +1537,7 @@ pub(super) fn cmd_geli_abmeldungsanfrage_bestaetigen<'a>(
 ) -> std::pin::Pin<
     Box<dyn std::future::Future<Output = Result<DispatchOutcome, DispatchError>> + Send + 'a>,
 > {
-    Box::pin(dispatch_geli_abmeldungsanfrage_antwort(s, p))
+    Box::pin(dispatch_geli_abmeldungsanfrage_antwort(s, p, true))
 }
 
 pub(super) fn cmd_geli_abmeldungsanfrage_ablehnen<'a>(
@@ -1507,15 +1546,59 @@ pub(super) fn cmd_geli_abmeldungsanfrage_ablehnen<'a>(
 ) -> std::pin::Pin<
     Box<dyn std::future::Future<Output = Result<DispatchOutcome, DispatchError>> + Send + 'a>,
 > {
-    Box::pin(dispatch_geli_abmeldungsanfrage_antwort(s, p))
+    Box::pin(dispatch_geli_abmeldungsanfrage_antwort(s, p, false))
 }
 
 /// Dispatch the supplier's answer to a **Kündigung beim alten Lieferanten** (44017/44018).
+/// A Bestätigung 44017 carries the LFA's Vorjahresverbrauch in
+/// `vorjahresverbrauch_kwh` (`SG9 QTY+Z09`, whole kWh, Muss) beside the
+/// Kunde des LF and the Marktlokationsanschrift marktd holds on the
+/// Kündigung's date (UTILMD AHB Gas 1.2 Kap. 5.3, S. 33–35); the Ablehnung
+/// 44018 carries none of them.
 pub(super) async fn dispatch_geli_kuendigung_antwort(
     state: &CommandsApiState,
     payload: &serde_json::Value,
+    positive: bool,
 ) -> Result<DispatchOutcome, DispatchError> {
-    dispatch_geli_lf_antwort(state, payload, mako_pruefung::codes::EBD_KUENDIGUNG_GAS).await
+    let ebd = mako_pruefung::codes::EBD_KUENDIGUNG_GAS;
+    let (antwort_code, zustimmung) = geli_antwortcode(payload, ebd)?;
+    antwort_rahmen(payload, ebd, zustimmung)?;
+    befehl_passt(&antwort_code, ebd, zustimmung, positive)?;
+    let vorjahresverbrauch = payload
+        .get("vorjahresverbrauch_kwh")
+        .map(|v| {
+            v.as_u64().ok_or_else(|| {
+                DispatchError::InvalidPayload(format!(
+                    "\"vorjahresverbrauch_kwh\" {v} is not a whole number of kWh ≥ 0 — SG9 \
+                     QTY+Z09, Bedingungen [902] and [937] (UTILMD AHB Gas 1.2 Kap. 5.3, S. 34)"
+                ))
+            })
+        })
+        .transpose()?;
+    match (zustimmung, vorjahresverbrauch) {
+        (true, None) => Err(DispatchError::InvalidPayload(
+            "\"vorjahresverbrauch_kwh\" is required — the Bestätigung Kündigung 44017 makes SG8 \
+             SEQ+Z01 with SG9 QTY+Z09 Vorjahresverbrauch Muss (UTILMD AHB Gas 1.2 Kap. 5.3, \
+             S. 33–34)"
+                .into(),
+        )),
+        (false, Some(_)) => Err(DispatchError::InvalidPayload(
+            "\"vorjahresverbrauch_kwh\" rides the Bestätigung 44017 alone — the 44018 column \
+             lists no SG8 (UTILMD AHB Gas 1.2 Kap. 5.3, S. 33)"
+                .into(),
+        )),
+        _ => {
+            answer_gas_supplier_change(
+                state,
+                payload,
+                zustimmung,
+                &antwort_code,
+                Some(ebd),
+                vorjahresverbrauch,
+            )
+            .await
+        }
+    }
 }
 
 pub(super) fn cmd_geli_kuendigung_bestaetigen<'a>(
@@ -1524,7 +1607,7 @@ pub(super) fn cmd_geli_kuendigung_bestaetigen<'a>(
 ) -> std::pin::Pin<
     Box<dyn std::future::Future<Output = Result<DispatchOutcome, DispatchError>> + Send + 'a>,
 > {
-    Box::pin(dispatch_geli_kuendigung_antwort(s, p))
+    Box::pin(dispatch_geli_kuendigung_antwort(s, p, true))
 }
 
 pub(super) fn cmd_geli_kuendigung_ablehnen<'a>(
@@ -1533,7 +1616,7 @@ pub(super) fn cmd_geli_kuendigung_ablehnen<'a>(
 ) -> std::pin::Pin<
     Box<dyn std::future::Future<Output = Result<DispatchOutcome, DispatchError>> + Send + 'a>,
 > {
-    Box::pin(dispatch_geli_kuendigung_antwort(s, p))
+    Box::pin(dispatch_geli_kuendigung_antwort(s, p, false))
 }
 
 /// Dispatch the E/G supplier's answer to a Gas **EoG-Anmeldung** (44014/44015).
@@ -1556,11 +1639,14 @@ pub(super) fn cmd_geli_kuendigung_ablehnen<'a>(
 pub(super) async fn dispatch_geli_eog_antwort(
     state: &CommandsApiState,
     payload: &serde_json::Value,
+    positive: bool,
 ) -> Result<DispatchOutcome, DispatchError> {
     let ebd = mako_pruefung::codes::EBD_ANMELDUNG_EOG_GAS;
     let (antwort_code, zustimmung) = geli_antwortcode(payload, ebd)?;
+    befehl_passt(&antwort_code, ebd, zustimmung, positive)?;
     if !zustimmung {
-        return answer_gas_supplier_change(state, payload, false, &antwort_code, Some(ebd)).await;
+        return answer_gas_supplier_change(state, payload, false, &antwort_code, Some(ebd), None)
+            .await;
     }
     let body: mako_markt::commands::GeliEogBestaetigen =
         mako_service::json_from_value(payload.clone()).map_err(|e| {
@@ -1635,6 +1721,9 @@ pub(super) async fn dispatch_geli_eog_antwort(
                 obligations: vec![],
                 displacements: None,
                 stammdaten,
+                termin: None,
+                kuendigungsangaben: mako_engine::lf_vorgang::Kuendigungsangaben::default(),
+                ablehnung: mako_geli_gas::lieferbeginn::AnmeldungAblehnung::default(),
             };
             let out = GeliGasSupplierChangeWorkflow::handle(current, cmd.clone())
                 .map_err(|e| DispatchError::Engine(e.into()))?;
@@ -1675,13 +1764,41 @@ fn geli_antwortcode(
     Ok((antwort_code.to_owned(), zustimmung))
 }
 
+/// The command names the answer it sends: `.bestaetigen` with an
+/// Ablehnungscode, or `.ablehnen` with a Zustimmung, is refused rather than
+/// sent as the answer the code implies.
+pub(super) fn befehl_passt(
+    antwort_code: &str,
+    ebd: &str,
+    zustimmung: bool,
+    positive: bool,
+) -> Result<(), DispatchError> {
+    if zustimmung == positive {
+        return Ok(());
+    }
+    Err(DispatchError::InvalidPayload(format!(
+        "Antwortcode {antwort_code:?} is a{} in {ebd}, but the command asks for a{}. The \
+         published Cluster decides the answer PID; the two may not disagree.",
+        if zustimmung {
+            " Zustimmung"
+        } else {
+            "n Ablehnung"
+        },
+        if positive {
+            " Bestätigung"
+        } else {
+            "n Ablehnung"
+        },
+    )))
+}
+
 pub(super) fn cmd_geli_eog_bestaetigen<'a>(
     s: &'a CommandsApiState,
     p: &'a serde_json::Value,
 ) -> std::pin::Pin<
     Box<dyn std::future::Future<Output = Result<DispatchOutcome, DispatchError>> + Send + 'a>,
 > {
-    Box::pin(dispatch_geli_eog_antwort(s, p))
+    Box::pin(dispatch_geli_eog_antwort(s, p, true))
 }
 
 pub(super) fn cmd_geli_eog_ablehnen<'a>(
@@ -1690,7 +1807,7 @@ pub(super) fn cmd_geli_eog_ablehnen<'a>(
 ) -> std::pin::Pin<
     Box<dyn std::future::Future<Output = Result<DispatchOutcome, DispatchError>> + Send + 'a>,
 > {
-    Box::pin(dispatch_geli_eog_antwort(s, p))
+    Box::pin(dispatch_geli_eog_antwort(s, p, false))
 }
 
 /// Shared body: resolve the Antwortcode against its Gas Codeliste, then answer.
@@ -1698,9 +1815,12 @@ async fn dispatch_geli_lf_antwort(
     state: &CommandsApiState,
     payload: &serde_json::Value,
     ebd: &str,
+    positive: bool,
 ) -> Result<DispatchOutcome, DispatchError> {
     let (antwort_code, zustimmung) = geli_antwortcode(payload, ebd)?;
-    answer_gas_supplier_change(state, payload, zustimmung, &antwort_code, Some(ebd)).await
+    antwort_rahmen(payload, ebd, zustimmung)?;
+    befehl_passt(&antwort_code, ebd, zustimmung, positive)?;
+    answer_gas_supplier_change(state, payload, zustimmung, &antwort_code, Some(ebd), None).await
 }
 
 /// `ebd` is the tree the code was resolved in, which the event names so the
@@ -1711,15 +1831,28 @@ async fn answer_gas_supplier_change(
     accepted: bool,
     antwort_code: &str,
     ebd: Option<&str>,
+    vorjahresverbrauch_kwh: Option<u64>,
 ) -> Result<DispatchOutcome, DispatchError> {
     let antwort_code = antwort_code.to_owned();
     let antwort_ebd = ebd.map(str::to_owned);
     let malo_id = extract_malo_id(payload)?;
+    let kuendigungsangaben = super::gpke::kuendigungsangaben(payload)?.unwrap_or_default();
     let reason = payload
         .get("bemerkung")
         .or_else(|| payload.get("reason"))
         .and_then(|v| v.as_str())
         .map(str::to_owned);
+    // The LFA's own date on a 44011 / 44017; the workflow refuses it on any
+    // other answer.
+    let termin = match payload.get("termin").and_then(|v| v.as_str()) {
+        Some(t) if t.len() == 8 && t.bytes().all(|b| b.is_ascii_digit()) => Some(t.to_owned()),
+        Some(t) => {
+            return Err(DispatchError::InvalidPayload(format!(
+                "\"termin\" {t:?} is not a date YYYYMMDD"
+            )));
+        }
+        None => None,
+    };
 
     let key = if ebd == Some(mako_pruefung::codes::EBD_ABMELDUNGSANFRAGE_GAS) {
         mako_geli_gas::lieferbeginn::lfa_anfrage_key(malo_id.as_str())
@@ -1727,6 +1860,28 @@ async fn answer_gas_supplier_change(
         malo_id.as_str().to_owned()
     };
     let identity = decision_identity(state, &key, mako_geli_gas::WORKFLOW_NAME, payload).await?;
+    let stammdaten = match vorjahresverbrauch_kwh {
+        None => mako_engine::payload::Stammdaten::default(),
+        Some(kwh) => {
+            let current = mako_engine::process::Process::<
+                GeliGasSupplierChangeWorkflow,
+                std::sync::Arc<mako_engine::store_slatedb::SlateDbStore>,
+            >::from_identity(
+                std::sync::Arc::clone(&state.store), identity.clone()
+            )
+            .state()
+            .await?;
+            let mako_geli_gas::GasSupplierChangeState::ValidationPassed(data) = &current else {
+                return Err(DispatchError::InvalidPayload(format!(
+                    "the Gas process on {malo_id} owes no answer (state {})",
+                    current.status_str()
+                )));
+            };
+            let stichtag = super::eog_stammdaten::stichtag(&data.process_date)?;
+            let record = super::eog_stammdaten::lesen(state, malo_id.as_str(), stichtag).await?;
+            super::eog_stammdaten::gas_44017(&record, kwh)?
+        }
+    };
     dispatch_to_identity::<GeliGasSupplierChangeWorkflow, _>(state, identity, &[], move || {
         GasSupplierChangeCommand::SendAntwort {
             bilanzierungsbeginn: None,
@@ -1737,7 +1892,10 @@ async fn answer_gas_supplier_change(
             bemerkung: reason.clone(),
             obligations: vec![],
             displacements: None,
-            stammdaten: mako_engine::payload::Stammdaten::default(),
+            stammdaten: stammdaten.clone(),
+            termin: termin.clone(),
+            kuendigungsangaben: kuendigungsangaben.clone(),
+            ablehnung: mako_geli_gas::lieferbeginn::AnmeldungAblehnung::default(),
         }
     })
     .await
@@ -1823,6 +1981,7 @@ pub(super) fn cmd_geli_zuordnung_aufheben<'a>(
             dispatch_to_identity_in_version::<GeliGasSupplierChangeWorkflow, _>(
                 s,
                 identity,
+                &[],
                 |current, fv| {
                     let cmd = GasSupplierChangeCommand::SendAufhebungen;
                     let output = GeliGasSupplierChangeWorkflow::handle(current, cmd.clone())
@@ -2479,6 +2638,7 @@ async fn dispatch_geli_stammdaten_anfrage_antwort(
     dispatch_to_identity_in_version::<GeliGasStammdatenaenderungWorkflow, _>(
         state,
         identity,
+        &[],
         move |current, fv| {
             use mako_engine::workflow::Workflow as _;
             let cmd = mako_geli_gas::GasStammdatenCommand::SendAnfrageAntwort {

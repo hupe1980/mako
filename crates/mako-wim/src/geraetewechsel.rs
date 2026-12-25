@@ -142,17 +142,17 @@ pub fn wim_sparte(pid: u32) -> Option<Sparte> {
 /// |---|---|---|
 /// | Kündigung | `E03` `ZR9` | `E03` `ZR9` |
 /// | Anmeldung | `E01` `E02` `E03` `ZJ4` | `E01` `E02` `E03` |
-/// | Ende MSB | `E01` `E03` `Z33` `ZZB` | `E01` `E03` `Z33` |
+/// | Ende MSB | `E01` `E03` `Z33` `ZG9` `ZH1` `ZH2` | `E01` `E03` `Z33` `ZG9` `ZH1` `ZH2` |
 /// | Verpflichtungsanfrage | `E01` `E02` `E03` | `E01` `E02` `E03` |
 ///
-/// Two Strom-only codes: `ZJ4` „Übernahme aufgrund nicht erfolgtem
-/// iMS-Einbau" and `ZZB` „Stilllegung inkl. Ausbau" — both name a Sachverhalt
-/// the Gas rollout has no equivalent of.
+/// `ZJ4` „Übernahme aufgrund nicht erfolgtem iMS-Einbau" is Strom-only. The
+/// last three are an [Aufhebung einer zukünftigen Zuordnung](ist_aufhebung).
 ///
-/// **The WiM `STS+7` carries no Ergänzung.** GPKE's `STS+7++<Grund>+<ZW4…>`
-/// third element is absent from every WiM Anwendungsübersicht; emitting a
-/// default `ZW4` („verbrauchende Marktlokation") on a Messlokations-Vorgang
-/// states something the AHB has no element for.
+/// **A WiM Anfrage carries no Ergänzung.** Of the family only the Strom
+/// Bestätigung Ende MSB 55052 has a third `STS+7` element, and there it is
+/// `ZZB` / `ZZC` „Stilllegung incl. / excl. Stilllegung MaLo" (UTILMD AHB
+/// Strom 2.2 Kap. 10.4, S. 801); GPKE's `ZW4` („verbrauchende Marktlokation")
+/// has no element here.
 #[must_use]
 pub fn transaktionsgruende(pid: u32) -> &'static [&'static str] {
     // Resolve an answer PID to the request whose Grund it echoes.
@@ -169,11 +169,22 @@ pub fn transaktionsgruende(pid: u32) -> &'static [&'static str] {
         44_039 => &["E03", "ZR9"],
         55_042 => &["E01", "E02", "E03", "ZJ4"],
         44_042 => &["E01", "E02", "E03"],
-        55_051 => &["E01", "E03", "Z33", "ZZB"],
-        44_051 => &["E01", "E03", "Z33"],
+        55_051 | 44_051 => &["E01", "E03", "Z33", "ZG9", "ZH1", "ZH2"],
         55_168 | 44_168 => &["E01", "E02", "E03"],
         _ => &[],
     }
+}
+
+/// Whether an Ende MSB states the Aufhebung einer zukünftigen Zuordnung: wegen
+/// Auszug des Kunden (`ZG9`), Stilllegung (`ZH1`) or aufgehobenem
+/// Vertragsverhältnis (`ZH2`).
+///
+/// It names the Zuordnungsbeginn the NB confirmed (`DTM+92`) and no Ende
+/// (`DTM+93`): UTILMD AHB Strom 2.2 Kap. 10.4, S. 800, and Gas 1.2 Kap. 6.4,
+/// S. 276, `[7]` / `[11]` / `[577]`.
+#[must_use]
+pub fn ist_aufhebung(transaktionsgrund: &str) -> bool {
+    matches!(transaktionsgrund, "ZG9" | "ZH1" | "ZH2")
 }
 
 /// The Transaktionsgrund a WiM message defaults to when the caller states none.
@@ -659,14 +670,107 @@ fn handle_equipment(
         .into())
 }
 
+/// What an outbound MSB-Wechsel order states beside its object and its date.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
+pub struct Auftragsangaben {
+    /// `SG4 STS+7` DE 9013, one of [`transaktionsgruende`]; absent means
+    /// [`TRANSAKTIONSGRUND_WECHSEL`].
+    pub transaktionsgrund: Option<String>,
+    /// A Kündigung „zum nächstmöglichen Termin": the date rides `DTM+471`
+    /// instead of `DTM+93` (UTILMD AHB Strom 2.2 Kap. 10.1, S. 671, `[12]` /
+    /// `[18]`).
+    pub naechstmoeglich: bool,
+    /// The MSBN's Versicherung on an Anmeldung that the Anschlussnutzer
+    /// commissioned it (`SG4 AGR+9:Z04`; BK6-24-174 Anlage 2a Kap. 2.3.2 Nr. 1).
+    pub beauftragung: bool,
+    /// The names and addresses, and on a Verpflichtungsanfrage the whole
+    /// record, the order's column makes Muss.
+    pub stammdaten: mako_engine::payload::Stammdaten,
+}
+
+/// The notice period an Ablehnung Vertragsbindung (`Z12`) states beside the
+/// date the contract can still be terminated to (UTILMD AHB Strom 2.2 Kap.
+/// 10.1, S. 672, `[16]` / `[35]`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
+pub struct Vertragsbindung {
+    /// `SG4 DTM+Z01`.
+    pub frist: mako_engine::payload::Kuendigungsfrist,
+    /// `SG4 DTM+Z10`, exactly when the Frist runs to a Termin.
+    pub termin: Option<mako_engine::payload::Kuendigungstermin>,
+}
+
+/// Whether the answer `antwort_pid` carries the sender's record of the
+/// Messlokation: the Bestätigungen of a Kündigung, of a Beginn and of a
+/// Verpflichtungsanfrage (UTILMD AHB Strom 2.2 Kap. 10.1–10.3, Gas 1.2 Kap.
+/// 6.1–6.3). The Bestätigung Ende MSB and every Ablehnung carry none.
+#[must_use]
+pub const fn antwort_traegt_stammdaten(antwort_pid: u32) -> bool {
+    matches!(
+        antwort_pid,
+        55_040 | 55_043 | 55_169 | 44_040 | 44_043 | 44_169
+    )
+}
+
+/// A record that names Lokationen names the Messlokation the Vorgang is about;
+/// one about another Messlokation would send two objects in one Vorgang.
+fn check_record_names(
+    record: &mako_engine::payload::Stammdaten,
+    melo_id: &MeLo,
+) -> Result<(), WorkflowError> {
+    if record.lokationen.is_empty() || record.lokationen.iter().any(|l| l.id == melo_id.as_str()) {
+        return Ok(());
+    }
+    Err(WorkflowError::rejected(format!(
+        "the Stammdaten name {:?} and not the Messlokation {} the Vorgang is about",
+        record
+            .lokationen
+            .iter()
+            .map(|l| l.id.as_str())
+            .collect::<Vec<_>>(),
+        melo_id.as_str()
+    )))
+}
+
+/// Whether the answer to `request_pid` can be given under `code`. A gMSB
+/// commits to the Zuordnungsende the 55168/44168 names, so `Z01` „mit
+/// Terminänderung" has no date to move it to.
+#[must_use]
+pub fn antwort_code_zulaessig(request_pid: u32, code: &str) -> bool {
+    !(matches!(request_pid, 55_168 | 44_168) && code == "Z01")
+}
+
+/// Whether an answer under `code` names another date than the order asked for:
+/// `Z01`, `Z12` and `Z14` each say so, and an answer that asserts a date names
+/// it.
+#[must_use]
+pub fn antwort_nennt_termin(code: &str) -> bool {
+    matches!(code, "Z01" | "Z12" | "Z14")
+}
+
+/// Whether the answer to `request_pid` under `code` states the contract's
+/// Kündigungsfrist (`SG4 DTM+Z01`): a Kündigung refused with `Z12`, and no
+/// other (UTILMD AHB Strom 2.2 Kap. 10.1, S. 672, `[16]`).
+#[must_use]
+pub fn antwort_nennt_frist(request_pid: u32, code: &str) -> bool {
+    matches!(request_pid, 55_039 | 44_039) && code == "Z12"
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the fields of one command, passed through once"
+)]
 fn handle_answer(
     state: &DeviceChangeState,
+    messlokation: Option<MeLo>,
     bestaetigt: bool,
     antwort_code: &str,
     bemerkung: Option<String>,
     abweichender_termin: Option<String>,
     master_data: Option<mako_engine::payload::Stammdaten>,
     closure_includes_malo: Option<bool>,
+    vertragsbindung: Option<Vertragsbindung>,
 ) -> Result<WorkflowOutput<DeviceChangeEvent>, WorkflowError> {
     let data = match state {
         DeviceChangeState::ValidationPassed(d) | DeviceChangeState::AperakSent(d) => d,
@@ -682,6 +786,30 @@ fn handle_answer(
             "a REST order cannot receive a UTILMD answer",
         ));
     }
+    // An order that named only the Gerät is answered about the Messlokation
+    // the answering party found for it.
+    let benannt = match (data.melo_id.as_str().is_empty(), messlokation) {
+        (false, Some(m)) if m != data.melo_id => {
+            return Err(WorkflowError::rejected(format!(
+                "the order names the Messlokation {}, not {}",
+                data.melo_id.as_str(),
+                m.as_str()
+            )));
+        }
+        (true, None) => {
+            return Err(WorkflowError::rejected(
+                "the order names no Messlokation; the answer must (UTILMD AHB Gas 1.2 \
+                 Kap. 6.1–6.2, SG5 LOC+172 Muss)",
+            ));
+        }
+        (true, named) => named,
+        (false, _) => None,
+    };
+    let benannte_daten = benannt.as_ref().map(|melo| DeviceChangeData {
+        melo_id: melo.clone(),
+        ..data.clone()
+    });
+    let data = benannte_daten.as_ref().unwrap_or(data);
     let request_pid = data.pruefidentifikator.as_u32();
 
     // The code decides the PID, not the other way round: an EBD
@@ -708,11 +836,19 @@ fn handle_answer(
     let antwort_pid = antwort_pid_for(request_pid, bestaetigt)
         .ok_or_else(|| WorkflowError::rejected(format!("PID {request_pid} has no answer PID")))?;
 
+    if !antwort_code_zulaessig(request_pid, code.code) {
+        return Err(WorkflowError::rejected(format!(
+            "the answer to a {request_pid} keeps the Zuordnungsende it names, so {ebd} {} \
+             does not apply",
+            code.code
+        )));
+    }
+
     // `Z01`, `Z12` and `Z14` each mean „to a different date than
     // you asked for". An answer that asserts one without naming the
     // date is incomplete — `Z12`'s own Anmerkung says the
     // nächstmöglicher Kündigungszeitpunkt must be carried in `DTM`.
-    if abweichender_termin.is_none() && matches!(code.code, "Z01" | "Z12" | "Z14") {
+    if abweichender_termin.is_none() && antwort_nennt_termin(code.code) {
         return Err(WorkflowError::rejected(format!(
             "{ebd} {} ({}) requires `abweichender_termin` — the answer states a \
                          date change and must name the date",
@@ -797,11 +933,63 @@ fn handle_answer(
                 CommissioningCommand::Open(source),
             )?);
         }
-    } else if master_data.is_some() {
+    } else if master_data.is_some() && !antwort_traegt_stammdaten(antwort_pid) {
+        return Err(WorkflowError::rejected(format!(
+            "the answer {antwort_pid} carries no Stammdaten"
+        )));
+    }
+    if let Some(record) = &master_data {
+        check_record_names(record, &data.melo_id)?;
+    }
+    let kuendigung = matches!(request_pid, 55_039 | 44_039);
+    let gebunden = antwort_nennt_frist(request_pid, code.code);
+    match &vertragsbindung {
+        None if gebunden => {
+            return Err(WorkflowError::rejected(format!(
+                "{ebd} Z12 states the contract's Kündigungsfrist in SG4 DTM+Z01 (UTILMD AHB \
+                 Strom 2.2 Kap. 10.1, S. 672, [16]; Gas 1.2 Kap. 6.1)"
+            )));
+        }
+        Some(_) if !gebunden => {
+            return Err(WorkflowError::rejected(
+                "a Kündigungsfrist belongs only to a Kündigung refused with Z12",
+            ));
+        }
+        Some(v) if v.frist.nennt_termin() != v.termin.is_some() => {
+            return Err(WorkflowError::rejected(format!(
+                "the Kündigungsfrist {:?} and the Kündigungstermin contradict each other: a \
+                 Frist ending in T names one in SG4 DTM+Z10 and no other does (UTILMD AHB \
+                 Strom 2.2 Kap. 10.1, S. 672, [35])",
+                v.frist.as_str()
+            )));
+        }
+        _ => {}
+    }
+    // On a Kündigung the date's qualifier follows the code: `Z01` moves the
+    // Vertragsende (`DTM+471`, `[13]` / `[18]`), `Z12` names the date the
+    // contract can still be terminated to (`DTM+157`, `[16]`).
+    let aufhebung = ist_aufhebung(&grund);
+    if aufhebung && abweichender_termin.is_some() {
         return Err(WorkflowError::rejected(
-            "gMSB assignment data belongs only to a confirmed Verpflichtungsanfrage",
+            "an Aufhebung einer zukünftigen Zuordnung keeps the Zuordnungsbeginn the NB \
+             confirmed (UTILMD AHB Strom 2.2 Kap. 10.4, Gas 1.2 Kap. 6.4, [577])",
         ));
     }
+    if code.code == "E17" && matches!(request_pid, 55_051 | 44_051) && !aufhebung {
+        return Err(WorkflowError::rejected(format!(
+            "{ebd} publishes E17 only for the Transaktionsgründe ZG9/ZH1/ZH2; a short lead \
+             time is confirmed with Z01"
+        )));
+    }
+    let dtm_qualifier = match code.code {
+        "Z01" if kuendigung => Some("471"),
+        "Z12" if kuendigung => Some("157"),
+        _ if aufhebung => Some("92"),
+        _ => None,
+    };
+    // `ZC9` says the sender knows no such Messlokation for this MSB, so the
+    // Strom answer names none (`SG5 LOC+Z17`, `[253]`).
+    let ohne_lokation = code.code == "ZC9" && wim_sparte(request_pid) == Some(Sparte::Strom);
     let payload = UtilmdPayload {
         stammdaten: master_data.unwrap_or_default(),
         pid: antwort_pid,
@@ -809,8 +997,11 @@ fn handle_answer(
         // the order is the sender of its answer.
         sender: data.grid_operator.as_str().to_owned(),
         receiver: Some(data.incoming_msb.as_str().to_owned()),
-        melo: Some(data.melo_id.as_str().to_owned()),
+        melo: (!ohne_lokation).then(|| data.melo_id.as_str().to_owned()),
         process_date: Some(process_date.clone()),
+        dtm_qualifier: dtm_qualifier.map(str::to_owned),
+        kuendigungsfrist: vertragsbindung.as_ref().map(|v| v.frist.clone()),
+        kuendigungstermin: vertragsbindung.and_then(|v| v.termin),
         transaktionsgrund: Some(grund),
         transaktionsgrund_ergaenzung: closure_includes_malo
             .map(|included| if included { "ZZB" } else { "ZZC" }.to_owned()),
@@ -822,11 +1013,14 @@ fn handle_answer(
         // `IDE+24` is a fresh number: the MIG requires DE 7402 to be
         // unique across every Vorgang sent.
         referenz_vorgangsnummer: data.vorgangsnummer.clone(),
-        bemerkung: bemerkung.clone(),
         ..Default::default()
     };
 
-    let outbox = PendingOutbox::typed(data.incoming_msb.as_str(), &payload).caused_by(0);
+    let mut events: Vec<_> = benannt
+        .into_iter()
+        .map(|melo_id| DeviceChangeEvent::MesslokationBenannt { melo_id })
+        .collect();
+    let outbox = PendingOutbox::typed(data.incoming_msb.as_str(), &payload).caused_by(events.len());
 
     // A confirmed Anmeldung is *vorläufig*: the Zuordnung follows the
     // MSBN's Gesamtvorgang report, due by the 10. WT after the
@@ -845,7 +1039,7 @@ fn handle_answer(
         vec![]
     };
 
-    let mut events = vec![DeviceChangeEvent::AntwortGesendet {
+    events.push(DeviceChangeEvent::AntwortGesendet {
         pruefidentifikator: Pruefidentifikator::new(antwort_pid)
             .map_err(WorkflowError::rejected)?,
         bestaetigt,
@@ -854,7 +1048,7 @@ fn handle_answer(
         bemerkung,
         abweichender_termin,
         closure_includes_malo,
-    }];
+    });
     if let Some(opened) = duty {
         events.extend(
             opened
@@ -979,6 +1173,12 @@ pub enum DeviceChangeEvent {
         /// Rejection reason (only set when `positive = false`).
         reason: Option<String>,
     },
+    /// The answering party named the Messlokation of an order that identified
+    /// it by Gerätenummer or address alone.
+    MesslokationBenannt {
+        /// The Messlokation the answer is about.
+        melo_id: MeLo,
+    },
     /// The **business** Bestätigung or Ablehnung was dispatched as a UTILMD on
     /// the answer Prüfidentifikator.
     ///
@@ -994,7 +1194,8 @@ pub enum DeviceChangeEvent {
         antwort_code: String,
         /// `SG4 STS+E01` DE 1131 — the Entscheidungsbaum the code comes from.
         antwort_ebd: String,
-        /// `FTX+ACB` Bemerkung, where the code or the operator supplied one.
+        /// The operator's note. Not on the wire: no WiM answer column lists an
+        /// `FTX`.
         bemerkung: Option<String>,
         /// The date the answer confirms, when it differs from the requested
         /// one (`Z01` „Zustimmung mit Terminänderung", `Z12` nächstmöglicher
@@ -1138,6 +1339,7 @@ impl EventPayload for DeviceChangeEvent {
             Self::ValidationPassed { .. } => "WimDeviceChangeValidationPassed",
             Self::AperakDispatched { .. } => "WimDeviceChangeAperakDispatched",
             Self::Commissioning(event) => event.event_type(),
+            Self::MesslokationBenannt { .. } => "WimDeviceChangeMesslokationBenannt",
             Self::AntwortGesendet { .. } => "WimDeviceChangeAntwortGesendet",
             Self::GesamtvorgangGemeldet { .. } => "WimDeviceChangeGesamtvorgangGemeldet",
             Self::InformationsempfaengerErmittelt { .. } => {
@@ -1223,6 +1425,7 @@ impl EventPayload for DeviceChangeEvent {
                 message_ref: None,
             }),
             Self::ValidationPassed { .. }
+            | Self::MesslokationBenannt { .. }
             | Self::InformationsempfaengerErmittelt { .. }
             | Self::Completed { .. }
             | Self::Rejected { .. }
@@ -1492,15 +1695,6 @@ impl DeviceChangeState {
 #[derive(Clone)]
 #[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
 pub enum DeviceChangeCommand {
-    /// Confirm the assignment identified by the Messlokation master data on 55169/44169.
-    ConfirmGmsbAssignment {
-        /// E_0240 decision.
-        answer_code: String,
-        /// Optional answer note.
-        note: Option<String>,
-        /// Complete assigned master data for the addressed transaction.
-        master_data: mako_engine::payload::Stammdaten,
-    },
     /// A witnessed first equipment request on this gMSB’s confirmed self-assignment.
     RecordEquipmentStart {
         /// Originating child process.
@@ -1536,6 +1730,8 @@ pub enum DeviceChangeCommand {
         process_date: String,
         /// EDIFACT message reference of the outbound UTILMD.
         message_ref: MessageRef,
+        /// What the order states beside its object and its date.
+        angaben: Auftragsangaben,
     },
     /// Inbound Bestätigung / Ablehnung answering our outbound order.
     ///
@@ -1585,6 +1781,11 @@ pub enum DeviceChangeCommand {
         /// `DTM+76` (Lieferdatum/-zeit, geplant) on an Anmeldung and a
         /// Verpflichtungsanfrage.
         process_date: Option<String>,
+        /// The date rides `DTM+471`: a Kündigung „zum nächstmöglichen Termin".
+        naechstmoeglich: bool,
+        /// `SG4 AGR+9:Z04` — the MSBN states that the Anschlussnutzer
+        /// commissioned it.
+        beauftragung: bool,
         /// `SG4 STS+7` DE 9013 — the Transaktionsgrund the order stated.
         ///
         /// Muss on every WiM MSB-Wechsel Prüfidentifikator, and the answer
@@ -1649,13 +1850,16 @@ pub enum DeviceChangeCommand {
     /// the wrong tree is refused here rather than becoming an unparseable
     /// answer on the wire.
     DispatchAntwort {
+        /// The Messlokation the answer is about, where the order named only
+        /// the Gerät or an address; required exactly then.
+        messlokation: Option<MeLo>,
         /// `true` for a Bestätigung, `false` for an Ablehnung.
         bestaetigt: bool,
         /// `SG4 STS+E01` DE 9013. Must be published in the request PID's EBD
         /// and in the matching cluster.
         antwort_code: String,
-        /// `FTX+ACB` free text. Required by the AHB alongside a catch-all
-        /// rejection and useful on every other.
+        /// The operator's note, kept on the event and never sent: no WiM answer
+        /// column lists an `FTX` (UTILMD AHB Strom 2.2 Kap. 10, Gas 1.2 Kap. 6).
         bemerkung: Option<String>,
         /// The date the answer confirms when it differs from the requested one
         /// — `Z01` „Zustimmung mit Terminänderung" and `Z12` (nächstmöglicher
@@ -1663,6 +1867,11 @@ pub enum DeviceChangeCommand {
         abweichender_termin: Option<String>,
         /// For a confirmed Z33 closure, whether its MaLo also closes (UTILMD AHB Strom ch. 10.4).
         closure_includes_malo: Option<bool>,
+        /// The contract's notice period, Muss beside `Z12`.
+        vertragsbindung: Option<Vertragsbindung>,
+        /// The sender's record of the Messlokation, on the confirmations that
+        /// carry one — see [`antwort_traegt_stammdaten`].
+        stammdaten: Option<mako_engine::payload::Stammdaten>,
     },
     /// Report the outcome of the Gesamtvorgang as the **MSBN**
     /// (IFTSTA 21010 erfolgreich / 21009 gescheitert, Kap. 2.3.2 Nr. 7).
@@ -1964,6 +2173,17 @@ impl Workflow for WimDeviceChangeWorkflow {
                     state
                 }
             }
+            DeviceChangeEvent::MesslokationBenannt { melo_id } => match state {
+                DeviceChangeState::ValidationPassed(mut data) => {
+                    data.melo_id = melo_id.clone();
+                    DeviceChangeState::ValidationPassed(data)
+                }
+                DeviceChangeState::AperakSent(mut data) => {
+                    data.melo_id = melo_id.clone();
+                    DeviceChangeState::AperakSent(data)
+                }
+                _ => state,
+            },
             DeviceChangeEvent::AperakDispatched { positive, .. } => match state {
                 DeviceChangeState::ValidationPassed(data) => {
                     if *positive {
@@ -2105,6 +2325,7 @@ impl Workflow for WimDeviceChangeWorkflow {
                 melo_id,
                 process_date,
                 message_ref,
+                angaben,
             } => {
                 if !matches!(state, DeviceChangeState::New) {
                     return Err(WorkflowError::invalid_state("New", state.status_str()));
@@ -2115,13 +2336,53 @@ impl Workflow for WimDeviceChangeWorkflow {
                     )));
                 }
 
+                let grund = angaben
+                    .transaktionsgrund
+                    .unwrap_or_else(|| TRANSAKTIONSGRUND_WECHSEL.to_owned());
+                let gruende = transaktionsgruende(pid.as_u32());
+                if !gruende.contains(&grund.as_str()) {
+                    return Err(WorkflowError::rejected(format!(
+                        "Transaktionsgrund {grund:?} is not published for PID {pid} (expected \
+                         one of {gruende:?})"
+                    )));
+                }
+                if angaben.naechstmoeglich && !matches!(pid.as_u32(), 55_039 | 44_039) {
+                    return Err(WorkflowError::rejected(format!(
+                        "only a Kündigung MSB (55039/44039) names the nächstmöglicher Termin, \
+                         not {pid}"
+                    )));
+                }
+
+                if angaben.beauftragung && !matches!(pid.as_u32(), 55_042 | 44_042) {
+                    return Err(WorkflowError::rejected(format!(
+                        "only an Anmeldung MSB (55042/44042) states the Beauftragung, not {pid}"
+                    )));
+                }
+
+                check_record_names(&angaben.stammdaten, &melo_id)?;
+
+                // A Gas Anmeldung for an Einzug in Neuanlage names no
+                // Messlokation: its address identifies it (UTILMD AHB Gas 1.2
+                // Kap. 6.2, S. 248, `[78]`).
+                let ohne_lokation = pid.as_u32() == 44_042 && grund == "E02";
+                let dtm_qualifier = if angaben.naechstmoeglich {
+                    Some("471")
+                } else if ist_aufhebung(&grund) {
+                    Some("92")
+                } else {
+                    None
+                };
                 let outbox = PendingOutbox::typed(
                     receiver.as_str(),
                     &UtilmdPayload {
+                        transaktionsgrund: Some(grund),
+                        beauftragung: angaben.beauftragung,
+                        dtm_qualifier: dtm_qualifier.map(str::to_owned),
+                        stammdaten: angaben.stammdaten,
                         pid: pid.as_u32(),
                         sender: sender.as_str().to_owned(),
                         receiver: Some(receiver.as_str().to_owned()),
-                        melo: Some(melo_id.as_str().to_owned()),
+                        melo: (!ohne_lokation).then(|| melo_id.as_str().to_owned()),
                         process_date: Some(process_date.clone()),
                         vorgangsnummer: Some(message_ref.as_str().to_owned()),
                         message_ref: Some(message_ref.as_str().to_owned()),
@@ -2286,6 +2547,8 @@ impl Workflow for WimDeviceChangeWorkflow {
                 validation_passed,
                 validation_errors,
                 received_at,
+                naechstmoeglich,
+                beauftragung,
             } => {
                 let valid = |s: &str| !s.trim().is_empty() && s.chars().count() <= 35;
                 if validation_passed
@@ -2347,16 +2610,27 @@ impl Workflow for WimDeviceChangeWorkflow {
                 let sender_mp_id = sender.clone();
                 let receiver_gln = receiver.clone();
 
-                // WiM Teil 1 Kap. 2.4.2 step 3: the gMSB judges the NB's own dated inquiry.
-                let decision = (validation_passed && matches!(pid.as_u32(), 55168 | 44168)).then(|| {
+                // Every order of the family is somebody's decision: the NB
+                // answers an Anmeldung and an Ende, the MSB a Kündigung and a
+                // Verpflichtungsanfrage (BK6-24-174 Anlage 2a Kap. 2.2–2.4).
+                let decision = validation_passed.then(|| {
+                    let code = pid.as_u32();
+                    let gas = wim_sparte(code) == Some(Sparte::Gas);
                     PendingOutbox::new(
                         "ProcessInitiated",
                         "",
                         serde_json::json!({
-                            "pid": pid.as_u32(), "melo_id": melo_id, "vorgangsnummer": vorgangsnummer,
+                            "pid": code, "melo_id": melo_id, "vorgangsnummer": vorgangsnummer,
                             "document_number": document_number,
-                            "process_date": process_date, "own_mp_id": receiver, "own_role": "MSB",
-                            "partner_mp_id": sender, "answer_context": "owed", "sparte": if pid.as_u32() == 44168 { "GAS" } else {"STROM"},
+                            "process_date": process_date, "own_mp_id": receiver,
+                            "own_role": if matches!(code % 1000, 42 | 51) { "NB" } else { "MSB" },
+                            "partner_mp_id": sender, "answer_context": "owed",
+                            "sparte": if gas { "GAS" } else { "STROM" },
+                            "transaktionsgrund": transaktionsgrund,
+                            "naechstmoeglicher_termin": naechstmoeglich,
+                            "beauftragung": beauftragung,
+                            "geraetenummer":
+                                (!device_id.as_str().is_empty()).then(|| device_id.as_str()),
                         }),
                     )
                     .caused_by(0)
@@ -2504,32 +2778,24 @@ impl Workflow for WimDeviceChangeWorkflow {
             }
 
             DeviceChangeCommand::DispatchAntwort {
+                messlokation,
                 bestaetigt,
                 antwort_code,
                 bemerkung,
                 abweichender_termin,
                 closure_includes_malo,
+                vertragsbindung,
+                stammdaten,
             } => handle_answer(
                 state,
+                messlokation,
                 bestaetigt,
                 &antwort_code,
                 bemerkung,
                 abweichender_termin,
-                None,
+                stammdaten,
                 closure_includes_malo,
-            ),
-            DeviceChangeCommand::ConfirmGmsbAssignment {
-                answer_code,
-                note,
-                master_data,
-            } => handle_answer(
-                state,
-                true,
-                &answer_code,
-                note,
-                None,
-                Some(master_data),
-                None,
+                vertragsbindung,
             ),
             DeviceChangeCommand::RecordEquipmentStart {
                 child,
@@ -3197,6 +3463,11 @@ impl Projection for DeviceChangeProjection {
         }
 
         match event {
+            DeviceChangeEvent::MesslokationBenannt { melo_id: named } => {
+                if let DeviceChangeRecord::Active { melo_id, .. } = record {
+                    *melo_id = named.clone();
+                }
+            }
             DeviceChangeEvent::Commissioning(event) => {
                 if let DeviceChangeRecord::Active { status, .. } = record {
                     match event {
@@ -3329,6 +3600,9 @@ mod tests {
 
     fn make_receive_cmd(pid: u32, validation_passed: bool) -> DeviceChangeCommand {
         DeviceChangeCommand::ReceiveUtilmd {
+            naechstmoeglich: false,
+            beauftragung: false,
+
             document_number: "BGM-TEST-1".to_owned(),
             transaktionsgrund: Some("E03".to_owned()),
             pid: Pruefidentifikator::new(pid).expect("test pid must be in range"),
@@ -3432,11 +3706,14 @@ mod tests {
                 reason: None,
             },
             DeviceChangeCommand::DispatchAntwort {
+                messlokation: None,
                 bestaetigt: true,
                 antwort_code: "E15".to_owned(),
                 bemerkung: None,
                 closure_includes_malo: None,
                 abweichender_termin: None,
+                vertragsbindung: None,
+                stammdaten: None,
             },
         ] {
             assert!(WimDeviceChangeWorkflow::handle(&state, command).is_err());
@@ -3484,11 +3761,14 @@ mod tests {
         let out = WimDeviceChangeWorkflow::handle(
             &state,
             DeviceChangeCommand::DispatchAntwort {
+                messlokation: None,
                 bestaetigt: true,
                 antwort_code: "E15".to_owned(),
                 bemerkung: None,
                 closure_includes_malo: None,
                 abweichender_termin: None,
+                vertragsbindung: None,
+                stammdaten: None,
             },
         )
         .expect("dispatch Antwort");
@@ -3602,6 +3882,31 @@ mod tests {
         assert!(err.to_string().contains("AntwortGesendet"), "{err}");
     }
 
+    /// One Vorgang is about one Messlokation: the one the order names.
+    #[test]
+    fn an_answer_about_another_messlokation_is_refused() {
+        let state = answered_state(55_042);
+        let err = WimDeviceChangeWorkflow::handle(
+            &state,
+            DeviceChangeCommand::DispatchAntwort {
+                messlokation: Some(MeLo::new("DE00056266802AO6G56M11SN51G21M25T")),
+                bestaetigt: false,
+                antwort_code: "A01".to_owned(),
+                bemerkung: None,
+                closure_includes_malo: None,
+                abweichender_termin: None,
+                vertragsbindung: None,
+                stammdaten: None,
+            },
+        )
+        .expect_err("the order names another Messlokation");
+        assert!(
+            err.to_string()
+                .contains("not DE00056266802AO6G56M11SN51G21M25T"),
+            "{err}"
+        );
+    }
+
     /// A code from another Entscheidungsbaum never reaches the wire. `A02` is
     /// the GPKE „Marktlokation existiert nicht"; `E_0201` does not publish it.
     #[test]
@@ -3610,11 +3915,14 @@ mod tests {
         let err = WimDeviceChangeWorkflow::handle(
             &state,
             DeviceChangeCommand::DispatchAntwort {
+                messlokation: None,
                 bestaetigt: false,
                 antwort_code: "A02".to_owned(),
                 bemerkung: None,
                 closure_includes_malo: None,
                 abweichender_termin: None,
+                vertragsbindung: None,
+                stammdaten: None,
             },
         )
         .expect_err("A02 is not in E_0201");
@@ -3628,29 +3936,121 @@ mod tests {
         let err = WimDeviceChangeWorkflow::handle(
             &state,
             DeviceChangeCommand::DispatchAntwort {
+                messlokation: None,
                 bestaetigt: false,
                 antwort_code: "Z12".to_owned(),
                 bemerkung: None,
                 closure_includes_malo: None,
                 abweichender_termin: None,
+                vertragsbindung: None,
+                stammdaten: None,
             },
         )
         .expect_err("Z12 without a date");
         assert!(err.to_string().contains("abweichender_termin"), "{err}");
 
-        let out = WimDeviceChangeWorkflow::handle(
-            &state,
-            DeviceChangeCommand::DispatchAntwort {
-                bestaetigt: false,
-                antwort_code: "Z12".to_owned(),
-                bemerkung: Some("Vertragsbindung bis 30.06.".to_owned()),
-                closure_includes_malo: None,
-                abweichender_termin: Some("20260630".to_owned()),
-            },
-        )
-        .expect("Z12 with a date");
-        assert_eq!(out.outbox[0].payload["pid"], 55_041);
-        assert_eq!(out.outbox[0].payload["process_date"], "20260630");
+        let refuse = |vertragsbindung| {
+            WimDeviceChangeWorkflow::handle(
+                &state,
+                DeviceChangeCommand::DispatchAntwort {
+                    messlokation: None,
+                    bestaetigt: false,
+                    antwort_code: "Z12".to_owned(),
+                    bemerkung: Some("Vertragsbindung bis 30.06.".to_owned()),
+                    closure_includes_malo: None,
+                    abweichender_termin: Some("20260630".to_owned()),
+                    vertragsbindung,
+                    stammdaten: None,
+                },
+            )
+        };
+        let bindung = |frist: &str, termin: Option<&str>| {
+            Some(Vertragsbindung {
+                frist: frist.to_owned().try_into().expect("ZZRB"),
+                termin: termin.map(|t| t.to_owned().try_into().expect("MMDD")),
+            })
+        };
+        // `Z12` states the Kündigungsfrist, and the Termin exactly when the
+        // Frist runs to one (UTILMD AHB Strom 2.2 Kap. 10.1, `[16]` / `[35]`).
+        assert!(refuse(None).is_err());
+        assert!(refuse(bindung("01MT", None)).is_err());
+        assert!(refuse(bindung("03MQ", Some("0501"))).is_err());
+        let out = refuse(bindung("01MT", Some("0501"))).expect("Z12 with its Frist");
+        let sent = &out.outbox[0].payload;
+        assert_eq!(sent["pid"], 55_041);
+        assert_eq!(sent["process_date"], "20260630");
+        assert_eq!(sent["dtm_qualifier"], "157");
+        assert_eq!(sent["kuendigungsfrist"], "01MT");
+        assert_eq!(sent["kuendigungstermin"], "0501");
+        // The note stays on the event: no WiM answer column lists an `FTX`.
+        assert!(sent.get("bemerkung").is_none());
+        assert!(matches!(
+            &out.events[0],
+            DeviceChangeEvent::AntwortGesendet { bemerkung: Some(b), .. } if b.contains("30.06.")
+        ));
+    }
+
+    /// An Aufhebung einer zukünftigen Zuordnung names the confirmed
+    /// Zuordnungsbeginn (`DTM+92`), and its answer neither moves it nor is
+    /// refused `E17` for an ordinary Ende (UTILMD AHB Strom 2.2 Kap. 10.4).
+    #[test]
+    fn an_aufhebung_names_the_confirmed_beginn() {
+        let order = |pid: u32, grund: &str| {
+            WimDeviceChangeWorkflow::handle(
+                &DeviceChangeState::default(),
+                DeviceChangeCommand::InitiateDeviceChange {
+                    pid: Pruefidentifikator::new(pid).expect("valid"),
+                    sender: MarktpartnerCode::new("4012345000023"),
+                    receiver: MarktpartnerCode::new("9900357000004"),
+                    melo_id: MeLo::new("DE0000000001234567890000000000001"),
+                    process_date: "20260601".to_owned(),
+                    message_ref: MessageRef::new("MSG-OUT-1"),
+                    angaben: Auftragsangaben {
+                        transaktionsgrund: Some(grund.to_owned()),
+                        ..Default::default()
+                    },
+                },
+            )
+        };
+        for pid in [55_051, 44_051] {
+            let sent = |grund| order(pid, grund).expect(grund).outbox[0].payload.clone();
+            for grund in ["ZG9", "ZH1", "ZH2"] {
+                assert_eq!(sent(grund)["dtm_qualifier"], "92", "{pid} {grund}");
+            }
+            assert!(sent("Z33").get("dtm_qualifier").is_none());
+            assert!(order(pid, "ZZB").is_err(), "an Ergänzung is no Grund");
+        }
+        // The Gas Anmeldung for a Neuanlage names no Messlokation.
+        let sent = |pid, grund| order(pid, grund).expect(grund).outbox[0].payload.clone();
+        assert!(sent(44_042, "E02").get("melo").is_none());
+        assert!(sent(44_042, "E01").get("melo").is_some());
+        assert!(sent(55_042, "E02").get("melo").is_some());
+
+        let answer = |grund: &str, bestaetigt, code: &str, termin: Option<&str>| {
+            let mut state = answered_state(55_051);
+            let DeviceChangeState::ValidationPassed(data) = &mut state else {
+                panic!("ValidationPassed")
+            };
+            data.transaktionsgrund = Some(grund.to_owned());
+            WimDeviceChangeWorkflow::handle(
+                &state,
+                DeviceChangeCommand::DispatchAntwort {
+                    messlokation: None,
+                    bestaetigt,
+                    antwort_code: code.to_owned(),
+                    bemerkung: None,
+                    abweichender_termin: termin.map(str::to_owned),
+                    closure_includes_malo: None,
+                    vertragsbindung: None,
+                    stammdaten: None,
+                },
+            )
+        };
+        let confirmed = answer("ZG9", true, "E15", None).expect("confirmed");
+        assert_eq!(confirmed.outbox[0].payload["dtm_qualifier"], "92");
+        assert!(answer("ZG9", true, "Z01", Some("20260701")).is_err());
+        assert!(answer("ZG9", false, "E17", None).is_ok());
+        assert!(answer("E03", false, "E17", None).is_err());
     }
 
     // ── Mitteilung über Gesamtvorgang (Kap. 2.3.2 Nr. 7/8) ───────────────
@@ -3668,6 +4068,7 @@ mod tests {
                 melo_id: MeLo::new("DE0000000001234567890000000000001"),
                 process_date: "20260601".to_owned(),
                 message_ref: MessageRef::new("MSG-OUT-1"),
+                angaben: Auftragsangaben::default(),
             },
         )
         .expect("initiate");
@@ -3702,6 +4103,7 @@ mod tests {
                 melo_id: MeLo::new("DE0000000001234567890000000000001"),
                 process_date: "20260601".to_owned(),
                 message_ref: MessageRef::new("MSG-OUT-1"),
+                angaben: Auftragsangaben::default(),
             },
         )
         .expect("initiate");
@@ -3872,11 +4274,14 @@ mod tests {
         let out = WimDeviceChangeWorkflow::handle(
             &answered_state(55_042),
             DeviceChangeCommand::DispatchAntwort {
+                messlokation: None,
                 bestaetigt: true,
                 antwort_code: "E15".to_owned(),
                 bemerkung: None,
                 closure_includes_malo: None,
                 abweichender_termin: None,
+                vertragsbindung: None,
+                stammdaten: None,
             },
         )
         .expect("Bestätigung");
@@ -3940,11 +4345,14 @@ mod tests {
         let out = WimDeviceChangeWorkflow::handle(
             &state,
             DeviceChangeCommand::DispatchAntwort {
+                messlokation: None,
                 bestaetigt: true,
                 antwort_code: "E15".to_owned(),
                 bemerkung: None,
                 closure_includes_malo: None,
                 abweichender_termin: None,
+                vertragsbindung: None,
+                stammdaten: None,
             },
         )
         .expect("Bestätigung");
@@ -4006,11 +4414,14 @@ mod tests {
             let out = WimDeviceChangeWorkflow::handle(
                 &state,
                 DeviceChangeCommand::DispatchAntwort {
+                    messlokation: None,
                     bestaetigt: true,
                     antwort_code: "E15".to_owned(),
                     bemerkung: None,
                     closure_includes_malo: None,
                     abweichender_termin: None,
+                    vertragsbindung: None,
+                    stammdaten: None,
                 },
             )
             .expect("Bestätigung");
@@ -4093,11 +4504,14 @@ mod tests {
         let out = WimDeviceChangeWorkflow::handle(
             &state,
             DeviceChangeCommand::DispatchAntwort {
+                messlokation: None,
                 bestaetigt: true,
                 antwort_code: "E15".to_owned(),
                 bemerkung: None,
                 closure_includes_malo: None,
                 abweichender_termin: None,
+                vertragsbindung: None,
+                stammdaten: None,
             },
         )
         .expect("Bestätigung");
@@ -4147,11 +4561,14 @@ mod tests {
             let out = WimDeviceChangeWorkflow::handle(
                 &state,
                 DeviceChangeCommand::DispatchAntwort {
+                    messlokation: None,
                     bestaetigt: true,
                     antwort_code: "E15".to_owned(),
                     bemerkung: None,
                     closure_includes_malo: None,
                     abweichender_termin: None,
+                    vertragsbindung: None,
+                    stammdaten: None,
                 },
             )
             .expect("Bestätigung");
@@ -4298,11 +4715,14 @@ mod tests {
         let out = WimDeviceChangeWorkflow::handle(
             &state,
             DeviceChangeCommand::DispatchAntwort {
+                messlokation: None,
                 bestaetigt: true,
                 antwort_code: "Z01".to_owned(),
                 bemerkung: None,
                 closure_includes_malo: None,
                 abweichender_termin: Some("20250501".to_owned()),
+                vertragsbindung: None,
+                stammdaten: None,
             },
         )
         .expect("Bestätigung");
@@ -4399,11 +4819,14 @@ mod tests {
         let state = WimDeviceChangeWorkflow::handle(
             &state,
             DeviceChangeCommand::DispatchAntwort {
+                messlokation: None,
                 bestaetigt: true,
                 antwort_code: "E15".to_owned(),
                 bemerkung: None,
                 closure_includes_malo: None,
                 abweichender_termin: None,
+                vertragsbindung: None,
+                stammdaten: None,
             },
         )
         .expect("Bestätigung")

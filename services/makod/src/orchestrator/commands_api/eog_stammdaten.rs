@@ -565,7 +565,7 @@ pub(super) fn gas_44013(
     sd: &MaloUtilmdStammdaten,
     transaktionsgrund: &str,
 ) -> Result<Stammdaten, DispatchError> {
-    gas_zuordnung(sd, transaktionsgrund, None, None)
+    gas_zuordnung(sd, transaktionsgrund, None, None, false)
 }
 
 /// What the E/G Lieferant states on a Bestätigung EoG 44014 beside the
@@ -593,7 +593,63 @@ pub(super) fn gas_44014(
     transaktionsgrund: &str,
     lf: &LfEogFakten<'_>,
 ) -> Result<Stammdaten, DispatchError> {
-    gas_zuordnung(sd, transaktionsgrund, Some(lf), None)
+    gas_zuordnung(sd, transaktionsgrund, Some(lf), None, false)
+}
+
+/// The Stammdaten of a Gas Bestätigung Kündigung 44017 (UTILMD AHB Gas 1.2
+/// Kap. 5.3, LFA → LFN): `SG8 SEQ+Z01` with `SG9 QTY+Z09` Vorjahresverbrauch
+/// in whole kWh (Muss, `[902]` ∧ `[937]`, S. 33–34), `SG12 NAD+Z09` Kunde des
+/// LF and `SG12 NAD+DP` Marktlokationsanschrift (both Muss, S. 34–35). The
+/// column lists no Korrespondenzanschrift and no Ablesekarte, so none is sent;
+/// the Vorjahresverbrauch is the LFA's own figure and comes with the command.
+///
+/// # Errors
+///
+/// [`DispatchError::StammdatenUnvollstaendig`] naming every Muss fact marktd
+/// does not hold.
+pub(super) fn gas_44017(
+    sd: &MaloUtilmdStammdaten,
+    vorjahresverbrauch_kwh: u64,
+) -> Result<Stammdaten, DispatchError> {
+    let mut f = Fehlend::default();
+    let mut out = Stammdaten::default();
+    let kwh = vorjahresverbrauch_kwh.to_string();
+    out.bloecke.push(block(
+        "Z01",
+        vec![seg("QTY", vec![vec!["Z09", &kwh, "KWH"]])],
+    ));
+    match sd.kunde.as_ref().and_then(name_of) {
+        Some((parts, format)) => out
+            .sg12
+            .push(nad("Z09", vec![], c080(&parts, format), None)),
+        None => f.push(
+            "the Kunde's name — Nachname or Organisationsname (Marktlokation.endkunde, \
+             SG12 NAD+Z09, Muss)"
+                .to_owned(),
+        ),
+    }
+    match sd.anschrift.as_ref().and_then(anschrift_elemente) {
+        Some(adresse) => out.sg12.push(nad("DP", vec![], vec![], Some(&adresse))),
+        None => f.push(
+            "the Marktlokationsanschrift with Straße, Ort, PLZ and Land (Marktlokation.\
+             lokationsadresse, SG12 NAD+DP, Muss)"
+                .to_owned(),
+        ),
+    }
+    f.refuse(&sd.malo_id)?;
+    Ok(out)
+}
+
+/// The Stammdaten of the GNB's Antwort auf die Geschäftsdatenanfrage **44035**
+/// (UTILMD AHB Gas 1.2 Kap. 5.13, NB → LF): the Marktlokation's record as
+/// marktd holds it on the Stichtag.
+///
+/// # Errors
+///
+/// [`DispatchError::StammdatenUnvollstaendig`] naming every Muss fact marktd
+/// does not hold.
+pub(super) fn gas_44035(sd: &MaloUtilmdStammdaten) -> Result<Stammdaten, DispatchError> {
+    gas_zuordnung(sd, "Z40", None, None, true)
 }
 
 /// A 44002 combines the LF's original facts with the GNB's record on the Zuordnungsbeginn.
@@ -603,7 +659,7 @@ pub(super) fn gas_44002(
     lf: &Stammdaten,
     fv: &mako_engine::version::FormatVersion,
 ) -> Result<Stammdaten, DispatchError> {
-    let mut out = gas_zuordnung(sd, grund, None, Some(lf))?;
+    let mut out = gas_zuordnung(sd, grund, None, Some(lf), false)?;
     // UTILMD AHB Gas 1.1, chapter 5.6, p. 51, condition [19]. G1.2 omits DTM+155.
     if fv
         .date()
@@ -634,6 +690,9 @@ fn gas_zuordnung(
     transaktionsgrund: &str,
     lf: Option<&LfEogFakten<'_>>,
     anmeldung: Option<&Stammdaten>,
+    // The 44035's column: no `DTM+Z09`, no `CCI+Z42`, and of `SG12` the
+    // Marktlokationsanschrift alone.
+    geschaeftsdaten: bool,
 ) -> Result<Stammdaten, DispatchError> {
     let mut f = Fehlend::default();
     let mut out = Stammdaten::default();
@@ -660,15 +719,21 @@ fn gas_zuordnung(
             n.abrechnungstermin.as_deref(),
             "abrechnungstermin MMDD (SG6 DTM+Z21 Termin der Netznutzungsabrechnung)",
         );
-        let jahr = f.need(
-            n.naechste_abrechnung_jahr,
-            "naechste_abrechnung_jahr CCYY (SG6 DTM+Z09 Nächste Netznutzungsabrechnung)",
-        );
+        let jahr = if geschaeftsdaten {
+            None
+        } else {
+            f.need(
+                n.naechste_abrechnung_jahr,
+                "naechste_abrechnung_jahr CCYY (SG6 DTM+Z09 Nächste Netznutzungsabrechnung)",
+            )
+        };
         let intervall = f.need(
             n.abrechnungsintervall_monate,
             "abrechnungsintervall_monate (SG6 DTM+Z22 Netznutzungsabrechnungsintervall)",
         );
-        if let (Some(termin), Some(jahr), Some(intervall)) = (termin, jahr, intervall) {
+        if let (Some(termin), Some(intervall), true) =
+            (termin, intervall, geschaeftsdaten || jahr.is_some())
+        {
             out.sg6.push(seg("RFF", vec![vec!["Z18", &sd.malo_id]]));
             if let Some(a) = anmeldung {
                 out.sg6.extend_from_slice(&a.sg6);
@@ -684,8 +749,10 @@ fn gas_zuordnung(
                 ));
             }
             out.sg6.push(seg("DTM", vec![vec!["Z21", termin, "106"]]));
-            out.sg6
-                .push(seg("DTM", vec![vec!["Z09", &jahr.to_string(), "602"]]));
+            if let Some(jahr) = jahr {
+                out.sg6
+                    .push(seg("DTM", vec![vec!["Z09", &jahr.to_string(), "602"]]));
+            }
             out.sg6
                 .push(seg("DTM", vec![vec!["Z22", &intervall.to_string(), "802"]]));
         }
@@ -811,7 +878,7 @@ fn gas_zuordnung(
         }
         match (n.betriebszustand, lf) {
             (_, Some(_)) => {}
-            (_, None) if anmeldung.is_some() => {}
+            (_, None) if anmeldung.is_some() || geschaeftsdaten => {}
             (Some(b), None) => z01.push(seg("CCI", vec![vec!["Z42"], vec![], vec![betrieb(b)]])),
             (None, None) => {
                 f.push("betriebszustand (SG10 CCI+Z42 Betriebszustand)".to_owned());
@@ -945,6 +1012,13 @@ fn gas_zuordnung(
             f.push(
                 "missing reading-card address for a Messlokation (SG12 NAD+Z05/RFF+Z19)".to_owned(),
             );
+        }
+    } else if geschaeftsdaten {
+        if let Some(address) = f.need(
+            sd.anschrift.as_ref().and_then(anschrift_elemente),
+            "Marktlokationsanschrift (SG12 NAD+DP)",
+        ) {
+            out.sg12.push(nad("DP", vec![], vec![], Some(&address)));
         }
     } else {
         kunde_und_anschrift(

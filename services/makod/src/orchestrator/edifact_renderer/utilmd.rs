@@ -36,7 +36,7 @@ use super::*;
 /// | `tranchengroesse` | **on `ZW2`** | `SG8 SEQ+Z79` Produkt `9991000002090`. A bare string is a percentage. A named property carries its applicable value (Codeliste der Konfigurationen 1.4, ch. 6.1.1, pp. 45–46). |
 /// | `document_code` | no       | `BGM` DE 1001, when the Anwendungsfall fixes one other than `E01` |
 /// | `lokationstyp`  | no       | `SG5 LOC` DE 3227 — `Z21` Tranche, Gas `172` Meldepunkt; defaults to the PID's own object |
-/// | `beteiligte_marktpartner` | on 55036/55038, 44036/44038 | `SG12 NAD+VY` — every Altlieferant, or the auslösender Marktpartner |
+/// | `beteiligte_marktpartner` | on 55036/55038, 44036/44038, 44003 (`Z35`/`A04`) | `SG12 NAD+VY` — every Altlieferant, the auslösender Marktpartner, or the nachfolgende Netzbetreiber |
 /// | `kunde_name` | on 55010 (`ZW4`/`ZAP`) | `SG12 NAD+Z09` „Kunde des LF" — a **name**, in `C080`, not an MP-ID |
 /// | `kunde_namensformat` | with `kunde_name` | `NAD` DE 3045 — `Z01` Person, `Z02` Firma; defaults to `Z01` |
 /// | `kunde_anschrift` | on 55001 | `SG12 NAD+Z04` Korrespondenzanschrift — `{strasse, plz, ort, land}` beside `kunde_name` |
@@ -44,7 +44,8 @@ use super::*;
 /// | `versorgungsart` | on 55014 | `SG8 SEQ+Z01 CCI+Z36++<code>` Versorgungsart — `ZC9` Ersatzversorgung, `ZD0` Grundversorgung, `ZE3` Ersatzbelieferung — in the block of the Gruppenzuordnung |
 /// | `enfg_grundlage` | on 55001, 55014 | `SG8 SEQ+Z75 CCI+Z61++<code>` — `ZF9` erfüllt die Voraussetzung nach EnFG, `ZG0` erfüllt nicht, `ZG1` keine Angabe |
 /// | `enfg_grund` | with `ZF9` | `CAV+<code>` the § of the privilege (`ZU5` § 21 Stromspeicher … `ZV3` § 39 Landstrom) |
-/// | `dritter_antwortcode` | **on `A50` / `A57`** | `SG4 STS+Z35` — the LFA's own `E_0624` code, restated |
+/// | `dritter_antwortcode` | **on `A50` / `A57`, Gas `Z35`** | `SG4 STS+Z35` — the LFA's own `E_0624` (Gas `G_0009`) code, restated |
+/// | `lieferbeginn_in_bearbeitung`, `naechste_bearbeitung` | **on Gas `ZC5`** | `SG4 DTM+Z07` / `DTM+Z08` of a 44003 |
 /// | `dritter_referenz_lokation` | erzeugende Ablehnung | `STS+Z35` `C555` DE 9012 — which MaLo/Tranche the restated answer is about |
 /// | `dritter_objekt` | erzeugende Ablehnung | the second DE 9013 — `ZW3` Erzeugende MaLo / `ZW5` Tranche |
 /// | `bilanzierungsbeginn` | 55238/55239 | second `SG4 DTM+158`, Muss on the Modell-2 Anmeldung |
@@ -124,12 +125,16 @@ pub(super) fn render_utilmd(
             .and_then(|(tree, code)| mako_pruefung::emob::codes::lookup(tree, code))
             .and_then(|entry| entry.ist_zustimmung())
             == Some(false);
+    // „Keine Zuordnung" names no Messlokation: `SG5 LOC+Z17` is Muss except
+    // beside `STS+E01++ZC9` (UTILMD AHB Strom 2.2 Kap. 10.1 / 10.2, `[253]`).
+    let ohne_messlokation = names_messlokation && u.antwort_code.as_deref() == Some("ZC9");
     let location_id = match named_location {
         Some(id) if !id.is_empty() => Some(id),
         _ => match u.mabis_zaehlpunkt.as_deref() {
             Some(zp) if !zp.is_empty() => Some(zp),
             // Stammdaten carried whole name their own Lokationen.
             _ if !modell_2_refusal
+                && !ohne_messlokation
                 && utilmd_requires_sg5_loc(&release, pid)
                 && u.stammdaten.lokationen.is_empty() =>
             {
@@ -301,8 +306,46 @@ pub(super) fn render_utilmd(
             prozessdatum_303(mt, "vertragsbeginn", date, sparte)?,
         );
     }
+    // „Datum des bereits bestätigten Vertragsendes" (Nr 00022) precedes the
+    // „Änderung zum" (00023) the process date becomes on an Ablehnung
+    // Kündigung.
+    for (name, field, qualifier) in [
+        (
+            "kunde_bestaetigtes_ende",
+            &u.kunde_bestaetigtes_ende,
+            edi_energy::utilmd_codes::dtm::BESTAETIGTES_VERTRAGSENDE,
+        ),
+        (
+            "lieferant_bestaetigtes_ende",
+            &u.lieferant_bestaetigtes_ende,
+            edi_energy::utilmd_codes::dtm::LIEFERANT_BESTAETIGTES_VERTRAGSENDE,
+        ),
+    ] {
+        if let Some(date) = field {
+            tx = tx.date(qualifier, prozessdatum_303(mt, name, date, sparte)?);
+        }
+    }
     if let Some(date) = process_date_wire.as_deref() {
         tx = tx.date(dtm_qualifier, date);
+    }
+    // „Lieferbeginndatum in Bearbeitung" and „Datum für nächste Bearbeitung"
+    // (Nr 00023/00024), Muss on a Gas 44003 beside `ZC5` (UTILMD AHB Gas 1.2
+    // Kap. 5.6, S. 45, Bedingung `[36]`).
+    for (name, field, qualifier) in [
+        (
+            "lieferbeginn_in_bearbeitung",
+            &u.lieferbeginn_in_bearbeitung,
+            edi_energy::utilmd_codes::dtm::LIEFERBEGINN_IN_BEARBEITUNG,
+        ),
+        (
+            "naechste_bearbeitung",
+            &u.naechste_bearbeitung,
+            edi_energy::utilmd_codes::dtm::NAECHSTE_BEARBEITUNG,
+        ),
+    ] {
+        if let Some(date) = field {
+            tx = tx.date(qualifier, prozessdatum_303(mt, name, date, sparte)?);
+        }
     }
 
     if let Some(term) = &u.fixed_term {
@@ -358,11 +401,30 @@ pub(super) fn render_utilmd(
         }
     }
 
+    if let Some(frist) = &u.kuendigungsfrist {
+        tx = tx.date(
+            edi_energy::utilmd_codes::dtm::KUENDIGUNGSFRIST,
+            frist.as_str(),
+        );
+    }
+    if let Some(termin) = &u.kuendigungstermin {
+        tx = tx.date(
+            edi_energy::utilmd_codes::dtm::KUENDIGUNGSTERMIN,
+            termin.as_str(),
+        );
+    }
     if let Some(day) = &u.uet_lieferanmeldung {
         tx = tx.date(
             edi_energy::utilmd_codes::dtm::UET_LIEFERANMELDUNG,
             normalise_date(day),
         );
+    }
+
+    // `SG4 AGR` „Beauftragung oder Beendigung liegt vor" — listed on the
+    // Anmeldung MSB alone (UTILMD AHB Strom 2.2 Kap. 10.2, S. 677; Gas 1.2 Kap.
+    // 6.2, S. 247).
+    if u.beauftragung {
+        tx = tx.agr("9", "Z04");
     }
 
     // `SG4 SG6 RFF+TN` — „Referenz Vorgangsnummer (aus Anfragenachricht)",
@@ -426,10 +488,26 @@ pub(super) fn render_utilmd(
                 });
             }
             Transaktionsgrund::new(grund, code)
-        } else if names_messlokation
-            || track == ReleaseTrack::Gas
-            || !column_lists_ergaenzung(&release, pid)
-        {
+        } else if names_messlokation || track == ReleaseTrack::Gas {
+            Transaktionsgrund::bare(grund)
+        } else if !column_lists_ergaenzung(&release, pid) {
+            // A stated Ergänzung the column does not list would be dropped
+            // without a word, and the sender's record of what it answered
+            // would disagree with the wire.
+            if let Some(code) = u
+                .transaktionsgrund_ergaenzung
+                .as_deref()
+                .filter(|s| !s.is_empty())
+            {
+                return Err(RenderError::InsufficientPayload {
+                    message_type: mt.into(),
+                    detail: format!(
+                        "transaktionsgrund_ergaenzung {code} on PID {pid}: the column lists no \
+                         Transaktionsgrundergänzung"
+                    )
+                    .into(),
+                });
+            }
             Transaktionsgrund::bare(grund)
         } else {
             let stated = u
@@ -523,6 +601,9 @@ pub(super) fn render_utilmd(
                 .filter(|s| !s.is_empty());
             let objekt = u.dritter_objekt.as_deref().filter(|s| !s.is_empty());
             tx = tx.antwort_dritter(match (referenz, objekt) {
+                _ if sparte == mako_fristen::Sparte::Gas => {
+                    edi_energy::utilmd_codes::DritterAntwortStatus::gas(dritter_code)
+                }
                 (Some(r), Some(o)) => {
                     edi_energy::utilmd_codes::DritterAntwortStatus::erzeugend(dritter_code, r, o)
                 }
@@ -1347,8 +1428,9 @@ pub(super) fn utilmd_dtm_qualifier(pid: u32) -> &'static str {
         // | Verpflichtungsanfrage | `76` Lieferdatum/-zeit, geplant | Strom 2.2 Kap. 10.3 / Gas 1.2 Kap. 6.5 |
         //
         // ¹ XOR `DTM+471` „Ende zum nächstmöglichem Termin", which the workflow
-        //   sets explicitly when the Kündigung names no fixed date; the
-        //   Ablehnung additionally carries `157`/`Z01`/`Z10` under `Z12`.
+        //   sets explicitly when the Kündigung names no fixed date or the
+        //   Bestätigung moves it (`Z01`); the Ablehnung carries only
+        //   `157`/`Z01`/`Z10`, under `Z12`.
         // ² alongside `DTM+92` Datum Vertragsbeginn, which the Abmeldung also
         //   carries.
         55_039..=55_041 | 44_039..=44_041 => dtm::ENDE_ZUM,

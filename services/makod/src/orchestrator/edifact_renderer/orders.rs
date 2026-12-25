@@ -230,7 +230,7 @@ pub(super) fn render_orders(
     {
         builder = builder.location(loc);
     }
-    if matches!(pid, Some(17115 | 17117)) && sparte == Some(mako_engine::types::Sparte::Strom) {
+    if matches!(pid, Some(17115 | 17117)) {
         use mako_engine::payload::{RestorationHours, SupplierOrderTiming};
         let missing = |field: &str| RenderError::MissingField {
             message_type: mt.into(),
@@ -742,7 +742,8 @@ fn orders_spalte<S, R>(
 /// Render an ORDCHG (Purchase Order Change) from domain-intent JSON.
 ///
 /// Used for Stornierung of a pending order — chiefly PID 39000 (Stornierung
-/// Sperr-/Entsperrauftrag, LF → NB) emitted by `gpke-sperrung-lf`, and PID 39002
+/// Sperr-/Entsperrauftrag, LF → NB) emitted by the LF side of the
+/// Sperrprozess in either Sparte, and PID 39002
 /// (Stornierung der Bestellung, ESA → MSB).
 ///
 /// Payload keys: `pid` (u32, required for the document ID), `sender` (optional —

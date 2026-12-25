@@ -340,16 +340,19 @@ pub fn geli_gas_registry(
                     .to_owned(),
                 // `SG4 DTM+92` „Beginn zum" — the Lieferbeginn of an
                 // Anmeldung — or `DTM+93` „Ende zum", the Lieferende of an
-                // Abmeldung (55004 / 44004), which carries no `92`. `163` is
-                // an MSCONS qualifier. Reading the wrong one yields an empty
+                // Abmeldung (55004 / 44004), which carries no `92`, or a
+                // Kündigung's `DTM+471` „Ende zum (nächstmöglichem Termin)",
+                // which stands in for `93` (UTILMD AHB Gas 1.2 Kap. 5.3). `163`
+                // is an MSCONS qualifier. Reading the wrong one yields an empty
                 // `process_date`, which `processd` cannot decide on and the
                 // answer cannot restate.
                 process_date: {
+                    use edi_energy::utilmd_codes::dtm;
                     let first = u.transactions().first();
                     super::prozesstag(
-                        super::sg4_dtm(first, edi_energy::utilmd_codes::dtm::BEGINN_ZUM).or_else(
-                            || super::sg4_dtm(first, edi_energy::utilmd_codes::dtm::ENDE_ZUM),
-                        ),
+                        super::sg4_dtm(first, dtm::BEGINN_ZUM)
+                            .or_else(|| super::sg4_dtm(first, dtm::ENDE_ZUM))
+                            .or_else(|| super::sg4_dtm(first, dtm::ENDE_NAECHSTMOEGLICH)),
                         super::utilmd_sparte(u),
                     )?
                     .unwrap_or_default()
@@ -1063,68 +1066,6 @@ pub fn geli_gas_sperrprozesse_invoic_registry()
                 bestellung_ref: rff_ace(inv.segments()),
                 rechnungstyp: imd_rechnungstyp(inv.segments()),
             })
-        },
-    ));
-    registry
-}
-
-// ── GeLi Gas Sperrung LF side (ORDRSP 19116/19117 — GNB → LFG) ──────────────
-
-/// Adapt the addressed suspension order and cancellation replies at the LF.
-#[must_use]
-pub fn geli_gas_sperrung_lf_registry() -> AdapterRegistry<GeliGasSperrungLfWorkflow> {
-    let mut registry = AdapterRegistry::new();
-    registry.register(FnAdapter::new(
-        is_known_fv,
-        |raw: &dyn Any, _fv: &FormatVersion| {
-            let msg = raw.downcast_ref::<AnyMessage>().ok_or_else(|| {
-                EngineError::Deserialization(
-                    "expected AnyMessage for GeLi Gas Sperrung LF adapter".into(),
-                )
-            })?;
-
-            let AnyMessage::Ordrsp(o) = msg else {
-                return Err(EngineError::Deserialization(
-                    "GeLi Gas Sperrung LF adapter: expected ORDRSP message \
-                     (PIDs 19116/19117/19128/19129)"
-                        .into(),
-                ));
-            };
-
-            let pid = msg
-                .detect_pruefidentifikator()
-                .map_err(|e| {
-                    EngineError::Deserialization(format!(
-                        "GeLi Gas Sperrung LF adapter: PID detection failed: {e}"
-                    ))
-                })
-                .and_then(convert_pid)?;
-
-            let sender =
-                MarktpartnerCode::new(o.sender().and_then(|n| n.party_id.as_deref()).unwrap_or(""));
-            let message_ref = MessageRef::new(msg.message_ref());
-
-            match pid.as_u32() {
-                // Bestätigung/Ablehnung of the LFG's Gas-Sperrauftrag (ORDERS 17115).
-                19116 | 19117 => Ok(GasSperrungLfCommand::ReceiveOrdrsp {
-                    pid,
-                    is_confirmed: pid.as_u32() == 19116,
-                    message_ref,
-                    sender,
-                    reason: None,
-                }),
-                // Bestätigung/Ablehnung of the LFG's Stornierung (ORDCHG 39000).
-                19128 | 19129 => Ok(GasSperrungLfCommand::ReceiveStornoOrdrsp {
-                    pid,
-                    is_confirmed: pid.as_u32() == 19128,
-                    message_ref,
-                    sender,
-                }),
-                other => Err(EngineError::Deserialization(format!(
-                    "GeLi Gas Sperrung LF adapter: unexpected ORDRSP PID {other} \
-                     (expected 19116/19117/19128/19129)"
-                ))),
-            }
         },
     ));
     registry

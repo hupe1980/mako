@@ -4,8 +4,9 @@ description = "Open-Source-Software für die Marktkommunikation (MaKo) für Stro
 template = "home.html"
 
 [extra]
+faq_title = "Häufige Fragen"
 translated_from = "templates/index.html"
-source_sha256 = "bc9d87472889d2d9d1b895f133fc5cf8da2b5260d54890739eb0db47ce411158"
+source_sha256 = "89d35dd8b37f4d00ac21e67d924246bef73b357a936a37e13427e8f49c69d22c"
 
 eyebrow = "Rust · MIT oder Apache-2.0 · BDEW EDI@Energy"
 hero_title = "Marktkommunikation und Abrechnung<br>für Strom und Gas."
@@ -179,6 +180,40 @@ text = "Du siehst, welches Feld den Versand verhindert. Bei einem Formatfehler i
 [[extra.why]]
 title = "Fristen, die zueinander passen"
 text = "ein BDEW-Werktagskalender, von der APERAK-Uhr bis zum Freigabefenster eines Agenten."
+
+[[extra.faq]]
+question = "Was ist MaKo?"
+answer = "MaKo steht für Marktkommunikation: den regulierten Datenaustausch zwischen Netzbetreibern, Lieferanten, Messstellenbetreibern und weiteren Marktpartnern im deutschen Strom- und Gasmarkt. Die Bundesnetzagentur legt die Prozesse fest, etwa GPKE, GeLi Gas, WiM und MaBiS. Der BDEW veröffentlicht die EDIFACT-Formate, die über AS4 übertragen werden."
+
+[[extra.faq]]
+question = "Kann ich nur den EDIFACT-Validator nutzen?"
+answer = "Ja. Der Validator im Browser braucht kein Konto, und deine Nachricht bleibt im Tab. Für Rust gibt es das Crate edi-energy, für Python makotest."
+path = "@/validator.md"
+link = "Nachricht prüfen"
+
+[[extra.faq]]
+question = "Was kostet mako?"
+answer = "Nichts. mako ist Open Source unter MIT oder Apache 2.0, ohne Lizenzgebühr und ohne kostenpflichtige Ausgabe. Du betreibst es auf deiner eigenen Infrastruktur."
+
+[[extra.faq]]
+question = "Ist mako reif für den produktiven Betrieb?"
+answer = "mako ist experimentell und vor Version 1.0: Schnittstellen können sich zwischen Versionen ändern. Teste es mit deinen eigenen Marktpartnern, bevor du es produktiv einsetzt."
+path = "@/docs/guide/getting-started.md"
+link = "Mit Beispieldaten ausprobieren"
+
+[[extra.faq]]
+question = "Wie bindet man ein ERP-System an mako an?"
+answer = "Dein ERP ruft REST-Schnittstellen auf, die in OpenAPI beschrieben sind, und empfängt signierte CloudEvents per Webhook. KI-Assistenten lesen dieselben Daten über MCP."
+path = "@/docs/guide/custom-service.md"
+link = "Integration bauen (Englisch)"
+lang = "en"
+
+[[extra.faq]]
+question = "Kann ein KI-Agent selbst eine Marktnachricht senden?"
+answer = "Nein. Die eingebauten Agenten lesen und schlagen vor. Ein Mensch prüft den Vorschlag und sendet die Antwort."
+path = "@/docs/services/agentd.md"
+link = "Grenzen der Agenten (Englisch)"
+lang = "en"
 +++
 
 ## In Minuten starten

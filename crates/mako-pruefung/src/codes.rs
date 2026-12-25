@@ -298,6 +298,17 @@ pub const WIRE_CODELISTEN: &[(&str, &str, &str)] = &[
     (EBD_WIM_RECHNUNG_MELO_GAS, "G_0083", "G_0083"),
     (EBD_WIM_STORNO_GAS, "G_0085", "G_0085"),
     (EBD_WIM_STORNO_MSBN_GAS, "G_0086", "G_0086"),
+    // ── Nicht-Zahlungsavis prüfen, Netznutzung (COMDIS AHB 1.0h Kap. 9, S. 8) ─
+    (
+        EBD_NNA_NICHT_ZAHLUNGSAVIS,
+        NNA_NICHT_ZAHLUNGSAVIS_CODELISTE,
+        NNA_NICHT_ZAHLUNGSAVIS_CODELISTE,
+    ),
+    (
+        EBD_NNA_GAS_NICHT_ZAHLUNGSAVIS,
+        NNA_GAS_NICHT_ZAHLUNGSAVIS_CODELISTE,
+        NNA_GAS_NICHT_ZAHLUNGSAVIS_CODELISTE,
+    ),
 ];
 
 macro_rules! code {
@@ -7683,6 +7694,527 @@ pub const E_0267_CODES: &[AntwortCode] = &[
     ),
 ];
 
+// ── Nicht-Zahlungsavis prüfen — the Netzbetreiber's COMDIS 29001 ──────────────
+//
+// A Netzbetreiber whose invoice the Lieferant refused by REMADV either cancels
+// it or answers with a COMDIS 29001 that says why it stands. Four lists carry
+// that answer (COMDIS AHB 1.0h Kap. 9, S. 8, `SG3 AJT` DE 1082, each with
+// `[27]` sender NB and `[25]` recipient LF):
+//
+// | Tree | DE 1082 | Invoice | Fundstelle (EBD 4.3) |
+// |---|---|---|---|
+// | `E_0452` | `S_0109` | Netznutzung Strom | Kap. 6.10.3–6.10.4, S. 157–159 |
+// | `E_3035` | `G_0089` | Netznutzung Gas | Kap. 13.22.2–13.22.2.1, S. 760–762 |
+// | `E_0504` | `E_0504` | sonstige Leistung Strom | Kap. 6.11.2, S. 229–235 |
+// | `E_1008` | `E_1008` | sonstige Leistung, Sperrprozesse Gas | Kap. 18.1.2, S. 802–806 |
+//
+// `E_0452` and `E_3035` are headings without Prüfschritte: their codes are
+// the Codelisten printed under them, and the Codeliste number is what DE 1082
+// names ([`WIRE_CODELISTEN`]). The document prints no Cluster for any of the
+// four; the codes are catalogued as `Ablehnung` because each one refuses the
+// Lieferant's Nicht-Zahlungsavis, as `E_0567` does.
+//
+// The catalogue is carried so an inbound or outbound 29001 resolves to its
+// wording; no walk in this crate decides one.
+
+/// `E_0452` — Nicht-Zahlungsavis prüfen, Netznutzungsabrechnung Strom
+/// (EBD 4.3 Kap. 6.10.3, S. 157). Its codes ride the wire as `S_0109`.
+pub const EBD_NNA_NICHT_ZAHLUNGSAVIS: &str = "E_0452";
+const E_0452: Option<&'static str> = Some(EBD_NNA_NICHT_ZAHLUNGSAVIS);
+
+/// `S_0109` — the Codeliste DE 1082 names for an `E_0452` code
+/// (EBD 4.3 Kap. 6.10.4, S. 157–159).
+pub const NNA_NICHT_ZAHLUNGSAVIS_CODELISTE: &str = "S_0109";
+
+/// `S_0103` — the Codeliste a Rechnungsposition of a Netznutzungsrechnung
+/// Strom is refused from when its Leistungszeitraum ends by 01.01.2023
+/// 00:00 Uhr, for which `E_0406` defines no Prüfschritte (EBD 4.3 Kap. 6.10.1,
+/// S. 99; the list is Kap. 6.10.2, S. 156).
+pub const NETZNUTZUNGSRECHNUNG_CODELISTE: &str = "S_0103";
+
+/// `E_3035` — the Gas twin of `E_0452` (EBD 4.3 Kap. 13.22.2, S. 760). Its
+/// codes ride the wire as `G_0089`.
+pub const EBD_NNA_GAS_NICHT_ZAHLUNGSAVIS: &str = "E_3035";
+const E_3035: Option<&'static str> = Some(EBD_NNA_GAS_NICHT_ZAHLUNGSAVIS);
+
+/// `G_0089` — the Codeliste DE 1082 names for an `E_3035` code
+/// (EBD 4.3 Kap. 13.22.2.1, S. 760–762).
+pub const NNA_GAS_NICHT_ZAHLUNGSAVIS_CODELISTE: &str = "G_0089";
+
+/// `G_0081` — the Codeliste a Netznutzungsrechnung Gas is refused from
+/// (EBD 4.3 Kap. 13.22.1.1, S. 758–760).
+pub const NETZNUTZUNGSRECHNUNG_GAS_CODELISTE: &str = "G_0081";
+
+/// `E_0504` — Nicht-Zahlungsavis prüfen for a Rechnung einer sonstigen
+/// Leistung Strom: Sperren, Verzugskosten or Blindarbeit (EBD 4.3 Kap. 6.11.2,
+/// S. 229–235; PID-Übersicht 4.0 S. 36, Lfd. Nr. 21650). Prüfende Rolle: NB.
+/// DE 1082 names the tree itself.
+pub const EBD_SONSTIGE_LEISTUNG_NICHT_ZAHLUNGSAVIS: &str = "E_0504";
+const E_0504: Option<&'static str> = Some(EBD_SONSTIGE_LEISTUNG_NICHT_ZAHLUNGSAVIS);
+
+/// `E_1008` — Nicht-Zahlungsavis prüfen for a Rechnung einer sonstigen
+/// Leistung in the Sperrprozesse Gas (EBD 4.3 Kap. 18.1.2, S. 802–806).
+/// Prüfende Rolle: NB. DE 1082 names the tree itself.
+pub const EBD_SONSTIGE_LEISTUNG_GAS_NICHT_ZAHLUNGSAVIS: &str = "E_1008";
+const E_1008: Option<&'static str> = Some(EBD_SONSTIGE_LEISTUNG_GAS_NICHT_ZAHLUNGSAVIS);
+
+/// The six codes of `S_0109`, catalogued under [`EBD_NNA_NICHT_ZAHLUNGSAVIS`].
+///
+/// `A99` obliges an `SG3 FTX+ACB` Freitext (COMDIS AHB 1.0h Kap. 9, S. 10,
+/// Bedingung `[12]`). `Z58`–`Z62` oblige a Nachrichtenreferenz instead
+/// (S. 8, Bedingung `[4]`), which is not a Bemerkung.
+/// [`korrektheit_vorbedingung`] states which refusal each one answers.
+pub const E_0452_CODES: &[AntwortCode] = &[
+    code!("Z58", E_0452, Ablehnung, "Anmeldung wurde bestätigt"),
+    code!(
+        "Z59",
+        E_0452,
+        Ablehnung,
+        "Abrechnungsbeginn entspricht bestätigtem Vertragsbeginn"
+    ),
+    code!(
+        "Z60",
+        E_0452,
+        Ablehnung,
+        "Abrechnungsende entspricht bestätigtem Vertragsende"
+    ),
+    code!("Z61", E_0452, Ablehnung, "NN-MSCONS wurde übersendet"),
+    code!(
+        "Z62",
+        E_0452,
+        Ablehnung,
+        "Richtige Messwerte/Energiemengen wurden übersendet"
+    ),
+    code!(
+        "A99",
+        E_0452,
+        Ablehnung,
+        "Sonstiges (erfordert Erläuterung im Segment FTX)",
+        bemerkung
+    ),
+];
+
+/// The six codes of `G_0089`, catalogued under
+/// [`EBD_NNA_GAS_NICHT_ZAHLUNGSAVIS`]. The names are `S_0109`'s; the
+/// preconditions are not ([`korrektheit_vorbedingung`]).
+///
+/// `A99` obliges an `SG3 FTX+ACB` Freitext (COMDIS AHB 1.0h Kap. 9, S. 10,
+/// Bedingung `[34]`).
+pub const E_3035_CODES: &[AntwortCode] = &[
+    code!("Z58", E_3035, Ablehnung, "Anmeldung wurde bestätigt"),
+    code!(
+        "Z59",
+        E_3035,
+        Ablehnung,
+        "Abrechnungsbeginn entspricht bestätigtem Vertragsbeginn"
+    ),
+    code!(
+        "Z60",
+        E_3035,
+        Ablehnung,
+        "Abrechnungsende entspricht bestätigtem Vertragsende"
+    ),
+    code!("Z61", E_3035, Ablehnung, "NN-MSCONS wurde übersendet"),
+    code!(
+        "Z62",
+        E_3035,
+        Ablehnung,
+        "Richtige Messwerte/Energiemengen wurden übersendet"
+    ),
+    code!(
+        "A99",
+        E_3035,
+        Ablehnung,
+        "Sonstiges (erfordert Erläuterung im Segment FTX)",
+        bemerkung
+    ),
+];
+
+/// The fifteen codes of `E_0504`, each tied to its Prüfschritt, in the
+/// tree's order: Sperren (Prüfschritte 3–13), Verzugskosten (14–25) and
+/// Blindarbeit (26–30).
+///
+/// `A05`, `A10`, `A11` and `A14` oblige an `SG3 FTX+ACB` Freitext — the tree's
+/// „Hinweis: Es ist zu begründen, warum die Rechnung korrekt war." and COMDIS
+/// AHB 1.0h Kap. 9, S. 10, Bedingung `[9]`. The AHB names a
+/// Nachrichtenreferenz for `A01`–`A04`, `A06`, `A07`, `A09`, `A12` and `A15`
+/// (S. 8, Bedingung `[5]`) and nothing for `A08` and `A13`.
+pub const E_0504_CODES: &[AntwortCode] = &[
+    code!(
+        "A01",
+        E_0504,
+        Ablehnung,
+        "Ein gültiges Preisblatt wurde versendet. (Prüfschritt 4)"
+    ),
+    code!(
+        "A02",
+        E_0504,
+        Ablehnung,
+        "Gültiger Sperrauftrag ist vorhanden (Prüfschritt 6)"
+    ),
+    code!(
+        "A15",
+        E_0504,
+        Ablehnung,
+        "Korrekte Artikel-ID für die Abrechnung eines stornierten Sperrauftrags wurde in der Rechnung angegeben (Prüfschritt 9)"
+    ),
+    code!(
+        "A03",
+        E_0504,
+        Ablehnung,
+        "Korrekte Artikel-ID wurde in der Rechnung angegeben (Prüfschritt 10)"
+    ),
+    code!(
+        "A04",
+        E_0504,
+        Ablehnung,
+        "Korrekter Preis zum gültigen Preisblatt wurde in der Rechnung angegeben (Prüfschritt 12)"
+    ),
+    code!(
+        "A05",
+        E_0504,
+        Ablehnung,
+        "Die Rechnung wird als korrekt angesehen (Prüfschritt 13)",
+        bemerkung
+    ),
+    code!(
+        "A06",
+        E_0504,
+        Ablehnung,
+        "Gültiges Preisblatt wurde versendet. (Prüfschritt 15)"
+    ),
+    code!(
+        "A07",
+        E_0504,
+        Ablehnung,
+        "Gültige Rechnung ist vorhanden (Prüfschritt 18)"
+    ),
+    code!(
+        "A08",
+        E_0504,
+        Ablehnung,
+        "Es wurde für die Verzugskosten eine der beiden Artikel-ID verwendet (Prüfschritt 20)"
+    ),
+    code!(
+        "A09",
+        E_0504,
+        Ablehnung,
+        "Korrekter Preis wurde in der Rechnung abgerechnet (Prüfschritt 23)"
+    ),
+    code!(
+        "A10",
+        E_0504,
+        Ablehnung,
+        "Die Rechnung wird als korrekt angesehen (Prüfschritt 24)",
+        bemerkung
+    ),
+    code!(
+        "A11",
+        E_0504,
+        Ablehnung,
+        "Die Rechnung wird als korrekt angesehen (Prüfschritt 25)",
+        bemerkung
+    ),
+    code!(
+        "A12",
+        E_0504,
+        Ablehnung,
+        "Gültiges Preisblatt für Blindarbeit wurde versendet. (Prüfschritt 27)"
+    ),
+    code!(
+        "A13",
+        E_0504,
+        Ablehnung,
+        "Korrekte Artikel-ID wurde in der Rechnung angegeben (Prüfschritt 29)"
+    ),
+    code!(
+        "A14",
+        E_0504,
+        Ablehnung,
+        "Die Rechnung wird als korrekt angesehen (Prüfschritt 30)",
+        bemerkung
+    ),
+];
+
+/// The thirteen codes of `E_1008`, each tied to its Prüfschritt, in the
+/// tree's order.
+///
+/// `A05`, `A10` and `A11` oblige an `SG3 FTX+ACB` Freitext — the tree's
+/// „Hinweis: Es ist zu begründen, warum die Rechnung korrekt war." and COMDIS
+/// AHB 1.0h Kap. 9, S. 10, Bedingung `[18]`. The AHB names a
+/// Nachrichtenreferenz for `A01`–`A04`, `A06`, `A07`, `A09` and `A15`
+/// (S. 8–9, Bedingung `[20]`) and nothing for `A08` and `A16`.
+pub const E_1008_CODES: &[AntwortCode] = &[
+    code!(
+        "A16",
+        E_1008,
+        Ablehnung,
+        "Abrechnung „Blindarbeit“ für Sparte Gas nicht relevant. (Prüfschritt 20)"
+    ),
+    code!(
+        "A01",
+        E_1008,
+        Ablehnung,
+        "Ein gültiges Preisblatt wurde versendet. (Prüfschritt 40)"
+    ),
+    code!(
+        "A02",
+        E_1008,
+        Ablehnung,
+        "Gültiger Sperrauftrag ist vorhanden (Prüfschritt 60)"
+    ),
+    code!(
+        "A15",
+        E_1008,
+        Ablehnung,
+        "Korrekte Artikel-ID für die Abrechnung eines stornierten Sperrauftrags wurde in der Rechnung angegeben (Prüfschritt 90)"
+    ),
+    code!(
+        "A03",
+        E_1008,
+        Ablehnung,
+        "Korrekte Artikel-ID wurde in der Rechnung angegeben (Prüfschritt 100)"
+    ),
+    code!(
+        "A04",
+        E_1008,
+        Ablehnung,
+        "Korrekter Preis zum gültigen Preisblatt wurde in der Rechnung angegeben (Prüfschritt 120)"
+    ),
+    code!(
+        "A05",
+        E_1008,
+        Ablehnung,
+        "Die Rechnung wird als korrekt angesehen (Prüfschritt 130)",
+        bemerkung
+    ),
+    code!(
+        "A06",
+        E_1008,
+        Ablehnung,
+        "Gültiges Preisblatt wurde versendet. (Prüfschritt 150)"
+    ),
+    code!(
+        "A07",
+        E_1008,
+        Ablehnung,
+        "Gültige Rechnung ist vorhanden (Prüfschritt 180)"
+    ),
+    code!(
+        "A08",
+        E_1008,
+        Ablehnung,
+        "Es wurde für die Verzugskosten eine der beiden Artikel-ID verwendet (Prüfschritt 200)"
+    ),
+    code!(
+        "A09",
+        E_1008,
+        Ablehnung,
+        "Korrekter Preis wurde in der Rechnung abgerechnet (Prüfschritt 230)"
+    ),
+    code!(
+        "A10",
+        E_1008,
+        Ablehnung,
+        "Die Rechnung wird als korrekt angesehen (Prüfschritt 240)",
+        bemerkung
+    ),
+    code!(
+        "A11",
+        E_1008,
+        Ablehnung,
+        "Die Rechnung wird als korrekt angesehen (Prüfschritt 250)",
+        bemerkung
+    ),
+];
+
+/// What a Codeliste's Bedingung column says about using one of its codes after
+/// a refusal drawn from one particular list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KorrektheitVorbedingung {
+    /// „Dieser Code ist nur zu verwenden, wenn in vorheriger REMADV zur
+    /// Ablehnung der Zahlung" one of `codes` „verwendet wurde".
+    NachAblehnung {
+        /// The refusal codes of the previous REMADV this code answers.
+        codes: &'static [&'static str],
+        /// The subset after which the COMDIS names the Geschäftsvorfallnummer
+        /// of the MSB's Energiemengen-MSCONS to the LF — „in der die
+        /// Energiemengen übermittelt wurden, die der NB zur Erstellung des
+        /// Lieferscheins verwendet hat" (`S_0109`, `Z61`, S. 158).
+        energiemengen_mscons: &'static [&'static str],
+    },
+    /// The column prints „--" for this code: the document states no condition
+    /// under which it answers a refusal from that list.
+    NichtGenannt,
+    /// „Dieser Code ist nur zu verwenden, wenn keiner der oben genannten Codes
+    /// genutzt werden kann." (`A99`)
+    KeinAndererCode,
+}
+
+impl KorrektheitVorbedingung {
+    /// `true` when the column admits this code after `vorheriger_code`.
+    ///
+    /// [`Self::KeinAndererCode`] answers `false`: whether no other code fits is
+    /// a judgement over the whole list, not over one previous code.
+    #[must_use]
+    pub fn beantwortet(self, vorheriger_code: &str) -> bool {
+        match self {
+            Self::NachAblehnung { codes, .. } => codes.contains(&vorheriger_code),
+            Self::NichtGenannt | Self::KeinAndererCode => false,
+        }
+    }
+}
+
+const fn nach(codes: &'static [&'static str]) -> KorrektheitVorbedingung {
+    KorrektheitVorbedingung::NachAblehnung {
+        codes,
+        energiemengen_mscons: &[],
+    }
+}
+
+/// The Bedingung columns of `S_0109` and `G_0089`, as
+/// `(tree, code, list the previous REMADV refused from, Bedingung)`.
+///
+/// `S_0109` prints two columns — „Bedingung bei Nutzung der Codes aus S_0103"
+/// and „Bedingung bei Nutzung von Codes aus dem EBD E_0406" (EBD 4.3
+/// Kap. 6.10.4, S. 157–159) — and `G_0089` one, „Bedingung bei Nutzung der
+/// Codes aus G_0081" (Kap. 13.22.2.1, S. 760–762). `E_0504` and `E_1008` have no
+/// such column: their Prüfschritte ask what the Lieferant refused for.
+pub const KORREKTHEIT_VORBEDINGUNGEN: &[(&str, &str, &str, KorrektheitVorbedingung)] = &[
+    // ── S_0109 after a refusal from S_0103 ───────────────────────────────────
+    (
+        EBD_NNA_NICHT_ZAHLUNGSAVIS,
+        "Z58",
+        NETZNUTZUNGSRECHNUNG_CODELISTE,
+        KorrektheitVorbedingung::NichtGenannt,
+    ),
+    (
+        EBD_NNA_NICHT_ZAHLUNGSAVIS,
+        "Z59",
+        NETZNUTZUNGSRECHNUNG_CODELISTE,
+        nach(&["Z01"]),
+    ),
+    (
+        EBD_NNA_NICHT_ZAHLUNGSAVIS,
+        "Z60",
+        NETZNUTZUNGSRECHNUNG_CODELISTE,
+        nach(&["Z02"]),
+    ),
+    (
+        EBD_NNA_NICHT_ZAHLUNGSAVIS,
+        "Z61",
+        NETZNUTZUNGSRECHNUNG_CODELISTE,
+        nach(&["Z07"]),
+    ),
+    (
+        EBD_NNA_NICHT_ZAHLUNGSAVIS,
+        "Z62",
+        NETZNUTZUNGSRECHNUNG_CODELISTE,
+        nach(&["Z10"]),
+    ),
+    (
+        EBD_NNA_NICHT_ZAHLUNGSAVIS,
+        "A99",
+        NETZNUTZUNGSRECHNUNG_CODELISTE,
+        KorrektheitVorbedingung::KeinAndererCode,
+    ),
+    // ── S_0109 after a refusal from E_0406 ───────────────────────────────────
+    (
+        EBD_NNA_NICHT_ZAHLUNGSAVIS,
+        "Z58",
+        EBD_NETZNUTZUNGSRECHNUNG,
+        nach(&["A01", "A02"]),
+    ),
+    (
+        EBD_NNA_NICHT_ZAHLUNGSAVIS,
+        "Z59",
+        EBD_NETZNUTZUNGSRECHNUNG,
+        KorrektheitVorbedingung::NichtGenannt,
+    ),
+    (
+        EBD_NNA_NICHT_ZAHLUNGSAVIS,
+        "Z60",
+        EBD_NETZNUTZUNGSRECHNUNG,
+        KorrektheitVorbedingung::NichtGenannt,
+    ),
+    (
+        EBD_NNA_NICHT_ZAHLUNGSAVIS,
+        "Z61",
+        EBD_NETZNUTZUNGSRECHNUNG,
+        KorrektheitVorbedingung::NachAblehnung {
+            codes: &["A13", "A14", "A15", "A34"],
+            energiemengen_mscons: &["A34"],
+        },
+    ),
+    (
+        EBD_NNA_NICHT_ZAHLUNGSAVIS,
+        "Z62",
+        EBD_NETZNUTZUNGSRECHNUNG,
+        nach(&["A33", "A45", "A56"]),
+    ),
+    (
+        EBD_NNA_NICHT_ZAHLUNGSAVIS,
+        "A99",
+        EBD_NETZNUTZUNGSRECHNUNG,
+        KorrektheitVorbedingung::KeinAndererCode,
+    ),
+    // ── G_0089 after a refusal from G_0081 ───────────────────────────────────
+    (
+        EBD_NNA_GAS_NICHT_ZAHLUNGSAVIS,
+        "Z58",
+        NETZNUTZUNGSRECHNUNG_GAS_CODELISTE,
+        nach(&["14"]),
+    ),
+    (
+        EBD_NNA_GAS_NICHT_ZAHLUNGSAVIS,
+        "Z59",
+        NETZNUTZUNGSRECHNUNG_GAS_CODELISTE,
+        nach(&["Z01"]),
+    ),
+    (
+        EBD_NNA_GAS_NICHT_ZAHLUNGSAVIS,
+        "Z60",
+        NETZNUTZUNGSRECHNUNG_GAS_CODELISTE,
+        nach(&["Z02"]),
+    ),
+    (
+        EBD_NNA_GAS_NICHT_ZAHLUNGSAVIS,
+        "Z61",
+        NETZNUTZUNGSRECHNUNG_GAS_CODELISTE,
+        nach(&["Z07"]),
+    ),
+    (
+        EBD_NNA_GAS_NICHT_ZAHLUNGSAVIS,
+        "Z62",
+        NETZNUTZUNGSRECHNUNG_GAS_CODELISTE,
+        nach(&["Z10"]),
+    ),
+    (
+        EBD_NNA_GAS_NICHT_ZAHLUNGSAVIS,
+        "A99",
+        NETZNUTZUNGSRECHNUNG_GAS_CODELISTE,
+        KorrektheitVorbedingung::KeinAndererCode,
+    ),
+];
+
+/// What the Codeliste of `ebd` says about answering with `code` a REMADV that
+/// refused from `ablehnung_aus` (`S_0103`, `E_0406` or `G_0081`).
+///
+/// `None` when the tree prints no Bedingung column (`E_0504`, `E_1008`), does not
+/// publish the code, or names no column for that list — a Gas refusal is
+/// never held against a Strom column.
+#[must_use]
+pub fn korrektheit_vorbedingung(
+    ebd: &str,
+    code: &str,
+    ablehnung_aus: &str,
+) -> Option<KorrektheitVorbedingung> {
+    KORREKTHEIT_VORBEDINGUNGEN
+        .iter()
+        .find(|(tree, c, liste, _)| *tree == ebd && *c == code && *liste == ablehnung_aus)
+        .map(|(_, _, _, bedingung)| *bedingung)
+}
+
 /// Every Codeliste this crate knows, keyed by its EBD id.
 pub const CODELISTEN: &[(&str, &[AntwortCode])] = &[
     (EBD_ANMELDUNG_DIREKT_ABLEHNBAR, E_0622_CODES),
@@ -7769,6 +8301,11 @@ pub const CODELISTEN: &[(&str, &[AntwortCode])] = &[
     (EBD_REKLAMATION_DEFINITION_LF_VOM_MSB, E_0551_CODES),
     (EBD_ABONNEMENT_ALLOKATIONSLISTE, E_0803_CODES),
     (EBD_NETZNUTZUNGSRECHNUNG, E_0406_CODES),
+    // Nicht-Zahlungsavis prüfen — what the NB's COMDIS 29001 answers with.
+    (EBD_NNA_NICHT_ZAHLUNGSAVIS, E_0452_CODES),
+    (EBD_NNA_GAS_NICHT_ZAHLUNGSAVIS, E_3035_CODES),
+    (EBD_SONSTIGE_LEISTUNG_NICHT_ZAHLUNGSAVIS, E_0504_CODES),
+    (EBD_SONSTIGE_LEISTUNG_GAS_NICHT_ZAHLUNGSAVIS, E_1008_CODES),
     (EBD_MMM_RECHNUNG, E_0801_CODES),
     (EBD_AGGREGATE_MMM, E_0802_CODES),
     // WiM Strom — Messstellenbetrieb.
@@ -7865,6 +8402,28 @@ pub const VORPRUEFUNG_TREES: &[(&str, &str)] = &[
 /// Adding a tree here is a claim about an AHB column. The test below holds it
 /// to the consequence: such a tree must publish no Zustimmungscode.
 pub const ABLEHNUNG_ONLY_TREES: &[(&str, &str)] = &[
+    (
+        EBD_NNA_NICHT_ZAHLUNGSAVIS,
+        "COMDIS 29001: every S_0109 code upholds the refused invoice (COMDIS AHB 1.0h \
+         Kap. 9, S. 8); an NB that accepts the refusal cancels the invoice instead",
+    ),
+    (
+        EBD_NNA_GAS_NICHT_ZAHLUNGSAVIS,
+        "COMDIS 29001: every G_0089 code upholds the refused invoice (COMDIS AHB 1.0h \
+         Kap. 9, S. 8); an NB that accepts the refusal cancels the invoice instead",
+    ),
+    (
+        EBD_SONSTIGE_LEISTUNG_NICHT_ZAHLUNGSAVIS,
+        "COMDIS 29001: every code upholds the refused invoice; the other exit of each \
+         deciding Prüfschritt sends the Storno der ursprünglichen Rechnung, which \
+         carries no code (EBD 4.3 Kap. 6.11.2, S. 229–235)",
+    ),
+    (
+        EBD_SONSTIGE_LEISTUNG_GAS_NICHT_ZAHLUNGSAVIS,
+        "COMDIS 29001: every code upholds the refused invoice; the other exit of each \
+         deciding Prüfschritt sends the Storno der ursprünglichen Rechnung, which \
+         carries no code (EBD 4.3 Kap. 18.1.2, S. 802–806)",
+    ),
     (
         EBD_WIM_SERVICE_INVOICE,
         "Approval uses an uncoded Zahlungsavis (EBD 4.3 ch. 8.15.1, p. 603).",
@@ -8341,7 +8900,7 @@ pub const fn rechnungspruefung(
         // (see [`E_0406_CODES`]).
         (31_001 | 31_002, _, _) => Some(RechnungspruefungTrees {
             rechnung: EBD_NETZNUTZUNGSRECHNUNG,
-            nicht_zahlungsavis: Some("E_0452"),
+            nicht_zahlungsavis: Some(EBD_NNA_NICHT_ZAHLUNGSAVIS),
             erneut: Some("E_0407"),
             storno: "E_0459",
             codes_verfuegbar: true,
@@ -8584,6 +9143,184 @@ mod tests {
         assert!(lies(EBD_ANMELDUNG_DIREKT_ABLEHNBAR, "Z99").is_none());
     }
     use super::*;
+
+    /// A COMDIS 29001 from a Netzbetreiber names `S_0109`, `G_0089`, `E_0504`
+    /// or `E_1008` in `SG3 AJT` DE 1082 (COMDIS AHB 1.0h Kap. 9, S. 8). Each must
+    /// resolve to its wording, or the reason an invoice stands is an opaque
+    /// string to the Lieferant who has to decide whether to pay it.
+    #[test]
+    fn the_netznutzung_correctness_lists_are_catalogued() {
+        for (tree, wire, codes) in [
+            (
+                EBD_NNA_NICHT_ZAHLUNGSAVIS,
+                "S_0109",
+                &["Z58", "Z59", "Z60", "Z61", "Z62", "A99"][..],
+            ),
+            (
+                EBD_NNA_GAS_NICHT_ZAHLUNGSAVIS,
+                "G_0089",
+                &["Z58", "Z59", "Z60", "Z61", "Z62", "A99"][..],
+            ),
+            (
+                EBD_SONSTIGE_LEISTUNG_NICHT_ZAHLUNGSAVIS,
+                "E_0504",
+                &[
+                    "A01", "A02", "A15", "A03", "A04", "A05", "A06", "A07", "A08", "A09", "A10",
+                    "A11", "A12", "A13", "A14",
+                ][..],
+            ),
+            (
+                EBD_SONSTIGE_LEISTUNG_GAS_NICHT_ZAHLUNGSAVIS,
+                "E_1008",
+                &[
+                    "A16", "A01", "A02", "A15", "A03", "A04", "A05", "A06", "A07", "A08", "A09",
+                    "A10", "A11",
+                ][..],
+            ),
+        ] {
+            let carried: Vec<&str> = codes_im_cluster(tree, Cluster::Ablehnung)
+                .map(|c| c.code)
+                .collect();
+            assert_eq!(carried, codes, "{tree}");
+            assert!(ist_ablehnung_only(tree), "{tree}");
+            for code in codes {
+                let entry = lookup(tree, code).expect("published code");
+                assert_eq!(entry.ebd, Some(tree));
+                // DE 1082 carries the Codeliste, never the heading `E_0452`.
+                assert_eq!(entry.wire_codeliste(), Some(wire), "{tree} {code}");
+                assert_eq!(lies(wire, code), Some(entry), "{wire} {code}");
+            }
+        }
+        assert_eq!(
+            lookup("E_0452", "Z61").map(|c| c.bedeutung),
+            Some("NN-MSCONS wurde übersendet")
+        );
+        assert_eq!(
+            lies("G_0089", "Z58").map(|c| c.bedeutung),
+            Some("Anmeldung wurde bestätigt")
+        );
+        assert!(
+            lookup("E_1008", "A15")
+                .expect("published")
+                .bedeutung
+                .contains("stornierten Sperrauftrags")
+        );
+        assert_eq!(wire_codeliste("E_0452", Cluster::Ablehnung), Some("S_0109"));
+        assert_eq!(wire_codeliste("E_1008", Cluster::Ablehnung), None);
+        assert_eq!(wire_codeliste("E_0504", Cluster::Ablehnung), None);
+        // Blindarbeit is a Strom category: `E_0504` answers it with `A12`–`A14`,
+        // `E_1008` rules it out with `A16`.
+        assert_eq!(
+            lies("E_0504", "A12").map(|c| c.bedeutung),
+            Some("Gültiges Preisblatt für Blindarbeit wurde versendet. (Prüfschritt 27)")
+        );
+        assert!(lies("E_0504", "A16").is_none());
+        assert!(lies("E_1008", "A12").is_none());
+        // `S_0109` has no `A01`: that is an `E_0406` code its Bedingung quotes.
+        assert!(lies("S_0109", "A01").is_none());
+        // The Freitext the AHB makes Muss: `[12]`, `[34]`, `[9]` and `[18]`.
+        for (tree, code, freitext) in [
+            ("E_0452", "A99", true),
+            ("E_0452", "Z61", false),
+            ("E_3035", "A99", true),
+            ("E_0504", "A05", true),
+            ("E_0504", "A10", true),
+            ("E_0504", "A11", true),
+            ("E_0504", "A14", true),
+            ("E_0504", "A08", false),
+            ("E_0504", "A13", false),
+            ("E_0504", "A12", false),
+            ("E_1008", "A05", true),
+            ("E_1008", "A10", true),
+            ("E_1008", "A11", true),
+            ("E_1008", "A08", false),
+            ("E_1008", "A16", false),
+            ("E_1008", "A01", false),
+        ] {
+            assert_eq!(
+                lookup(tree, code).map(|c| c.braucht_bemerkung),
+                Some(freitext),
+                "{tree} {code}"
+            );
+        }
+    }
+
+    /// A correctness code answers one particular refusal: `Z58` after an
+    /// `E_0406` `A01` tells the Lieferant its Anmeldung was confirmed, and
+    /// `Z61` after an `A13` — „Dem LF liegt zur Rechnung kein Lieferschein
+    /// vor." (EBD 4.3 Kap. 6.10.1, S. 111, Prüfschritt 55) — that the
+    /// NN-MSCONS was sent.
+    #[test]
+    fn a_correctness_code_names_the_refusal_it_answers() {
+        use KorrektheitVorbedingung::{KeinAndererCode, NachAblehnung, NichtGenannt};
+        let strom = |code, liste| korrektheit_vorbedingung("E_0452", code, liste);
+        // „Bedingung bei Nutzung von Codes aus dem EBD E_0406".
+        for (code, after) in [
+            ("Z58", &["A01", "A02"][..]),
+            ("Z61", &["A13", "A14", "A15", "A34"][..]),
+            ("Z62", &["A33", "A45", "A56"][..]),
+        ] {
+            let Some(NachAblehnung { codes, .. }) = strom(code, "E_0406") else {
+                panic!("{code} states its E_0406 refusals");
+            };
+            assert_eq!(codes, after, "{code}");
+        }
+        assert_eq!(strom("Z59", "E_0406"), Some(NichtGenannt));
+        assert_eq!(strom("Z60", "E_0406"), Some(NichtGenannt));
+        assert_eq!(strom("A99", "E_0406"), Some(KeinAndererCode));
+        // Only `A34` obliges the Geschäftsvorfallnummer of the MSB's MSCONS.
+        assert_eq!(
+            strom("Z61", "E_0406"),
+            Some(NachAblehnung {
+                codes: &["A13", "A14", "A15", "A34"],
+                energiemengen_mscons: &["A34"],
+            })
+        );
+        // „Bedingung bei Nutzung der Codes aus S_0103".
+        assert_eq!(strom("Z58", "S_0103"), Some(NichtGenannt));
+        for (code, after) in [
+            ("Z59", "Z01"),
+            ("Z60", "Z02"),
+            ("Z61", "Z07"),
+            ("Z62", "Z10"),
+        ] {
+            let bedingung = strom(code, "S_0103").expect("column printed");
+            assert!(bedingung.beantwortet(after), "{code} after {after}");
+            assert!(!bedingung.beantwortet("A01"), "{code}");
+        }
+        // G_0089 keys `Z58` on G_0081's `14`, where S_0109 prints „--".
+        let gas = |code| korrektheit_vorbedingung("E_3035", code, "G_0081").expect("column");
+        assert!(gas("Z58").beantwortet("14"));
+        assert!(gas("Z61").beantwortet("Z07"));
+        assert_eq!(gas("A99"), KeinAndererCode);
+        assert!(!strom("Z58", "E_0406").expect("column").beantwortet("A13"));
+        assert!(!KeinAndererCode.beantwortet("A01"));
+        assert!(!NichtGenannt.beantwortet("Z01"));
+        // No column crosses the Sparte, and `E_0504` and `E_1008` print none.
+        assert_eq!(strom("Z58", "G_0081"), None);
+        assert_eq!(korrektheit_vorbedingung("E_3035", "Z58", "E_0406"), None);
+        assert_eq!(korrektheit_vorbedingung("E_1008", "A01", "E_1007"), None);
+        assert_eq!(korrektheit_vorbedingung("E_0504", "A01", "E_0503"), None);
+        // Every row names a code its tree publishes, and every code of the two
+        // lists has a row for each column the list prints.
+        for (tree, code, _, _) in KORREKTHEIT_VORBEDINGUNGEN {
+            assert!(lookup(tree, code).is_some(), "{tree} {code}");
+        }
+        for (tree, listen) in [
+            ("E_0452", &["S_0103", "E_0406"][..]),
+            ("E_3035", &["G_0081"][..]),
+        ] {
+            for entry in codes_im_cluster(tree, Cluster::Ablehnung) {
+                for liste in listen {
+                    assert!(
+                        korrektheit_vorbedingung(tree, entry.code, liste).is_some(),
+                        "{tree} {} after {liste}",
+                        entry.code
+                    );
+                }
+            }
+        }
+    }
 
     /// `codes_im_cluster` answers exactly the tree's codes of that cluster,
     /// and nothing from a tree that shares a spelling.
@@ -8872,6 +9609,22 @@ mod tests {
             let erneut_erwartet = (*erneut != "—").then_some(*erneut);
             assert_eq!(t.erneut, erneut_erwartet, "EBD 4.3 Kap. {kapitel}");
         }
+        // The Netznutzung row names a Nicht-Zahlungsavis tree whose codes are
+        // carried: a 29001 answering a refused 31001/31002 resolves.
+        let netznutzung = rechnungspruefung(
+            Some(mako_fristen::Sparte::Strom),
+            31_002,
+            R::LieferantOderMsb,
+            Messstellenbetrieb,
+        )
+        .and_then(|t| t.nicht_zahlungsavis)
+        .expect("EBD 4.3 Kap. 6.10.3");
+        assert!(
+            CODELISTEN
+                .iter()
+                .any(|(id, codes)| *id == netznutzung && !codes.is_empty()),
+            "{netznutzung} is named and not catalogued"
+        );
     }
 
     /// A Storno is answered only where the original invoice was avisiert —

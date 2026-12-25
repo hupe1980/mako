@@ -245,7 +245,13 @@ fn the_kuendigung_answer_is_dispatched() {
             validation_errors: vec![],
         },
         KuendigungCommand::SendAntwort {
-            antwort: LfAntwort::ablehnung("A06", "E_0614"),
+            antwort: LfAntwort::ablehnung("A06", "E_0614").with_kuendigungsangaben(
+                mako_engine::lf_vorgang::Kuendigungsangaben {
+                    abweichender_termin: Some(time::macros::date!(2026 - 12 - 01)),
+                    kuendigungsfrist: Some("01MR".to_owned().try_into().unwrap()),
+                    ..Default::default()
+                }
+            ),
         }
     );
 

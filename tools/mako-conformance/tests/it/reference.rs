@@ -78,6 +78,19 @@ fn the_withdrawal_schema_accepts_both_product_outcomes() {
     }
 }
 
+/// A consumer finds its order by `client_reference`, so the published example of
+/// a confirmed supply names it, and it is the native payload's `bestellreferenz`.
+#[test]
+fn the_confirmed_supply_names_the_order_it_came_from() {
+    let examples = historical_examples();
+    let example = &examples[mako_events::vertrag::LIEFERBEGINN_BESTAETIGT];
+    let reference = example["client_reference"].as_str().expect("an order");
+    assert_eq!(
+        example["extensions"]["de.mako"]["bestellreferenz"],
+        reference
+    );
+}
+
 /// A schema that admits every JSON object would pass the positive replay. Each
 /// contract must refuse a payload missing its contract or order identity.
 #[test]
@@ -102,10 +115,10 @@ fn the_historical_examples_need_an_identity_and_a_published_shape() {
         let fields = example.as_object_mut().unwrap();
         let identity = if fields.contains_key("order") {
             "order"
-        } else if fields.contains_key("client_reference") {
-            "client_reference"
         } else if fields.contains_key("product") {
             "product"
+        } else if fields.contains_key("client_reference") {
+            "client_reference"
         } else if ty == mako_events::vertrag::PARTY_ERASED {
             "subject"
         } else if fields.contains_key("bestellung_id") {

@@ -37,7 +37,7 @@ assert!(ctx.registered_workflows().contains(&mako_gpke::wechselprozesse::WORKFLO
 | Anmeldung / Abmeldung (NB) | `supplier-change` | UTILMD 55001/55004/55077 → 55002/55003 · 55005/55006 · 55078/55080 |
 | Lieferant side | `lf-anmeldung` | sends 55001/55004/55016/55077/55600/55601, receives their answers |
 | Kündigung (LFN → LFA) | `kuendigung` | 55016 → 55017/55018 |
-| Stornierung | `stornierung` | 55022 → 55023/55024 |
+| Stornierung | `stornierung` (receiver), `lf-anmeldung` (the LF's own Anfrage) | 55022 → 55023/55024 |
 | Lieferende von NB an LF | `nb-lieferende`, `lf-abmeldung` | 55007 → 55008/55009 |
 | Beendigung der Zuordnung | `beendigung-zuordnung` | 55010 → 55011/55012, correlated by the issuing NB, responding LF and inquiry reference |
 | Ersatz-/Grundversorgung (§§ 36, 38 EnWG) | `eog` | 55013 → 55014/55015; after silence, the NB’s final 55013 (Z89) cites its announcement |

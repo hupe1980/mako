@@ -41,7 +41,7 @@ assert!(ctx.registered_workflows().contains(&mako_geli_gas::lieferbeginn::WORKFL
 | Geschäftsdatenanfrage | `geschaeftsdatenanfrage` | ORDERS 17101/17126 → UTILMD 44035/44060 or ORDRSP 19101 |
 | Datenabruf | `datenabruf` | ORDERS 17103/17104, ORDRSP 19103/19104 |
 | Messdaten | `mscons` | MSCONS 13002/13007/13008/13009 |
-| Sperrung / Entsperrung | `sperrung-nb`, `sperrung-lf`, `sperrung-msb` | ORDERS 17115–17117, ORDCHG 39000/39001, ORDRSP 19116–19119/19128/19129 |
+| Sperrung / Entsperrung | `sperrung-nb`, `sperrung-lf`, `sperrung-msb` | ORDERS 17115–17117, ORDCHG 39000/39001, ORDRSP 19116–19119/19128/19129, IFTSTA 21039 |
 | Rechnung sonstige Leistung | `sperrprozesse-invoic` | INVOIC 31011, GNB → LF |
 | Kommunikationsdaten | `partin` | PARTIN 37008–37014 |
 
@@ -55,13 +55,14 @@ Message acknowledgements and business answers have separate deadlines.
 | Geschäftsdatenanfrage answer | within 10 Werktage of receipt | GeLi Gas 3.0 Kap. 4.4, S. 14 |
 
 For a Lieferantenwechsel, the supplier registers the Marktlokation at least 10
-Werktage before supply starts (GeLi Gas 3.0 Kap. 3.2.3, S. 8). The Gas Sperrprozesse follow the BDEW AWH „Unterbrechung /
-Wiederherstellung der Anschlussnutzung".
+Werktage before supply starts (GeLi Gas 3.0 Kap. 3.2.3, S. 8). The Gas Sperrprozesse follow the BDEW-AWH
+Sperrprozesse Gas V1.0 (22.09.2022).
 
 ## Sources
 
 - BNetzA BK7-24-01-009 — GeLi Gas 3.0 (Beschluss 12.09.2025, Tenor ab 01.01.2026)
 - BDEW/VKU/GEODE/FNB Gas AWH GeLi Gas V1.2 (gültig ab 01.04.2026)
+- BDEW-AWH Sperrprozesse Gas V1.0 (22.09.2022, applied from 01.10.2023)
 - UTILMD AHB Gas 1.1 / 1.2, APERAK AHB 1.1, CONTRL AHB 1.0
 
 Reference: [PID reference](https://hupe1980.github.io/mako/docs/regulatory/pid-reference/) ·

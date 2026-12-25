@@ -33,11 +33,18 @@ async fn state_for(roles: &[&str]) -> CommandsApiState {
     CommandsApiState {
         tenant_id: TenantId::from_tenant(OWN_MP_ID),
         tenant: "stadtwerke-test".to_owned(),
-        parties: crate::party_registry::MpIdRegistry::single(if roles.contains(&"GNB") {
-            GAS_OWN_MP_ID
-        } else {
-            OWN_MP_ID
-        }),
+        parties: crate::party_registry::MpIdRegistry::single_as(
+            if roles.contains(&"GNB") {
+                GAS_OWN_MP_ID
+            } else {
+                OWN_MP_ID
+            },
+            // One `[[party]]` holds one role, so a single-role state sends as it.
+            match roles {
+                [role] => role,
+                _ => "NB",
+            },
+        ),
         configured_marktrollen: roles.iter().map(|r| (*r).to_owned()).collect(),
         max_body_bytes: 1_048_576,
         snapshot_interval: 100,
@@ -201,6 +208,27 @@ async fn the_nb_confirms_a_strom_stornierung_with_utilmd_55023() {
     );
 }
 
+/// The Altlieferant answers the Stornierung of a Kündigung it received: an
+/// LF deployment that could not would leave the new supplier's 55022 open.
+#[tokio::test]
+async fn the_altlieferant_confirms_a_strom_stornierung_with_utilmd_55023() {
+    let state = state_for(&["LF"]).await;
+    let body = receive_gpke_storno(&state, PARTNER_MP_ID).await;
+    dispatch_command(
+        &state,
+        Akteur::System,
+        "gpke.stornierung.bestaetigen",
+        &body,
+    )
+    .await
+    .expect("the LF answers the 55022");
+    let utilmd = outbox(&state, "UTILMD").await;
+    assert_eq!(utilmd.len(), 1, "one answer: {utilmd:?}");
+    assert_eq!(utilmd[0].0, PARTNER_MP_ID);
+    assert_eq!(utilmd[0].1["pid"], 55023);
+    assert_renders_to_its_profile(&state, &utilmd[0]);
+}
+
 #[tokio::test]
 async fn the_nb_refuses_a_strom_stornierung_with_utilmd_55024() {
     let state = state_for(&["NB"]).await;
@@ -304,13 +332,14 @@ fn assert_renders_to_its_profile(
     assert!(findings.is_empty(), "{}: {findings:#?}", payload["pid"]);
 }
 
-/// The answer is the Netzbetreiber's: the LF that sent the 55022 cannot post
-/// it, and a Strom NB cannot answer as the GNB.
+/// The answer is the receiver's — the NB, or the Altlieferant on a Kündigung
+/// („zurück an den Absender", UTILMD AHB Strom 2.2 Kap. 9.6): a MSB cannot
+/// post it, and a Strom role cannot answer as the Gas one.
 #[test]
 fn the_stornierung_decision_requires_a_receiving_role() {
     for (command, role) in [
-        ("gpke.stornierung.bestaetigen", "LF"),
-        ("gpke.stornierung.ablehnen", "LF"),
+        ("gpke.stornierung.bestaetigen", "MSB"),
+        ("gpke.stornierung.ablehnen", "MSB"),
         ("geli.stornierung.bestaetigen", "LF"),
         ("geli.stornierung.ablehnen", "NB"),
     ] {
@@ -319,10 +348,12 @@ fn the_stornierung_decision_requires_a_receiving_role() {
             "{command} must be refused for {role}"
         );
     }
-    assert_eq!(
-        validate_command("gpke.stornierung.ablehnen", None, &roles(&["NB"])).unwrap(),
-        "NB"
-    );
+    for role in ["NB", "LF"] {
+        assert_eq!(
+            validate_command("gpke.stornierung.ablehnen", Some(role), &roles(&[role])).unwrap(),
+            role
+        );
+    }
     assert_eq!(
         validate_command(
             "geli.stornierung.bestaetigen",
@@ -2572,10 +2603,7 @@ fn render_ahb_valid(msg: &mako_engine::outbox::OutboxMessage, own: &str, role: &
     let rendered = crate::orchestrator::edifact_renderer::render_to_wire_bytes(msg, &registry)
         .unwrap_or_else(|e| panic!("{} renders: {e}", msg.message_type));
     let wire = String::from_utf8_lossy(&rendered.bytes).into_owned();
-    edi_energy::EdiEnergyMessage::validate(&edi_energy::parse(wire.as_bytes()).expect("parse"))
-        .expect("validate")
-        .into_error_result()
-        .unwrap_or_else(|e| panic!("must be AHB-conformant: {e:#?}\n{wire}"));
+    crate::orchestrator::edifact_renderer::assert_sendable(&wire);
     wire
 }
 
@@ -3055,6 +3083,9 @@ async fn modell_2_commands_exchange_independent_transactions_and_keep_the_first_
     let mut refs = vec![];
     for entry in &entries {
         let rendered = crate::edifact_renderer::render_to_wire_bytes(entry, &lpb.parties).unwrap();
+        crate::orchestrator::edifact_renderer::assert_sendable(&String::from_utf8_lossy(
+            &rendered.bytes,
+        ));
         let edi = edi_energy::parse(&rendered.bytes).unwrap();
         let IngestOutcome::Spawned { process_id, .. } = ingest(&vnb)
             .dispatch(&edi, WORKFLOW, 55238, received_at)
@@ -3121,6 +3152,7 @@ async fn modell_2_commands_exchange_independent_transactions_and_keep_the_first_
     let rendered =
         crate::edifact_renderer::render_to_wire_bytes(&replies[0], &vnb.parties).unwrap();
     let wire = String::from_utf8(rendered.bytes.to_vec()).unwrap();
+    crate::orchestrator::edifact_renderer::assert_sendable(&wire);
     assert!(
         !wire.contains("LOC+Z16"),
         "a refusal matches on the original IDE even without a location: {wire}"
@@ -3261,6 +3293,9 @@ async fn modell_2_commands_exchange_independent_transactions_and_keep_the_first_
         let messages = outbox_messages(sender, "UTILMD").await;
         let entry = messages.iter().find(|e| e.payload["pid"] == pid).unwrap();
         let wire = crate::edifact_renderer::render_to_wire_bytes(entry, &sender.parties).unwrap();
+        crate::orchestrator::edifact_renderer::assert_sendable(&String::from_utf8_lossy(
+            &wire.bytes,
+        ));
         let msg = edi_energy::parse(&wire.bytes).unwrap();
         ingest(receiver)
             .dispatch(&msg, workflow, pid, time::OffsetDateTime::now_utc())
@@ -3303,6 +3338,19 @@ async fn modell_2_commands_exchange_independent_transactions_and_keep_the_first_
     dispatch_command(&vnb, Akteur::System, "emob.registration.answer", &decision)
         .await
         .unwrap();
+    // Both 55239 the VNB queued — the Ablehnung and this Bestätigung.
+    let answers = outbox_messages(&vnb, "UTILMD").await;
+    let answers: Vec<_> = answers
+        .iter()
+        .filter(|e| e.payload["pid"] == 55239)
+        .collect();
+    assert_eq!(answers.len(), 2);
+    for entry in answers {
+        let wire = crate::edifact_renderer::render_to_wire_bytes(entry, &vnb.parties).unwrap();
+        crate::orchestrator::edifact_renderer::assert_sendable(&String::from_utf8_lossy(
+            &wire.bytes,
+        ));
+    }
     assert!(matches!(
         relay(&lpb, &vnb, 55242, DEREG).await,
         IngestOutcome::Spawned { .. }
@@ -3375,7 +3423,7 @@ async fn each_meter_operator_answer_matches_its_issued_order() {
             _ => "GMSB",
         };
         let state = ersteinbau_party(issuer, role).await;
-        let command = serde_json::json!({"pid":request, "melo_id":point, "process_date":"20260930", "receiver_mp_id":peer});
+        let command = msb_auftrag(request, point, peer);
         let DispatchOutcome::Spawned { process_id } = dispatch_command(
             &state,
             Akteur::System,
@@ -3466,7 +3514,7 @@ async fn assignment_confirmation_requires_the_addressed_order_and_its_own_schedu
         ),
     ] {
         let state = ersteinbau_party("4012345000023", role).await;
-        let command = serde_json::json!({"pid":request, "melo_id":location, "process_date":"20260930", "receiver_mp_id":nb});
+        let command = msb_auftrag(request, location, nb);
         let DispatchOutcome::Spawned { process_id } = dispatch_command(
             &state,
             mako_engine::envelope::Akteur::System,
@@ -3571,7 +3619,8 @@ async fn assignment_confirmation_requires_the_addressed_order_and_its_own_schedu
                 &operator,
                 Akteur::System,
                 "wim.geraetewechsel.bestaetigen",
-                &serde_json::json!({"melo_id":location}),
+                &serde_json::json!({"melo_id":location, "stammdaten":
+                    super::stammdaten_fixture::stammdaten_aus(fixture)}),
             )
             .await
             .unwrap();
@@ -4528,14 +4577,189 @@ async fn inspection_information_is_owned_by_its_original_notification() {
     }
 }
 
+/// A `wim.geraetewechsel.beauftragen` body with everything the order `pid`
+/// makes Muss.
+fn msb_auftrag(pid: u32, melo_id: &str, receiver_mp_id: &str) -> serde_json::Value {
+    let mut body = serde_json::json!({"pid": pid, "melo_id": melo_id,
+        "process_date": "20260930", "receiver_mp_id": receiver_mp_id});
+    let kunde = serde_json::json!({"nachname": "Mustermann", "vorname": "Erika",
+        "anschrift": {"strasse": "Musterstr.", "hausnummer": "1", "postleitzahl": "10115",
+            "ort": "Berlin", "landescode": "DE"}});
+    match pid {
+        55_039 | 44_039 => body["kunde"] = kunde,
+        55_042 | 44_042 => {
+            body["ablesekarte"] = kunde.clone();
+            body["beauftragung"] = true.into();
+            body["kunde"] = kunde;
+        }
+        55_168 | 44_168 => {
+            // The gMSB asked is the MSB the record assigns.
+            let (wire, gmsb) = if pid == 55_168 {
+                (
+                    include_str!(
+                        "../../../../../crates/edi-energy/tests/fixtures/utilmd/valid/gmsb_verpflichtungsanfrage_s22.edi"
+                    ),
+                    "9900357000004",
+                )
+            } else {
+                (
+                    include_str!(
+                        "../../../../../crates/edi-energy/tests/fixtures/utilmd/valid/gmsb_verpflichtungsanfrage_g12.edi"
+                    ),
+                    "9807317000007",
+                )
+            };
+            body["stammdaten"] = serde_json::json!(super::stammdaten_fixture::stammdaten_fuer(
+                &wire.replace(gmsb, receiver_mp_id),
+                melo_id
+            ));
+        }
+        _ => {}
+    }
+    body
+}
+
+/// An MSB-Wechsel order the door accepts is one that can be sent: a missing
+/// Muss fact, a fact the column does not list and a Transaktionsgrund it does
+/// not publish are refused, and nothing is written.
+#[tokio::test]
+async fn an_msb_wechsel_order_short_of_its_column_is_refused_at_the_door() {
+    let (melo, nb) = (MELO_ID, "9900357000004");
+    let state = ersteinbau_party("4012345000023", "MSB").await;
+    let send = async |body: &serde_json::Value| {
+        dispatch_command(
+            &state,
+            Akteur::System,
+            "wim.geraetewechsel.beauftragen",
+            body,
+        )
+        .await
+    };
+    let without = |pid, key: &str| {
+        let mut body = msb_auftrag(pid, melo, nb);
+        body.as_object_mut().unwrap().remove(key).unwrap();
+        body
+    };
+    let with = |pid, key: &str, value: serde_json::Value| {
+        let mut body = msb_auftrag(pid, melo, nb);
+        body[key] = value;
+        body
+    };
+    let kunde = msb_auftrag(55_042, melo, nb)["kunde"].clone();
+    let mut ohne_ort = kunde.clone();
+    ohne_ort["anschrift"]["ort"] = " ".into();
+    for (body, names) in [
+        (without(55_039, "kunde"), "NAD+Z07"),
+        (without(55_042, "kunde"), "NAD+Z07"),
+        // The Kunde is never assumed to be the one who receives the Ablesekarte.
+        (without(55_042, "ablesekarte"), "NAD+Z05"),
+        (without(55_042, "beauftragung"), "AGR+9:Z04"),
+        (with(55_039, "beauftragung", true.into()), "beauftragung"),
+        (with(55_042, "kunde", ohne_ort), "NAD+Z08"),
+        (without(55_042, "pid"), "pid"),
+        (with(55_051, "kunde", kunde), "kunde"),
+        (
+            with(55_042, "naechstmoeglich", true.into()),
+            "naechstmoeglich",
+        ),
+        (with(55_039, "transaktionsgrund", "ZZB".into()), "ZZB"),
+        (with(55_039, "kundde", 1.into()), "kundde"),
+        // A Neuanlage names no Messlokation, so its address must be stated.
+        (
+            with(44_042, "transaktionsgrund", "E02".into()),
+            "messlokationsadresse",
+        ),
+    ] {
+        let refusal = format!("{:?}", send(&body).await.expect_err(names));
+        assert!(refusal.contains(names), "{names}: {refusal}");
+    }
+    assert!(outbox(&state, "UTILMD").await.is_empty());
+
+    let grid = ersteinbau_party(OWN_MP_ID, "NB").await;
+    let mut inquiry = msb_auftrag(55_168, melo, "9900012345685");
+    inquiry["melo_id"] = "DE00056266802AO6G56M11SN51G21M24S".into();
+    let refusal = dispatch_command(
+        &grid,
+        Akteur::System,
+        "wim.geraetewechsel.beauftragen",
+        &inquiry,
+    )
+    .await
+    .expect_err("a record of another Messlokation");
+    assert!(
+        format!("{refusal:?}").contains("the Vorgang is about"),
+        "{refusal:?}"
+    );
+
+    let mut body = with(55_039, "naechstmoeglich", true.into());
+    body["transaktionsgrund"] = "ZR9".into();
+    body["messlokationsadresse"] = body["kunde"]["anschrift"].clone();
+    send(&body).await.unwrap();
+    let [order] = outbox_messages(&state, "UTILMD").await.try_into().unwrap();
+    let wire = crate::orchestrator::edifact_renderer::render_to_wire_bytes(&order, &state.parties)
+        .unwrap();
+    let wire = String::from_utf8(wire.bytes).unwrap();
+    for place in [
+        "DTM+471:202609292200?+00:303'",
+        "STS+7++ZR9'",
+        "NAD+Z07+++Erika Mustermann:::::Z01'",
+        "NAD+Z03++++Musterstr. 1+Berlin++10115+DE'",
+    ] {
+        assert!(wire.contains(place), "{place} in {wire}");
+    }
+    assert!(!wire.contains("DTM+93:"), "{wire}");
+}
+
+/// A Kündigung refused for Vertragsbindung states the Kündigungsfrist, and a
+/// refusal that lacks it is refused at the door instead of dead-lettering.
+#[tokio::test]
+async fn a_vertragsbindung_refusal_states_the_notice_period() {
+    let state = ersteinbau_party(OWN_MP_ID, "MSB").await;
+    let order = edi_energy::parse(
+        include_bytes!(
+            "../../../../../crates/edi-energy/tests/fixtures/utilmd/valid/beispiel_55039_kuendigung_msb.edi"
+        ),
+    )
+    .unwrap();
+    let at = time::macros::datetime!(2026-10-01 10:00 UTC);
+    let receiver = ingest(&state).with_mp_id_registry(state.parties.clone());
+    let received = receiver
+        .dispatch(&order, mako_wim::WORKFLOW_NAME, 55_039, at)
+        .await
+        .unwrap();
+    assert!(
+        matches!(received, IngestOutcome::Spawned { .. }),
+        "{received:?}"
+    );
+    let refuse = async |body: serde_json::Value| {
+        dispatch_command(&state, Akteur::System, "wim.geraetewechsel.ablehnen", &body).await
+    };
+    let mut body = serde_json::json!({"melo_id": "DE00056266802AO6G56M11SN51G21M24S", "antwortcode": "Z12",
+        "abweichender_termin": "2027-04-30", "bemerkung": "Vertragsbindung"});
+    assert!(refuse(body.clone()).await.is_err(), "no Kündigungsfrist");
+    body["kuendigungsfrist"] = "3 Monate".into();
+    assert!(refuse(body.clone()).await.is_err(), "not ZZRB");
+    body["kuendigungsfrist"] = "03MT".into();
+    assert!(refuse(body.clone()).await.is_err(), "no Kündigungstermin");
+    assert!(outbox(&state, "UTILMD").await.is_empty());
+    body["kuendigungstermin"] = "0501".into();
+    refuse(body).await.unwrap();
+    let [answer] = outbox_messages(&state, "UTILMD").await.try_into().unwrap();
+    let wire = crate::orchestrator::edifact_renderer::render_to_wire_bytes(&answer, &state.parties)
+        .unwrap();
+    let wire = String::from_utf8(wire.bytes).unwrap();
+    assert!(wire.contains("DTM+157:202704292200?+00:303'"), "{wire}");
+    assert!(
+        wire.contains("DTM+Z01:03MT:Z01'DTM+Z10:0501:106'"),
+        "{wire}"
+    );
+    assert!(!wire.contains("FTX+") && !wire.contains("DTM+93"), "{wire}");
+}
+
 /// 55169 identifies the assignment in SEQ+Z18, WiM Teil 1 2.4.2 step 4, pp. 34–35.
 #[tokio::test]
 async fn the_55169_assignment_decides_whether_the_gmsb_owes_an_equipment_start() {
-    use edi_energy::EdiEnergyMessage as _;
-    use mako_engine::{
-        deadline::DeadlineStore as _,
-        payload::{Stammdaten, StammdatenBlock, StammdatenLokation, StammdatenSegment},
-    };
+    use mako_engine::deadline::DeadlineStore as _;
     for (pid, own, role, source, answer, own_qualifiers, continued) in [
         (
             55168,
@@ -4585,49 +4809,7 @@ async fn the_55169_assignment_decides_whether_the_gmsb_owes_an_equipment_start()
             };
             let melo_block = melo_block.replacen(own_qualifiers, assignment, 1);
             let answer = format!("{before_melo}SEQ+Z18'{melo_block}");
-            let answer = edi_energy::parse(answer.as_bytes()).unwrap();
-            let mut master = Stammdaten::default();
-            for seg in answer
-                .segments()
-                .iter()
-                .skip_while(|s| s.tag != "LOC")
-                .take_while(|s| s.tag != "UNT")
-            {
-                match seg.tag.as_ref() {
-                    "LOC" => master.lokationen.push(StammdatenLokation {
-                        qualifier: seg.element_str(0).unwrap().to_string(),
-                        id: seg.element_str(1).unwrap().to_string(),
-                        zeitraum_id: None,
-                    }),
-                    "SEQ" => master.bloecke.push(StammdatenBlock {
-                        seq: seg.element_str(0).unwrap().into(),
-                        zeitraum_id: None,
-                        segmente: vec![],
-                    }),
-                    "RFF" if matches!(seg.component_str(0, 0), Some("Z13" | "TN")) => {}
-                    _ => {
-                        let part = StammdatenSegment {
-                            tag: seg.tag.to_string(),
-                            elemente: seg
-                                .elements
-                                .iter()
-                                .map(|el| {
-                                    (0..)
-                                        .map_while(|i| el.get_component(i).map(str::to_owned))
-                                        .collect()
-                                })
-                                .collect(),
-                        };
-                        if seg.tag == "NAD" || !master.sg12.is_empty() {
-                            master.sg12.push(part);
-                        } else if let Some(block) = master.bloecke.last_mut() {
-                            block.segmente.push(part);
-                        } else {
-                            master.sg6.push(part);
-                        }
-                    }
-                }
-            }
+            let master = super::stammdaten_fixture::stammdaten_aus(&answer);
             let result = dispatch_command(
                 &gmsb,
                 Akteur::System,
@@ -4654,6 +4836,202 @@ async fn the_55169_assignment_decides_whether_the_gmsb_owes_an_equipment_start()
                 own_assignment
             );
         }
+    }
+}
+
+/// Every received MSB-Wechsel order reaches the party that owes its answer:
+/// the announcement names the role, both MP-IDs and the receipt, and processd
+/// reads it as a decision. An order announced without them is answered by
+/// nobody and lapses at its Werktage-Frist.
+#[tokio::test]
+async fn every_received_msb_wechsel_order_reaches_processd() {
+    macro_rules! wire {
+        ($name:literal) => {
+            include_str!(concat!(
+                "../../../../../crates/edi-energy/tests/fixtures/utilmd/valid/",
+                $name
+            ))
+        };
+    }
+    let orders = [
+        (55_039, "MSB", wire!("beispiel_55039_kuendigung_msb.edi")),
+        (55_042, "NB", wire!("beispiel_55042_anmeldung_msb.edi")),
+        (55_051, "NB", wire!("beispiel_55051_abmeldung_msb.edi")),
+        (55_168, "MSB", wire!("gmsb_verpflichtungsanfrage_s22.edi")),
+        (
+            44_039,
+            "GMSB",
+            wire!("beispiel_44039_kuendigung_msb_gas.edi"),
+        ),
+        (44_042, "GNB", wire!("beispiel_44042_anmeldung_msb_gas.edi")),
+        (44_051, "GNB", wire!("beispiel_44051_ende_msb_gas.edi")),
+        (44_168, "GMSB", wire!("gmsb_verpflichtungsanfrage_g12.edi")),
+    ];
+    let mut pids = orders.map(|(pid, ..)| pid);
+    let mut all = <[u32; 8]>::try_from(mako_wim::geraetewechsel::DEVICE_CHANGE_PIDS).unwrap();
+    pids.sort_unstable();
+    all.sort_unstable();
+    assert_eq!(pids, all, "every order is covered");
+
+    let at = time::macros::datetime!(2026-10-01 10:00 UTC);
+    let announce = async |pid: u32, role: &str, wire: &str| {
+        let own = wire
+            .split_once("NAD+MR+")
+            .and_then(|(_, rest)| rest.split(':').next())
+            .unwrap();
+        let state = ersteinbau_party(own, role).await;
+        let receiver = ingest(&state).with_mp_id_registry(state.parties.clone());
+        let received = receiver
+            .dispatch(
+                &edi_energy::parse(wire.as_bytes()).unwrap(),
+                mako_wim::WORKFLOW_NAME,
+                pid,
+                at,
+            )
+            .await
+            .unwrap();
+        assert!(
+            matches!(received, IngestOutcome::Spawned { .. }),
+            "{pid}: {received:?}"
+        );
+        let announced = outbox_messages(&state, "ProcessInitiated").await;
+        let [order] = announced.as_slice() else {
+            panic!("{pid}: {} announcements", announced.len())
+        };
+        let event = crate::erp_adapter::erp_event(order).unwrap().unwrap();
+        let event = crate::erp_adapter::cloud_event_json(event).unwrap();
+        let event = marktd::events::forward(serde_json::from_value(event).unwrap(), &state.tenant);
+        let event = serde_json::to_value(event).unwrap();
+        processd::msb_module::MsbWechselPayload::parse(&event)
+            .unwrap_or_else(|| panic!("{pid}: processd does not read {event}"))
+    };
+    for (pid, role, wire) in orders {
+        // The Gas examples name the Gerät; the column takes the Messlokation
+        // in its place (UTILMD AHB Gas 1.2 Kap. 6.1–6.2, `[77]`/`[138]`).
+        let wire = wire.replace(
+            "RFF+Z13:44039'\nSEQ+Z03'\nCCI+++E13'\nCAV+Z30:::1'",
+            "LOC+172+DE0000011000000000000000012345678'\nRFF+Z13:44039'",
+        );
+        let wire = wire.replace(
+            "RFF+Z13:44042'\nSEQ+Z03'\nCCI+++E13'\nCAV+Z30:::1'",
+            "LOC+172+DE0000011000000000000000012345678'\nRFF+Z13:44042'",
+        );
+        let wire = match pid {
+            44_039 => wire.replace("UNT+14+", "UNT+12+"),
+            44_042 => wire.replace("UNT+16+", "UNT+14+"),
+            _ => wire,
+        };
+        let order = announce(pid, role, &wire).await;
+        assert_eq!(order.received_at, at, "{pid}");
+        assert!(order.prozessdatum.is_some(), "{pid}");
+        assert!(!order.melo_id.is_empty(), "{pid}");
+        let grund = wire.split_once("STS+7++").map(|(_, rest)| &rest[..3]);
+        assert_eq!(order.transaktionsgrund.as_deref(), grund, "{pid}");
+        assert_eq!(
+            order.versicherung,
+            wire.contains("AGR+9:Z04").then_some(true),
+            "{pid}"
+        );
+        assert!(!order.naechstmoeglicher_termin, "{pid}");
+    }
+
+    // The two facts an answer turns on: the Beauftragung and the nächstmögliche
+    // Termin.
+    let anmeldung = orders[1].2.replace("LOC+Z16+", "AGR+9:Z04'\nLOC+Z16+");
+    let anmeldung = anmeldung.replace("UNT+15+", "UNT+16+");
+    assert!(anmeldung.contains("UNT+16+"));
+    assert_eq!(
+        announce(55_042, "NB", &anmeldung).await.versicherung,
+        Some(true)
+    );
+    let kuendigung = orders[0].2.replace("DTM+93:", "DTM+471:");
+    assert!(kuendigung.contains("DTM+471:"));
+    assert!(
+        announce(55_039, "MSB", &kuendigung)
+            .await
+            .naechstmoeglicher_termin
+    );
+}
+
+/// A Gas order may name the Gerät in place of the Messlokation (UTILMD AHB Gas
+/// 1.2 Kap. 6.1–6.2, `[77]`/`[138]`): it is announced with the Gerätenummer,
+/// answered about the Messlokation the operator found, and refused while none
+/// is named.
+#[tokio::test]
+async fn a_gas_order_naming_only_the_meter_is_answered_about_the_messlokation_found() {
+    const MELO: &str = "DE0000011000000000000000012345678";
+    for (pid, role, wire) in [
+        (
+            44_039,
+            "GMSB",
+            include_str!(
+                "../../../../../crates/edi-energy/tests/fixtures/utilmd/valid/beispiel_44039_kuendigung_msb_gas.edi"
+            ),
+        ),
+        (
+            44_042,
+            "GNB",
+            include_str!(
+                "../../../../../crates/edi-energy/tests/fixtures/utilmd/valid/beispiel_44042_anmeldung_msb_gas.edi"
+            ),
+        ),
+    ] {
+        let state = ersteinbau_party("9807317000007", role).await;
+        let receiver = ingest(&state).with_mp_id_registry(state.parties.clone());
+        let at = time::macros::datetime!(2026-10-01 10:00 UTC);
+        let order = edi_energy::parse(wire.as_bytes()).unwrap();
+        let deliver = async || {
+            receiver
+                .dispatch(&order, mako_wim::WORKFLOW_NAME, pid, at)
+                .await
+        };
+        deliver().await.unwrap();
+        // The same order again finds the process its reference opened.
+        assert!(deliver().await.is_err(), "{pid}");
+        let announced = outbox_messages(&state, "ProcessInitiated").await;
+        let [announced] = announced.as_slice() else {
+            panic!("{pid}: {} announcements", announced.len())
+        };
+        let event = crate::erp_adapter::erp_event(announced).unwrap().unwrap();
+        let event = crate::erp_adapter::cloud_event_json(event).unwrap();
+        let order = processd::msb_module::MsbWechselPayload::parse(&event).unwrap();
+        assert_eq!(order.melo_id, "", "{pid}");
+        assert_eq!(order.geraetenummer.as_deref(), Some("1"), "{pid}");
+
+        let refuse = async |body: serde_json::Value| {
+            dispatch_command(&state, Akteur::System, "wim.geraetewechsel.ablehnen", &body).await
+        };
+        // Any refusal that states nothing beside its code.
+        let tree = mako_wim::geraetewechsel::wim_ebd(pid).unwrap();
+        let code =
+            mako_pruefung::codes::codes_im_cluster(tree, mako_pruefung::codes::Cluster::Ablehnung)
+                .find(|c| !mako_wim::geraetewechsel::antwort_nennt_termin(c.code))
+                .unwrap();
+        let mut body = serde_json::json!({
+            "antwortcode": code.code,
+            "melo_id": MELO,
+            "process_id": order.process_id,
+        });
+        assert!(refuse(body.clone()).await.is_err(), "{pid}: no reference");
+        body["market_reference"] = serde_json::json!(order.market_reference);
+        refuse(body).await.unwrap();
+        let [answer] = outbox_messages(&state, "UTILMD").await.try_into().unwrap();
+        let answer =
+            crate::orchestrator::edifact_renderer::render_to_wire_bytes(&answer, &state.parties)
+                .unwrap();
+        let answer = String::from_utf8(answer.bytes).unwrap();
+        assert!(answer.contains(&format!("LOC+172+{MELO}'")), "{answer}");
+        let found = state
+            .store
+            .as_process_registry()
+            .lookup_correlated(state.tenant_id, MELO)
+            .await
+            .unwrap();
+        assert_eq!(
+            found.len(),
+            1,
+            "{pid}: found by the Messlokation from here on"
+        );
     }
 }
 
@@ -4734,7 +5112,7 @@ async fn each_verpflichtungsanfrage_keeps_its_own_receipt_and_assignment_end() {
         assert_eq!(request.received_at, receipt);
         assert_eq!(request.prozessdatum, Some(date));
         assert_eq!(wire["data"]["vorgangsnummer"], id);
-        let reference = request.market_reference.as_ref().unwrap();
+        let reference = &request.market_reference;
         assert_eq!(reference.document, "00055168");
         assert_eq!(reference.transaction.as_deref(), Some(id));
         use mako_engine::event_store::EventStore as _;
@@ -5158,10 +5536,21 @@ async fn generation_assignment_answers_the_selected_tranche_with_its_own_tree() 
     assert_ne!(ids[0], ids[1]);
     let command = "gpke.zuordnung-lf.ablehnen";
     let mut body = serde_json::json!({"malo_id":"51238696781", "antwort_code":"A99", "bemerkung":"Messkonzept unzutreffend"});
-    assert!(matches!(
-        dispatch_command(&lf, Akteur::System, command, &body).await,
-        Err(DispatchError::AmbiguousProcess { .. })
-    ));
+    let refusal = dispatch_command(&lf, Akteur::System, command, &body)
+        .await
+        .expect_err("a MaLo with two open tranches is ambiguous");
+    let DispatchError::AmbiguousProcess { candidates, .. } = &refusal else {
+        panic!("expected ambiguous_process, got {refusal:?}");
+    };
+    let mut named = candidates.clone();
+    named.sort_unstable();
+    let mut expected = ids.clone();
+    expected.sort_unstable();
+    assert_eq!(named, expected, "the refusal names every open tranche");
+    let tool = crate::api::mcp_server::command_refusal(refusal);
+    let content = tool.structured_content.expect("structured refusal");
+    assert_eq!(content["code"], "ambiguous_process");
+    assert_eq!(content["candidates"].as_array().map(Vec::len), Some(2));
     body["process_id"] = serde_json::json!(ids[1]);
     body["antwort_codeliste"] = serde_json::json!("E_0604");
     assert!(
@@ -5379,11 +5768,18 @@ async fn two_msb_registrations_at_one_melo_have_independent_business_answers() {
     else {
         panic!("two live registrations cannot identify one duplicate")
     };
+    let DispatchError::AmbiguousProcess { candidates, .. } = &error else {
+        panic!("expected ambiguous_process, got {error:?}");
+    };
+    assert_eq!(candidates.len(), 2, "both live registrations are named");
+    let refusal_candidates = serde_json::json!(candidates);
     let refusal = crate::api::mcp_server::command_refusal(error);
     assert_eq!(
         refusal.structured_content.unwrap(),
         serde_json::json!({
-            "code": "ambiguous_process", "count":2, "business_key":body["melo_id"]
+            "code": "ambiguous_process",
+            "candidates": refusal_candidates,
+            "business_key": body["melo_id"],
         })
     );
     let confirm = async |body: &serde_json::Value| {
@@ -5403,6 +5799,11 @@ async fn two_msb_registrations_at_one_melo_have_independent_business_answers() {
         panic!("both registrations need an answer")
     };
     assert_eq!(candidates.len(), 2);
+    body["stammdaten"] = serde_json::json!(super::stammdaten_fixture::stammdaten_aus(
+        include_str!(
+            "../../../../../crates/edi-energy/tests/fixtures/utilmd/valid/beispiel_55043_bestaetigung_anmeldung_msb.edi"
+        )
+    ));
     for candidate in candidates {
         body["market_reference"] = serde_json::json!(candidate);
         confirm(&body).await.unwrap();

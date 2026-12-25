@@ -10,6 +10,7 @@ const PG: &str = include_str!("../../src/pg.rs");
 const HANDLERS: &str = include_str!("../../src/handlers.rs");
 const MCP: &str = include_str!("../../src/mcp_server.rs");
 const SCHEMA: &str = include_str!("../../migrations/0001_schema.sql");
+const VALIDATE: &str = include_str!("../../src/validate.rs");
 
 /// Strip comments so a rule cannot be satisfied — or broken — by prose.
 ///
@@ -952,6 +953,119 @@ fn the_receipt_status_check_is_the_statuses_einsd_writes() {
         assert!(
             einsd::pg::RECEIPT_STATUSES.contains(&stored),
             "{v:?} stores as {stored}, which is not a receipt status"
+        );
+    }
+}
+
+/// `wind_onshore_zuschlag_termine` and `validate::check` must hold a tendered
+/// onshore wind plant to the same dates in the same order.
+///
+/// The Förderende of such a row is derived from `zuschlag_datum` and
+/// `gebotstermin`. `validate::check` answers a registration without either, or
+/// with the Gebotstermin after the award, with a `422` that names the field,
+/// and the CHECK holds every other writer — a direct `UPDATE`, a fixture, a
+/// seed — to the same rule. A rule stated by one and not by the other is either
+/// a `500` on registration or a row the derivation reads wrongly.
+#[test]
+fn the_wind_award_check_requires_the_dates_registration_requires() {
+    use std::collections::BTreeSet;
+
+    let schema = code_only(SCHEMA)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let start = schema
+        .find("CONSTRAINT wind_onshore_zuschlag_termine CHECK (")
+        .expect("eeg_anlagen must carry the wind_onshore_zuschlag_termine CHECK");
+    let rest = &schema[start..];
+    let check = &rest[..rest.find(") ),").expect("the CHECK ends") + 3];
+    assert!(
+        check
+            .contains("erzeugungsart <> 'WIND_ONSHORE' OR ausschreibungs_zuschlag_id IS NULL OR ("),
+        "the CHECK must bind exactly a WIND_ONSHORE row with an award id: {check}"
+    );
+    let required_part = &check[check.find("OR (").expect("the required dates") + 4..];
+    // A term is either `<column> IS NOT NULL` or `<earlier> <= <later>`.
+    let mut in_schema = BTreeSet::new();
+    let mut order_in_schema = BTreeSet::new();
+    for term in required_part.split(" AND ") {
+        let term = term.trim().trim_end_matches([')', ',', ' ']);
+        if let Some(column) = term.strip_suffix(" IS NOT NULL") {
+            in_schema.insert(column);
+        } else if let Some((earlier, later)) = term.split_once(" <= ") {
+            order_in_schema.insert((earlier, later));
+        } else {
+            panic!("`{term}` is neither a NOT NULL requirement nor an order rule: {check}");
+        }
+    }
+
+    let code = code_only(VALIDATE)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let scope =
+        "if req.erzeugungsart == \"WIND_ONSHORE\" && req.ausschreibungs_zuschlag_id.is_some() && ";
+    let guard = format!("{scope}req.");
+    let in_code: BTreeSet<&str> = code
+        .match_indices(&guard)
+        .map(|(i, _)| {
+            let field = &code[i + guard.len()..];
+            field[..field.find(".is_none()").expect("a required field")].trim()
+        })
+        .collect();
+    // The order refusal binds both parsed dates and refuses `earlier > later`.
+    let binding = format!("{scope}let Some((");
+    let order_in_code: BTreeSet<(&str, &str)> = code
+        .match_indices(&binding)
+        .map(|(i, _)| {
+            let block = &code[i + binding.len()..];
+            let block = &block[..block.find(" {").expect("the refusal's condition ends")];
+            let (names, condition) = block.split_once("))").expect("two bound dates");
+            let (first, second) = names.split_once(", ").expect("two bound dates");
+            assert!(
+                condition.replace(' ', "").contains(&format!(
+                    "iso_date(req.{first}.as_deref()).zip(iso_date(req.{second}.as_deref()))"
+                )),
+                "`{first}` and `{second}` must be read from the request fields of \
+                 the same name: {condition}"
+            );
+            let refusal = &condition[condition.rfind("&& ").expect("the comparison") + 3..];
+            let (earlier, later) = refusal
+                .split_once(" > ")
+                .unwrap_or_else(|| panic!("`{refusal}` is not an `earlier > later` refusal"));
+            assert!(
+                [first, second].contains(&earlier) && [first, second].contains(&later),
+                "the refusal `{refusal}` compares something other than the bound dates"
+            );
+            (earlier, later)
+        })
+        .collect();
+
+    assert!(!in_code.is_empty(), "validate.rs must state the rule");
+    assert_eq!(
+        in_schema, in_code,
+        "the dates the CHECK requires (left) and the dates validate::check \
+         requires (right) of a tendered WIND_ONSHORE plant differ"
+    );
+    assert!(
+        !order_in_code.is_empty(),
+        "validate.rs must refuse a Gebotstermin after its award"
+    );
+    assert_eq!(
+        order_in_schema, order_in_code,
+        "the order the CHECK holds as `earlier <= later` (left) and the order \
+         validate::check refuses as `earlier > later` (right) differ"
+    );
+    for (earlier, later) in &order_in_schema {
+        assert!(
+            in_schema.contains(earlier) && in_schema.contains(later),
+            "the CHECK orders `{earlier}` and `{later}` without requiring both"
+        );
+    }
+    for column in &in_schema {
+        assert!(
+            eeg_anlagen_columns().contains(*column),
+            "the CHECK names `{column}`, which eeg_anlagen does not define"
         );
     }
 }

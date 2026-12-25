@@ -18,6 +18,7 @@ mod router_builds;
 mod sales_edge;
 mod schema_enum_guard;
 mod seed_payloads;
+mod vertragsstornierung;
 mod webhooks;
 
 /// Export only synthetic outbox rows for the cross-repository inbox test.

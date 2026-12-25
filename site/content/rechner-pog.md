@@ -1,6 +1,6 @@
 +++
 title = "Smart-meter price cap — what may an iMSys cost?"
-description = "What an intelligentes Messsystem may cost you per year under § 30 MsbG, from your consumption, your PV or wallbox and a § 14a device — and what the Netzbetreiber pays on top."
+description = "What an intelligentes Messsystem may cost you per year under § 30 MsbG, from your consumption, PV, wallbox or § 14a device, and what the Netzbetreiber pays."
 template = "validator-tool.html"
 path = "rechner/smart-meter"
 

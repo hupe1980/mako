@@ -90,6 +90,9 @@ use mako_pruefung::codes::EBD_ANMELDUNG_EOG;
 /// `A09` „Zustimmung" — the one Zustimmungscode of `E_0615` „Anmeldung E/G
 /// prüfen", the E/G's answer to a 55013 (`mako_pruefung::codes::E_0615_CODES`).
 const EOG_ZUSTIMMUNG: &str = "A09";
+/// `A99` „Sonstiges" — the one `E_0615` Ablehnung that owes its description in
+/// `SG4 FTX+ACB` (UTILMD AHB Strom 2.2 Kap. 8.6, Bedingung `[48]`).
+const EOG_SONSTIGES: &str = "A99";
 use mako_engine::{
     deadline::Deadline,
     error::WorkflowError,
@@ -223,6 +226,54 @@ pub enum Versorgungsart {
 /// crate on purpose, and one string is not worth a production dependency on the
 /// whole wire library. `the_code_matches_the_wire_table` holds the two together.
 pub const UEBERGANGSVERSORGUNG: &str = "ZZD";
+
+/// Why a Lieferant as a whole stops being zugeordnet — the Transaktionsgrund
+/// (`SG4 STS+7` DE 9013) the NB states on the 55013 of each Marktlokation it
+/// then assigns to the E/G.
+///
+/// The variants are the three codes of the 55013 column that describe the
+/// Lieferant and not one Marktlokation, each under the AHB's own name (UTILMD
+/// AHB Strom 2.2, Stand 19.11.2026, Kap. 8.6, S. 127). The 44013 column of the
+/// Gas AHB lists the same three (UTILMD AHB Gas 1.2, Stand 19.11.2026,
+/// Kap. 5.9, S. 76).
+///
+/// GPKE Teil 2 Kap. 2.3.2.1 (S. 33–34) names its causes in other words —
+/// among them „Information über die erfolgte Kündigung des Bilanzkreisvertrags
+/// durch den ÜNB" — and no document maps those words onto a DE 9013 code.
+/// Which code a failure takes is therefore the NB's statement, made by
+/// choosing a variant; nothing here derives one from a GPKE cause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum Ausfallgrund {
+    /// `Z02` „Kündigung Lieferantenrahmenvertrag".
+    #[serde(rename = "kuendigung_lrv")]
+    KuendigungLieferantenrahmenvertrag,
+    /// `ZC6` „EoG aus Bilanzkreisschließung".
+    #[serde(rename = "bilanzkreisschliessung")]
+    Bilanzkreisschliessung,
+    /// `ZC7` „EoG aufgrund Erlöschen der Zuordnungsermächtigung".
+    #[serde(rename = "erloeschen_ze")]
+    ErloeschenZuordnungsermaechtigung,
+}
+
+impl Ausfallgrund {
+    /// Every Ausfallgrund.
+    pub const ALL: [Self; 3] = [
+        Self::KuendigungLieferantenrahmenvertrag,
+        Self::Bilanzkreisschliessung,
+        Self::ErloeschenZuordnungsermaechtigung,
+    ];
+
+    /// The `SG4 STS+7` DE 9013 code of the 55013. `edi-energy` carries the
+    /// DE 9013 table; a test holds these three against it.
+    #[must_use]
+    pub fn transaktionsgrund(self) -> &'static str {
+        match self {
+            Self::KuendigungLieferantenrahmenvertrag => "Z02",
+            Self::Bilanzkreisschliessung => "ZC6",
+            Self::ErloeschenZuordnungsermaechtigung => "ZC7",
+        }
+    }
+}
 
 impl Versorgungsart {
     /// AHB code (`SG10 CCI+Z36` DE 7037).
@@ -745,6 +796,13 @@ pub enum EogCommand {
         bilanzkreis: Option<String>,
         /// Rejection reason / EBD code (required for an Ablehnung).
         reason: Option<String>,
+        /// `SG4 FTX+ACB` — the description an `A99` „Sonstiges" Ablehnung
+        /// owes. The 55015 column marks it Muss under Bedingung `[48]`, „Wenn
+        /// in dieser SG4 das STS+E01++A99 … vorhanden", and the 55014 column
+        /// lists no `FTX`
+        /// (UTILMD AHB Strom 2.2 Kap. 8.6, S. 127), so it rides beside `A99`
+        /// and nowhere else.
+        bemerkung: Option<String>,
         /// `SG8 SEQ+Z01 CCI+++Z15`/`Z18` Gruppenzuordnung — Muss on the
         /// Bestätigung; the NB's record of the Marktlokation, read at the
         /// boundary.
@@ -1265,6 +1323,7 @@ impl Workflow for GpkeEogWorkflow {
                 versorgungsart,
                 bilanzkreis,
                 reason,
+                bemerkung,
                 haushaltskunde,
                 enfg_grundlage,
                 enfg_grund,
@@ -1340,6 +1399,26 @@ impl Workflow for GpkeEogWorkflow {
                     }
                     code
                 };
+                // `FTX+ACB` exactly beside `A99` — „Muss [48]" on the 55015,
+                // unlisted on the 55014.
+                let bemerkung = bemerkung.filter(|t| !t.trim().is_empty());
+                match (antwort_code == EOG_SONSTIGES, bemerkung.is_some()) {
+                    (true, false) => {
+                        return Err(WorkflowError::validation(
+                            "Ablehnung EOG A99 „Sonstiges\" requires its description in \
+                             SG4 FTX+ACB (UTILMD AHB Strom 2.2 Kap. 8.6, Bedingung [48])"
+                                .to_owned(),
+                        ));
+                    }
+                    (false, true) => {
+                        return Err(WorkflowError::validation(format!(
+                            "SG4 FTX+ACB rides only beside A99 on an EoG answer \
+                             (UTILMD AHB Strom 2.2 Kap. 8.6, Bedingung [48]), not beside \
+                             {antwort_code}"
+                        )));
+                    }
+                    _ => {}
+                }
                 // Outbound UTILMD 55014/55015 to the NB. Neither column names
                 // an `SG5` Lokation — the Marktlokation is the 55013's alone
                 // (UTILMD AHB Strom 2.2 Kap. 8.6, S. 127) — so the answer is
@@ -1356,6 +1435,7 @@ impl Workflow for GpkeEogWorkflow {
                         transaktionsgrund: Some(data.transaktionsgrund.clone()),
                         antwort_code: Some(antwort_code),
                         antwort_codeliste: Some(EBD_ANMELDUNG_EOG.to_owned()),
+                        bemerkung,
                         bilanzkreis: bilanzkreis.clone().filter(|_| accepted),
                         kundengruppe: haushaltskunde
                             .filter(|_| accepted)
@@ -1831,6 +1911,7 @@ mod tests {
                 versorgungsart: Some(Versorgungsart::Grundversorgung),
                 bilanzkreis: Some("11XGRUNDV-BK---9".to_owned()),
                 reason: None,
+                bemerkung: None,
                 haushaltskunde: Some(true),
                 enfg_grundlage: Some("ZG1".to_owned()),
                 enfg_grund: None,
@@ -1877,6 +1958,7 @@ mod tests {
                 versorgungsart: None,
                 bilanzkreis: None,
                 reason: None,
+                bemerkung: None,
                 haushaltskunde: None,
                 enfg_grundlage: None,
                 enfg_grund: None,
@@ -1899,6 +1981,7 @@ mod tests {
                 versorgungsart: Some(Versorgungsart::Ersatzversorgung),
                 bilanzkreis: None,
                 reason: None,
+                bemerkung: None,
                 haushaltskunde: None,
                 enfg_grundlage: None,
                 enfg_grund: None,
@@ -1923,6 +2006,7 @@ mod tests {
                 versorgungsart: None,
                 bilanzkreis: None,
                 reason: None,
+                bemerkung: None,
                 haushaltskunde: None,
                 enfg_grundlage: None,
                 enfg_grund: None,
@@ -1943,6 +2027,7 @@ mod tests {
                 versorgungsart: None,
                 bilanzkreis: None,
                 reason: Some("A05".to_owned()),
+                bemerkung: None,
                 haushaltskunde: None,
                 enfg_grundlage: None,
                 enfg_grund: None,
@@ -1959,6 +2044,50 @@ mod tests {
         assert!(
             matches!(state, EogState::AntwortGesendet { response_pid, accepted: false, .. }
                 if response_pid.as_u32() == 55015)
+        );
+    }
+
+    /// `A99` „Sonstiges" owes its description in `SG4 FTX+ACB`, and no other
+    /// EoG answer carries one (UTILMD AHB Strom 2.2 Kap. 8.6, Bedingung `[48]`).
+    #[test]
+    fn responder_ablehnung_a99_carries_its_description_and_nothing_else_does() {
+        let out = GpkeEogWorkflow::handle(&EogState::New, receive_anmeldung_cmd(true)).unwrap();
+        let state = apply_all(EogState::New, &out.events);
+        let ablehnung = |code: &str, bemerkung: Option<&str>| {
+            GpkeEogWorkflow::handle(
+                &state,
+                EogCommand::SendAntwort {
+                    accepted: false,
+                    versorgungsart: None,
+                    bilanzkreis: None,
+                    reason: Some(code.to_owned()),
+                    bemerkung: bemerkung.map(str::to_owned),
+                    haushaltskunde: None,
+                    enfg_grundlage: None,
+                    enfg_grund: None,
+                    stammdaten: Stammdaten::default(),
+                },
+            )
+        };
+        let out = ablehnung("A99", Some("Kunde bereits beliefert")).unwrap();
+        assert_eq!(
+            out.outbox[0].payload["bemerkung"],
+            "Kunde bereits beliefert"
+        );
+        assert!(ablehnung("A99", None).is_err(), "A99 without FTX+ACB");
+        assert!(
+            ablehnung("A99", Some("  ")).is_err(),
+            "a blank FTX+ACB is no description"
+        );
+        assert!(
+            ablehnung("A05", Some("Hinweis")).is_err(),
+            "FTX+ACB beside A05"
+        );
+        assert!(
+            ablehnung("A05", None).unwrap().outbox[0]
+                .payload
+                .get("bemerkung")
+                .is_none()
         );
     }
 
@@ -2080,6 +2209,46 @@ mod tests {
         )
         .unwrap();
         assert!(out.events.is_empty());
+    }
+
+    /// A Lieferantenausfall states its own Transaktionsgrund: `Z02`, `ZC6` or
+    /// `ZC7` (UTILMD AHB Strom 2.2 Kap. 8.6, S. 127). `ZT6` „EoG wegen
+    /// Kündigung durch LF" describes one Marktlokation's contract and would
+    /// tell the E/G a cause that did not occur.
+    #[test]
+    fn an_ausfallgrund_states_its_own_transaktionsgrund_and_never_zt6() {
+        use edi_energy::utilmd_codes::transaktionsgrund as wire;
+        for grund in Ausfallgrund::ALL {
+            let code = match grund {
+                Ausfallgrund::KuendigungLieferantenrahmenvertrag => wire::KUENDIGUNG_LRV,
+                Ausfallgrund::Bilanzkreisschliessung => wire::EOG_BK_SCHLIESSUNG,
+                Ausfallgrund::ErloeschenZuordnungsermaechtigung => {
+                    wire::EOG_ZUORDNUNGSERMAECHTIGUNG
+                }
+            };
+            assert_eq!(grund.transaktionsgrund(), code);
+            assert_ne!(grund.transaktionsgrund(), "ZT6");
+        }
+        assert_eq!(
+            Ausfallgrund::ALL.map(Ausfallgrund::transaktionsgrund),
+            ["Z02", "ZC6", "ZC7"]
+        );
+        assert_eq!(
+            serde_json::to_value(Ausfallgrund::ALL).unwrap(),
+            serde_json::json!(["kuendigung_lrv", "bilanzkreisschliessung", "erloeschen_ze"])
+        );
+        // The code is one the NB's own 55013 accepts as stated.
+        let mut cmd = anmelden_cmd();
+        if let EogCommand::Anmelden {
+            transaktionsgrund, ..
+        } = &mut cmd
+        {
+            Ausfallgrund::ErloeschenZuordnungsermaechtigung
+                .transaktionsgrund()
+                .clone_into(transaktionsgrund);
+        }
+        let out = GpkeEogWorkflow::handle(&EogState::New, cmd).unwrap();
+        assert_eq!(out.outbox[0].payload["transaktionsgrund"], "ZC7");
     }
 
     /// One wire code, one spelling. `edi-energy` carries the DE 9013 table this

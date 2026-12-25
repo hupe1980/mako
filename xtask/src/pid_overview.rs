@@ -79,6 +79,21 @@ pub struct Overview {
     /// name a Geschäftsvorfall tuple count.
     #[serde(default)]
     pub zuordnung: BTreeMap<String, Zuordnung>,
+    /// Who sends each Prüfidentifikator to whom — the overview's
+    /// „Kommunikation von" and „Kommunikation an" columns, one pair per
+    /// distinct row. The sender side is what a Marktrolle may emit.
+    #[serde(default)]
+    pub kommunikation: BTreeMap<String, BTreeSet<Kommunikation>>,
+}
+
+/// One „Kommunikation von" → „Kommunikation an" pair of Tabelle 1, the
+/// Marktrollen as the overview abbreviates them (`NB`, `LF`, `MSB`, `ÜNB` …).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub struct Kommunikation {
+    /// „Kommunikation von".
+    pub von: String,
+    /// „Kommunikation an".
+    pub an: String,
 }
 
 /// One Prüfidentifikator's assignment to a preceding Geschäftsvorfall.
@@ -145,13 +160,19 @@ struct SourceRow {
     stelle: String,
     strom: bool,
     gas: bool,
+    /// „Kommunikation von" — empty where the source has no such column.
+    von: String,
+    /// „Kommunikation an".
+    an: String,
 }
 
-/// The inventory's three maps: PIDs per AHB, Sparten per PID, Zuordnung per PID.
+/// The inventory's maps: PIDs per AHB, then Sparten, Zuordnung and
+/// Kommunikation per PID.
 type Inventory = (
     BTreeMap<String, BTreeSet<String>>,
     BTreeMap<String, Sparten>,
     BTreeMap<String, Zuordnung>,
+    BTreeMap<String, BTreeSet<Kommunikation>>,
 );
 
 /// Fold the rows into the inventory's three maps.
@@ -159,7 +180,18 @@ fn inventory(rows: &[SourceRow]) -> Inventory {
     let mut ahbs: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut sparten: BTreeMap<String, Sparten> = BTreeMap::new();
     let mut zuordnung: BTreeMap<String, Zuordnung> = BTreeMap::new();
+    let mut kommunikation: BTreeMap<String, BTreeSet<Kommunikation>> = BTreeMap::new();
     for row in rows {
+        let (von, an) = (row.von.trim(), row.an.trim());
+        if !von.is_empty() && !an.is_empty() {
+            kommunikation
+                .entry(row.pid.clone())
+                .or_default()
+                .insert(Kommunikation {
+                    von: von.to_owned(),
+                    an: an.to_owned(),
+                });
+        }
         ahbs.entry(row.ahb.clone())
             .or_default()
             .insert(row.pid.clone());
@@ -180,7 +212,7 @@ fn inventory(rows: &[SourceRow]) -> Inventory {
             }
         }
     }
-    (ahbs, sparten, zuordnung)
+    (ahbs, sparten, zuordnung, kommunikation)
 }
 
 /// The rows of the workbook's sheet [`SHEET`].
@@ -240,6 +272,8 @@ fn xlsx_rows(xlsx: &Path) -> Result<Vec<SourceRow>, String> {
             stelle: text(COL_STELLE),
             strom: marked(COL_STROM),
             gas: marked(COL_GAS),
+            von: String::new(),
+            an: String::new(),
         });
     }
     if !header_seen {
@@ -285,6 +319,10 @@ enum Col {
     Stelle,
     Strom,
     Gas,
+    /// „Kommunikation von".
+    Von,
+    /// „Kommunikation an".
+    An,
     /// Every column the inventory does not keep.
     Other,
 }
@@ -298,6 +336,9 @@ const PDF_HEADER: &[(&str, Col)] = &[
     ("Beschreibung", Col::Other),
     ("Prüfident", Col::Pid),
     ("Reaktion", Col::Other),
+    ("Aktion", Col::Other),
+    ("Kommunikation", Col::Von),
+    ("Kommunikation", Col::An),
     ("Zuordnung", Col::Other),
     ("Zuordnung", Col::Geschaeftsvorfall),
     ("Erweiter", Col::Other),
@@ -417,6 +458,8 @@ fn bbox_rows(html: &str) -> Result<Vec<SourceRow>, String> {
                     Col::Stelle => "stelle",
                     Col::Strom => "strom",
                     Col::Gas => "gas",
+                    Col::Von => "von",
+                    Col::An => "an",
                     Col::LfdNr | Col::Other => continue,
                 };
                 cell.entry(key).or_default().push(w);
@@ -446,6 +489,8 @@ fn bbox_rows(html: &str) -> Result<Vec<SourceRow>, String> {
                 stelle: text("stelle"),
                 strom: text("strom").eq_ignore_ascii_case("x"),
                 gas: text("gas").eq_ignore_ascii_case("x"),
+                von: text("von"),
+                an: text("an"),
             });
         }
     }
@@ -502,10 +547,10 @@ pub fn import(workspace_root: &Path, pdf: &Path, oracle: Option<&Path>) -> Resul
             pdf.display()
         ));
     }
-    let (ahbs, sparten, zuordnung) = inventory(&rows);
+    let (ahbs, sparten, zuordnung, kommunikation) = inventory(&rows);
 
     if let Some(xlsx) = oracle {
-        let (o_ahbs, o_sparten, o_zuordnung) = inventory(&xlsx_rows(xlsx)?);
+        let (o_ahbs, o_sparten, o_zuordnung, _) = inventory(&xlsx_rows(xlsx)?);
         let mut disagreements = 0usize;
         for name in ahbs.keys().chain(o_ahbs.keys()).collect::<BTreeSet<_>>() {
             let (p, o) = (ahbs.get(name), o_ahbs.get(name));
@@ -560,6 +605,7 @@ pub fn import(workspace_root: &Path, pdf: &Path, oracle: Option<&Path>) -> Resul
         ahbs,
         sparten,
         zuordnung,
+        kommunikation,
     };
 
     let out = workspace_root.join(OVERVIEW_PATH);
@@ -999,6 +1045,9 @@ mod tests {
             (126.0, "Beschreibung"),
             (250.0, "Prüfident"),
             (282.0, "Reaktion"),
+            (562.0, "Aktion"),
+            (652.0, "Kommunikation"),
+            (729.0, "Kommunikation"),
             (806.0, "Zuordnung"),
             (864.0, "Zuordnung"),
             (923.0, "Erweiter"),
@@ -1031,6 +1080,8 @@ mod tests {
             w(71.0, 118.0, "AHB"),
             w(126.0, 118.0, "Anmeldung"),
             w(250.0, 118.0, "55001"),
+            w(652.0, 118.0, "LF"),
+            w(729.0, 118.0, "NB"),
             w(806.0, 118.0, "ZO-T1"),
             w(864.0, 118.0, "--"),
             w(996.0, 118.0, "V"),
@@ -1044,6 +1095,8 @@ mod tests {
             w(71.0, 157.0, "AHB"),
             w(83.0, 157.0, "Gas"),
             w(250.0, 157.0, "44115"),
+            w(652.0, 157.0, "NB"),
+            w(729.0, 157.0, "LF"),
             w(864.0, 157.0, "ZG-T1"),
             w(996.0, 157.0, "E"),
             // Left of the „Strom" header, as the PDF sets it on some rows.
@@ -1072,6 +1125,8 @@ mod tests {
                     stelle: "V".to_owned(),
                     strom: true,
                     gas: false,
+                    von: "LF".to_owned(),
+                    an: "NB".to_owned(),
                 },
                 SourceRow {
                     ahb: "UTILMD AHB Gas".to_owned(),
@@ -1080,6 +1135,8 @@ mod tests {
                     stelle: "E".to_owned(),
                     strom: false,
                     gas: true,
+                    von: "NB".to_owned(),
+                    an: "LF".to_owned(),
                 },
             ]
         );

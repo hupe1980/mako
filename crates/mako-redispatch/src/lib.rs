@@ -386,9 +386,9 @@ mod tests {
     fn iftsta_pids_are_correct() {
         // Confirmed from IFTSTA AHB 2.1 Kap. 8 and PID 4.0 (2026-04-01).
         // Only PIDs 21037 (Ansicht NB/VNB) and 21038 (Ansicht BTR) belong to
-        // Redispatch 2.0. PIDs 21035 (GPKE Rückmeldung Lieferstelle → gpke-supplier-change),
-        // 21036 (WiM Strom Teil 1, unassigned), and 21040 (AWH Sperrprozesse Gas, unassigned)
-        // are not Redispatch PIDs — see site/content/docs/regulatory/pid-reference.md.
+        // Redispatch 2.0. PIDs 21035 (GPKE Teil 2 Rückmeldung auf Lieferschein, LF → NB),
+        // 21036 (Zeitpunkt des Geräteausbaus, `mako-wim`) and 21040 (Info Entsperrauftrag,
+        // NB → MSB) are not Redispatch PIDs — see site/content/docs/regulatory/pid-reference.md.
         assert_eq!(aktivierung::IFTSTA_PIDS, &[21_037, 21_038]);
     }
 

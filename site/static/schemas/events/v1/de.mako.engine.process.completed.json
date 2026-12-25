@@ -512,6 +512,10 @@
         "objekt": {
           "type": "string"
         },
+        "sender": {
+          "type": "string",
+          "description": "The Verantwortlicher who sent the Änderung (UNB DE0004)."
+        },
         "aenderungsdatum": {
           "type": "string"
         },
@@ -564,6 +568,7 @@
         "pid",
         "malo_id",
         "objekt",
+        "sender",
         "aenderungsdatum",
         "stammdaten_patch"
       ]
@@ -664,6 +669,16 @@
           "items": {
             "$ref": "#/$defs/ConfigurationProduct"
           }
+        },
+        "lokationsbuendel": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BuendelAenderung"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "description": "The market-data patch carried by the engine and its resulting registry publication."
@@ -739,6 +754,110 @@
       "enum": [
         "MARKTTEILNEHMER"
       ]
+    },
+    "BuendelAenderung": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "zeitraeume": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BuendelZeitraum"
+          },
+          "description": "Each `SG6 RFF+Z49` „Gültige Daten\" with what holds from its begin on."
+        }
+      },
+      "required": [
+        "zeitraeume"
+      ],
+      "description": "An Änderung der Lokationsbündelstruktur (UTILMD 55173 NB → MSB, 55175 NB →\nLF; UTILMD AHB Strom 2.2, konsolidierte Lesefassung 29.06.2026, Kap. 9.1.10,\nS. 370 ff.): one entry per Verwendungszeitraum, ordered by its begin."
+    },
+    "BuendelZeitraum": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ab": {
+          "type": "string",
+          "description": "`DTM+Z25` „Verwendung der Daten ab\" as the German day it begins."
+        },
+        "struktur": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "`RFF+Z31` — the code of the Lokationsbündelstruktur; `None` for\n`RFF+Z39` „Keine standardisierte Lokationsbündelstruktur vorhanden\"."
+        },
+        "objekte": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BuendelObjekt"
+          },
+          "description": "The bündel's objects. Under a structure, each `SEQ+Z58`: the object\n(`RFF+Z18` Marktlokation, `Z19` Messlokation, `Z32` Netzlokation, `Z37`\nTechnische Ressource) and its `RFF+Z33` „Objektcode der Lokation in der\nLokationsbündelstruktur\". Without one, each `SG5 LOC` of the Zeitraum\nwith no Objektcode, since a position exists only inside a structure."
+        }
+      },
+      "required": [
+        "ab",
+        "struktur",
+        "objekte"
+      ],
+      "description": "The structure of the bündel from one day on: the structure in `SG8\nSEQ+Z78`, and each object's position in it in one `SEQ+Z58`. A Steuerbare\nRessource has no place in it."
+    },
+    "BuendelObjekt": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "typ": {
+          "$ref": "#/$defs/Lokationstyp",
+          "description": "Which kind of object."
+        },
+        "id": {
+          "type": "string",
+          "description": "Its ID — MaLo-ID, Zählpunktbezeichnung, or the ID of the\nNetzlokation, Technische or Steuerbare Ressource."
+        },
+        "objektcode": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "BO4E `lokationsbuendelObjektcode` — its position in the structure."
+        }
+      },
+      "required": [
+        "typ",
+        "id",
+        "objektcode"
+      ],
+      "description": "One object of the bündel."
+    },
+    "Lokationstyp": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "MALO",
+          "description": "Marktlokation."
+        },
+        {
+          "type": "string",
+          "const": "MELO",
+          "description": "Messlokation."
+        },
+        {
+          "type": "string",
+          "const": "NELO",
+          "description": "Netzlokation."
+        },
+        {
+          "type": "string",
+          "const": "SR",
+          "description": "Steuerbare Ressource."
+        },
+        {
+          "type": "string",
+          "const": "TR",
+          "description": "Technische Ressource."
+        }
+      ],
+      "description": "The node type of an edge in the Lokationszuordnung graph.\n\n| Variant | Wire value | Meaning |\n|---|---|---|\n| `Malo` | `MALO` | Marktlokation |\n| `Melo` | `MELO` | Messlokation |\n| `Nelo` | `NELO` | Netzlokation |\n| `Sr` | `SR` | Steuerbare Ressource |\n| `Tr` | `TR` | Technische Ressource |\n\n# Why this is mako's and not BO4E's\n\nThis was `rubo4e::current::Lokationstyp` until BO4E **removed the enum** in\nschema release v202607.1.0. It could be removed because it was already\nunreferenced by every BO and COM in the release before it — BO4E defines the\n*locations* but no object that types an edge between two of them, which is\nexactly what mako's graph needs. So the concept is mako's, and keeping it\nhere stops a schema release from deleting a column's domain again.\n\nThe wire values are unchanged, so the persisted `TEXT` columns and their\n`CHECK (von_typ IN ('MALO', 'MELO', 'NELO', 'SR', 'TR'))` constraints need no\nmigration.\n\n**Not to be confused with `edi_energy::Lokationstyp`**, which is the UTILMD\n`SG5 LOC` DE 3227 *qualifier* set (`Z16`–`Z22`). That one carries seven\nvalues, spells them as wire qualifiers, and includes `RuhendeMarktlokation`,\nwhich is a state of a Marktlokation rather than a node type. The two are\ndeliberately separate: one names a position in mako's graph, the other names\na code on the wire."
     },
     "PaketChange": {
       "type": "object",

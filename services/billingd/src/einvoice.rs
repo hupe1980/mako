@@ -277,13 +277,13 @@ pub fn build(
             means_code: Some(Code::from("58")),
             means_text: Some("SEPA-Überweisung".to_owned()),
             remittance_information: model.number.clone(),
-            means: Some(en16931::invoice::PaymentMeans::CreditTransfer(vec![
-                en16931::invoice::CreditTransfer {
-                    account_identifier: Some(iban),
-                    account_name: cfg.seller_name().map(str::to_owned),
-                    provider_identifier: cfg.seller_bic.clone(),
-                },
-            ])),
+            credit_transfers: vec![en16931::invoice::CreditTransfer {
+                account_identifier: Some(iban),
+                account_name: cfg.seller_name().map(str::to_owned),
+                provider_identifier: cfg.seller_bic.clone(),
+            }],
+            card: None,
+            direct_debit: None,
         });
     }
     report_conformance(&model, model.number.as_deref().unwrap_or("<no number>"));

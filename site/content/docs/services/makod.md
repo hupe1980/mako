@@ -960,7 +960,7 @@ the action its REST twin enforces:
 |---|---|---|
 | `gpke-lieferbeginn` | `malo_id`, `lieferbeginn_datum` (YYYY-MM-DD) | GPKE Lieferbeginn Strom — the 55001 body with every Muss fact, as `GpkeLieferbeginnAnmelden` reads it |
 | `geli-lieferbeginn` | `malo_id`, `process_date` (YYYYMMDD) | GeLi Gas Lieferbeginn — the 44001 body with every Muss fact, as `GeliLieferbeginnAnmelden` reads it |
-| `wim-geraetewechsel` | `melo_id`, `process_date`, `receiver_mp_id`, `marktrolle` | WiM Gerätewechsel |
+| `wim-geraetewechsel` | `pid`, `melo_id`, `process_date`, `receiver_mp_id`, `marktrolle` | WiM MSB-Wechsel order |
 | `msb-preisanfrage` | — | MSB Preisanfrage (REQOTE/QUOTES, PRICAT 27003) |
 | `wim-gas-anmeldung` | — | GNB answers a gMSB Anmeldung (UTILMD G 44042–44053) |
 | `gpke-sperrung` | — | GPKE Sperrung Strom |
@@ -1232,7 +1232,7 @@ stable machine reason in `code`, the key to branch on:
 | `401` / `403` | — | No valid bearer token / Cedar denied `SubmitCommand` |
 | `404` | `process_not_found` | No active process for the business key (answer commands) |
 | `409` | `duplicate_process` | A live process holds the business key — treat as success |
-| `409` | `ambiguous_process` | Multiple matches. Check the original transaction. MCP returns `business_key` and `count` in `structuredContent`. |
+| `409` | `ambiguous_process` | Several open processes match. The body (MCP: `structuredContent`) carries `business_key` and `candidates`; resend with one as `process_id`. |
 | `409` | `duplicate_invoice` | An INVOIC with this `invoice_ref` was already issued; `process_id` names its process |
 | `409` | `invalid_state` | The process refuses the command in its current state |
 | `422` | `missing_idempotency_key` | No `Idempotency-Key` |
@@ -1395,13 +1395,16 @@ and UTILMD AHB Gas 1.2 (6 August 2026), chapter 5.8, p. 72.
 | `geli.decommission.notify` | `GNB` | GeLi Gas | 44007 | Notify one confirmed current or future LF of a distribution-grid Stilllegung |
 | `geli.eog.anmelden` | `GNB` | GeLi Gas | 44013 | Gas twin of `gpke.eog.anmelden` |
 | `gpke.eog.bestaetigen` | `LF` | GPKE | 55014 | E/G confirms the EoG Zuordnung (Versorgungsart, Bilanzkreis `SG8 SEQ+Z79`, Grundlage nach EnFG; Gruppenzuordnung and Kunde from marktd) |
-| `gpke.eog.ablehnen` | `LF` | GPKE | 55015 | E/G rejects the EoG Zuordnung (EBD E_0615: A02/A04/A05) |
+| `gpke.eog.ablehnen` | `LF` | GPKE | 55015 | E/G rejects the EoG Zuordnung with an `E_0615` Ablehnungscode in `antwort_code` |
 | `emob.registration.request` · `emob.registration.answer` | `NB` | Modell 2 | 55238 · 55239 | LPB registers a MaLo with the VNB. The VNB answers the original transaction. |
 | `emob.assignment-end.request` · `emob.assignment-end.answer` | `NB` · `LF` | Modell 2 | 55240 · 55241 | VNB sends the LF the assignment end for an open registration. |
 | `emob.deregistration.request` · `emob.deregistration.answer` | `NB` | Modell 2 | 55242 · 55243 | LPB deregisters the MaLo and its NGZ metering point. |
 | `gpke.sperrung.beauftragen` | `LF` | GPKE | 17115 | LF orders a disconnection from the NB |
 | `gpke.entsperrung.beauftragen` | `LF` | GPKE | 17117 | LF orders a reconnection from the NB |
 | `gpke.sperrung.stornieren` | `LF` | GPKE | 39000 | LF cancels a pending Sperrauftrag (ORDCHG) |
+| `geli.sperrung.beauftragen` | `LFG` | GeLi Gas | 17115 | LF orders a gas disconnection from the GNB |
+| `geli.entsperrung.beauftragen` | `LFG` | GeLi Gas | 17117 | LF orders a gas reconnection from the GNB |
+| `geli.sperrung.stornieren` | `LFG` | GeLi Gas | 39000 | LF cancels a gas order the GNB has not carried out (ORDCHG) |
 | `gpke.sperrung.bestaetigen` | `NB` | GPKE | 17115/17117 | NB records successful field execution |
 | `gpke.sperrung.fehlgeschlagen` | `NB` | GPKE | 17115/17117 | NB records a failed field visit and its reason |
 | `gpke.anfrage-sperrung.beantworten` | `MSB` | GPKE | 19118/19119 | MSB answers the NB's Anfrage Sperrung 17116 out of `E_0488`; the code's Cluster picks the PID, `A02`/`A03` name the problem in `FTX+AAP` |
@@ -1419,8 +1422,8 @@ and UTILMD AHB Gas 1.2 (6 August 2026), chapter 5.8, p. 72.
 | `geli.lieferende.anmelden` | `LFG` | GeLi Gas | 44004 | Gas supplier registers supply end (Abmeldung NN) |
 | `geli.kuendigung.anmelden` | `LFG` | GeLi Gas | 44016 | LFN sends the Kündigung to the Altlieferant (GeLi Gas 3.0 Kap. 3.1) |
 | `geli.lieferende.bestaetigen` | `GNB` | GeLi Gas | 44005/44006 | Gas DSO accepts/rejects supply end |
-| `wim.geraetewechsel.beauftragen` | `NB` or `MSB` | WiM | 55039/55042/55051/55168 | Commission a meter-device change |
-| `wim.geraetewechsel.bestaetigen` | `NB` or `MSB` | WiM | 55040/55043/55052/55169 | Business Bestätigung — UTILMD with `SG4 STS+E01` from the process's EBD |
+| `wim.geraetewechsel.beauftragen` | `NB` or `MSB` | WiM | 55039/55042/55051/55168 · 44039/44042/44051/44168 | Send an MSB-Wechsel order: Kündigung, Anmeldung, Ende or Verpflichtungsanfrage |
+| `wim.geraetewechsel.bestaetigen` | `NB` or `MSB` | WiM | 55040/55043/55052/55169 · 44040/44043/44052/44169 | Business Bestätigung — UTILMD with `SG4 STS+E01` from the process's EBD |
 | `wim.rechnungsabwicklung.beenden` | `LF` or `MSB` | WiM | 17006 | End the Rechnungsabwicklung MSB über LF (either side may); `BGM+Z29`, `DTM+203`, `IMD++Z02`, and from the MSB the `SG29` Grund — passes the pre-send gate before the spawn |
 | `wim.rechnungsabwicklung.zustimmen` | `LF` or `MSB` | WiM | 19009 | Confirm a received Beendigung (ORDRSP) |
 | `wim.rechnungsabwicklung.ablehnen` | `LF` or `MSB` | WiM | 19010 | Reject a received Beendigung (ORDRSP) |
@@ -1473,21 +1476,22 @@ and UTILMD AHB Gas 1.2 (6 August 2026), chapter 5.8, p. 72.
 | `geli.stammdaten.anfrage.beantworten` | `GNB` · `LFG` | GeLi Gas | 44142 · 44157 · 44181 · 44182 · 44138 · 44151 · 44152 | the Verantwortlicher answers an Anfrage zur Stammdatenänderung (UTILMD AHB Gas 1.2 Kap. 5.12) from the column the code selects — the GNB with what marktd holds, the LF with its own facts⁶ |
 | `geli.stammdaten-aenderung.beantworten` | `GNB` · `LFG` · `MSB` | GeLi Gas | 44115 · 44111 · 44121 · 44124 · 44119 · 44161 · 44176 | the Berechtigter answers an inbound Stammdatenänderung (UTILMD AHB Gas 1.2 Kap. 5.10–5.11) — the 44115 to the GNB's 44112, and the gMSB's to its 44113 — with a code of its column's Codeliste (`G_0016` publishes `E15` alone); due by the end of the 10. WT after Eingang (AWH GeLi Gas V1.2 Kap. 4.3.2 Nr. 2) |
 | `geli.stammdaten-aenderung.senden` | `GNB` · `LFG` | GeLi Gas | 44112 · 44123 · 44175 · 44109 · 44120 | the Verantwortlicher sends a Stammdatenänderung: the GNB's 44112 (Kap. 5.10.1) with the changed groups read from marktd, its bilanzierungsrelevante 44123 (Kap. 5.11.1) with `SG8` whole and its 44175 (Kap. 5.11.2) with every Messlokation of the Marktlokation; the LF's 44109 (Kap. 5.11.3) with its own facts and its 44120 (Kap. 5.11.4) with its Bilanzkreis; the MSB's Änderungen answer `501` |
-| `gpke.stornierung.bestaetigen` | `NB` | GPKE | 55023 | NB confirms an inbound Stornierungsanfrage (`E15`, `S_0086`) |
-| `gpke.stornierung.ablehnen` | `NB` | GPKE | 55024 | NB refuses it — `E14` with `bemerkung`, `Z14` or `ZE1` (`S_0087`) |
+| `gpke.stornierung.initiieren` | `LF` | GPKE | 55022 | LF withdraws its own unanswered Anmeldung, Abmeldung or Kündigung at the receiver of that Anfrage. The 55022 names the Anfrage's IDE in `RFF+ACW` and takes its `BGM` from the Anfrage's category (`E01`/`E02`/`E35`). The 55023/55024 returns the 55022's IDE in `RFF+TN`: a Bestätigung ends the Anfrage as `Storniert`, an Ablehnung leaves it waiting for its answer (GPKE Teil 4 Kap. 5; UTILMD AHB Strom 2.2 Kap. 9.6). |
+| `gpke.stornierung.bestaetigen` | `NB` · `LF` | GPKE | 55023 | The receiver of a Stornierungsanfrage — the NB, or the Altlieferant on a Kündigung — confirms it (`E15`, `S_0086`) |
+| `gpke.stornierung.ablehnen` | `NB` · `LF` | GPKE | 55024 | The receiver refuses it — `E14` with `bemerkung`, `Z14` or `ZE1` (`S_0087`) |
 | `gpke.geschaeftsdatenanfrage.anfragen` | `LF` · `MSB` | GPKE | 17132 | LF or MSB asks the NB for a Lokation's Stammdaten (ORDERS, `BGM+Z14` with the Anfrage-Nummer); answer due 1 WT after the Anfrage (GPKE Teil 4 Kap. 3.2 Nr. 2) |
 | `gpke.geschaeftsdatenanfrage.beantworten` | `NB` | GPKE | 55035 · 55095 · 55060 | NB answers with the Stammdaten and the Lokationsbündel marktd holds on the Stichtag (UTILMD, `RFF+AAV` = the Anfrage-Nummer); `503 marktd_unavailable` / `422 stammdaten_unvollstaendig` naming each fact, nothing sent |
 | `gpke.lokationsbuendel.aendern` | `NB` | GPKE | 55173 · 55175 | NB sends its own change of the Lokationsbündelstruktur to the MSB (55173) or the LF (55175), built from the bündel marktd holds on the Gültigkeitstag — every object as `SG5 LOC` of Zeitraum 1, `SEQ+Z78 RFF+Z31`, one `SEQ+Z58` with its `RFF+Z33` per object; `422 stammdaten_unvollstaendig` naming each missing Objektcode, nothing sent; Rückmeldung 55177/55180 by the 2. WT |
 | `gpke.berechnungsformel.senden` | `NB` | WiM | 25001 | Send the frozen formula for a recorded obligation. The MSB’s 25010 cites its IDE in SG6 RFF+TN and gives one E_0218 decision per original period. |
 | `gpke.geschaeftsdatenanfrage.ablehnen` | `NB` | GPKE | 19101 | NB refuses the Anfrage (ORDRSP, `RFF+ON`; `E_0441` for an LF, `E_0443` for an MSB) |
 | `geli.geschaeftsdatenanfrage.anfragen` | `LF` · `MSB` | GeLi Gas | 17101 · 17126 | LF (17101) or MSB (17126) asks the Gasnetzbetreiber for a Lokation's Stammdaten; answer due within 10 WT (BK7-24-01-009 Anlage Kap. 4.4) |
-| `geli.geschaeftsdatenanfrage.beantworten` | `NB` | GeLi Gas | 44035 · 44060 | GNB answers the Anfrage with the Stammdaten (UTILMD) |
+| `geli.geschaeftsdatenanfrage.beantworten` | `NB` | GeLi Gas | 44035 · 44060 | GNB answers the Anfrage with the Stammdaten (UTILMD). The 44035 to a Lieferant is the Marktlokation's record marktd holds on `stichtag` (today when absent), and a Muss fact marktd does not hold refuses the command by name; the 44060 to a Messstellenbetreiber takes `stammdaten` segment by segment |
 | `geli.geschaeftsdatenanfrage.ablehnen` | `NB` | GeLi Gas | 19101 | GNB refuses the Anfrage (ORDRSP; `G_0049` to a LF, `E_3004` to a MSB) |
 | `gpke.readings.request` / `geli.readings.request` | `LF` / `LFG` | GPKE / GeLi Gas | 17102 | Supply one reviewed ORDERS in `message`. The answer identifies the original BGM. Readings must match the requested product, point and period. |
 | `gpke.readings.complain` | `NB`, `LF`, `MSB` | WiM | 17113 | Supply the reviewed ORDERS in `message`. For high or low values, SG1 ACW names the MSCONS that supplied the disputed register. The MSB's 19114 names the complaint in SG1 ON. |
 | `geli.metering-point.request` | `MSB` (Gas) | GPKE | 17104 | Identify the electricity Messlokation by its ID or address in the reviewed ORDERS. The MSB receives 55194 or a 19104 refusal on that order. In 55194, include one `RFF+Z19` per `SEQ+ZF3` (UTILMD AHB Strom 2.2 ch. 9.5 p. 651, MIG Strom S2.2 segment 00255 p. 290). |
 | `geli.datenabruf.anfragen` | `LFG` | GeLi Gas | 17103 | LF requests Abrechnungsbrennwert and Zustandszahl (ORDERS); `melo_id`, `zeitspanne_von` and `zeitspanne_bis` required, the Zeitspanne past and ended at most 12 months ago — answer due 10 WT after the Anfrage, not before the 10. WT of the following month (GeLi Gas 3.0 Kap. 4.2) |
-| `wim.geraetewechsel.ablehnen` | `NB` or `MSB` | WiM | 55041/55044/55053/55170 | Business Ablehnung — requires an `antwortcode` from the process's EBD |
+| `wim.geraetewechsel.ablehnen` | `NB` or `MSB` | WiM | 55041/55044/55053/55170 · 44041/44044/44053/44170 | Business Ablehnung — requires an `antwortcode` from the process's EBD |
 | `wim.geraetewechsel.aperak` | `NB` or `MSB` | WiM | 55039/55042/55051/55168 | Technical APERAK (45 min, APERAK AHB 1.1 Kap. 2.4.1) — not the business answer |
 | `wim.gesamtvorgang.melden` | `MSB` or `nMSB` | WiM | 21010/21009 | MSBN reports the Gesamtvorgang. On success, the reported day must fit the corridor around the NB’s confirmed date. The final Zuordnung names the reported day (WiM Teil 1 chapter 2.3.2, steps 5–8, pp. 26–29). |
 | `wim.zuordnung.bestaetigen` | `NB` | WiM | 21012 | NB makes the Zuordnung from the reported date, 00:00 Uhr |
@@ -1529,7 +1533,7 @@ and UTILMD AHB Gas 1.2 (6 August 2026), chapter 5.8, p. 72.
 | `gabi.nominierung.senden` | `TK` | GaBi Gas (DVGW) | 70030–70033 | Nominates a gas day: `positionen` state point, direction and `kwh_pro_h` per period |
 | `gabi.nominierung.beantworten` | `NB` · `MGV` | GaBi Gas (DVGW) | 70036 · 70038 · 70039 | Identify the original by `nomination_sender`, gas day and positions. Name `responder` if several local parties qualify. Answer with `entscheidung` `bestaetigt` / `teilweise` / `abgelehnt`, with `bestaetigte_positionen` when curtailed |
 | `gabi.mehrmindermengen.melden` | `NB` | GaBi Gas (DVGW) | 70095 | Reports a Netzkonto's Mehr-/Mindermenge (SSQNOT); `verfahren` `slp` or `rlm` |
-| `geli.lieferbeginn.ablehnen` | `GNB` | GeLi Gas | 44003 | GNB rejects the Anmeldung Netznutzung (`G_0011`) |
+| `geli.lieferbeginn.ablehnen` | `GNB` | GeLi Gas | 44003 | GNB rejects the Anmeldung Netznutzung (`G_0011`). Beside `Z35` it states `lfa_antwortcode` (the LFA's `G_0009` code, `SG4 STS+Z35`) and `beteiligter` (the Altlieferant, `SG12 NAD+VY`); beside `A04` `beteiligter` is the nachfolgende Netzbetreiber; beside `ZC5` it states `lieferbeginn_in_bearbeitung` and `naechste_bearbeitung` (`YYYY-MM-DD`, `SG4 DTM+Z07` / `DTM+Z08`). Under `A03` / `A17` the 44003 names no Marktlokation (UTILMD AHB Gas 1.2 Kap. 5.6, S. 45–47, 65) |
 | `geli.nb-lieferende.bestaetigen` | `LFG` | GeLi Gas | 44008 | LFG confirms the GNB-initiated Lieferende |
 | `geli.beendigung-zuordnung.anfragen` | `GNB` | GeLi Gas | 44010 | Asks the LFA to release the Marktlokation (SD Lieferbeginn Nr. 3, GeLi Gas 3.0 Kap. 3.2.3). The LFA answers 44011/44012 by **Ablauf des 3. WT**; silence releases the Marktlokation. The inquiry carries the 44036 window. Its 44011/44012 must reverse its parties and reference its SG4 Vorgangsnummer in RFF+TN. A confirmed parent application queues the 44037 to the releasing LFA on the day of its 44002 (AWH GeLi Gas 1.2, chapter 2.5.2, steps 4–6, pp. 41–45) |
 | `geli.beendigung-zuordnung.bestaetigen` | `LFG` | GeLi Gas | 44011 | LFA confirms the Abmeldungsanfrage |
@@ -1594,6 +1598,29 @@ Send `malo_id`, `recipient_mp_id` and `effective_date` with each request. A regi
 To answer, send `malo_id`, `codelist` and `code`. Supply `explanation` for A99. A registration confirmation requires `ngz` and `metering` with `msb_mp_id`, `msb_role`, `obis`, `nb_purpose`, `lf_purpose` and `tso_purpose`. When several addressed requests are open at a MaLo, copy one of the returned `open_references` into `market_reference`. The answer echoes the original IDE in RFF+TN. Its own BGM identifies the answer. [UTILMD AHB Strom 2.2, chapter 11, pp. 804–816](https://www.bdew-mako.de/api/downloadFile/12279#page=804)
 
 Makod checks the network-use contract and active LF assignment in marktd before starting an assignment end. For `E_0510`, it checks the LF decision or the expiry of the answer window after evidenced delivery of 55240. [Modell-2 AWH v1.3, chapter 2.1.2, pp. 19–20](https://www.bdew.de/media/documents/Anwendungshilfe_zum_Modell_zwei_BK6-20-160_Version1.3.pdf)
+
+#### What an MSB-Wechsel order and its answer carry
+
+makod checks the finished UTILMD against its Prüfschablone before it writes anything, on `beauftragen` and on both answers. A command that is accepted can be sent; a refusal names each missing fact.
+
+| Order | Facts beside `melo_id` and `process_date` |
+|---|---|
+| Kündigung (55039, 44039) | `kunde`; optional `naechstmoeglich: true` (`DTM+471`) and `messlokationsadresse` |
+| Anmeldung (55042, 44042) | `kunde` with its `anschrift`, `ablesekarte` (who receives the Ablesekarte, with address), `beauftragung: true` (`AGR+9:Z04`, the Versicherung über die Beauftragung; WiM Teil 1 Kap. 2.3.2 Nr. 1) unless the Transaktionsgrund is `ZJ4`; optional `messlokationsadresse` |
+| Ende (55051, 44051) | nothing more; under `ZG9`, `ZH1` or `ZH2` `process_date` is the Zuordnungsbeginn the NB confirmed (`DTM+92`) |
+| Verpflichtungsanfrage (55168, 44168) | `stammdaten`, the Netzbetreiber's record of the Messlokation |
+
+A Gas Anmeldung for a Neuanlage (`E02`) goes out without a Messlokation, so it requires `messlokationsadresse` (UTILMD AHB Gas 1.2 Kap. 6.2, S. 248, `[78]`).
+
+A received order raises `de.mako.engine.process.initiated` for the party that owes its answer — the Netzbetreiber on an Anmeldung or Ende, the Messstellenbetreiber on a Kündigung or Verpflichtungsanfrage — with its `transaktionsgrund`, `naechstmoeglicher_termin`, `beauftragung` and `geraetenummer`. processd [decides it or queues it](@/docs/services/processd.md#msb-module-wim-msb-wechsel-stp).
+
+A received Gas order may name the meter instead of the Messlokation; `melo_id` is then empty in the event. Answer it with the `market_reference` from the event and the `melo_id` you found. The process is found by that Messlokation from then on.
+
+`stammdaten` holds the segments as the column lists them: `lokationen`, `sg6`, `bloecke` (one per `SG8 SEQ`) and `sg12`. A record that names Lokationen must name the Messlokation of the process.
+
+An Ablehnung `Z12` of a Kündigung states three things: `abweichender_termin`, the date the contract can still be terminated to (`DTM+157`); `kuendigungsfrist` in the MIG's code form, such as `03MQ`; and `kuendigungstermin` (`MMDD`) exactly when the Frist ends in `T` (UTILMD AHB Strom 2.2 Kap. 10.1, S. 672, `[16]`/`[35]`). `E17` on an Ende answers only the three Aufhebung reasons.
+
+`bemerkung` stays in the process history. No WiM answer column lists an `FTX`, so the counterparty never receives it.
 
 #### Start a gMSB equipment change or takeover
 
@@ -1708,6 +1735,21 @@ two).
 
 Only fields the ERP owns; MP-IDs are resolved by the engine.
 
+A payload carries the keys its command reads and no other. An unknown or
+misspelt key is refused as `422 invalid_payload` in serde's own words —
+``unknown field `lfa_lieferend`, expected one of `malo_id`, …`` — because a key
+nothing reads would be a setting that does nothing while the command succeeds.
+
+Every answer door — Strom and Gas, NB and LF — takes the same answer body:
+`antwort_code`, and optionally `antwort_tree`, `antwort_codeliste`, `zustimmung`,
+`bemerkung` and `process_id`. A stated tree or Codeliste must name the tree the
+door answers in, a stated `zustimmung` must agree with the code's published
+Cluster, and `process_id` picks the process when two are open on one
+Marktlokation. An `A50` / `A57` Ablehnung also states `dritter_antwortcode` —
+the LFA's own code, restated in `SG4 STS+Z35` (UTILMD AHB Strom Bedingungen
+`[356]` / `[84]`) — and, for an erzeugende Marktlokation, `dritter_referenz_lokation`
+with `dritter_objekt` (`ZW3` / `ZW5`).
+
 | Command | Required ERP payload fields |
 |---------|-----------------------------|
 | `gpke.lieferbeginn.anmelden` | `malo_id`, `lieferbeginn_datum`, `transaktionsgrund` (`E01`/`E03`), `bilanzkreis`, `haushaltskunde`, `enfg_grundlage` (with `enfg_grund` beside `ZF9`), `kunde`; optional `transaktionsgrund_ergaenzung` (`ZW4` default, `ZAP`) and `produktpaket` — no other key¹⁰ |
@@ -1715,15 +1757,16 @@ Only fields the ERP owns; MP-IDs are resolved by the engine.
 | `geli.decommission.notify` | `distribution_grid_order`, `malo_id`, `supplier`, `end`, and `balancing_end` when balancing takes place. Send once for each current or future LF. See AWH GeLi Gas 1.2, ch. 2.3, pp. 29–30 and UTILMD Gas AHB 1.2, ch. 5.4, pp. 36–38. |
 | `geli.eog.anmelden` | `malo_id`, `gv_mp_id`, `process_date`, `bilanzierungsbeginn`, `transaktionsgrund` — nothing else³ |
 | `gpke.eog.bestaetigen` | `malo_id`, `versorgungsart` (ZC9/ZD0/ZE3), `bilanzkreis`, `enfg_grundlage` (ZF9/ZG0/ZG1), `enfg_grund` (ZU5…ZV3, beside ZF9 only)⁹ |
-| `gpke.eog.ablehnen` | `malo_id`, `reason` |
+| `gpke.eog.ablehnen` | `malo_id`, `antwort_code` (an `E_0615` Ablehnungscode); `bemerkung` beside `A99` and with no other code — the 55015 carries `FTX+ACB` under Bedingung `[48]` alone (UTILMD AHB Strom 2.2 Kap. 8.6, S. 127) |
 | `geli.eog.bestaetigen` | `malo_id`, `antwort_code` (`E_3008`), `bilanzkreis`, `abrechnungsintervall_monate` (1, 3, 6 or 12)⁴ |
 | `gpke.neuanlage.anmelden` | `pid` (`55600`/`55601`), `nb_mp_id`, `vertragsbeginn`, `bilanzkreis`; `transaktionsgrund_ergaenzung` (55601: `ZW0`/`ZW2`; 55600: `ZW4`, the default); `tranchengroesse` (`art`, with `wert` for a percentage or TR-ID) beside `ZW2`; on a 55600 `haushaltskunde` and `kunde`; optional `malo_id` where known — no other key |
 | `gpke.neuanlage.bestaetigen` / `.ablehnen` | `malo_id` and/or `process_id`, `antwort_code` (`E_0608`), `bemerkung` with `A99`; on a Bestätigung `transaktionsgrund_ergaenzung`, `geplantes_produktpaket`, `messlokationen`, `malo_msb`, and on a `ZW2` 55603 `tranche` (`tranche_id`, `basis` `ZD1`/`ZD2`/`ZH1`, `prozent` beside `ZD1`). A Bestätigung that names the `malo_id` and none of the Lokationsdaten takes them from marktd — no other key⁵ |
-| `gpke.lieferende.anmelden` | `malo_id`, `lieferende_datum`, `transaktionsgrund`, optional `transaktionsgrund_ergaenzung`¹ |
+| `gpke.lieferende.anmelden` | `malo_id`, `lieferende_datum` (the day after the last supplied day), `transaktionsgrund`, optional `transaktionsgrund_ergaenzung`¹ |
 | `gpke.kuendigung.anmelden` | `malo_id`, `kuendigung_datum`, `lfa_mp_id` — sent to that Altlieferant, never the NB; `STS+7++E03`¹ |
-| `gpke.sperrung.beauftragen` | `malo_id`, `contact`, and exactly one of `earliest_start` (DTM+469) or `court_appointment` (DTM+203). Use an RFC 3339 instant with minute precision. The LF checks the six- or twelve-Werktage lead time (GPKE Teil 2 ch. 3.5.1.2, pp. 105–106). |
-| `gpke.entsperrung.beauftragen` | `malo_id`, `contact`, and `restoration_hours` of `working_hours` or `including_outside_working_hours`. Both orders accept an optional `lf_mp_id` to verify the sender and an optional UUID v4 `order_id` as the original document number. For example, `contact` can be `{"name":"Supply desk","channels":[{"qualifier":"TE","address":"+492211234"}]}` (ORDERS AHB 1.1b ch. 4.3, pp. 25–27). |
-| `gpke.sperrung.stornieren` | `malo_id`, optional `lf_mp_id`, and the original `order_id`, `process_id` or `market_reference` to select the order. The `order_id` also recovers the original after a lost acceptance. The exact process returns `suspension_executed` after the NB reports successful suspension, `suspension_not_executed` for a rejected, failed or cancelled order, or `suspension_outcome_pending` while a cancellation awaits a final outcome. |
+| `gpke.kuendigung.bestaetigen` | `process_id` or `malo_id`, `antwort_code` (`E_0614`), `termin`; on a verbrauchende Marktlokation (`ZW4`) `vorjahresverbrauch_kwh`, whole kWh, `SG9 QTY+Z09` — refused on anything else (UTILMD AHB Strom 2.2 Kap. 8.1, S. 63, Bedingung `[480]`). The 55017 restates the Kündigung's `STS+7` and Ergänzung, names no `SG5`, and a Kündigung „zum nächstmöglichen Termin" is answered in `DTM+471` (S. 60–62) |
+| `gpke.sperrung.beauftragen` · `geli.sperrung.beauftragen` | `malo_id`, `contact`, and exactly one of `earliest_start` (DTM+469) or `court_appointment` (DTM+203). Use an RFC 3339 instant with minute precision. The LF checks the six- or twelve-Werktage lead time (GPKE Teil 2 ch. 3.5.1.2, pp. 105–106; for Gas BDEW-AWH Sperrprozesse Gas V1.0 ch. 3.2.2, p. 8). |
+| `gpke.entsperrung.beauftragen` · `geli.entsperrung.beauftragen` | `malo_id`, `contact`, and `restoration_hours` of `working_hours` or `including_outside_working_hours`. Both orders accept an optional `lf_mp_id` to verify the sender and an optional UUID v4 `order_id` as the original document number. For example, `contact` can be `{"name":"Supply desk","channels":[{"qualifier":"TE","address":"+492211234"}]}` (ORDERS AHB 1.1b ch. 4.3, pp. 25–27). |
+| `gpke.sperrung.stornieren` · `geli.sperrung.stornieren` | `malo_id`, optional `lf_mp_id`, and the original `order_id`, `process_id` or `market_reference` to select the order. The `order_id` also recovers the original after a lost acceptance. The exact process returns `suspension_executed` after the NB reports successful suspension, `suspension_not_executed` for a rejected, failed or cancelled order, or `suspension_outcome_pending` while a cancellation awaits a final outcome. |
 | `gpke.sperrung.bestaetigen` | The original `process_id`, `malo_id`, `lf_mp_id`, `auftragsstatus_qualifier` (`Z37` or `Z38`), `auftragsstatus_code: "Z14"` and the RFC 3339 completion instant `fertigstellung`. |
 | `gpke.sperrung.fehlgeschlagen` | The same original order, parties and operation, with `auftragsstatus_code: "Z13"` and `reason`. Both reports require the matching EBD `pruefschritt_code`. |
 | `gpke.anfrage-sperrung.beantworten` · `geli.anfrage-sperrung.beantworten` | `malo_id`, `antwortcode` (`E_0488` resp. `E_1001`), `freitext` (with `A02`/`A03`), `market_reference` when several orders are open at the MaLo. Copy an address from the process or `open_references`. ORDERS has no `transaction`. |
@@ -1736,18 +1779,22 @@ Only fields the ERP owns; MP-IDs are resolved by the engine.
 | `gpke.konfiguration.beantworten` | `order` (original ORDERS address), `codeliste` (a tree of the ORDRSP column), `antwortcode`, `freitext` (where the code names the problem), `planned_correction_at` (RFC 3339 with minute precision, required for 19130 A06) |
 | `gabi.allokationsliste.abonnieren` | `nb_mp_id`, `document` (unique order number), `month` (`YYYY-MM`) |
 | `gabi.allokationsliste.ablehnen` | `lf_mp_id`, `dokumentennummer` (the 17110's `BGM`), `antwortcode` |
-| `gpke.abrechnung.annehmen` | `rechnung` (BO4E `RECHNUNG`) |
-| `gpke.abrechnung.ablehnen` | `rechnung`, `ablehnungsgrund` |
+| `gpke.abrechnung.annehmen` | `invoice_ref` (the INVOIC's `BGM` number), optional `remadv_ref`, `process_id` |
+| `gpke.abrechnung.ablehnen` | `invoice_ref`, optional `ablehnungsgrund`, `antwort_code` / `antwort_codeliste` / `antwort_befunde`, `remadv_ref`, `remadv_pid`, `process_id` |
 | `geli.lieferbeginn.anmelden` | `malo_id`, `process_date` (YYYYMMDD), `transaktionsgrund`, `bilanzkreis`, `abrechnungsintervall_monate` (1, 3, 6 or 12), `haushaltskunde`, `netznutzungsvertrag` (`LIEFERANT_NB`/`KUNDE_NB`), `netznutzung_zahler` (`LIEFERANT`/`KUNDE`), `gemeinderabatt_prozent`, `kunde`, `ablesekarte` — no other key⁷ |
 | `geli.lieferende.anmelden` | `malo_id`, `process_date` (YYYYMMDD), `transaktionsgrund` (`SG4 STS+7`, Muss; under `ZG9`/`ZH1`/`ZH2` the date is the confirmed Beginn, `DTM+92`) — no other key |
 | `geli.kuendigung.anmelden` | `malo_id`, `process_date`, `lfa_mp_id` — sent to that Altlieferant, never the GNB — no other key |
-| `wim.geraetewechsel.beauftragen` | `melo_id`², `process_date` (YYYYMMDD), `receiver_mp_id`, optional `pid` (default 55042) |
-| `wim.geraetewechsel.bestaetigen` | `melo_id`², optional `antwortcode` (default: the tree's unconditional Zustimmung), `closure_includes_malo` (55052, Z33), `bemerkung`, `abweichender_termin` (required with `Z01`) |
-| `wim.geraetewechsel.ablehnen` | `melo_id`², **`antwortcode`** (`E_0200`/`E_0201`/`E_0202`/`E_0240`), optional `bemerkung`, `abweichender_termin` (required with `Z12`) |
+| `geli.beendigung-zuordnung.bestaetigen` · `geli.kuendigung.bestaetigen` | `process_id` or `malo_id`, `antwort_code`, optional `termin` (`YYYYMMDD`) — the LFA's own Vertragsende, else the Anfrage's date. The 44011 states it in `DTM+93` (UTILMD AHB Gas 1.2 Kap. 5.7, S. 67); the 44017 in the Kündigung's own qualifier, `DTM+93` or `DTM+471` (Kap. 5.3, S. 30–31). No other Gas answer takes a `termin` |
+| `gpke.kuendigung.ablehnen` (55018) · `geli.kuendigung.ablehnen` (44018) | `process_id` or `malo_id`, `antwort_code`, `bemerkung`, and exactly the contract facts of the code: `bestaetigtes_ende` with `bestaetigt_gegenueber` (`kunde` `DTM+Z05`, `lieferant` `DTM+Z06`) beside `A04`/`A05`/`A13`/`A14`, Gas `Z34`; `abweichender_termin` (`DTM+157`) with `kuendigungsfrist` (`DTM+Z01`, such as `03MQ`) beside `A05`/`A06`/`A14`/`A15`, Gas `Z12`. Dates are `YYYY-MM-DD`, the day the end begins. A Strom Frist to a month, quarter, half-year or year end needs the first of a month. No `termin` (UTILMD AHB Strom 2.2 Kap. 8.1, S. 59–61; Gas 1.2 Kap. 5.3, S. 30–32) |
+| `geli.kuendigung.bestaetigen` (44017) | also `vorjahresverbrauch_kwh`, whole kWh, `SG8 SEQ+Z01 SG9 QTY+Z09` (Muss); makod adds the Kunde des LF (`SG12 NAD+Z09`) and the Marktlokationsanschrift (`SG12 NAD+DP`) as marktd holds them on the Kündigung's date and refuses the answer, naming the fact, when marktd lacks one (UTILMD AHB Gas 1.2 Kap. 5.3, S. 33–35). `geli.kuendigung.ablehnen` takes no figure |
+| `wim.geraetewechsel.beauftragen` | **`pid`**, `melo_id`², `process_date` (YYYYMMDD), `receiver_mp_id`, optional `transaktionsgrund` (default `E03`), and the facts its column makes Muss — [see below](#what-an-msb-wechsel-order-and-its-answer-carry) |
+| `wim.geraetewechsel.bestaetigen` | `melo_id`², optional `antwortcode` (default: the tree's unconditional Zustimmung), `stammdaten` (required on 55040, 55043, 55169 and Gas 44040, 44043, 44169), `closure_includes_malo` (55052, `Z33`), `abweichender_termin` (required with `Z01`), `bemerkung` |
+| `wim.geraetewechsel.ablehnen` | `melo_id`², **`antwortcode`** (Strom `E_0200`/`E_0201`/`E_0202`/`E_0240`, Gas `E_2000`/`E_2002`/`E_2005`/`E_2006`), `abweichender_termin` (required with `Z12` and `Z14`), `kuendigungsfrist` and `kuendigungstermin` (with `Z12` on a Kündigung), `bemerkung` |
 | `wim.geraetewechsel.aperak` | `melo_id`², **`positiv`** (`true` = `BGM+312`, `false` = `BGM+313`), optional `reason` |
 | `wim.gesamtvorgang.melden` | `melo_id`², **`erfolgreich`**, **`zuordnungsbeginn`** (YYYYMMDD, on success). Select the outbound 55042 or 44042 by `process_id` or `market_reference` (BGM and IDE). |
 | `wim.zuordnung.bestaetigen` / `.ablehnen` | `melo_id`². Select the inbound 21010 by `process_id` or `market_reference` (BGM and CNI). |
 | `geli.stornierung.bestaetigen` · `geli.stornierung.ablehnen` | Set the receiving `marktrolle` (`GNB` or `LFG`), then supply `requester_mp_id` (44022 sender) and `vorgang_id` (44022 IDE). A refusal also takes `antwortcode` and, for `E14`, `bemerkung`. |
+| `gpke.stornierung.initiieren` | `malo_id`; `pid` (55001, 55004, 55016, 55077, 55600 or 55601) where more than one Anfrage of the Marktlokation awaits its answer |
 | `gpke.stornierung.bestaetigen` | `requester_mp_id` (55022 sender), `document` (BGM number), `vorgang_id` (IDE+24) |
 | `gpke.stornierung.ablehnen` | `requester_mp_id`, `document`, `vorgang_id`, `antwortcode` (`E14`/`Z14`/`ZE1`), `bemerkung` (with `E14` only) |
 | `geli.stammdaten.anfrage.beantworten` | `process_id` when several inquiries name the same point, `malo_id` — or `melo_id` where the Anfrage names a Messlokation (44140, 44162), answered from the Marktlokation marktd assigns it to —, `antwort_code` (a code of the column's Codeliste, table in ⁶); on a 44138 the LF's `abrechnungsintervall_monate` (1/3/6/12), `haushaltskunde`, `kunde` (`vorname`/`nachname` or `organisationsname`, `anschrift`), on a 44151 its `bilanzkreis` — each only where the Anfrage filled its group⁶ |
@@ -1772,7 +1819,12 @@ Only fields the ERP owns; MP-IDs are resolved by the engine.
 | `mabis.abrechnung.daten-einreichen` | `message` (one reviewed IFTSTA) |
 | `mabis.zuordnungsermaechtigung.uebermitteln` | `vorgang` (`aktivierung`/`deaktivierung`), `nb_mp_id`, `lf_mp_id`, `bilanzkreis`, `bilanzierungsgebiet` (EICs), `zeitreihentyp` (`CAV` code), `datum` (`YYYY-MM-DD`), `dokumentennummer` (optional) |
 
-¹ `SG4 STS+7` is Muss on the 55004 and the 55016, Grund and Lokationsart
+¹ `lieferende_datum` and `kuendigung_datum` are the message's `DTM+93`: the
+day the supply or contract ends at its Tagesbeginn (Allgemeine Festlegungen
+6.1d Kap. 3, S. 28–29), **one after the last day it holds**. A supply to
+31.12. is `2027-01-01`. Every end date on a makod command or event reads this
+way; vertragd and marktd store the last day and convert
+(`mako_fristen::ende`). `SG4 STS+7` is Muss on the 55004 and the 55016, Grund and Lokationsart
 Ergänzung each from its column; under `ZG9`/`ZH1`/`ZH2` the 55004 names the
 confirmed Beginn (`DTM+92`). An unstated Ergänzung is the MaLo's own, from its
 MaLo-Ident `energyDirection` (`ZW4` verbrauchende, `ZW3` erzeugende); a Tranche
@@ -2053,7 +2105,7 @@ and no `[[as4.partner]]` entry. Self-addressed by design:
 | 19116, 19117 (ORDRSP Strom / Gas) | header RFF+ON of the addressed 17115/17117 | `gpke-sperrung-lf` / `geli-gas-sperrung-lf` — `ReceiveOrdrsp` |
 | 55001, 55004, 55077 | open the addressed request | `gpke-supplier-change` — `ReceiveUtilmd` |
 | 17116 (MSB role only) | original BGM and addressed parties | `gpke-sperrung-msb` — `ReceiveAnfrage`; 3 WT, a lapse counts as Zustimmung; answered by `gpke.anfrage-sperrung.beantworten` |
-| 17116 Gas (gMSB role only) | original BGM and addressed parties | `geli-gas-sperrung-msb` — `ReceiveAnfrage`; no window (the AWH Sperrprozesse Gas is not mirrored); answered by `geli.anfrage-sperrung.beantworten` |
+| 17116 Gas (gMSB role only) | original BGM and addressed parties | `geli-gas-sperrung-msb` — `ReceiveAnfrage`; 3 WT, a lapse counts as Zustimmung (AWH Sperrprozesse Gas V1.0 ch. 3.2.2, p. 11); answered by `geli.anfrage-sperrung.beantworten` |
 | 17118, 17120–17123, 17128–17131, 17133–17135 (by the receiving role) | identify the order by sender, recipient, PID and BGM DE 1004 | `gpke-konfiguration-aenderung` — `ReceiveAuftrag`; a 17120 opens the NB's 1-WT window |
 | 55016 | spawn by MaLo | `gpke-kuendigung` — `ReceiveKuendigung` |
 | 55013 (E01) | open the E/G’s received announcement | `gpke-eog` — `ReceiveAnmeldung` |
@@ -2608,16 +2660,25 @@ against the release profile.
 `NAD+MS` must be the MP-ID of the role owning the process. Resolution:
 
 1. `payload["sender"]` when the workflow names it.
-2. The PID's sending Marktrolle from the *Anwendungsübersicht
-   Prüfidentifikatoren* 4.0, narrowed by `payload["sparte"]` for shared PIDs
-   (`17115`–`17117`).
+2. For an ORDERS, the declared role Tabelle 1 of the *Anwendungsübersicht
+   Prüfidentifikatoren* 4.0 lets send the PID („Kommunikation von"), in
+   `payload["sparte"]` where the workflow states it and in each of the PID's
+   Sparten otherwise — a cell naming its own Sparte (`17104` „MSB (Gas)")
+   wins. Several declared senders holding different MP-IDs (`17004` is the
+   LF's, the MSB's and the NB's) resolve nothing: the workflow names the
+   sender. `17001`/`17009` are the incoming MSB's (`NMSB`, else `MSB`; `GMSB`).
 3. The deployment's only MP-ID, when it has a single `[[party]]`. With
    several, the message is refused (`MissingField sender`) and dead-lettered
    rather than sent under another Marktrolle's code.
 
-`orders_sender_coverage` pins step 2 for every routed ORDERS PID; `17118`
-(sender: weiterer MSB, GPKE Teil 3) and `17301` (RB HKN-R, receive-only) are
-exempt.
+`orders_sender_coverage` holds step 2 for every routed ORDERS PID: what it
+resolves is always a role the table lets send the PID in that Sparte, and a PID
+exactly one declared role sends always resolves.
+
+Whichever step picks it, the MP-ID's role must be one Tabelle 1 „Kommunikation
+von" names for the PID — a `55001` from the NB's code or a `37001` from a BKV
+is refused (`RenderError::SenderRole`) and dead-lettered, never sent.
+`cargo xtask import-pid-overview` carries the column into `pid-overview.json`.
 
 **Sparte of an interchange** comes from the **recipient MP-ID** (UNB DE 0010):
 every `[[party]]` is one Sparte (Kap. 2.13), so `MpIdRegistry::sparte_of` decides.

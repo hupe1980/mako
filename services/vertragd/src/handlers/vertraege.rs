@@ -445,7 +445,7 @@ fn naechster_kuendigungstermin(
     haushaltskunde: bool,
     stichtag: Option<Date>,
 ) -> domain::Kuendigungsfrist {
-    let mut frist = domain::kuendigungsfrist(
+    let frist = domain::kuendigungsfrist(
         stichtag.unwrap_or_else(heute),
         Vertragsart::from_db(&vertrag.vertragsart),
         haushaltskunde,
@@ -456,8 +456,7 @@ fn naechster_kuendigungstermin(
     if let Some(ende) = vertrag.vertragsende
         && frist.fruehestens < ende
     {
-        frist.fruehestens = ende;
-        frist.frist = format!("{} (Ende der vereinbarten Laufzeit)", frist.frist);
+        return frist.zum_laufzeitende(ende);
     }
     frist
 }
@@ -1046,11 +1045,33 @@ pub async fn widerruf_kuendigung(
     }))
 }
 
+/// The refusal of a Stornierung as the caller sees it: the one business case
+/// is a `409` with a stable code, and a storage failure a `500` that names
+/// an `error_id` and none of its text.
+impl From<pg::StornierungError> for ApiError {
+    fn from(e: pg::StornierungError) -> Self {
+        match e {
+            pg::StornierungError::NichtStornierbar => Self::conflict(
+                "only a contract in ANGELEGT or IN_BEARBEITUNG is storniert; running supply                  ends by Kündigung",
+            )
+            .with_code("vertrag_nicht_stornierbar"),
+            pg::StornierungError::Storage(e) => Self::internal(e),
+        }
+    }
+}
+
 /// `POST /api/v1/vertraege/{id}/stornieren` — cancel before supply began.
 ///
-/// Valid for `ANGELEGT` and `IN_BEARBEITUNG`. A registration still waiting in
-/// the outbound queue is withdrawn with it; one already sent to `processd` has
-/// to be cancelled there, and the response says which case this was.
+/// Valid for `ANGELEGT` and `IN_BEARBEITUNG`; anything else is `409
+/// vertrag_nicht_stornierbar`. An Anmeldung or a Kündigung beim Vorversorger
+/// that has not left yet is withdrawn with it. The contract's status is the
+/// one its components derive, so a component the market refused leaves it
+/// `ABGELEHNT`.
+///
+/// A market process already at its receiver is not withdrawn. It is named
+/// under `marktprozesse_offen` with its `vorgang`, `process_id` and `stand`
+/// (`offen`, or `bestaetigt` for a confirmed Kündigung) and has to be
+/// storniert in `processd`; a component can name two.
 #[utoipa::path(
     post,
     path = "/api/v1/vertraege/{id}/stornieren",
@@ -1061,6 +1082,7 @@ pub async fn widerruf_kuendigung(
         (status = 401, description = "No valid token", body = ApiError),
         (status = 403, description = "Cedar refused the action", body = ApiError),
         (status = 404, body = ApiError),
+        (status = 409, description = "`vertrag_nicht_stornierbar` — the contract is not `ANGELEGT` or `IN_BEARBEITUNG`; `vertrag_ohne_offene_komponente` — it has no component a Stornierung could end", body = ApiError),
     )
 )]
 pub async fn stornieren(
@@ -1070,26 +1092,92 @@ pub async fn stornieren(
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
     authorize(&enforcer, &claims, "stornieren-vertrag", ctx.tenant())?;
-    let vertrag = require_vertrag(&ctx, id).await?;
-    if !matches!(vertrag.status.as_str(), "ANGELEGT" | "IN_BEARBEITUNG") {
-        return Err(ApiError::conflict(format!(
-            "Vertrag im Status '{}' kann nicht storniert werden — nur ANGELEGT oder \
-             IN_BEARBEITUNG; laufende Belieferung wird gekündigt, nicht storniert",
-            vertrag.status
-        )));
+    require_vertrag(&ctx, id).await?;
+    let mut tx = ctx.pool.begin().await.map_err(ApiError::internal)?;
+    let storno = pg::storniere_vertrag_tx(&mut tx, id, ctx.tenant(), claims.sub()).await?;
+    // The announcement rides on the components ended: a Stornierung that ends
+    // none would close the contract and tell nobody.
+    if storno.beendet.is_empty() {
+        return Err(
+            ApiError::conflict("the contract has no component a Stornierung could end")
+                .with_code("vertrag_ohne_offene_komponente"),
+        );
     }
-    pg::storniere_vertrag(&ctx.pool, id, ctx.tenant())
-        .await
-        .map_err(|e| ApiError::conflict(e.to_string()))?;
+    // Every component ends at once, so the product's `cancelled` transition
+    // rides with the last one announced.
+    for (i, k) in storno.beendet.iter().enumerate() {
+        super::inbound::storniert_melden(
+            &ctx,
+            &mut tx,
+            k,
+            &storno.alle,
+            super::inbound::Storniert {
+                anlass: crate::events::StornierungsAnlass::Vertragsstornierung,
+                antwortcode: None,
+                codeliste: None,
+                cause: None,
+                vertrag_storniert: storno.status == "STORNIERT" && i + 1 == storno.beendet.len(),
+            },
+        )
+        .await?;
+    }
+    let offen = marktprozesse_offen_melden(&mut tx, ctx.tenant(), &storno.beendet, None).await?;
+    tx.commit().await.map_err(ApiError::internal)?;
     ok(serde_json::json!({
         "vertrag_id": id,
-        "status": "STORNIERT",
-        "hinweis": if vertrag.status == "IN_BEARBEITUNG" {
-            Some("Bereits an processd übergebene MaKo-Prozesse sind dort zu stornieren.")
-        } else {
+        "status": storno.status,
+        "marktprozesse_offen": offen,
+        "hinweis": if offen.is_empty() {
             None
+        } else {
+            Some("Bereits an processd übergebene MaKo-Prozesse sind dort zu stornieren.")
         },
     }))
+}
+
+/// Announce, in the caller's transaction, each market process the end of
+/// these components left with its receiver — one event per marked process, the
+/// Kündigung's with the answer it rests on — and return them as
+/// `marktprozesse_offen` lists them. `cause` is the inbound event that ended
+/// the component, where one did.
+pub(super) async fn marktprozesse_offen_melden(
+    tx: &mut sqlx::PgConnection,
+    tenant: &str,
+    beendet: &[pg::VertragskomponenteRow],
+    cause: Option<&str>,
+) -> ApiResult<Vec<serde_json::Value>> {
+    use crate::events::{Marktvorgang, StornoMarktprozess};
+    let mut offen = Vec::new();
+    for k in beendet {
+        for v in k.storno_vorgaenge() {
+            // A mark set `BESTAETIGT` rests on the old supplier's answer.
+            let antwort = (v.vorgang == Marktvorgang::KuendigungVorversorger
+                && v.stand != StornoMarktprozess::Offen)
+                .then(|| {
+                    (
+                        k.kuendigung_antwortcode.clone(),
+                        k.kuendigung_codeliste.clone(),
+                    )
+                });
+            let (antwortcode, codeliste) = antwort.unwrap_or_default();
+            crate::events::storno_marktprozess_melden(
+                tx,
+                tenant,
+                k,
+                crate::events::Marktprozessstand {
+                    vorgang: v.vorgang,
+                    stand: v.stand,
+                    antwortcode,
+                    codeliste,
+                    cause,
+                },
+            )
+            .await
+            .map_err(ApiError::Internal)?;
+            offen.push(serde_json::to_value(v).map_err(ApiError::internal)?);
+        }
+    }
+    Ok(offen)
 }
 
 // ── Tarifwechsel ──────────────────────────────────────────────────────────────
@@ -1519,10 +1607,13 @@ pub async fn kuendigung_vorversorger_freigeben(
 }
 
 /// `POST /api/v1/vertraege/{id}/komponenten/{komp}/kuendigung-vorversorger/zurueckziehen`
-/// — withdraw a component whose Anmeldung a refused Kündigung is holding.
+/// — withdraw a component whose Anmeldung is held by the answer to its
+/// Kündigung: refused, storniert, or confirmed for another date.
 ///
-/// Nothing reached the Netzbetreiber, so nothing is sent: the component is
-/// `STORNIERT` and the held Anmeldung dropped.
+/// The Anmeldung never reached the Netzbetreiber, so nothing is sent: the
+/// component is `STORNIERT`, the held Anmeldung dropped and the end announced.
+/// A confirmed Kündigung stays in force at the old supplier; it is recorded
+/// and listed under `marktprozesse_offen`.
 #[utoipa::path(
     post,
     path = "/api/v1/vertraege/{id}/komponenten/{komp}/kuendigung-vorversorger/zurueckziehen",
@@ -1559,13 +1650,15 @@ async fn gehaltene_anmeldung(
     use crate::kuendigung_vorversorger::KuendigungStatus;
     let internal = |e: sqlx::Error| ApiError::Internal(e.into());
     let mut tx = ctx.pool.begin().await.map_err(internal)?;
-    let gehalten: Option<(String, Date, Option<serde_json::Value>)> = sqlx::query_as(
-        "SELECT vorversorger_mp_id, kuendigung_zum, kuendigung_wartende_anmeldung
-           FROM vertragskomponenten
-          WHERE id = $1 AND vertrag_id = $2 AND tenant = $3
-            AND kuendigung_wartende_anmeldung IS NOT NULL
-            AND kuendigung_status IN ('ABGELEHNT','BESTAETIGT')
-          FOR UPDATE",
+    let gehalten: Option<(Date, Option<serde_json::Value>)> = sqlx::query_as(
+        "SELECT k.kuendigung_zum, k.kuendigung_wartende_anmeldung
+           FROM vertragskomponenten k
+           JOIN versorgungsvertraege v ON v.id = k.vertrag_id AND v.tenant = k.tenant
+          WHERE k.id = $1 AND k.vertrag_id = $2 AND k.tenant = $3
+            AND k.status = 'ANGELEGT'
+            AND k.kuendigung_wartende_anmeldung IS NOT NULL
+            AND k.kuendigung_status IN ('ABGELEHNT','BESTAETIGT','STORNIERT')
+          FOR UPDATE OF v, k",
     )
     .bind(komp_id)
     .bind(vertrag_id)
@@ -1573,7 +1666,7 @@ async fn gehaltene_anmeldung(
     .fetch_optional(&mut *tx)
     .await
     .map_err(internal)?;
-    let Some((vorversorger_mp_id, kuendigung_zum, anmeldung)) = gehalten else {
+    let Some((kuendigung_zum, anmeldung)) = gehalten else {
         return Err(ApiError::conflict("this component holds no Anmeldung")
             .with_code("kuendigung_nicht_gehalten"));
     };
@@ -1597,35 +1690,75 @@ async fn gehaltene_anmeldung(
     .execute(&mut *tx)
     .await
     .map_err(internal)?;
+    let mut offen = Vec::new();
     if freigeben {
         super::market::anmeldung_freigeben(
             &mut tx,
             ctx.tenant(),
-            &super::market::Wartend {
-                komp_id,
-                vorversorger_mp_id,
-                kuendigung_zum,
-                anmeldung,
-            },
+            komp_id,
+            anmeldung,
+            kuendigung_zum,
         )
         .await?;
     } else {
         let alle = pg::list_komponenten(&mut *tx, vertrag_id)
             .await
             .map_err(ApiError::Internal)?;
-        pg::update_vertrag_status(
-            &mut *tx,
-            vertrag_id,
-            ctx.tenant(),
-            pg::derive_vertrag_status(&alle),
+        let vertrag_status = pg::derive_vertrag_status(&alle);
+        pg::update_vertrag_status(&mut *tx, vertrag_id, ctx.tenant(), vertrag_status)
+            .await
+            .map_err(ApiError::Internal)?;
+        let k = alle.iter().find(|k| k.id == komp_id).ok_or_else(|| {
+            ApiError::internal(anyhow::anyhow!("the withdrawn component is not listed"))
+        })?;
+        super::inbound::storniert_melden(
+            ctx,
+            &mut tx,
+            k,
+            &alle,
+            super::inbound::Storniert {
+                anlass: crate::events::StornierungsAnlass::Vertragsstornierung,
+                antwortcode: None,
+                codeliste: None,
+                cause: None,
+                vertrag_storniert: vertrag_status == "STORNIERT",
+            },
         )
-        .await
-        .map_err(ApiError::Internal)?;
+        .await?;
+        let markiert = pg::storno_kuendigung_markieren(&mut tx, komp_id)
+            .await
+            .map_err(ApiError::Internal)?;
+        offen =
+            marktprozesse_offen_melden(&mut tx, ctx.tenant(), markiert.as_slice(), None).await?;
     }
     tx.commit().await.map_err(internal)?;
     ok(serde_json::json!({
         "vertrag_id": vertrag_id,
         "komponente_id": komp_id,
         "kuendigung_status": status.as_db(),
+        "marktprozesse_offen": offen,
     }))
+}
+
+#[cfg(test)]
+mod stornierung_error_tests {
+    use super::*;
+
+    /// A storage failure inside the Stornierung — a deadlock against the
+    /// inbound answer, a dropped connection — must not be answered as a
+    /// business conflict carrying the driver's text: the caller would read a
+    /// transient fault as a permanent refusal, and the text names tables.
+    #[test]
+    fn a_storage_failure_is_internal_and_only_the_refusal_is_a_conflict() {
+        let storage = ApiError::from(pg::StornierungError::Storage(anyhow::anyhow!(
+            "deadlock detected on relation versorgungsvertraege"
+        )));
+        assert!(matches!(storage, ApiError::Internal(_)), "{storage:?}");
+        assert_eq!(storage.code(), None);
+
+        let refusal = ApiError::from(pg::StornierungError::NichtStornierbar);
+        assert_eq!(refusal.code(), Some("vertrag_nicht_stornierbar"));
+        let response = axum::response::IntoResponse::into_response(refusal);
+        assert_eq!(response.status(), axum::http::StatusCode::CONFLICT);
+    }
 }

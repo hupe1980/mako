@@ -27,7 +27,9 @@ Marktpartner-ID. MaLo-ID callbacks go to that participant. Retrying with a new
 transaction ID requires the original UUID in `initialTransactionId`.
 
 Answer a Strom Stornierung with the 55022 sender (`requester_mp_id`), BGM
-number (`document`) and IDE transaction (`vorgang_id`).
+number (`document`) and IDE transaction (`vorgang_id`). Withdraw your own
+unanswered Strom Anfrage with `gpke.stornierung.initiieren` and its `malo_id`;
+add `pid` when an Anmeldung and a Kündigung both wait.
 
 For EDIFACT WiM Gerätewechsel, send the same `market_reference` with the APERAK and the business answer. Each has its own set of open requests.
 

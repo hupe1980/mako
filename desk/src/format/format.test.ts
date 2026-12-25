@@ -9,7 +9,7 @@ import {
 } from "./bilanz";
 import type { BusinessDate, Decimal, Instant } from "./brands";
 import { formatBusinessDate, formatInstant, formatInstantUtc } from "./date";
-import { faktKoerper, readMasterData } from "./fakt";
+import { faktenZumCode, faktKoerper, readMasterData } from "./fakt";
 import { band, distance, seit } from "./frist";
 import { formatCent, formatDecimal, formatEuro } from "./money";
 
@@ -155,6 +155,31 @@ describe("antwortTeile", () => {
 });
 
 describe("faktKoerper", () => {
+  it("takes the facts of the chosen code, and those every answer states", () => {
+    const fakten = [
+      { feld: "stammdaten", bezeichnung: "", werte: [] },
+      { feld: "kuendigungsfrist", bezeichnung: "", werte: [], nur_codes: ["Z12"] },
+    ];
+    const felder = (code: string | null) => faktenZumCode(fakten, code).map((f) => f.feld);
+    expect(felder("Z12")).toEqual(["stammdaten", "kuendigungsfrist"]);
+    expect(felder("ZC9")).toEqual(["stammdaten"]);
+    expect(felder(null)).toEqual(["stammdaten"]);
+    expect(faktKoerper(fakten, { kuendigungsfrist: " 03MQ " })).toEqual({
+      kuendigungsfrist: "03MQ",
+    });
+  });
+
+  it("sends the contract facts of an Ablehnung Kündigung", () => {
+    const werte = {
+      bestaetigtes_ende: "2027-01-01",
+      bestaetigt_gegenueber: "lieferant",
+      abweichender_termin: "2027-04-01",
+      kuendigungsfrist: "03MQ",
+    };
+    const fakten = Object.keys(werte).map((feld) => ({ feld, bezeichnung: "", werte: [] }));
+    expect(faktKoerper(fakten, werte)).toEqual(werte);
+  });
+
   it("preserves the reviewed QUOTES text for the decision that requests it", () => {
     const offer = "UNH+1+QUOTES:D:10A:UN:1.3c'\nRFF+AAV:RFQ-1'\nUNT+3+1'\n";
     const fact = { feld: "nachricht", bezeichnung: "QUOTES", werte: [] };
@@ -178,5 +203,14 @@ describe("faktKoerper", () => {
     expect(
       faktKoerper(fakten, { abrechnungsintervall_monate: "12", enfg: "ZF9+ZU6", bilanzkreis: " " }),
     ).toEqual({ abrechnungsintervall_monate: 12, enfg: "ZF9+ZU6" });
+  });
+
+  it("sends the Vorjahresverbrauch as whole kWh and leaves anything else out", () => {
+    const fakten = [{ feld: "vorjahresverbrauch_kwh", bezeichnung: "", werte: [] }];
+    expect(faktKoerper(fakten, { vorjahresverbrauch_kwh: " 3250 " })).toEqual({
+      vorjahresverbrauch_kwh: 3250,
+    });
+    for (const invalid of ["3.250,5", "-1", "1e3", "abc"])
+      expect(faktKoerper(fakten, { vorjahresverbrauch_kwh: invalid })).toEqual({});
   });
 });

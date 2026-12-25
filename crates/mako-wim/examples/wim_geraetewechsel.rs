@@ -241,6 +241,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let envs = process
         .run(
             DeviceChangeCommand::ReceiveUtilmd {
+                naechstmoeglich: false,
+                beauftragung: false,
+
                 document_number: document_number.clone(),
                 transaktionsgrund: Some("E03".to_owned()),
                 pid,
@@ -399,11 +402,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let antwort_envs = process
         .run(
             DeviceChangeCommand::DispatchAntwort {
+                messlokation: None,
                 bestaetigt: true,
                 antwort_code: "E15".to_owned(),
                 bemerkung: None,
                 closure_includes_malo: None,
                 abweichender_termin: None,
+                vertragsbindung: None,
+                stammdaten: None,
             },
             RunOptions::system(),
         )
@@ -494,6 +500,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let guard_err = process
         .run(
             DeviceChangeCommand::ReceiveUtilmd {
+                naechstmoeglich: false,
+                beauftragung: false,
+
                 document_number: document_number.clone(),
                 transaktionsgrund: Some("E03".to_owned()),
                 pid,

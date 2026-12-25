@@ -141,7 +141,7 @@ fn non_split_pid_is_sparte_independent() {
     assert_eq!(resolve_workflow(&router, &reg, 99999, STROM_NB), None);
 }
 
-/// The Gas fallback for a 29001 is the 31011 payer. An addressed original selects its own family.
+/// The router keys a 29001 on the recipient's Sparte only; ingest selects the family by the answered invoice.
 #[test]
 fn the_comdis_ablehnung_follows_the_recipients_sparte() {
     use mako_engine::marktrolle::DeploymentRoles;

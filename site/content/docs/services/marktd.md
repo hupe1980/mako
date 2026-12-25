@@ -1043,7 +1043,9 @@ in Fall b, when the Altlieferant answered with an earlier Lieferende (`E_0624`
 `A34`, EBD 4.3 Kap. 6.6.3; GPKE Teil 2 Kap. 2.1.2 Nr. 4). The NB's own
 `gpke-supplier-change` queues a `ProcessCompleted` beside each Anmeldung answer
 (55002/55003/55078/55080), and on a Fall-b Bestätigung it carries that
-Lieferende as `lfa_lieferende` next to the Zuordnungsbeginn. Both emit `gap-detected` with
+Lieferende as `lfa_lieferende` next to the Zuordnungsbeginn. An end date on a
+makod event names the day the supply ends at its Tagesbeginn; marktd stores
+the day before it as the inclusive `zuordnungsende` and `lieferende`. Both emit `gap-detected` with
 `gap_from`/`gap_until`; `processd` resolves the Grundversorger and dispatches
 `gpke.eog.anmelden` (UTILMD 55013).
 
@@ -1094,8 +1096,25 @@ A completion event carrying a master-data patch for that reply returns HTTP 422
 
 
 `data.objekt` selects the typed-column patch; each present field overwrites its
-column, the JSONB and `version` are untouched, and an object not held locally is
-a no-op.
+column, and the JSONB and `version` are untouched.
+
+Only the object's Verantwortlicher changes it. `data.sender` must hold, on
+every day the change takes effect — the Änderungsdatum, or each Zeitraum's
+begin of a Lokationsbündel, whose 55173 / 55175 carries no `DTM+157` — the
+role the Anwendungsübersicht der Prüfidentifikatoren names
+as the PID's „Kommunikation von" (`edi_energy::kommunikation`), for a
+Marktlokation the object belongs to — its own, the one its row names, or one
+the Lokationszuordnung graph joins to it that day:
+
+| Role | Recorded in |
+|---|---|
+| `NB` | a network contract valid that day, `malo_grid`, `versorgungsstatus`, a Netzlokation's own `nb_mp_id` |
+| `LF` | a running `lf_zuordnung`, the Netznutzer of a network contract valid that day |
+| `MSB` | the dated `melo_msb_zuordnungen` of the Messlokation or of one its Marktlokationen hold, `versorgungsstatus` |
+
+Anyone else — including the sender of a change to an object marktd does not
+hold — gets `403`, which makod dead-letters instead of redelivering. A Paket
+change is authorised by its signed receipt instead (below).
 
 | `objekt` | Table | Beyond the plain columns |
 |---|---|---|
@@ -1105,9 +1124,17 @@ a no-op.
 | `TECHNISCHE_RESSOURCE` | `technische_ressourcen` | `nutzung` (`CCI+7059`), `verbrauchsart` (`CAV+7111`), `ist_fernschaltbar` |
 | `STEUERBARE_RESSOURCE` | `steuerbare_ressourcen` | Konfigurationsprodukte, **replaced**: one per `SG8 SEQ+Z79` (`PIA+5`, `CAV+Z91`/`ZF0`, `CCI+Z66`) |
 | `TRANCHE` | `tranche` | — |
+| `LOKATIONSBUENDEL` | `malo`, `melo`, `nelo`, `technische_ressourcen`, `lokationszuordnungen` | Structure code and Objektcodes (55173 / 55175), per Verwendungszeitraum |
 
-It emits `de.mako.markt.malo.stammdaten-geaendert` for a MaLo and
-`de.mako.markt.stammdaten.geaendert` otherwise.
+A Lokationsbündel changes from each Zeitraum's begin (`DTM+Z25`): the edges
+between its objects carry the new structure code from that day, and a read of an
+earlier day keeps the old one. An Objektcode is undated, so the last Zeitraum's
+holds. `RFF+Z39` clears both. makod answers a message that breaks the AHB with an
+APERAK `Z29`. It holds a `RFF+Z53` „Keine Daten" Zeitraum, or several structures
+in one Zeitraum, in its dead letters for the operator.
+
+It emits `de.mako.markt.malo.stammdaten-geaendert` for a MaLo and the
+Lokationsbündel, and `de.mako.markt.stammdaten.geaendert` otherwise.
 
 ### Reading it
 

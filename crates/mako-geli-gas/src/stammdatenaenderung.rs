@@ -1106,6 +1106,7 @@ fn apply_outbox(
             "pid":              data.pruefidentifikator.as_u32(),
             "malo_id":          data.location_id.as_str(),
             "objekt":           "MARKTLOKATION",
+            "sender":           data.sender.as_str(),
             "aenderungsdatum":  data.aenderungsdatum,
             "stammdaten_patch": patch,
             "accepted":         true,

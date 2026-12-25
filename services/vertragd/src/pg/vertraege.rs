@@ -7,6 +7,8 @@ use time::Date;
 use uuid::Uuid;
 
 use super::{RahmenvertragRow, VersorgungsvertragRow, VertragskomponenteRow};
+use crate::events::{Marktvorgang, StornoMarktprozess};
+use crate::kuendigung_vorversorger::{KuendigungStatus, Marktlage, storno_marken};
 use crate::{domain, outbound};
 
 // ── Input types ───────────────────────────────────────────────────────────────
@@ -1699,6 +1701,11 @@ pub async fn beende_komponenten(
             .fetch_all(&mut *tx)
             .await?;
 
+    // The NB and the reading are told the day the supply ends at its
+    // Tagesbeginn; `lieferende` is the last supplied day.
+    let zum = mako_fristen::ende::LetzterTag::new(lieferende)
+        .ende_zum()
+        .ok_or_else(|| anyhow::anyhow!("lieferende {lieferende} has no following day"))?;
     let mut dispatched = Vec::new();
     let mut direkt_beendet = Vec::new();
     for k in komponenten
@@ -1711,12 +1718,12 @@ pub async fn beende_komponenten(
                 // depend on the Lieferende reaching the NB, so it is its own
                 // task — a processd outage must not cost the customer the
                 // reading their Schlussrechnung is built from.
-                let ablesung = outbound::ablesung(k.id, malo_id, &k.sparte, true, lieferende);
+                let ablesung = outbound::ablesung(k.id, malo_id, &k.sparte, true, zum.tag());
                 // Superseding, not plain enqueue: a Kündigung widerrufen and
                 // re-issued to a different date must replace the reading order
                 // it scheduled, not sit behind it.
                 outbound::enqueue_superseding(&mut *tx, &vertrag.tenant, &ablesung).await?;
-                let task = outbound::lieferende(k.id, &k.sparte, malo_id, lieferende, grund);
+                let task = outbound::lieferende(k.id, &k.sparte, malo_id, zum, grund);
                 // Superseding for the same reason: the key carries the date,
                 // and a task for another date that is still queued is obsolete.
                 outbound::enqueue_superseding(&mut *tx, &vertrag.tenant, &task).await?;
@@ -1800,7 +1807,7 @@ pub async fn widerruf_kuendigung(
     }
 
     // The Lieferende UTILMD and the Schlussablesung this Kündigung queued are
-    // parked with it, as `storniere_vertrag` parks its registration: left
+    // parked with it, as `storniere_vertrag_tx` parks its registration: left
     // armed, the worker de-registers a customer whose termination was
     // withdrawn. The dedupe key is released with the park, so a Kündigung
     // re-issued to the same date queues again instead of colliding with the
@@ -1878,74 +1885,355 @@ pub struct WiderrufResult {
     pub lieferende_bereits_versandt: Vec<Uuid>,
 }
 
-/// Cancel a contract that has not yet gone into supply.
+/// Why [`storniere_vertrag_tx`] did not cancel.
+#[derive(Debug)]
+pub enum StornierungError {
+    /// The contract is not `ANGELEGT` or `IN_BEARBEITUNG`: supply that runs
+    /// is ended by a Kündigung, and an ended contract is not ended twice.
+    NichtStornierbar,
+    Storage(anyhow::Error),
+}
+
+impl std::fmt::Display for StornierungError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NichtStornierbar => f.write_str("the contract is not ANGELEGT or IN_BEARBEITUNG"),
+            Self::Storage(e) => write!(f, "{e:#}"),
+        }
+    }
+}
+
+impl std::error::Error for StornierungError {}
+
+impl StornierungError {
+    /// The failure as a storage error, for a caller that has already
+    /// established the contract's status under a lock.
+    #[must_use]
+    pub fn into_storage(self) -> anyhow::Error {
+        match self {
+            Self::Storage(e) => e,
+            refusal @ Self::NichtStornierbar => anyhow::Error::new(refusal),
+        }
+    }
+}
+
+impl From<anyhow::Error> for StornierungError {
+    fn from(e: anyhow::Error) -> Self {
+        Self::Storage(e)
+    }
+}
+
+impl From<sqlx::Error> for StornierungError {
+    fn from(e: sqlx::Error) -> Self {
+        Self::Storage(e.into())
+    }
+}
+
+/// What a contract's Stornierung left behind.
+#[derive(Debug)]
+pub struct Stornierung {
+    /// The contract's stored status after it — what [`derive_vertrag_status`]
+    /// gives its components, stored by [`update_vertrag_status`] as on the
+    /// market's confirmed Stornierung of an Anmeldung: `STORNIERT`, or
+    /// `ABGELEHNT` where the market had refused a component. Where a
+    /// component's supply already ended the derived status is `ABGELAUFEN`,
+    /// which only the closing worker stores, with its event — the contract
+    /// keeps the status it had until then.
+    pub status: String,
+    /// The components it ended, each with the marks of the market processes
+    /// still with their receivers ([`storno_marken`]).
+    pub beendet: Vec<VertragskomponenteRow>,
+    /// Every component of the contract, as the Stornierung left them.
+    pub alle: Vec<VertragskomponenteRow>,
+}
+
+/// Cancel a contract that has not yet gone into supply, inside the caller's
+/// transaction, recording `aktor` as the credential that did it. The caller
+/// owes each ended component its announcement in that transaction.
 ///
-/// The guard lives in SQL, not only in the handler, so no other caller can
-/// bypass it: a contract in AKTIV/TEILERFUELLUNG carries a confirmed MaKo
+/// The guard lives in SQL, not only in the handler, so no caller can bypass
+/// it: a contract in AKTIV/TEILERFUELLUNG carries a confirmed MaKo
 /// commitment, and cancelling it here would contradict the NB-confirmed
 /// Lieferbeginn — that path is Kündigung, not Stornierung.
 ///
+/// Only a component still waiting on its Anmeldung ends: one the market
+/// already answered keeps that answer, so a refused component stays
+/// `ABGELEHNT`, its order item stays `failed`, and the contract ends
+/// `ABGELEHNT` rather than `STORNIERT`. The contract's status follows its
+/// components ([`Stornierung::status`]).
+///
+/// An ended component holds nothing releasable: its Anmeldung and its
+/// Kündigung beim Vorversorger still in the queue are parked, and the
+/// Anmeldung held for the Kündigung's answer is dropped.
+///
+/// The Stornierung of a contract withdraws no market process. Each one of an
+/// ended component that is with its receiver is marked ([`storno_marken`]) —
+/// `storno_anmeldung` for the Anmeldung, `storno_kuendigung` for the
+/// Kündigung beim Vorversorger, both where both are — and without the mark
+/// the receiver's later answer meets a component nobody is waiting on.
+///
 /// # Errors
 ///
-/// Refuses a contract already in supply.
-pub async fn storniere_vertrag(pool: &PgPool, id: Uuid, tenant: &str) -> Result<()> {
-    let mut tx = pool.begin().await?;
-    storniere_vertrag_tx(&mut tx, id, tenant).await?;
-    tx.commit().await?;
-    Ok(())
-}
-
-/// [`storniere_vertrag`] inside the caller's transaction — the Widerruf
-/// before Lieferbeginn runs it beside its own record.
-///
-/// # Errors
-///
-/// Refuses a contract already in supply.
+/// [`StornierungError::NichtStornierbar`] for a contract that is not
+/// `ANGELEGT` or `IN_BEARBEITUNG`; storage errors otherwise.
 pub async fn storniere_vertrag_tx(
     tx: &mut sqlx::PgConnection,
     id: Uuid,
     tenant: &str,
-) -> Result<()> {
-    let updated = sqlx::query(
-        "UPDATE versorgungsvertraege SET status = 'STORNIERT', completed_at = now(), updated_at = now()
-         WHERE id = $1 AND tenant = $2
-           AND status IN ('ANGELEGT','IN_BEARBEITUNG')",
+    aktor: &str,
+) -> Result<Stornierung, StornierungError> {
+    // The guard and the actor in one statement, which also locks the contract
+    // against the inbound answer for the rest of the transaction.
+    let vorher: Option<String> = sqlx::query_scalar(
+        "UPDATE versorgungsvertraege
+            SET storniert_von = $3, storniert_am = now(), updated_at = now()
+          WHERE id = $1 AND tenant = $2
+            AND status IN ('ANGELEGT','IN_BEARBEITUNG')
+          RETURNING status",
     )
     .bind(id)
     .bind(tenant)
-    .execute(&mut *tx)
+    .bind(aktor)
+    .fetch_optional(&mut *tx)
     .await?;
-    if updated.rows_affected() == 0 {
-        anyhow::bail!(
-            "Stornierung refused: contract is not in ANGELEGT/IN_BEARBEITUNG \
-             (active supply must be terminated via Kündigung)"
-        );
+    let Some(vorher) = vorher else {
+        return Err(StornierungError::NichtStornierbar);
+    };
+    type Offen = (Uuid, bool, Option<String>, bool, bool);
+    let offene: Vec<Offen> = sqlx::query_as(
+        "SELECT id, mako_process_id IS NOT NULL, kuendigung_status,
+                kuendigung_process_id IS NOT NULL, kuendigung_bestaetigt_zum IS NOT NULL
+           FROM vertragskomponenten
+          WHERE vertrag_id = $1 AND tenant = $2 AND status IN ('ANGELEGT','ANGEMELDET')
+          ORDER BY created_at, id
+            FOR UPDATE",
+    )
+    .bind(id)
+    .bind(tenant)
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut beendet = Vec::with_capacity(offene.len());
+    for (komp_id, anmeldung_gesendet, kuendigung, kuendigung_gesendet, kuendigung_bestaetigt) in
+        offene
+    {
+        let kuendigung = match kuendigung.as_deref() {
+            None => None,
+            Some(status) => Some(KuendigungStatus::from_db(status).ok_or_else(|| {
+                anyhow::anyhow!("component {komp_id} carries kuendigung_status {status:?}")
+            })?),
+        };
+        let marken = storno_marken(Marktlage {
+            anmeldung_gesendet,
+            kuendigung,
+            kuendigung_gesendet,
+            kuendigung_bestaetigt,
+        });
+        let row: VertragskomponenteRow = sqlx::query_as(
+            "UPDATE vertragskomponenten
+                SET status = 'STORNIERT', updated_at = now(),
+                    kuendigung_wartende_anmeldung = NULL,
+                    storno_anmeldung = $2, storno_kuendigung = $3
+              WHERE id = $1
+              RETURNING *",
+        )
+        .bind(komp_id)
+        .bind(marken.anmeldung.map(StornoMarktprozess::as_db))
+        .bind(marken.kuendigung.map(StornoMarktprozess::as_db))
+        .fetch_one(&mut *tx)
+        .await?;
+        beendet.push(row);
     }
-    sqlx::query(
-        r"UPDATE vertragskomponenten
-          SET status = 'STORNIERT', updated_at = now()
-          WHERE vertrag_id = $1
-            AND tenant = $2
-            AND status NOT IN ('AKTIV','BEENDET','BESTAETIGT','STORNIERT')",
-    )
-    .bind(id)
-    .bind(tenant)
-    .execute(&mut *tx)
-    .await?;
-    // A registration that has not left the queue yet must not leave it now:
-    // the customer cancelled before supply began, so there is nothing to
-    // register. One that already reached processd is the operator's to cancel
-    // there — which is exactly what the response says.
+    let alle = list_komponenten(&mut *tx, id).await?;
+    let abgeleitet = derive_vertrag_status(&alle);
+    let status = if update_vertrag_status(&mut *tx, id, tenant, abgeleitet).await? {
+        abgeleitet.to_owned()
+    } else {
+        vorher
+    };
+    // Neither message may leave the queue now: the customer cancelled before
+    // supply began, so there is nothing to register, and a Kündigung sent
+    // for it would end the old supply contract with no new one behind it.
     outbound::park(
         &mut *tx,
         tenant,
         id,
-        &[outbound::TaskKind::Lieferbeginn],
+        &[
+            outbound::TaskKind::Lieferbeginn,
+            outbound::TaskKind::KuendigungVorversorger,
+        ],
         false,
         "Vertrag storniert vor Lieferbeginn",
     )
     .await?;
-    Ok(())
+    Ok(Stornierung {
+        status,
+        beendet,
+        alle,
+    })
+}
+
+/// Mark the Kündigung beim Vorversorger of a component that ended `STORNIERT`
+/// other than by [`storniere_vertrag_tx`] — its held Anmeldung withdrawn, or
+/// the Stornierung of its Anmeldung confirmed. The rule is the same
+/// ([`storno_marken`]): a Kündigung still unanswered, or one whose
+/// confirmation stands, ends the customer's old contract with no new one
+/// behind it. The component is returned where a mark was set; the caller owes
+/// the announcement in its transaction.
+///
+/// # Errors
+///
+/// Propagates storage errors.
+pub async fn storno_kuendigung_markieren(
+    conn: &mut sqlx::PgConnection,
+    komp_id: Uuid,
+) -> Result<Option<VertragskomponenteRow>> {
+    let lage: Option<(String, bool, bool)> = sqlx::query_as(
+        "SELECT kuendigung_status, kuendigung_process_id IS NOT NULL,
+                kuendigung_bestaetigt_zum IS NOT NULL
+           FROM vertragskomponenten
+          WHERE id = $1 AND status = 'STORNIERT' AND storno_kuendigung IS NULL
+            AND kuendigung_status IS NOT NULL
+            FOR UPDATE",
+    )
+    .bind(komp_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((status, kuendigung_gesendet, kuendigung_bestaetigt)) = lage else {
+        return Ok(None);
+    };
+    let kuendigung = KuendigungStatus::from_db(&status).ok_or_else(|| {
+        anyhow::anyhow!("component {komp_id} carries kuendigung_status {status:?}")
+    })?;
+    let marken = storno_marken(Marktlage {
+        anmeldung_gesendet: false,
+        kuendigung: Some(kuendigung),
+        kuendigung_gesendet,
+        kuendigung_bestaetigt,
+    });
+    let Some(marke) = marken.kuendigung else {
+        return Ok(None);
+    };
+    Ok(sqlx::query_as(
+        "UPDATE vertragskomponenten SET storno_kuendigung = $2, updated_at = now()
+          WHERE id = $1 RETURNING *",
+    )
+    .bind(komp_id)
+    .bind(marke.as_db())
+    .fetch_optional(&mut *conn)
+    .await?)
+}
+
+/// Move the mark of market process `vorgang` on a component the contract
+/// ended to `stand` when its receiver answers
+/// ([`StornoMarktprozess::bewegt_sich_nach`]). `false` when the component
+/// carries no such mark or it already stands there or beyond, so a repeated
+/// answer records nothing twice. The other process's mark is not touched.
+///
+/// # Errors
+///
+/// Propagates storage errors.
+pub async fn storno_marke_fortschreiben(
+    conn: &mut sqlx::PgConnection,
+    komp_id: Uuid,
+    vorgang: Marktvorgang,
+    stand: StornoMarktprozess,
+) -> Result<bool> {
+    let marken: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT storno_anmeldung, storno_kuendigung FROM vertragskomponenten
+          WHERE id = $1 AND status = 'STORNIERT' FOR UPDATE",
+    )
+    .bind(komp_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let bisher = marken
+        .and_then(|(anmeldung, kuendigung)| match vorgang {
+            Marktvorgang::Anmeldung => anmeldung,
+            Marktvorgang::KuendigungVorversorger => kuendigung,
+        })
+        .as_deref()
+        .and_then(StornoMarktprozess::from_db);
+    if !bisher.is_some_and(|bisher| bisher.bewegt_sich_nach(stand)) {
+        return Ok(false);
+    }
+    let update = match vorgang {
+        Marktvorgang::Anmeldung => sqlx::query(
+            "UPDATE vertragskomponenten SET storno_anmeldung = $2, updated_at = now()
+              WHERE id = $1",
+        ),
+        Marktvorgang::KuendigungVorversorger => sqlx::query(
+            "UPDATE vertragskomponenten SET storno_kuendigung = $2, updated_at = now()
+              WHERE id = $1",
+        ),
+    };
+    update
+        .bind(komp_id)
+        .bind(stand.as_db())
+        .execute(&mut *conn)
+        .await?;
+    Ok(true)
+}
+
+/// Record processd's process on a component the contract ended while its
+/// Anmeldung was being delivered, and mark that process `OFFEN`. `None`
+/// unless the component is `STORNIERT` and names no Anmeldung yet.
+///
+/// # Errors
+///
+/// Propagates storage errors.
+pub async fn storno_anmeldung_nachtragen(
+    executor: impl sqlx::PgExecutor<'_>,
+    komp_id: Uuid,
+    process_id: &str,
+) -> Result<Option<VertragskomponenteRow>> {
+    Ok(sqlx::query_as(
+        "UPDATE vertragskomponenten
+            SET mako_process_id = $2, storno_anmeldung = $3, updated_at = now()
+          WHERE id = $1 AND status = 'STORNIERT' AND mako_process_id IS NULL
+          RETURNING *",
+    )
+    .bind(komp_id)
+    .bind(process_id)
+    .bind(StornoMarktprozess::Offen.as_db())
+    .fetch_optional(executor)
+    .await?)
+}
+
+/// Record processd's process of a Kündigung beim Vorversorger on its
+/// component. A component the contract ended while that Kündigung was being
+/// delivered is marked `OFFEN` and returned: the Kündigung is with the old
+/// supplier, so a person storniert it there.
+///
+/// # Errors
+///
+/// Propagates storage errors.
+pub async fn kuendigung_process_nachtragen(
+    conn: &mut sqlx::PgConnection,
+    komp_id: Uuid,
+    process_id: &str,
+) -> Result<Option<VertragskomponenteRow>> {
+    sqlx::query(
+        "UPDATE vertragskomponenten
+            SET kuendigung_process_id = $2, updated_at = now()
+          WHERE id = $1 AND kuendigung_process_id IS NULL",
+    )
+    .bind(komp_id)
+    .bind(process_id)
+    .execute(&mut *conn)
+    .await?;
+    Ok(sqlx::query_as(
+        "UPDATE vertragskomponenten
+            SET storno_kuendigung = $3, updated_at = now()
+          WHERE id = $1 AND kuendigung_process_id = $2
+            AND status = 'STORNIERT' AND storno_kuendigung IS NULL
+            AND kuendigung_status = $4
+          RETURNING *",
+    )
+    .bind(komp_id)
+    .bind(process_id)
+    .bind(StornoMarktprozess::Offen.as_db())
+    .bind(KuendigungStatus::Ausstehend.as_db())
+    .fetch_optional(&mut *conn)
+    .await?)
 }
 
 // ── Tarifwechsel / Preisgarantie ─────────────────────────────────────────────
@@ -2018,6 +2306,11 @@ mod tests {
             lieferende: None,
             status: status.into(),
             mako_process_id: None,
+            kuendigung_process_id: None,
+            kuendigung_antwortcode: None,
+            kuendigung_codeliste: None,
+            storno_anmeldung: None,
+            storno_kuendigung: None,
             abgelehnt_erc: None,
             abgelehnt_reason: None,
             ablese_auftrag_id: None,

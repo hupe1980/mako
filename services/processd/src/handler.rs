@@ -153,22 +153,32 @@ pub async fn handle_webhook(
             .with_code("request_receipt_invalid")
             .into_response();
     }
-    #[cfg(feature = "role-msb")]
+    // An MSB-Wechsel order addresses one of this deployment's roles: the NB on
+    // an Anmeldung and an Ende, the MSB on the other two.
+    #[cfg(any(
+        feature = "role-nb-strom",
+        feature = "role-nb-gas",
+        feature = "role-msb"
+    ))]
     if ce_type == mako_events::mako::PROCESS_INITIATED
-        && matches!(routed_pid, Some(55_168 | 44_168))
+        && let Some(pid) = routed_pid
+        && mako_wim::DEVICE_CHANGE_PIDS.contains(&pid)
     {
         if event["makopid"] != event["data"]["pid"]
             || event["makoworkflow"] != "wim-device-change"
             || crate::msb_module::MsbWechselPayload::parse(&event).is_none()
         {
-            return mako_service::ApiError::unprocessable("invalid gMSB inquiry identity")
+            return mako_service::ApiError::unprocessable("invalid MSB-Wechsel order identity")
                 .with_code("assignment_receipt_invalid")
                 .into_response();
         }
-        if !event["data"]["own_mp_id"]
-            .as_str()
-            .is_some_and(|p| state.identitaet.is_msb(p))
-        {
+        if !event["data"]["own_mp_id"].as_str().is_some_and(|p| {
+            if msb_module::NB_ANSWERED_PIDS.contains(&pid) {
+                state.identitaet.is_nb(p)
+            } else {
+                state.identitaet.is_msb(p)
+            }
+        }) {
             return StatusCode::NO_CONTENT.into_response();
         }
     }
@@ -460,21 +470,8 @@ pub async fn handle_webhook(
         #[cfg(feature = "role-msb")]
         answerable.extend_from_slice(msb_module::MSB_ANSWERED_PIDS);
 
-        // The recipient check only applies to the PIDs addressed *to the NB*
-        // (55042 / 55051): those carry `grid_operator`, so a message for
-        // another operator on a shared bus can be told apart. The MSB-answered
-        // PIDs (55039 MSBN → MSBA, 55168 NB → gMSB) name the NB as the *sender*
-        // or not at all, so filtering them on `nb_mp_id` would drop every one
-        // this deployment legitimately receives.
-        let addressed_here = |p: &msb_module::MsbWechselPayload| {
-            !msb_module::NB_ANSWERED_PIDS.contains(&p.pid)
-                || p.nb_mp_id.is_empty()
-                || state.identitaet.is_nb(&p.nb_mp_id)
-        };
-
         if answerable.contains(&pid)
-            && let Some(payload) =
-                msb_module::MsbWechselPayload::parse(&event).filter(addressed_here)
+            && let Some(payload) = msb_module::MsbWechselPayload::parse(&event)
         {
             let queue = crate::pg::PgApprovalQueue::new(state.pool.clone());
             return match msb_module::handle_msb_wechsel(

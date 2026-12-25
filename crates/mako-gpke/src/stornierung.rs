@@ -1,10 +1,13 @@
 //! GPKE Stornierung — cancellation of a still unanswered request (PIDs 55022–55024).
 //!
-//! A party to an Ursprungsnachricht — in this workflow the LF that sent an
-//! Anmeldung, Abmeldung or Kündigung to the NB — cancels it with a UTILMD
-//! Strom 55022 „Anfrage nach Stornierung". The receiver answers „zurück an den
+//! A party to an Ursprungsnachricht — the LF that sent an Anmeldung, Abmeldung
+//! or Kündigung — cancels it with a UTILMD Strom 55022 „Anfrage nach
+//! Stornierung". This workflow is the receiver's side: it takes the 55022 and
+//! sends the answer. The LF's side — sending the 55022 and recording the
+//! 55023 / 55024 on its own Anfrage — is [`crate::lf_stornierung`]. The
+//! receiver answers „zurück an den
 //! Absender" with a **UTILMD** of its own (UTILMD AHB Strom 2.2 Kap. 9.6
-//! „Stornierungsmeldung", S. 782–787):
+//! „Stornierungsmeldung", S. 666–668):
 //! - 55023 „Bestätigung Anfrage Stornierung" — `SG4 STS+E01` from Codeliste
 //!   `S_0086`, whose only code is `E15` „Zustimmung ohne Korrekturen";
 //! - 55024 „Ablehnung Anfrage Stornierung" — `SG4 STS+E01` from Codeliste

@@ -59,8 +59,8 @@ use mako_gabi_gas::{
 };
 use mako_geli_gas::{
     GeliGasDatenabrufWorkflow, GeliGasLfAnmeldungWorkflow, GeliGasMsconsWorkflow,
-    GeliGasPartinWorkflow, GeliGasSperrprozesseInvoicWorkflow, GeliGasSperrungLfWorkflow,
-    GeliGasSperrungNbWorkflow, GeliGasStornierungWorkflow, GeliGasSupplierChangeWorkflow,
+    GeliGasPartinWorkflow, GeliGasSperrprozesseInvoicWorkflow, GeliGasSperrungNbWorkflow,
+    GeliGasStornierungWorkflow, GeliGasSupplierChangeWorkflow,
 };
 use mako_gpke::{
     GpkeAbrechnungWorkflow, GpkeAllokationslisteWorkflow, GpkeAnfrageBestellungWorkflow,
@@ -68,7 +68,7 @@ use mako_gpke::{
     GpkeDatenabrufMsbWorkflow, GpkeDatenabrufWorkflow, GpkeGeschaeftsdatenanfrageWorkflow,
     GpkeKonfigurationAenderungWorkflow, GpkeLfAbmeldungWorkflow, GpkeLfAnmeldungWorkflow,
     GpkeMesswerteLieferungWorkflow, GpkeNeuanlageWorkflow, GpkePartinWorkflow,
-    GpkeSperrungLfWorkflow, GpkeSperrungMsbWorkflow, GpkeSperrungWorkflow, GpkeStornierungWorkflow,
+    GpkeSperrungMsbWorkflow, GpkeSperrungWorkflow, GpkeStornierungWorkflow,
     GpkeSupplierChangeWorkflow, GpkeUtiltsWorkflow,
 };
 use mako_mabis::{MabisBillingWorkflow, MabisClearinglisteWorkflow};
@@ -1351,11 +1351,19 @@ impl EdifactIngestDispatcher {
         let outcome = match outcome {
             Ok(
                 skipped @ IngestOutcome::Skipped {
+                    workflow_name: label,
                     reason: "process_not_found",
-                    ..
                 },
             ) if !matches!(receipt, Some(IngestReceipt::Local(_))) => self
-                .answer_orphan(msg, effective_name, pid, aperak, receipt_key, received_at)
+                .answer_orphan(
+                    msg,
+                    effective_name,
+                    label,
+                    pid,
+                    aperak,
+                    receipt_key,
+                    received_at,
+                )
                 .await
                 .map(|()| skipped),
             other => other,
@@ -1369,9 +1377,9 @@ impl EdifactIngestDispatcher {
         // A `pid_not_in_*` skip means a PID reached its workflow (it is registered
         // in the router) but the ingest `match pid` arm has no branch for it — the
         // message is silently dropped. That is always a coverage bug, so make it
-        // LOUD (distinct from expected orphans like `process_not_found` /
-        // `no_correlation_key`, which stay quiet). This is the runtime safety net for the
-        // registered-but-not-dispatched class.
+        // LOUD (distinct from an expected orphan: `process_not_found` is answered
+        // at the door, `no_correlation_key` is skipped). This is the runtime
+        // safety net for the registered-but-not-dispatched class.
         if let Ok(o) = &outcome
             && let Some((workflow_name, reason)) = o.coverage_gap()
         {
@@ -1469,10 +1477,20 @@ impl EdifactIngestDispatcher {
     /// cutover, or a second system the initiating messages leave through —
     /// the message is recorded as a dead letter for a person instead, and no
     /// APERAK goes out.
+    ///
+    /// `workflow_name` is the registered workflow the receipt and the APERAK
+    /// deadline are filed under; `label` is what the `Skipped` outcome names,
+    /// and the dead letter carries it, so a notice no family owns (`invoice`)
+    /// is not recorded as routed to the PID router's first claimant.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the door's one write for an orphan: each argument is a fact of the message"
+    )]
     async fn answer_orphan(
         &self,
         msg: &AnyMessage,
         workflow_name: &str,
+        label: &str,
         pid: u32,
         window: Option<AperakWindow>,
         receipt_key: Option<&str>,
@@ -1486,7 +1504,7 @@ impl EdifactIngestDispatcher {
         // A multi-series Redispatch report can need reconciliation even after its sender receives Z33.
         let review =
             (held || matches!(pid, 21037 | 21038)).then(|| DeadLetterReason::NotDispatchable {
-                workflow_name: workflow_name.to_owned(),
+                workflow_name: label.to_owned(),
                 reason: "process_not_found".into(),
                 context: AuditContext::now()
                     .with_pid(mako_engine::ids::Pid::new(pid))
@@ -2601,30 +2619,6 @@ fn received_suspension_key(msg: &AnyMessage, pid: u32) -> Option<String> {
     reference.is_valid().then(|| reference.key(""))
 }
 
-fn supplier_suspension_reply_key(
-    msg: &AnyMessage,
-    pid: u32,
-    cmd: &mako_gpke::SperrungLfCommand,
-) -> Option<String> {
-    use crate::orchestrator::market_reference::suspension_status_key;
-    if let mako_gpke::SperrungLfCommand::ReceiveIftsta {
-        receiver,
-        sender,
-        location_id,
-        order_pid,
-        ..
-    } = cmd
-    {
-        return Some(suspension_status_key(
-            receiver.as_str(),
-            sender.as_str(),
-            location_id.as_str(),
-            order_pid.as_u32(),
-        ));
-    }
-    supplier_suspension_ordrsp_key(msg, pid, mako_engine::types::Sparte::Strom)
-}
-
 /// The one SG2 AJT decision and its code list on an ORDRSP.
 pub(crate) fn order_answer_adjustment(msg: &AnyMessage) -> Option<(&str, &str)> {
     let mut adjustments = msg.segments().iter().filter(|s| s.tag == "AJT");
@@ -2693,33 +2687,6 @@ fn suspension_reply_operation(
             }
         && adapters::ahb_verdict(msg).0)
         .then_some(operation)
-}
-
-fn supplier_suspension_ordrsp_key(
-    msg: &AnyMessage,
-    pid: u32,
-    sparte: mako_engine::types::Sparte,
-) -> Option<String> {
-    use crate::orchestrator::market_reference::{
-        header_order_reference, supplier_order, suspension_cancellation_key,
-    };
-    let order_pid = match suspension_reply_operation(msg, pid, sparte)? {
-        "Z51" => 17115,
-        "Z52" => 17117,
-        _ => return None,
-    };
-    let cancellation = matches!(pid, 19128 | 19129);
-    let document = header_order_reference(msg, if cancellation { "ACW" } else { "ON" })?;
-    let lf = msg.nad_receiver()?;
-    let nb = msg.nad_sender()?;
-    let original = supplier_order(lf, nb, document, order_pid);
-    original.is_valid().then(|| {
-        if cancellation {
-            suspension_cancellation_key(lf, nb, document, order_pid)
-        } else {
-            original.key("")
-        }
-    })
 }
 
 /// ORDRSP AHB 1.1b chapter 4.3.1, p. 17 [529] refers to the NB's own ORDERS 17116.
@@ -2892,6 +2859,7 @@ mod gpke;
 mod mabis;
 pub(crate) use mabis::{activation_series, match_list_order};
 mod redispatch;
+mod sperrung_lf;
 mod wim;
 
 /// The correlation-index entries that make `process` findable under `keys`,

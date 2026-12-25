@@ -80,6 +80,9 @@ pub enum RenderError {
     /// for Gas processes. The domain outbox entry exists for ERP webhook delivery,
     /// but no wire EDIFACT is emitted over AS4.
     Suppressed { reason: Box<str> },
+    /// No row of the Anwendungsübersicht der Prüfidentifikatoren lets the
+    /// sending role send this PID: the counterparty could not place it.
+    SenderRole { pid: u32, rolle: &'static str },
 }
 
 impl std::fmt::Display for RenderError {
@@ -98,6 +101,10 @@ impl std::fmt::Display for RenderError {
             } => write!(
                 f,
                 "EDIFACT render [{message_type}]: payload missing required field \"{field}\""
+            ),
+            RenderError::SenderRole { pid, rolle } => write!(
+                f,
+                "EDIFACT render: the Anwendungsübersicht der Prüfidentifikatoren lets no {rolle} send PID {pid}"
             ),
             RenderError::NoActiveProfile { message_type } => write!(
                 f,
@@ -170,7 +177,24 @@ pub fn is_suppressed(err: &RenderError) -> bool {
 /// - [`RenderError::MissingField`] — a required JSON field is absent.
 /// - [`RenderError::NoActiveProfile`] — no profile active on today's date.
 /// - [`RenderError::BuilderError`] — the `edi-energy` builder failed.
+/// - [`RenderError::SenderRole`] — the sending party's role may not send the
+///   message's PID (Anwendungsübersicht der Prüfidentifikatoren, Tabelle 1).
 pub fn render_to_wire_bytes(
+    msg: &OutboxMessage,
+    registry: &MpIdRegistry,
+) -> Result<RenderedInterchange, RenderError> {
+    let rendered = render_message(msg, registry)?;
+    if let (Some(pid), Some(rolle)) = (
+        senderrolle::pid_of(&rendered.bytes),
+        registry.ahb_rolle(&rendered.sender_mp_id),
+    ) && senderrolle::darf_senden(pid, rolle) == Some(false)
+    {
+        return Err(RenderError::SenderRole { pid, rolle });
+    }
+    Ok(rendered)
+}
+
+fn render_message(
     msg: &OutboxMessage,
     registry: &MpIdRegistry,
 ) -> Result<RenderedInterchange, RenderError> {
@@ -425,6 +449,7 @@ mod iftsta;
 mod invoic;
 mod mscons;
 mod orders;
+mod senderrolle;
 mod utilmd;
 mod utilts;
 #[cfg(test)]
@@ -705,6 +730,35 @@ pub(crate) fn msg_ref_from_uuid(uuid_str: &str) -> String {
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
+/// Hold a rendered interchange to the pre-send gate's own question: an AHB
+/// column applied, and no finding bars sending. An errors-only check passes a
+/// Formatbedingung the gate refuses.
+#[cfg(test)]
+#[track_caller]
+pub(crate) fn assert_sendable(wire: &str) {
+    let refused = sending_refusals(wire);
+    assert!(refused.is_empty(), "the gate refuses: {refused:#?}\n{wire}");
+}
+
+/// What the pre-send gate refuses in `wire`, judged on today's date.
+#[cfg(test)]
+pub(crate) fn sending_refusals(wire: &str) -> Vec<String> {
+    let bytes: Vec<u8> = wire.chars().map(|c| c as u8).collect();
+    let report = edi_energy::EdiEnergyMessage::validate_on_date(
+        &edi_energy::parse(&bytes).expect("the interchange parses back"),
+        mako_fristen::heute(),
+    )
+    .expect("a profile is registered");
+    let mut refused: Vec<String> = report
+        .sending_refusals()
+        .map(|i| format!("{:?}: {}", i.rule_id(), i.message))
+        .collect();
+    if !report.ahb_rules_applied() {
+        refused.push("no AHB column applied".to_owned());
+    }
+    refused
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -760,9 +814,14 @@ mod tests {
     }
 
     pub(super) fn test_registry(mp_id: &str) -> MpIdRegistry {
+        test_registry_as(mp_id, "NB")
+    }
+
+    /// A one-party registry whose party sends as `role`.
+    pub(super) fn test_registry_as(mp_id: &str, role: &str) -> MpIdRegistry {
         let party = PartyConfig {
             mp_id: mp_id.to_owned(),
-            roles: vec!["NB".to_owned()],
+            roles: vec![role.to_owned()],
             primary: true,
             agency: None,
             as4: None,
@@ -894,10 +953,7 @@ mod tests {
             "Trennung Positions-/Summenteil: {wire}"
         );
         assert!(wire.contains("BGM+239+AVIS-2026-7"), "{wire}");
-        edi_energy::EdiEnergyMessage::validate(&edi_energy::parse(wire.as_bytes()).expect("parse"))
-            .expect("validate")
-            .into_error_result()
-            .unwrap_or_else(|e| panic!("REMADV 33004 must be MIG-conformant: {e:#?}\n{wire}"));
+        assert_sendable(&wire);
     }
 
     /// A Zahlungsavis carries **no** `AJT` — agreement needs no Antwortcode
@@ -933,10 +989,7 @@ mod tests {
         );
         // …and the Überweisungsbetrag is the fällige Betrag, not zero.
         assert!(wire.contains("MOA+12:16.60"), "{wire}");
-        edi_energy::EdiEnergyMessage::validate(&edi_energy::parse(wire.as_bytes()).expect("parse"))
-            .expect("validate")
-            .into_error_result()
-            .unwrap_or_else(|e| panic!("REMADV 33001 must be MIG-conformant: {e:#?}\n{wire}"));
+        assert_sendable(&wire);
     }
 
     #[test]
@@ -1032,8 +1085,8 @@ mod tests {
                 "bilanzkreis": "11XBK-EEG------Q",
             }),
         );
-        let wire =
-            render_to_wire_bytes(&msg, &test_registry("9900123456789")).expect("55608 renders");
+        let wire = render_to_wire_bytes(&msg, &test_registry_as("9900123456789", "LF"))
+            .expect("55608 renders");
         let text = String::from_utf8_lossy(&wire.bytes);
         assert!(text.contains("SEQ+Z79+1"), "{text}");
         assert!(text.contains("PIA+5+9991000002082:Z11"), "{text}");
@@ -1072,8 +1125,8 @@ mod tests {
                 "bilanzkreis": "9870000000006",
             }),
         );
-        let wire =
-            render_to_wire_bytes(&msg, &test_registry("9900123456789")).expect("44001 renders");
+        let wire = render_to_wire_bytes(&msg, &test_registry_as("9900123456789", "LF"))
+            .expect("44001 renders");
         let text = String::from_utf8_lossy(&wire.bytes);
         assert!(text.contains("CCI+Z19++9870000000006"), "{text}");
         assert!(
@@ -1125,7 +1178,7 @@ mod tests {
                     "bilanzkreis": "11XBK-STD------Y",
                 }),
             );
-            let wire = render_to_wire_bytes(&msg, &test_registry(sender))
+            let wire = render_to_wire_bytes(&msg, &test_registry_as(sender, "LF"))
                 .unwrap_or_else(|e| panic!("{pid} {date}: {e}"));
             let text = String::from_utf8_lossy(&wire.bytes);
             assert!(text.contains(expected), "{pid} {date}: {text}");
@@ -1179,8 +1232,8 @@ mod tests {
                 "transaktionsgrund": "E03",
             }),
         );
-        let wire =
-            render_to_wire_bytes(&msg, &test_registry("9870123456789")).expect("44001 renders");
+        let wire = render_to_wire_bytes(&msg, &test_registry_as("9870123456789", "LF"))
+            .expect("44001 renders");
         let text = String::from_utf8_lossy(&wire.bytes);
         assert!(text.contains("NAD+MS+9870123456789::332"), "{text}");
         assert!(text.contains("NAD+MR+9870987654325::332"), "{text}");
@@ -1208,16 +1261,10 @@ mod tests {
         // message mako emits is checked against the same profile a counterparty
         // would check it against.
         let render = |payload: serde_json::Value, own: &str| {
-            let pid = payload["pid"].as_u64().expect("pid");
             let msg = fake_msg("UTILMD", "9900987654321", payload);
             let rendered = render_to_wire_bytes(&msg, &test_registry(own)).expect("renders");
             let wire = String::from_utf8_lossy(&rendered.bytes).into_owned();
-            edi_energy::EdiEnergyMessage::validate(
-                &edi_energy::parse(wire.as_bytes()).expect("parse"),
-            )
-            .expect("validate")
-            .into_error_result()
-            .unwrap_or_else(|e| panic!("PID {pid} must be AHB-conformant: {e:#?}\n{wire}"));
+            assert_sendable(&wire);
             wire
         };
 
@@ -1494,7 +1541,8 @@ mod tests {
             Some("NNV1234"),
         );
         let msg = fake_msg("UTILMD", "9900987654321", outbox.payload.clone());
-        let wire = render_to_wire_bytes(&msg, &test_registry("9900123456789")).expect("renders");
+        let wire =
+            render_to_wire_bytes(&msg, &test_registry_as("9900123456789", "LF")).expect("renders");
         let text = String::from_utf8_lossy(&wire.bytes);
         assert!(
             text.contains("STS+E01++A35:E_0624"),
@@ -1627,12 +1675,7 @@ mod tests {
             );
             let rendered = render_to_wire_bytes(&msg, &test_registry(own)).expect("renders");
             let wire = String::from_utf8_lossy(&rendered.bytes).into_owned();
-            edi_energy::EdiEnergyMessage::validate(
-                &edi_energy::parse(wire.as_bytes()).expect("parse"),
-            )
-            .expect("validate")
-            .into_error_result()
-            .unwrap_or_else(|e| panic!("must be AHB-conformant: {e:#?}\n{wire}"));
+            assert_sendable(&wire);
             wire
         }
 
@@ -1660,8 +1703,8 @@ mod tests {
         .unwrap();
         let state = received.events.iter().fold(S::New, W::apply);
         for (ablehnung, pid, sts) in [
-            (None, "55023", "STS+E01++E15:S_0086"),
-            (Some(A::Doppelmeldung), "55024", "STS+E01++Z14:S_0087"),
+            (None, 55_023, "STS+E01++E15:S_0086"),
+            (Some(A::Doppelmeldung), 55_024, "STS+E01++Z14:S_0087"),
         ] {
             let out = W::handle(&state, C::SendAntwort { ablehnung }).unwrap();
             let wire = render_validated(&out.outbox[0], nb);
@@ -1732,8 +1775,8 @@ mod tests {
                 "transaktionsgrund": "E03",
             }),
         );
-        let wire =
-            render_to_wire_bytes(&msg, &test_registry("9900123456789")).expect("55001 renders");
+        let wire = render_to_wire_bytes(&msg, &test_registry_as("9900123456789", "LF"))
+            .expect("55001 renders");
         let text = String::from_utf8_lossy(&wire.bytes);
         assert!(text.contains("NAD+MS+9900123456789::293"), "{text}");
         assert!(text.contains("LOC+Z16+51238696012"), "{text}");
@@ -1742,6 +1785,36 @@ mod tests {
 
     /// The LF's own Anmeldung needs the same package — that is what tells the NB
     /// which balancing circle to book the Marktlokation into.
+    #[test]
+    fn only_the_publishing_role_may_send_a_pid() {
+        // Anwendungsübersicht 4.0 Tabelle 1: the LF sends 55001 to the NB.
+        let msg = fake_msg(
+            "UTILMD",
+            "9900987654321",
+            serde_json::json!({
+                "pid": 55001_u32,
+                "sender": "9900123456789",
+                "receiver": "9900987654321",
+                "malo": "51238696012",
+                "process_date": "20261101",
+                "transaktionsgrund": "E03",
+                "bilanzkreis": "11XBK-STD------Y",
+            }),
+        );
+        assert!(render_to_wire_bytes(&msg, &test_registry_as("9900123456789", "LF")).is_ok());
+        let refused = render_to_wire_bytes(&msg, &test_registry_as("9900123456789", "NB"));
+        assert!(
+            matches!(
+                refused,
+                Err(RenderError::SenderRole {
+                    pid: 55001,
+                    rolle: "NB"
+                })
+            ),
+            "{refused:?}"
+        );
+    }
+
     #[test]
     fn the_55001_anmeldung_carries_its_bilanzkreis() {
         let mut msg = fake_msg(
@@ -1757,16 +1830,17 @@ mod tests {
                 "bilanzkreis": "11XBK-STD------Y",
             }),
         );
-        let wire =
-            render_to_wire_bytes(&msg, &test_registry("9900123456789")).expect("55001 renders");
+        let wire = render_to_wire_bytes(&msg, &test_registry_as("9900123456789", "LF"))
+            .expect("55001 renders");
         let text = String::from_utf8_lossy(&wire.bytes);
         assert!(text.contains("CAV+ZV4:::11XBK-STD------Y"), "{text}");
         msg.payload["bilanzkreis"] = "11YN-0000-0001-Q".into();
-        let wire = render_to_wire_bytes(&msg, &test_registry("9900123456789")).expect("Y-EIC");
+        let wire =
+            render_to_wire_bytes(&msg, &test_registry_as("9900123456789", "LF")).expect("Y-EIC");
         assert!(String::from_utf8_lossy(&wire.bytes).contains("CAV+ZV4:::11YN-0000-0001-Q"));
         msg.payload["bilanzkreis"] = "11XBK-STD------Y"[..15].into();
         assert!(matches!(
-            render_to_wire_bytes(&msg, &test_registry("9900123456789")),
+            render_to_wire_bytes(&msg, &test_registry_as("9900123456789", "LF")),
             Err(RenderError::MissingField { field, .. }) if field.contains("bilanzkreis")
         ));
     }
@@ -1796,8 +1870,8 @@ mod tests {
                 },
             }),
         );
-        let wire =
-            render_to_wire_bytes(&msg, &test_registry("9900123456789")).expect("55001 renders");
+        let wire = render_to_wire_bytes(&msg, &test_registry_as("9900123456789", "LF"))
+            .expect("55001 renders");
         let text = String::from_utf8_lossy(&wire.bytes);
         assert!(text.contains("CCI+Z65+++Z02"), "{text}");
         assert!(text.contains("PIA+5+9991000002008:Z11"), "{text}");
@@ -1809,7 +1883,7 @@ mod tests {
         // Empfänger der Vergütung zur Einspeisung is bestellbar über 55077
         // and 55601 only.
         msg.payload["produktpaket"]["eigenschaften"] = serde_json::json!(["9991000002264"]);
-        assert!(render_to_wire_bytes(&msg, &test_registry("9900123456789")).is_err());
+        assert!(render_to_wire_bytes(&msg, &test_registry_as("9900123456789", "LF")).is_err());
     }
 
     /// A 55007 with `STS+7++Z33` Auszug wegen Stilllegung carries `SG4
@@ -1933,7 +2007,7 @@ mod tests {
         )
         .expect("the Anfrage is accepted");
         let msg = fake_msg("ORDERS", GNB, out.outbox[0].payload.clone());
-        let wire = render_to_wire_bytes(&msg, &test_registry(LF)).expect("17103 renders");
+        let wire = render_to_wire_bytes(&msg, &test_registry_as(LF, "LF")).expect("17103 renders");
         let wire = String::from_utf8(wire.bytes).expect("utf-8");
         assert!(wire.contains("BGM+7+"), "BGM 1001 = 7: {wire}");
         assert!(wire.contains("IMD++Z10'"), "IMD 7081 = Z10: {wire}");
@@ -1954,7 +2028,7 @@ mod tests {
             )
             .expect("validate")
             .iter_issues()
-            .filter(|e| e.severity == edifact::ValidationSeverity::Error)
+            .filter(|e| edi_energy::profile::validate::bars_sending(e))
             .map(|e| format!("{:?}: {}", e.rule_id(), e.message))
             .collect()
         };
@@ -2014,7 +2088,7 @@ mod tests {
                     "ausfuehrungsdatum": "2026-03-01",
                 }),
             );
-            let wire = render_to_wire_bytes(&msg, &test_registry("9900555000005"))
+            let wire = render_to_wire_bytes(&msg, &test_registry_as("9900555000005", "ESA"))
                 .unwrap_or_else(|e| panic!("{pid} renders: {e:?}"));
             let wire = String::from_utf8(wire.bytes).expect("utf-8");
             assert!(wire.contains("BGM+Z57+"), "BGM 1001 = Z57: {wire}");
@@ -2035,12 +2109,7 @@ mod tests {
                 !wire.contains("LOC+"),
                 "ORDERS {pid} carries no LOC (ORDERS AHB 1.1b Kap. 4.15): {wire}"
             );
-            edi_energy::EdiEnergyMessage::validate(
-                &edi_energy::parse(wire.as_bytes()).expect("parse"),
-            )
-            .expect("validate")
-            .into_error_result()
-            .unwrap_or_else(|e| panic!("ORDERS {pid} must be MIG-conformant: {e:#?}\n{wire}"));
+            assert_sendable(&wire);
         }
     }
 
@@ -2068,7 +2137,7 @@ mod tests {
                     "antwort_code": code,
                 }),
             );
-            let wire = render_to_wire_bytes(&msg, &test_registry("9900357000004"))
+            let wire = render_to_wire_bytes(&msg, &test_registry_as("9900357000004", "MSB"))
                 .unwrap_or_else(|e| panic!("{pid} renders: {e:?}"));
             let wire = String::from_utf8(wire.bytes).expect("utf-8");
             assert!(!wire.contains("LOC+"), "ORDRSP carries no LOC: {wire}");
@@ -2094,12 +2163,7 @@ mod tests {
                 wire.contains(&format!("AJT+{code}+{ebd}'")),
                 "SG2 AJT states the Prüfschritt code and its EBD: {wire}"
             );
-            edi_energy::EdiEnergyMessage::validate(
-                &edi_energy::parse(wire.as_bytes()).expect("parse"),
-            )
-            .expect("validate")
-            .into_error_result()
-            .unwrap_or_else(|e| panic!("ORDRSP {pid} must be MIG-conformant: {e:#?}\n{wire}"));
+            assert_sendable(&wire);
         }
     }
 
@@ -2117,7 +2181,8 @@ mod tests {
                 "korrelation_ref": "ESA-BE-0001",
             }),
         );
-        let err = render_to_wire_bytes(&msg, &test_registry("9900357000004")).unwrap_err();
+        let err =
+            render_to_wire_bytes(&msg, &test_registry_as("9900357000004", "MSB")).unwrap_err();
         assert!(format!("{err:?}").contains("antwort_code"), "{err:?}");
     }
 
@@ -2134,7 +2199,8 @@ mod tests {
                 "9900555000005",
                 serde_json::json!({ "pid": pid, "sender": "9900357000004" }),
             );
-            let err = render_to_wire_bytes(&msg, &test_registry("9900357000004")).unwrap_err();
+            let err =
+                render_to_wire_bytes(&msg, &test_registry_as("9900357000004", "MSB")).unwrap_err();
             assert!(
                 format!("{err:?}").contains("antwort_code"),
                 "{pid}: {err:?}"
@@ -2150,7 +2216,8 @@ mod tests {
                 "behebungszeitpunkt": "202612011000",
             }),
         );
-        let wire = render_to_wire_bytes(&msg, &test_registry("9900357000004")).expect("19130");
+        let wire =
+            render_to_wire_bytes(&msg, &test_registry_as("9900357000004", "MSB")).expect("19130");
         let text = String::from_utf8_lossy(&wire.bytes);
         assert!(text.contains("DTM+292:202612011000?+00:303"), "{text}");
         assert!(text.contains("AJT+A06+E_0552"), "{text}");
@@ -2164,7 +2231,9 @@ mod tests {
                 "antwort_code": "A02", "antwort_codeliste": "E_0548",
             }),
         );
-        let wire = render_to_wire_bytes(&msg, &test_registry("9900357000004")).expect("19123");
+        let wire =
+            // 19123 answers a Reklamation; the NB or LF sends it, never the MSB.
+            render_to_wire_bytes(&msg, &test_registry_as("9900357000004", "NB")).expect("19123");
         let text = String::from_utf8_lossy(&wire.bytes);
         assert!(text.contains("RFF+ACW:UTILTS-7"), "{text}");
         assert!(text.contains("RFF+TN:VG-3"), "{text}");
@@ -2189,7 +2258,7 @@ mod tests {
                 "beendigung_zum": "2026-08-01T00:00:00Z",
             }),
         );
-        let wire = render_to_wire_bytes(&msg, &test_registry("4012345000023"))
+        let wire = render_to_wire_bytes(&msg, &test_registry_as("4012345000023", "MSB"))
             .unwrap_or_else(|e| panic!("21042 renders: {e:?}"));
         let wire = String::from_utf8(wire.bytes).expect("utf-8");
         assert!(
@@ -2230,10 +2299,7 @@ mod tests {
             .replace(reference, "")
             .replace("CNI+1'", &format!("{reference}CNI+1'"));
         assert!(key(&displaced).is_empty());
-        edi_energy::EdiEnergyMessage::validate(&edi_energy::parse(wire.as_bytes()).expect("parse"))
-            .expect("validate")
-            .into_error_result()
-            .unwrap_or_else(|e| panic!("IFTSTA 21042 must be MIG-conformant: {e:#?}\n{wire}"));
+        assert_sendable(&wire);
     }
 
     #[test]
@@ -2276,8 +2342,14 @@ mod tests {
                 }
             }
             let out = fake_msg(msg_type, "9900555000005", payload);
-            let wire = render_to_wire_bytes(&out, &test_registry("9900357000004"))
-                .unwrap_or_else(|e| panic!("{msg_type} {pid} renders: {e:?}"));
+            let wire = render_to_wire_bytes(
+                &out,
+                &test_registry_as(
+                    "9900357000004",
+                    if msg_type == "ORDRSP" { "MSB" } else { "ESA" },
+                ),
+            )
+            .unwrap_or_else(|e| panic!("{msg_type} {pid} renders: {e:?}"));
             let parsed = edi_energy::parse(&wire.bytes).expect("parse");
             assert_eq!(
                 crate::ingest_dispatcher::esa_korrelation_key(&parsed, pid),
@@ -2313,8 +2385,8 @@ mod tests {
                 "order_reference": "BESTELLUNG-2026-1",
             }),
         );
-        let wire =
-            render_to_wire_bytes(&msg, &test_registry("9900555000005")).expect("39002 renders");
+        let wire = render_to_wire_bytes(&msg, &test_registry_as("9900555000005", "ESA"))
+            .expect("39002 renders");
         let wire = String::from_utf8(wire.bytes).expect("utf-8");
         // ORDCHG has no LOC in any profile — it must not be emitted.
         assert!(!wire.contains("LOC+"), "ORDCHG carries no LOC: {wire}");
@@ -2322,10 +2394,7 @@ mod tests {
             wire.contains("RFF+"),
             "the mandatory SG1 RFF is present: {wire}"
         );
-        edi_energy::EdiEnergyMessage::validate(&edi_energy::parse(wire.as_bytes()).expect("parse"))
-            .expect("validate")
-            .into_error_result()
-            .unwrap_or_else(|e| panic!("39002 Stornierung must be MIG-conformant: {e:#?}\n{wire}"));
+        assert_sendable(&wire);
     }
 
     #[test]
@@ -2343,8 +2412,8 @@ mod tests {
                 "wunschtermin": "2026-03-01",
             }),
         );
-        let wire =
-            render_to_wire_bytes(&msg, &test_registry("9900555000005")).expect("35003 renders");
+        let wire = render_to_wire_bytes(&msg, &test_registry_as("9900555000005", "ESA"))
+            .expect("35003 renders");
         let wire = String::from_utf8(wire.bytes).expect("utf-8");
         assert!(wire.contains("BGM+Z57+"), "BGM 1001 = Z57: {wire}");
         assert!(
@@ -2364,12 +2433,7 @@ mod tests {
             !wire.contains("FTX+ACB++"),
             "no empty free text when no note was given: {wire}"
         );
-        edi_energy::EdiEnergyMessage::validate(&edi_energy::parse(wire.as_bytes()).expect("parse"))
-            .expect("validate")
-            .into_error_result()
-            .unwrap_or_else(|e| {
-                panic!("35003 Werteanfrage must be MIG-conformant: {e:#?}\n{wire}")
-            });
+        assert_sendable(&wire);
     }
 
     /// `PIA+5 DE7140` accepts only Kapitel-4.6 codes (REQOTE AHB 1.2 Kap. 4.3
@@ -2388,7 +2452,8 @@ mod tests {
                 payload["messprodukt"] = serde_json::Value::String(p.to_owned());
             }
             let msg = fake_msg("REQOTE", "9900357000004", payload);
-            let err = render_to_wire_bytes(&msg, &test_registry("9900555000005")).unwrap_err();
+            let err =
+                render_to_wire_bytes(&msg, &test_registry_as("9900555000005", "ESA")).unwrap_err();
             assert!(format!("{err:?}").contains("messprodukt"), "{err:?}");
         }
     }
@@ -2421,7 +2486,7 @@ mod tests {
                 ],
             }),
         );
-        let wire = render_to_wire_bytes(&angebot, &test_registry("9900357000004"))
+        let wire = render_to_wire_bytes(&angebot, &test_registry_as("9900357000004", "MSB"))
             .expect("angebot renders");
         let wire = String::from_utf8(wire.bytes).expect("utf-8");
         // `DTM+273` is a duration: DE 2380 a count, DE 2379 the unit
@@ -2436,10 +2501,7 @@ mod tests {
             "an Angebot carries no reason: {wire}"
         );
         // Full MIG + AHB conformance: the 15003 Angebot validates clean.
-        edi_energy::EdiEnergyMessage::validate(&edi_energy::parse(wire.as_bytes()).expect("parse"))
-            .expect("validate")
-            .into_error_result()
-            .unwrap_or_else(|e| panic!("15003 Angebot must be MIG-conformant: {e:#?}\n{wire}"));
+        assert_sendable(&wire);
 
         let ablehnung = fake_msg(
             "QUOTES",
@@ -2452,7 +2514,9 @@ mod tests {
                 "reason": "Messprodukt nicht lieferbar",
             }),
         );
-        assert!(render_to_wire_bytes(&ablehnung, &test_registry("9900357000004")).is_err());
+        assert!(
+            render_to_wire_bytes(&ablehnung, &test_registry_as("9900357000004", "MSB")).is_err()
+        );
     }
 
     #[test]
@@ -2469,7 +2533,7 @@ mod tests {
         let render = |payload: serde_json::Value| -> Vec<u8> {
             render_to_wire_bytes(
                 &fake_msg("QUOTES", esa, payload),
-                &test_registry("9900357000004"),
+                &test_registry_as("9900357000004", "MSB"),
             )
             .expect("render")
             .bytes
@@ -2580,7 +2644,7 @@ mod tests {
         let refusal = |payload| {
             render_to_wire_bytes(
                 &fake_msg("IFTSTA", esa, payload),
-                &test_registry("9900357000004"),
+                &test_registry_as("9900357000004", "MSB"),
             )
         };
         let wire = String::from_utf8(refusal(payload.clone()).unwrap().bytes).unwrap();
@@ -2595,10 +2659,7 @@ mod tests {
         }
         assert!(!wire.contains("RFF+AGI") && !wire.contains("FTX+"));
         let msg = edi_energy::parse(wire.as_bytes()).unwrap();
-        edi_energy::EdiEnergyMessage::validate(&msg)
-            .unwrap()
-            .into_error_result()
-            .unwrap();
+        assert_sendable(&wire);
         let command = registry.dispatch(&msg as &dyn std::any::Any, &fv).unwrap();
         assert!(
             matches!(command, C::ReceiveAnfrageAblehnung { antwort_code, .. } if antwort_code == "A02")
@@ -2638,8 +2699,8 @@ mod tests {
                 ]
             }),
         );
-        let wire =
-            render_to_wire_bytes(&msg, &test_registry("9900357000004")).expect("13027 must render");
+        let wire = render_to_wire_bytes(&msg, &test_registry_as("9900357000004", "MSB"))
+            .expect("13027 must render");
         let wire = String::from_utf8(wire.bytes).expect("utf-8");
 
         // The ESA is the recipient (NAD+MR) — the addressing this feature adds.
@@ -3074,7 +3135,7 @@ mod tests {
 
 #[cfg(test)]
 mod envelope_tests {
-    use super::tests::test_registry;
+    use super::tests::{test_registry, test_registry_as};
     use super::*;
 
     fn outbox_msg(message_type: &str, payload: serde_json::Value) -> OutboxMessage {
@@ -3178,7 +3239,7 @@ mod envelope_tests {
             payload["antwort_code"] = serde_json::Value::String(code.to_owned());
         }
         let msg = outbox_msg(message_type, payload);
-        let rendered = render_to_wire_bytes(&msg, &test_registry("9900123456789"))
+        let rendered = render_to_wire_bytes(&msg, &test_registry_as("9900123456789", "MSB"))
             .unwrap_or_else(|e| panic!("render {message_type} {pid} must succeed: {e}"));
         let parsed = edi_energy::Platform::with_all_profiles()
             .parse(&rendered.bytes)

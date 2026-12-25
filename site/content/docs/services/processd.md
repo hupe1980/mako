@@ -354,6 +354,15 @@ on **§ 21b Abs. 1 Satz 2 EEG 2023**.
 first, then `E17` Fristüberschreitung, `E13` Bilanzierungsproblem and `ZC5` /
 `Z08` for a conflicting or duplicate Anmeldung.
 
+The refusal 44003 states facts beside three of those codes (UTILMD AHB Gas 1.2
+Kap. 5.6, S. 45–47, 65), and processd reads them before it dispatches: beside
+`A04` the nachfolgende Netzbetreiber from the Marktlokation's grid record;
+beside `Z35` the LFA and the code it refused the Abmeldeanfrage with; beside
+`ZC5` the Lieferbeginn of the Anmeldung in Bearbeitung and the day Anmeldungen
+are taken again — the day after that Anmeldung's Antwortfrist ends (AWH GeLi
+Gas 1.2 Kap. 2.2.1 Nr. 1, S. 26). A fact the records do not hold fails the
+dispatch; no refusal leaves short of it.
+
 ### `mako_pruefung::nb::evaluate_neuanlage` — the Neuanlage, `E_0608`
 
 Inbound **55600** / **55601** register a Marktlokation commissioned for the
@@ -589,12 +598,26 @@ Bilanzierungsgebiet, and an `eeg` or `kwkg` list on a Gas row. Each Strom Bilanz
 | `E_0624` 60 | Hat der LFA Informationen, dass sein Kunde nicht ausgezogen ist? | `vertragd` |
 | `E_0624` 90 / 220 | Bleibt das Vertragsverhältnis zum Folgetag bestehen? | `vertragd` — `kuendigung_zum` **and** `vertragsende`, whichever cuts first |
 | `E_0614` 40 / 50 / 80 | Wurde der Vertrag bereits gekündigt, und zu welchem Datum? | `vertragd` — `kuendigung_zum` **only** |
-| `E_0614` 70 / 580 | Ist der Vertrag zum Kündigungstermin kündbar? | `vertragd` — `naechstmoeglicher_kuendigungstermin ≤ Termin` |
+| `E_0614` 70 / 580 | Ist der Vertrag zum Kündigungstermin kündbar? | `vertragd` — the day after `naechstmoeglicher_kuendigungstermin` ≤ Termin |
 | `E_0614` 500 | Liegt zu dem genannten Objekt ein Vertrag vor? | `vertragd` — a contract row |
 | `E_0609` 40 | Wurde die Vorlauffrist eingehalten? | `mako-fristen` |
 | `E_0615` 20 | Liegt die MaLo im Grundversorgungsgebiet des Empfängers? | `[lf] grundversorgungs_netzgebiete` |
 | `E_0615` 30 | Wurden die Fristen zur Anmeldung eingehalten? | `mako-fristen` — GPKE Teil 2 Kap. 2.3.2.2 Nr. 1: a Zuordnungsbeginn in the future takes 00:00–13:00 Uhr of the letzter WT before it; one not in the future („unverzüglich") escalates. The Gas Codeliste `E_3008` publishes no such step |
 | `E_0615` 50 | Besteht eine gesetzliche Pflicht zur Grund- oder Ersatzversorgung? | `marktd` — „nein" when another LF holds the MaLo; „ja" (§ 38 Abs. 1 EnWG) for a MaLo in Niederspannung/Niederdruck in a declared Netzgebiet that no other LF holds at the Zuordnungsbeginn; `E06` / `ZZD` (bilateral) escalate |
+
+vertragd's dates are the last day of the contract; a message names the instant
+it ends, 0 Uhr of the day after. processd converts between them, so a contract
+to 31.12. answers with 01.01.
+
+An Ablehnung Kündigung states contract facts beside its code:
+
+| Fact | Strom 55018 | Gas 44018 | From `vertragd` |
+|---|---|---|---|
+| `bestaetigtes_ende`, `bestaetigt_gegenueber` | `A04`, `A05`, `A13`, `A14` | `Z34` | `kuendigung_zum`, once `kuendigungsbestaetigung_am` is set; `lieferant` for a Lieferantenwechsel, else `kunde` |
+| `abweichender_termin`, `kuendigungsfrist` | `A05`, `A06`, `A14`, `A15` | `Z12` | `naechstmoeglicher_kuendigungstermin`, `kuendigungsfrist.zzrb` |
+
+When a fact is missing the answer waits in the queue, whatever `auto_respond`
+says. The entry names what is missing, and the operator states it on release.
 
 Prüfschritt 50 compares names, not strings: `processd` forwards `NAD+Z09` as
 `?kunde=` and `vertragd` matches token sets; a shared Nachname alone is
@@ -656,7 +679,18 @@ both (`answer_payload`, `reject_payload`). The operator states the rest:
 ```
 
 An E/G Bestätigung adds the facts its entry lists as missing (`bilanzkreis`,
-`versorgungsart`, `abrechnungsintervall_monate`, `enfg`).
+`versorgungsart`, `abrechnungsintervall_monate`, `enfg`). An E/G Ablehnung
+55015 takes a `bemerkung` beside `A99` and with no other code — `FTX+ACB` is
+Bedingung `[48]` (UTILMD AHB Strom 2.2 Kap. 8.6, S. 127); `A99` without one,
+or a note beside any other code, is `422`.
+
+A Bestätigung Kündigung owes the Vorjahresverbrauch (`SG9 QTY+Z09`) — a 55017
+at a verbrauchende Marktlokation (Bedingung `[480]`, UTILMD AHB Strom 2.2 Kap.
+8.1, S. 63) and every Gas 44017 (UTILMD AHB Gas 1.2 Kap. 5.3, S. 33–34). mako
+does not hold it: such a Kündigung is always queued, its frozen answer holds
+`vorjahresverbrauch_kwh: null`, and the operator states it in whole kWh on the
+decision. A held Bestätigung without it is `422`, and so is the figure on an entry
+that does not owe it.
 
 The body is optional and refuses unknown keys. A field the frozen answer
 already holds cannot be replaced (`422`): an approval sends the answer that was
@@ -847,6 +881,10 @@ curl -X POST http://processd:8580/api/v1/start-supply-gas \
 — `e03` included — in `TRANSAKTIONSGRUND_UNZULAESSIG` (`zulaessig`). The body
 forwarded to `makod` is `mako_markt::commands::GeliLieferbeginnAnmelden`. A
 Lieferantenwechsel (`E03`) needs **ten full Werktage between the day of submission and the first day of supply**. In the published example, receipt on 4 July 2016 allows supply from 19 July. HTTP 422 returns `earliest_lieferbeginn` in ISO format. Resubmit it as `process_date` in YYYYMMDD. A move-in proceeds with a reminder to check the confirmed date if hourly balancing applies (AWH GeLi Gas 1.2, ch. 1.7 pp. 16–17, ch. 2.5.2 step 1 pp. 38–39, ch. 5.2 p. 122). The GNB answers 44002 / 44003 by **Ablauf des 4. WT** (Kap. 3.2.3).
+
+An end date here is the Abmeldung's `DTM+93`: the day the supply ends at its
+Tagesbeginn, **one after the last supplied day**. A supply to 31.12. is
+`2027-01-01`.
 
 `POST /api/v1/end-supply` takes `malo_id`, `lieferende_datum` (ISO-8601) and the
 `transaktionsgrund` the Abmeldung 55004 makes Muss, and forwards
@@ -1548,8 +1586,13 @@ each scrape: `processd_obs_process_projections_total`,
 An NB build (`role-nb-strom` / `role-nb-gas`) answers 55042/44042 (Anmeldung
 MSB) and 55051/44051 (Ende MSB); `role-msb` answers 55039/44039 (Kündigung MSB)
 and 55168/44168 (Verpflichtungsanfrage). One handler serves both Sparten
-because AWH WiM Gas 2.0 restates WiM Strom Teil 1 use-case for use-case. STP
-target: **≥ 80 %**. The Prüfschritte are `mako_pruefung::msb`.
+because AWH WiM Gas 2.0 restates WiM Strom Teil 1 use-case for use-case. The
+Prüfschritte are `mako_pruefung::msb`.
+
+Refusals and the Bestätigung Ende MSB go out on their own. Every other
+Bestätigung carries the answering party's record of the Messlokation, so it
+waits in the queue with `stammdaten` named as the missing fact, even with
+`auto_accept`.
 
 ```
 de.mako.engine.process.initiated (PID 55039 / 55042 / 55051 / 55168)
@@ -1557,11 +1600,28 @@ de.mako.engine.process.initiated (PID 55039 / 55042 / 55051 / 55168)
   → GET marktd /api/v1/msb-rahmenvertraege/check ← Rahmenvertrag § 9 Abs. 1 Nr. 3 MsbG?
       (55042/44042: Sparte, NB, MSBN, Zuordnungsbeginn)
   → mako_pruefung::msb::pruefe_{anmeldung,abmeldung,kuendigung}
-      Accept   → wim.geraetewechsel.bestaetigen (antwortcode) [if auto_accept]
+      Accept   → wim.geraetewechsel.bestaetigen (antwortcode) [Ende MSB, if auto_accept]
                  else approval_queue with the WiM Frist
       Reject   → wim.geraetewechsel.ablehnen (antwortcode from the process's EBD)
       Escalate → approval_queue with the WiM Frist
 ```
+
+An operator states what the code asserts: `abweichender_termin` (`YYYY-MM-DD`)
+beside `Z01`, `Z12` and `Z14`, and `kuendigungsfrist` beside the `Z12` of a
+Kündigung — `03MQ`, or `03MT+0930` where the Frist runs to a day. The queue
+entry lists each fact with the codes it belongs to (`nur_codes`), so the Desk
+asks for it only there. A gMSB is never offered `Z01`: it commits to the
+Zuordnungsende the inquiry names.
+
+A Gas Kündigung or Anmeldung may name the meter, or for a Neuanlage only an
+address, in place of the Messlokation (UTILMD AHB Gas 1.2 Kap. 6.1–6.2). Its
+entry names the Gerätenummer and lists `melo_id` as a missing fact: the
+operator finds the Messlokation and states it with the answer.
+
+An order is read only when its `market_reference`, `own_role`, `own_mp_id`,
+`partner_mp_id` and `vorgangsnummer` agree with one another and with its PID.
+An order addressed to this deployment that does not is refused with `422
+assignment_receipt_invalid`; one addressed to somebody else is ignored.
 
 The Frist runs from the Übertragungstag in the CloudEvent's `time`, so a
 redelivery does not restart it.
@@ -1572,7 +1632,7 @@ Strom Teil 1 Kap. 2.3.2 Nr. 2; AWH WiM Gas 2.0 Kap. 3.5.2 Nr. 2):
 | Check | Outcome on failure |
 |---|---|
 | Messlokation known to this NB | `ZC9` |
-| Versicherung über die Beauftragung durch den AN vorhanden | `ZB6` |
+| Versicherung über die Beauftragung durch den AN vorhanden — `SG4 AGR+9:Z04`, or the Transaktionsgrund `ZJ4` | Escalate. `ZB6` is the operator's to send: an order that states no Versicherung does not say that there is none |
 | Mindestvorlaufzeit eingehalten — 15 WT, 7 WT bei erstmaliger Einrichtung | `E17`, naming the earliest reachable Zuordnungsbeginn |
 | Vertrag nach § 9 Abs. 1 Nr. 3 MsbG mit dem MSBN — `marktd` `msb-rahmenvertraege/check` for the order's Sparte, NB and MSBN, `abgeschlossen` and valid on the Zuordnungsbeginn | Escalate — `E_0201` publishes no code. The reason names `marktd`'s `befund`: no contract, one only `angeboten`, one `beendet`, or a Gas one still to be adapted to the Fassung GeLi Gas 3.0 Tenor 15 requires (`anpassung_erforderlich`); an order naming no NB or MSBN MP-ID escalates as an unknown Vertragslage. A `marktd` failure is a redelivery, never a finding |
 
@@ -1581,7 +1641,9 @@ free choice of MSB, §14 MsbG the right to switch.
 
 **Ende MSB (55051), `E_0202`, answered by the NB.** A Zuordnungsende inside the
 20-Werktage Mindestvorlauffrist is set to the nächstmögliche Zuordnungsende and
-confirmed `Z01` (Kap. 2.4.2 Nr. 2). An Außerbetriebnahme has no lead time.
+confirmed `Z01` (Kap. 2.4.2 Nr. 2). An Außerbetriebnahme (`Z33`) has no lead
+time. An Aufhebung einer zukünftigen Zuordnung (`ZG9`, `ZH1`, `ZH2`) names the
+confirmed Zuordnungsbeginn instead of an end and goes to an operator.
 
 **Kündigung MSB (55039), `E_0200`, answered by the MSBA.** Every Prüfschritt is
 about the MSBA's Messstellenbetriebsvertrag in `vertragd`
@@ -1594,7 +1656,7 @@ about the MSBA's Messstellenbetriebsvertrag in `vertragd`
 | `beendet_am` set | `Z29` |
 | `kuendigung_zum` set | the Kap. 2.2.3 table — `E15`, `Z01` to an earlier date, or `Z34` |
 | Live, requested date on or after `naechstmoeglich` | `E15` |
-| Live, requested date inside the binding | `Z12`, naming `naechstmoeglich` |
+| Live, requested date inside the binding | `Z12`, naming `naechstmoeglich` and the notice period (`wirksame_kuendigungsfrist_monate`); without one it escalates |
 | Live, no `naechstmoeglich` recorded | Escalate |
 | „Nächstmöglicher Termin" requested (`DTM+471`) | `Z01`, naming the date |
 

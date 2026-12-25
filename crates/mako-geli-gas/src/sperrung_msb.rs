@@ -16,12 +16,17 @@
 //! | 19118 | Bestätigung Anfrage Sperrung  | gMSB → GNB |
 //! | 19119 | Ablehnung Anfrage Sperrung    | gMSB → GNB |
 //!
-//! # No window
+//! # The Frist and its lapse
 //!
-//! The Frist of the gMSB's answer is set by the BDEW *Anwendungshilfe
-//! Sperrprozesse Gas*, which is not mirrored: the process registers no
-//! deadline, and nothing infers the Strom rule's „gilt als Zustimmung" lapse
-//! (GPKE Teil 2 Kap. 3.5.1.2 Nr. 4) for Gas.
+//! BDEW-AWH Sperrprozesse Gas V1.0 Kap. 3.2.2 Nr. 4 (S. 11): „Unverzüglich,
+//! spätestens jedoch innerhalb von 3 WT nach Eingang der Anfrage" —
+//! [`mako_fristen::antwort`]'s 17116 row, which both Sparten share. The same
+//! step states the lapse's outcome: „Verstreicht die Frist, ohne dass die
+//! Antwort auf die Anfrage beim NB eingeht, gilt dies als Zustimmung im Sinne
+//! „MSB hat Durchführung der Sperrung und Entsperrung durch NB zugestimmt“.
+//! Nach Ablauf der Frist eingehende Antworten sind für den Fortlauf dieses
+//! Prozesses unerheblich." A lapse is therefore the sourced end state
+//! [`SperrungMsbGasState::ZustimmungFingiert`], not a `FristAbgelaufen`.
 //!
 //! # Why its own workflow
 //!
@@ -32,6 +37,7 @@
 use mako_engine::envelope::{Antwortcode, Richtung, Verlauf};
 use mako_engine::{
     error::WorkflowError,
+    ids::DeadlineId,
     outbox::PendingOutbox,
     types::{MaLo, MarktpartnerCode, MessageRef, Pruefidentifikator},
     workflow::{CommandPayload, EventPayload, Workflow, WorkflowOutput},
@@ -55,6 +61,17 @@ pub const ABLEHNUNG_PID: u32 = mako_fristen::antwort::MSB_SUSPENSION_ANSWER_PIDS
 /// `BGM` DE 1001 of the answer — `Z51` „Sperrung", the only value the 19118 /
 /// 19119 columns admit (ORDRSP AHB 1.1b Kap. 4.3.1, S. 17).
 pub const BGM_SPERRUNG: &str = "Z51";
+
+/// The gMSB's answer window on an Anfrage Sperrung — 3 WT nach Eingang (AWH
+/// Sperrprozesse Gas V1.0 Kap. 3.2.2 Nr. 4), read from [`mako_fristen::antwort`].
+pub const ANTWORT_WINDOW_LABEL: &str = "geli-gas-sperrung-msb-antwort";
+
+/// When the gMSB's answer to an Anfrage Sperrung received at `eingang` is due:
+/// the 17116 row of [`mako_fristen::antwort`].
+#[must_use]
+pub fn antwortfrist(eingang: time::OffsetDateTime) -> Option<time::OffsetDateTime> {
+    mako_fristen::antwort::antwort_deadline(ANFRAGE_PID, eingang)
+}
 
 /// The Anfrage as the gMSB received it.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -132,6 +149,14 @@ pub enum SperrungMsbGasEvent {
         /// The tree the code was read from (`E_1001`).
         codeliste: String,
     },
+    /// The 3-WT window passed without an answer: the AWH counts that as the
+    /// Zustimmung (Kap. 3.2.2 Nr. 4).
+    ZustimmungFingiert {
+        /// The fired deadline.
+        deadline_id: DeadlineId,
+        /// Its label.
+        label: Box<str>,
+    },
 }
 
 impl EventPayload for SperrungMsbGasEvent {
@@ -142,6 +167,7 @@ impl EventPayload for SperrungMsbGasEvent {
             Self::AnfrageEingegangen { .. } => "SperrungMsbGasAnfrageEingegangen",
             Self::AnfrageUngueltig { .. } => "SperrungMsbGasAnfrageUngueltig",
             Self::AntwortGesendet { .. } => "SperrungMsbGasAntwortGesendet",
+            Self::ZustimmungFingiert { .. } => "SperrungMsbGasZustimmungFingiert",
         }
     }
 
@@ -167,7 +193,7 @@ impl EventPayload for SperrungMsbGasEvent {
                 pid: Some(antwort.pid.as_u32()),
                 message_ref: Some(antwort.message_ref.as_str().to_owned()),
             }),
-            Self::AnfrageUngueltig { .. } => None,
+            Self::AnfrageUngueltig { .. } | Self::ZustimmungFingiert { .. } => None,
         }
     }
 
@@ -185,8 +211,9 @@ impl EventPayload for SperrungMsbGasEvent {
 /// State of the gMSB-side Anfrage Sperrung.
 ///
 /// ```text
-/// New → Offen → Beantwortet   (ORDRSP 19118 / 19119 sent)
-///     ↘ Ungueltig             (AHB check failed)
+/// New → Offen → Beantwortet          (ORDRSP 19118 / 19119 sent)
+///            ↘ ZustimmungFingiert   (3 WT passed without an answer)
+///     ↘ Ungueltig                    (AHB check failed)
 /// ```
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "status", content = "data")]
@@ -203,6 +230,8 @@ pub enum SperrungMsbGasState {
         /// The findings.
         reason: String,
     },
+    /// The Frist passed: the AWH counts the silence as Zustimmung.
+    ZustimmungFingiert(AnfrageSperrungGas),
     /// The gMSB answered.
     Beantwortet {
         /// The Anfrage.
@@ -221,6 +250,7 @@ impl SperrungMsbGasState {
             Self::New => "New",
             Self::Offen(_) => "Offen",
             Self::Ungueltig { .. } => "Ungueltig",
+            Self::ZustimmungFingiert(_) => "ZustimmungFingiert",
             Self::Beantwortet { .. } => "Beantwortet",
         }
     }
@@ -230,7 +260,10 @@ impl SperrungMsbGasState {
     pub const fn is_terminal(&self) -> bool {
         matches!(
             self,
-            Self::Cancelled(_) | Self::Ungueltig { .. } | Self::Beantwortet { .. }
+            Self::Cancelled(_)
+                | Self::Ungueltig { .. }
+                | Self::ZustimmungFingiert(_)
+                | Self::Beantwortet { .. }
         )
     }
 }
@@ -271,6 +304,13 @@ pub enum SperrungMsbGasCommand {
         /// Reference of the outbound ORDRSP.
         message_ref: MessageRef,
     },
+    /// A registered deadline fired.
+    TimeoutExpired {
+        /// The deadline.
+        deadline_id: DeadlineId,
+        /// Its label.
+        label: Box<str>,
+    },
 }
 
 impl CommandPayload for SperrungMsbGasCommand {}
@@ -301,16 +341,38 @@ fn antwort_pid(antwortcode: &str, freitext: Option<&str>) -> Result<u32, Workflo
 /// The gMSB side of the Anfrage Sperrung Gas (ORDERS 17116).
 pub struct GeliGasSperrungMsbWorkflow;
 
+/// The one guard a fired deadline passes: the answer window is open while the
+/// Anfrage is.
+fn window_open(label: &str, state: &SperrungMsbGasState) -> bool {
+    label == ANTWORT_WINDOW_LABEL && matches!(state, SperrungMsbGasState::Offen(_))
+}
+
 impl Workflow for GeliGasSperrungMsbWorkflow {
     type State = SperrungMsbGasState;
     type Event = SperrungMsbGasEvent;
     type Command = SperrungMsbGasCommand;
 
+    const DEADLINE_LABELS: &'static [&'static str] = &[ANTWORT_WINDOW_LABEL];
+    /// The lapse is the Zustimmung the source states: the process goes on and
+    /// nobody is in breach.
+    const SCHEDULE_LABELS: &'static [&'static str] = Self::DEADLINE_LABELS;
+
+    fn on_deadline(
+        deadline: &mako_engine::deadline::Deadline,
+        state: &Self::State,
+    ) -> Option<Self::Command> {
+        window_open(deadline.label(), state).then(|| SperrungMsbGasCommand::TimeoutExpired {
+            deadline_id: deadline.deadline_id(),
+            label: deadline.label().into(),
+        })
+    }
+
     fn apply(state: Self::State, event: &Self::Event) -> Self::State {
         match event {
             SperrungMsbGasEvent::CancellationReceived { .. } => match state {
                 SperrungMsbGasState::Offen(order)
-                | SperrungMsbGasState::Beantwortet { anfrage: order, .. } => {
+                | SperrungMsbGasState::Beantwortet { anfrage: order, .. }
+                | SperrungMsbGasState::ZustimmungFingiert(order) => {
                     SperrungMsbGasState::Cancelled(order)
                 }
                 other => other,
@@ -321,6 +383,12 @@ impl Workflow for GeliGasSperrungMsbWorkflow {
             }
             SperrungMsbGasEvent::AnfrageUngueltig { reason } => SperrungMsbGasState::Ungueltig {
                 reason: reason.clone(),
+            },
+            SperrungMsbGasEvent::ZustimmungFingiert { .. } => match state {
+                SperrungMsbGasState::Offen(anfrage) => {
+                    SperrungMsbGasState::ZustimmungFingiert(anfrage)
+                }
+                other => other,
             },
             SperrungMsbGasEvent::AntwortGesendet { antwort, .. } => match state {
                 SperrungMsbGasState::Offen(anfrage) => SperrungMsbGasState::Beantwortet {
@@ -342,9 +410,9 @@ impl Workflow for GeliGasSperrungMsbWorkflow {
                     SperrungMsbGasState::Offen(order) => {
                         Some(order.notification("ProcessCompleted"))
                     }
-                    SperrungMsbGasState::Beantwortet { .. } | SperrungMsbGasState::Cancelled(_) => {
-                        None
-                    }
+                    SperrungMsbGasState::Beantwortet { .. }
+                    | SperrungMsbGasState::Cancelled(_)
+                    | SperrungMsbGasState::ZustimmungFingiert(_) => None,
                     _ => {
                         return Err(WorkflowError::invalid_state(
                             "received 17116",
@@ -368,7 +436,8 @@ impl Workflow for GeliGasSperrungMsbWorkflow {
                     | SperrungMsbGasState::Cancelled(original)
                     | SperrungMsbGasState::Beantwortet {
                         anfrage: original, ..
-                    } => Some(original),
+                    }
+                    | SperrungMsbGasState::ZustimmungFingiert(original) => Some(original),
                     _ => None,
                 };
                 if validation_passed
@@ -445,6 +514,18 @@ impl Workflow for GeliGasSperrungMsbWorkflow {
                     outbox,
                 ))
             }
+            SperrungMsbGasCommand::TimeoutExpired { deadline_id, label } => {
+                let SperrungMsbGasState::Offen(order) = state else {
+                    return Ok(WorkflowOutput::events(vec![]));
+                };
+                if !window_open(&label, state) {
+                    return Ok(WorkflowOutput::events(vec![]));
+                }
+                Ok(WorkflowOutput::with_outbox(
+                    vec![SperrungMsbGasEvent::ZustimmungFingiert { deadline_id, label }],
+                    vec![order.notification("ProcessCompleted")],
+                ))
+            }
         }
     }
 }
@@ -518,9 +599,37 @@ mod tests {
         assert!(GeliGasSperrungMsbWorkflow::handle(&offen(), antwort("A09", None)).is_err());
     }
 
-    /// The gMSB registers no window: the Gas Frist is not sourced here.
+    /// Three Werktage after receipt: received Freitag 06.11.2026, due by the
+    /// end of Mittwoch 11.11.2026. The lapse is the Zustimmung the AWH states,
+    /// and an answer after it has no open Anfrage to answer.
     #[test]
-    fn no_window_is_registered() {
-        assert!(GeliGasSperrungMsbWorkflow::DEADLINE_LABELS.is_empty());
+    fn a_lapsed_window_is_the_fingierte_zustimmung() {
+        assert_eq!(
+            antwortfrist(time::macros::datetime!(2026-11-06 09:00 UTC)),
+            Some(mako_fristen::end_of_day_berlin(time::macros::date!(
+                2026 - 11 - 11
+            )))
+        );
+        let expired = || SperrungMsbGasCommand::TimeoutExpired {
+            deadline_id: DeadlineId::new(),
+            label: ANTWORT_WINDOW_LABEL.into(),
+        };
+        let out = GeliGasSperrungMsbWorkflow::handle(&offen(), expired()).expect("accepted");
+        let ende = out
+            .events
+            .iter()
+            .fold(offen(), GeliGasSperrungMsbWorkflow::apply);
+        assert!(
+            matches!(ende, SperrungMsbGasState::ZustimmungFingiert(_)),
+            "{ende:?}"
+        );
+        assert!(ende.is_terminal());
+        assert!(
+            GeliGasSperrungMsbWorkflow::handle(&ende, expired())
+                .expect("accepted")
+                .events
+                .is_empty()
+        );
+        assert!(GeliGasSperrungMsbWorkflow::handle(&ende, antwort("A01", None)).is_err());
     }
 }

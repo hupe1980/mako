@@ -7,7 +7,7 @@ base_url = "https://hupe1980.github.io/mako"
 # check-translations`). A Zola section has no fallback across languages, so a
 # German page needs the German `_index.de.md` of every section above it.
 default_language = "en"
-title = "mako — German energy market communication and settlement"
+title = "mako — open-source MaKo software for German electricity and gas"
 # Fallback for pages without a description.
 description = "Open-source software for German electricity and gas markets. Validate EDIFACT, trace MaKo workflows and reconcile billing and settlement in one operator Desk."
 
@@ -23,7 +23,7 @@ feed_filenames = ["atom.xml"]
 taxonomies = []
 
 [languages.de]
-title = "mako — Marktkommunikation und Abrechnung für Strom und Gas"
+title = "mako — Open-Source-Software für Marktkommunikation (MaKo)"
 description = "Open-Source-Software für Strom und Gas. Mit mako prüfst du EDIFACT-Nachrichten, verfolgst Lieferantenwechsel und kontrollierst Abrechnungen."
 generate_feeds = true
 feed_filenames = ["atom.xml"]

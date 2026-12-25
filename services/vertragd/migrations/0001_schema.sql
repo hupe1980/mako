@@ -427,6 +427,11 @@ CREATE TABLE versorgungsvertraege (
     created_at              TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at              TIMESTAMPTZ NOT NULL DEFAULT now(),
     completed_at            TIMESTAMPTZ,
+    -- The credential that ended the contract before supply began — on
+    -- `/stornieren` or by recording the Widerruf — and when.
+    storniert_von           TEXT,
+    storniert_am            TIMESTAMPTZ,
+    CHECK ((storniert_von IS NULL) = (storniert_am IS NULL)),
     UNIQUE (tenant, vertrags_nr),
     -- § 312j Abs. 4 BGB: a consumer's online contract does not come about
     -- without the Bestellnachweis, so it cannot be stored without one.
@@ -641,10 +646,12 @@ CREATE TABLE vertragskomponenten (
                                   OR char_length(vollmacht_referenz) BETWEEN 1 AND 256),
     kuendigung_status         TEXT        CHECK (kuendigung_status IS NULL OR kuendigung_status IN (
                                   'AUSSTEHEND','BESTAETIGT','ABGELEHNT','FRIST_ABGELAUFEN',
-                                  'FREIGEGEBEN','ZURUECKGEZOGEN'
+                                  'FREIGEGEBEN','ZURUECKGEZOGEN','STORNIERT'
                               )),
     -- The requested end of the old contract (`SG4 DTM+93`).
     kuendigung_zum            DATE,
+    -- The end the old supplier confirmed, while that confirmation stands:
+    -- NULL once the Kündigung is refused or its Stornierung confirmed.
     kuendigung_bestaetigt_zum DATE,
     kuendigung_process_id     TEXT,
     kuendigung_antwortcode    TEXT,
@@ -659,6 +666,29 @@ CREATE TABLE vertragskomponenten (
     CHECK (kuendigung_status IS NULL
            OR (vorversorger_mp_id IS NOT NULL AND vollmacht_erteilt_am IS NOT NULL
                AND vollmacht_referenz IS NOT NULL AND kuendigung_zum IS NOT NULL)),
+    -- The Anmeldung is held while the Kündigung is `AUSSTEHEND`. Afterwards
+    -- both can be with the market at once: a confirmed Kündigung, or one
+    -- whose Antwortfrist lapsed unanswered, beside the Anmeldung it released.
+    CHECK (mako_process_id IS NULL OR kuendigung_status IS DISTINCT FROM 'AUSSTEHEND'),
+    -- One mark per market process of this component that was with its
+    -- receiver when the contract ended the component — the Stornierung of
+    -- the contract withdraws no market process, so a person has to.
+    -- `storno_anmeldung` names the Anmeldung (`mako_process_id`),
+    -- `storno_kuendigung` the Kündigung beim Vorversorger
+    -- (`kuendigung_process_id`); a component can carry both.
+    -- `OFFEN` — no answer yet, the process is to be storniert; `BESTAETIGT` —
+    -- the receiver confirmed it, so the Marktlokation is zugeordnet with no
+    -- contract (Anmeldung) or the old supply contract ends with no new one
+    -- (Kündigung); `BEENDET` — the receiver refused it or confirmed its
+    -- Stornierung, nothing is left to do.
+    storno_anmeldung          TEXT        CHECK (storno_anmeldung IS NULL
+                                  OR storno_anmeldung IN ('OFFEN','BESTAETIGT','BEENDET')),
+    storno_kuendigung         TEXT        CHECK (storno_kuendigung IS NULL
+                                  OR storno_kuendigung IN ('OFFEN','BESTAETIGT','BEENDET')),
+    CHECK (storno_anmeldung IS NULL
+           OR (status = 'STORNIERT' AND mako_process_id IS NOT NULL)),
+    CHECK (storno_kuendigung IS NULL
+           OR (status = 'STORNIERT' AND kuendigung_process_id IS NOT NULL)),
     -- Set when the Netzbetreiber ended this supplier's Zuordnung: the PID of
     -- the Meldung (55037 / 44037) the Lieferende was taken from.
     zuordnungsende_quelle     TEXT        CHECK (zuordnungsende_quelle IS NULL

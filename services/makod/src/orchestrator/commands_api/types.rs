@@ -281,8 +281,12 @@ pub enum DispatchError {
         business_key: String,
         workflow_name: &'static str,
     },
-    /// Several processes share the supplied key and require a more specific selector.
-    AmbiguousProcess { business_key: String, count: usize },
+    /// Several open processes share the supplied key; `candidates` are the
+    /// ones a `process_id` may select.
+    AmbiguousProcess {
+        business_key: String,
+        candidates: Vec<mako_engine::ids::ProcessId>,
+    },
     /// Open orders for the exact sender, document and answering party.
     OrderReferenceMismatch { open_orders: Vec<OrderReference> },
     /// Authorized open transactions at the addressed location.
@@ -389,8 +393,54 @@ pub(crate) struct CommandDescriptor {
     /// filer submits). The command-coverage guard reads this field to refuse a
     /// routed workflow no command can move.
     pub workflow: Option<&'static str>,
+    /// The top-level keys the payload may carry, checked before [`Self::dispatch`].
+    pub payload: Payload,
     /// Async dispatch function — called by [`dispatch_command`] after role validation.
     pub dispatch: DispatchFn,
+}
+
+/// Which top-level keys a command's `payload` admits.
+///
+/// serde drops an unknown key silently, so a misspelt `lfa_lieferende` would
+/// be a setting that does nothing. Every command therefore refuses a key it
+/// does not read: either its body type does, or the door does from [`Self::Keys`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Payload {
+    /// The dispatch parses the payload into a body type that refuses an
+    /// unknown key itself (`mako_service::json_from_value`, `deny_unknown_fields`).
+    Body,
+    /// The dispatch reads these keys off the raw payload; the door refuses any other.
+    Keys(&'static [&'static str]),
+}
+
+impl Payload {
+    /// Refuse a top-level key the command does not read, in serde's own words.
+    ///
+    /// # Errors
+    ///
+    /// [`DispatchError::InvalidPayload`] naming the first unknown key and the keys admitted.
+    pub(crate) fn check(self, payload: &serde_json::Value) -> Result<(), DispatchError> {
+        let (Self::Keys(keys), Some(fields)) = (self, payload.as_object()) else {
+            return Ok(());
+        };
+        match fields.keys().find(|key| !keys.contains(&key.as_str())) {
+            None => Ok(()),
+            Some(key) => Err(DispatchError::InvalidPayload(format!(
+                "unknown field `{key}`, expected {}",
+                match keys {
+                    [] => "no fields".to_owned(),
+                    [one] => format!("`{one}`"),
+                    _ => format!(
+                        "one of {}",
+                        keys.iter()
+                            .map(|k| format!("`{k}`"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                }
+            ))),
+        }
+    }
 }
 
 /// Shorthand for a typed registry `primary_pid` entry.

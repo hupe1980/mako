@@ -324,7 +324,6 @@ mod tests {
     async fn every_invoic_issuing_command_runs_the_check() {
         let p = |pid: u32| {
             let mut p = payload("2026-01-01", "2026-01-31", "2026-02-05T00:00:00Z");
-            p["pid"] = pid.into();
             p["rechnung"]["sparte"] = "STROM".into();
             p["sender_mp_id"] = if pid == 31009 {
                 super::super::invoic_stellen_tests::MSB
@@ -332,7 +331,6 @@ mod tests {
                 "9900357000004"
             }
             .into();
-            p["nb_mp_id"] = LF.into();
             p
         };
         let commands = [

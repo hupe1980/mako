@@ -1513,7 +1513,7 @@ to the BSI) and **BSI TR-03109**. A silent gateway breaches the **§ 60 Abs. 1
 MsbG** delivery duty. The §14a Konfigurationsprodukt is **BK6-22-300**. The
 90/30/7-day certificate ladder is an operational choice.
 
-Configure imsys to deliver `de.imsys.gateway.state.changed` to `POST /webhook/imsys`. Both ends use a dedicated Standard Webhooks key. The source must exactly match the configured publisher. Set the installed gateway’s `device_id` to its DIN identification. Its current TR edition, TLS certificate expiry, firmware and last contact appear under `imsys` on `GET /api/v1/smgw/{malo_id}`. Visible household meter identifiers are discarded. Installation details, CLS channels and per-certificate serials come from the MSB.
+Configure imsys to deliver `de.imsys.gateway.state.changed` to `POST /webhook/imsys`. Both ends use a dedicated Standard Webhooks key. The source must exactly match the configured publisher. Set the installed gateway’s `device_id` to its DIN identification. Its current TR edition and TR-03109-1 certificate, TLS certificate expiry, firmware and last contact appear under `imsys` on `GET /api/v1/smgw/{malo_id}`. Visible household meter identifiers are discarded. Installation details, CLS channels and per-certificate serials come from the MSB.
 
 ```toml
 [smgw.imsys]

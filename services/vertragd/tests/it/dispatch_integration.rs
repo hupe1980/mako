@@ -445,9 +445,21 @@ async fn stornierung_is_refused_on_an_active_contract() {
             .expect("create");
 
     // ANGELEGT → Stornierung allowed.
-    pg::storniere_vertrag(&pool, inserted.id, tenant)
+    let mut tx = pool.begin().await.unwrap();
+    let storno = pg::storniere_vertrag_tx(&mut tx, inserted.id, tenant, "svc-test")
         .await
         .expect("stornieren an ANGELEGT contract");
+    tx.commit().await.unwrap();
+    assert_eq!(storno.status, "STORNIERT");
+    assert_eq!(
+        storno.beendet.iter().map(|k| k.id).collect::<Vec<_>>(),
+        inserted
+            .komponenten
+            .iter()
+            .map(|k| k.id)
+            .collect::<Vec<_>>(),
+        "the caller is handed every component it has to announce"
+    );
     let status: String =
         sqlx::query_scalar("SELECT status FROM versorgungsvertraege WHERE id = $1")
             .bind(inserted.id)
@@ -466,10 +478,12 @@ async fn stornierung_is_refused_on_an_active_contract() {
         .execute(&pool)
         .await
         .unwrap();
-    let err = pg::storniere_vertrag(&pool, active.id, tenant).await;
+    let mut tx = pool.begin().await.unwrap();
+    let err = pg::storniere_vertrag_tx(&mut tx, active.id, tenant, "svc-test").await;
+    drop(tx);
     assert!(
-        err.is_err(),
-        "Stornierung of an AKTIV contract must be refused (that path is Kündigung)"
+        matches!(err, Err(pg::StornierungError::NichtStornierbar)),
+        "Stornierung of an AKTIV contract must be refused (that path is Kündigung): {err:?}"
     );
     let still_active: String =
         sqlx::query_scalar("SELECT status FROM versorgungsvertraege WHERE id = $1")
@@ -1092,12 +1106,12 @@ async fn a_reissued_kuendigung_queues_its_new_date() {
     .await;
     assert_eq!(
         armed(&pool, tenant, "LIEFERENDE").await,
-        vec!["2027-04-30".to_owned()],
-        "exactly one Lieferende, for the date now in force"
+        vec!["2027-05-01".to_owned()],
+        "exactly one Lieferende, zum the day after the last day now in force"
     );
     assert_eq!(
         armed(&pool, tenant, "ABLESUNG_ENDE").await,
-        vec!["2027-04-30".to_owned()]
+        vec!["2027-05-01".to_owned()]
     );
 
     // …and a withdrawal followed by a re-issue to the *same* date queues it
@@ -1116,7 +1130,7 @@ async fn a_reissued_kuendigung_queues_its_new_date() {
     .await;
     assert_eq!(
         armed(&pool, tenant, "LIEFERENDE").await,
-        vec!["2027-04-30".to_owned()]
+        vec!["2027-05-01".to_owned()]
     );
 }
 
@@ -1178,6 +1192,52 @@ async fn the_registration_is_enqueued_once_however_often_the_contract_is_posted(
     assert_eq!(owed(&pool, tenant, "LIEFERBEGINN").await, 0);
 }
 
+/// A component the market already refused keeps that answer under the
+/// contract's Stornierung: flipping it to STORNIERT would turn an order item
+/// announced `failed` into `cancelled`.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn stornierung_leaves_a_refused_component_as_the_market_answered_it() {
+    let (pool, _pg) = test_pool().await;
+    let tenant = "9800000000031";
+    let kunde = make_kunde(&pool, tenant).await;
+    let mut input = vertrag_input("S-ABGELEHNT");
+    input
+        .komponenten
+        .push(gas_vertrag("unused", true).komponenten.remove(0));
+    let created = pg::insert_versorgungsvertrag(&pool, kunde, tenant, tenant, &input)
+        .await
+        .expect("create");
+    let refused = created.komponenten[0].id;
+    sqlx::query("UPDATE vertragskomponenten SET status = 'ABGELEHNT' WHERE id = $1")
+        .bind(refused)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let mut tx = pool.begin().await.unwrap();
+    let storno = pg::storniere_vertrag_tx(&mut tx, created.id, tenant, "svc-test")
+        .await
+        .expect("storniere");
+    tx.commit().await.unwrap();
+
+    assert_eq!(
+        storno.status, "ABGELEHNT",
+        "the contract ends as its components derive it"
+    );
+    assert_eq!(
+        storno.beendet.iter().map(|k| k.id).collect::<Vec<_>>(),
+        vec![created.komponenten[1].id],
+        "only the component still waiting on its Anmeldung ends"
+    );
+    let status: String = sqlx::query_scalar("SELECT status FROM vertragskomponenten WHERE id = $1")
+        .bind(refused)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "ABGELEHNT");
+}
+
 /// A Stornierung before supply began must also withdraw the registration still
 /// waiting in the queue — otherwise the worker registers a contract the
 /// customer cancelled.
@@ -1192,9 +1252,11 @@ async fn stornierung_withdraws_a_registration_that_has_not_left_the_queue() {
             .await
             .expect("create");
 
-    pg::storniere_vertrag(&pool, created.id, tenant)
+    let mut tx = pool.begin().await.unwrap();
+    pg::storniere_vertrag_tx(&mut tx, created.id, tenant, "svc-test")
         .await
         .expect("storniere");
+    tx.commit().await.unwrap();
 
     assert_eq!(
         owed(&pool, tenant, "LIEFERBEGINN").await,

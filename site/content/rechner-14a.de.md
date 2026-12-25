@@ -1,6 +1,6 @@
 +++
 title = "§ 14a Modul 1 oder Modul 2 — was spart mehr?"
-description = "Die beiden Formen der Netzentgelt-Reduzierung nach § 14a EnWG für Wärmepumpe oder Wallbox im Vergleich: die Pauschale des Netzbetreibers (Modul 1) gegen einen auf 40 % gesenkten Arbeitspreis am eigenen Zähler (Modul 2)."
+description = "Netzentgelt-Reduzierung nach § 14a EnWG für Wärmepumpe oder Wallbox vergleichen: Pauschale (Modul 1) oder 40 % Arbeitspreis am eigenen Zähler (Modul 2)."
 template = "validator-tool.html"
 path = "de/rechner/14a"
 
@@ -8,7 +8,7 @@ path = "de/rechner/14a"
 tool = "modul14a"
 family = "rechner"
 translated_from = "content/rechner-14a.md"
-source_sha256 = "3a02d6fbb7235e3f474c04571d709e92c549626e0bb9601b2e81bf3eb8fc004d"
+source_sha256 = "a845b6a2a09cbc90da24b4a71d034c1b8f2388a0cab06e10e5b06497451b3fc8"
 
 [extra.ui]
 privacy = "Läuft in deinem Browser · nichts verlässt diesen Tab"

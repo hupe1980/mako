@@ -58,7 +58,9 @@
 //!
 //! UTILMD AHB Strom 2.2 Kap. 9.6: the Anfrage goes from a party of the
 //! Ursprungsnachricht to its receiver, both answers „zurück an den Absender" as
-//! UTILMD — the NB here, answering the LF.
+//! UTILMD. The receiver's side is `gpke-stornierung`; the LF that sent the
+//! 55022 receives the 55023 / 55024 on its own Anfrage in `gpke-lf-anmeldung`
+//! ([`lf_stornierung`]).
 //!
 //! | PID   | Process name (AHB)                       |
 //! |-------|------------------------------------------|
@@ -231,6 +233,7 @@ pub mod kuendigung;
 pub mod lf_abmeldung;
 pub mod lf_anmeldung;
 pub mod lf_antwort;
+pub mod lf_stornierung;
 pub mod messwerte;
 pub mod nb_lieferende;
 pub mod neuanlage;
@@ -330,7 +333,8 @@ pub use lf_anmeldung::{
     utilmd_transaction_key,
 };
 pub use lf_antwort::{
-    AntwortForm, AntwortMesslokation, LfAntwort, LfVorgangsdaten, ZugeordneterMsb, antwort_outbox,
+    AntwortForm, AntwortMesslokation, DritterAntwort, LfAntwort, LfVorgangsdaten, ZugeordneterMsb,
+    antwort_outbox,
 };
 pub use messwerte::{
     GpkeMesswerteLieferungWorkflow, MSCONS_PIDS, MesswerteLieferungCommand, MesswerteLieferungData,
@@ -402,7 +406,8 @@ pub use zuordnungsmeldung::{
 ///
 /// Registers all GPKE Prüfidentifikator values:
 /// - PIDs 55001–55002, 55016 (inbound ANFRAGE, UTILMD) → `"gpke-supplier-change"`
-/// - PIDs 55022, 55023, 55024 (Stornierung Anfrage + Antwort, UTILMD) → `"gpke-stornierung"`
+/// - PIDs 55022, 55023, 55024 (Stornierung Anfrage + Antwort, UTILMD) → `"gpke-stornierung"`;
+///   for an LF role 55023/55024 → `"gpke-lf-anmeldung"`, the Anfrage its 55022 withdraws
 /// - PIDs 55600, 55601 (Neuanlage ANFRAGE, UTILMD) → `"gpke-neuanlage"`
 /// - PID 55007 (NB-seitiges Lieferende, UTILMD) → `"gpke-lf-abmeldung"`; its
 ///   answers 55008/55009 (NB role) → `"gpke-nb-lieferende"`
@@ -785,7 +790,11 @@ impl mako_engine::builder::EngineModule for GpkeModule {
 
         // IFTSTA 21039 (Auftragsstatus Sperren, NB → LF).
         // LF receives the execution status from NB after the Sperrung is carried out.
-        router.register(IFTSTA_SPERRUNG_PID.as_u32(), sperrung_lf::WORKFLOW_NAME);
+        sperrung_pid(
+            router,
+            IFTSTA_SPERRUNG_PID.as_u32(),
+            sperrung_lf::WORKFLOW_NAME,
+        );
 
         // INVOIC-based: all 6 billing PIDs use `GpkeAbrechnungWorkflow`.
         for &pid in GPKE_INVOIC_PIDS {
@@ -864,10 +873,18 @@ impl mako_engine::builder::EngineModule for GpkeModule {
         );
 
         // GPKE Stornierung PIDs 55022/55023/55024 (Anfrage + Antwort).
-        // NB role: NB receives 55022 inbound and dispatches 55023/55024.
-        // All three are registered so routing works for both inbound legs.
+        // The receiver of a 55022 answers it with 55023/55024.
         for &pid in stornierung::STORNIERUNG_PIDS {
             router.register(pid, stornierung::WORKFLOW_NAME);
+        }
+
+        // The Lieferant that sent a 55022 on its own Anfrage receives the
+        // 55023 / 55024 „zurück an den Absender" (UTILMD AHB Strom 2.2
+        // Kap. 9.6) on that Anfrage's process.
+        if roles.contains(Marktrolle::Lf) {
+            for &pid in lf_stornierung::ANTWORT_PIDS_LF {
+                router.register(pid, lf_anmeldung::WORKFLOW_NAME);
+            }
         }
 
         // PID 55555 — Anfrage Daten der individuellen Bestellung (GPKE Teil 4).

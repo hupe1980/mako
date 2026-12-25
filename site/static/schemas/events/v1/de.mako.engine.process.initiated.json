@@ -666,6 +666,28 @@
         },
         "sparte": {
           "type": "string"
+        },
+        "transaktionsgrund": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "`SG4 STS+7` DE 9013."
+        },
+        "naechstmoeglicher_termin": {
+          "type": "boolean",
+          "description": "The Kündigung asks for the next possible date (`DTM+471`), which\n`process_date` then carries."
+        },
+        "beauftragung": {
+          "type": "boolean",
+          "description": "An Anmeldung states the MSBN's Beauftragung (`SG4 AGR+9:Z04`)."
+        },
+        "geraetenummer": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The meter the order names. A Gas Kündigung or Anmeldung may name it in\nplace of the Messlokation; `melo_id` is then empty."
         }
       },
       "required": [
@@ -678,7 +700,10 @@
         "own_role",
         "partner_mp_id",
         "answer_context",
-        "sparte"
+        "sparte",
+        "transaktionsgrund",
+        "naechstmoeglicher_termin",
+        "beauftragung"
       ]
     },
     "ReadingOrder": {

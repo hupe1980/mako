@@ -187,63 +187,193 @@ pub(super) fn cmd_wim_rechnung_ablehnen<'a>(
     })
 }
 
-/// Spawn an outbound WiM MSB-Wechsel order (UTILMD 55039/55042/55051/55168).
+/// The body of `wim.geraetewechsel.beauftragen`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeviceOrder {
+    melo_id: MeloId,
+    pid: u32,
+    process_date: String,
+    receiver_mp_id: String,
+    transaktionsgrund: Option<String>,
+    #[serde(default)]
+    naechstmoeglich: bool,
+    #[serde(default)]
+    beauftragung: bool,
+    kunde: Option<mako_markt::utilmd_stammdaten::Kunde>,
+    ablesekarte: Option<mako_markt::utilmd_stammdaten::Kunde>,
+    messlokationsadresse: Option<mako_markt::utilmd_stammdaten::Anschrift>,
+    stammdaten: Option<mako_engine::payload::Stammdaten>,
+}
+
+/// The `SG12` an MSB-Wechsel order states, from the names and addresses the
+/// caller holds — UTILMD AHB Strom 2.2 Kap. 10.1 (55039) and 10.2 (55042),
+/// Gas 1.2 Kap. 6.1 and 6.2:
 ///
-/// **Roles: NB or MSB** — the PID decides the direction:
+/// | Order | `NAD+Z07` Kunde des MSB | `NAD+Z08` Korrespondenzanschrift | `NAD+Z03` Messlokationsadresse | `NAD+Z05` Ablesekarte |
+/// |---|---|---|---|---|
+/// | Kündigung | Muss | – | Soll | – |
+/// | Beginn | Muss | Muss | Soll | Muss |
+/// | Ende | – | – | – | – |
 ///
-/// | PID   | Process                              | Von  | An   | Antwortfrist |
-/// |-------|--------------------------------------|------|------|--------------|
-/// | 55039 | Kündigung MSB                        | MSBN | MSBA | 3 WT |
-/// | 55042 | Anmeldung MSB                        | MSBN | NB   | 5 WT |
-/// | 55051 | Ende MSB (Abmeldung)                 | MSBA | NB   | 7 WT |
-/// | 55168 | Verpflichtungsanfrage / Aufforderung | NB   | gMSB | 1 WT |
+/// A Verpflichtungsanfrage carries the Netzbetreiber's whole record instead
+/// (Kap. 10.3 / 6.3), which the caller states as `stammdaten`. A fact the
+/// column does not list is refused, not dropped.
+fn auftrag_stammdaten(
+    order: &DeviceOrder,
+) -> Result<mako_engine::payload::Stammdaten, DispatchError> {
+    use super::eog_stammdaten::{anschrift_elemente, c080, nad, name_of};
+    let refuse = |why: String| Err(DispatchError::InvalidPayload(why));
+    let pid = order.pid;
+    let (kuendigung, beginn, verpflichtung) = (
+        matches!(pid, 55_039 | 44_039),
+        matches!(pid, 55_042 | 44_042),
+        matches!(pid, 55_168 | 44_168),
+    );
+    for (key, stated, listed) in [
+        ("naechstmoeglich", order.naechstmoeglich, kuendigung),
+        ("beauftragung", order.beauftragung, beginn),
+        ("kunde", order.kunde.is_some(), kuendigung || beginn),
+        ("ablesekarte", order.ablesekarte.is_some(), beginn),
+        (
+            "messlokationsadresse",
+            order.messlokationsadresse.is_some(),
+            kuendigung || beginn,
+        ),
+        ("stammdaten", order.stammdaten.is_some(), verpflichtung),
+    ] {
+        if stated && !listed {
+            return refuse(format!("the order {pid} carries no {key:?}"));
+        }
+    }
+    if verpflichtung {
+        return match &order.stammdaten {
+            Some(record) if !record.is_empty() => Ok(record.clone()),
+            _ => refuse(format!(
+                "the Verpflichtungsanfrage {pid} carries the Netzbetreiber's record of the \
+                 Messlokation; state it as \"stammdaten\" (UTILMD AHB Strom 2.2 Kap. 10.3, Gas \
+                 1.2 Kap. 6.3)"
+            )),
+        };
+    }
+    let mut record = mako_engine::payload::Stammdaten::default();
+    if !(kuendigung || beginn) {
+        return Ok(record);
+    }
+
+    let mut fehlend = Vec::new();
+    // BK6-24-174 Anlage 2a Kap. 2.3.2 Nr. 1: the MSBN states either that the
+    // Anschlussnutzer commissioned it or, as gMSB, that it takes over for the
+    // iMS-Umbau — which `ZJ4` says by itself.
+    if beginn && !order.beauftragung && order.transaktionsgrund.as_deref() != Some("ZJ4") {
+        fehlend.push(
+            "beauftragung: true (the Versicherung that the Anschlussnutzer commissioned you, \
+             AGR+9:Z04)",
+        );
+    }
+    let name = |k: &Option<mako_markt::utilmd_stammdaten::Kunde>| k.as_ref().and_then(name_of);
+    let adresse = |k: &Option<mako_markt::utilmd_stammdaten::Kunde>| {
+        k.as_ref()
+            .and_then(|k| k.anschrift.as_ref())
+            .and_then(anschrift_elemente)
+    };
+    match name(&order.kunde) {
+        Some((teile, format)) => {
+            let bezeichnung = c080(&teile, format);
+            record
+                .sg12
+                .push(nad("Z07", vec![], bezeichnung.clone(), None));
+            if beginn {
+                match adresse(&order.kunde) {
+                    Some(a) => record.sg12.push(nad("Z08", vec![], bezeichnung, Some(&a))),
+                    None => fehlend.push(
+                        "kunde.anschrift with strasse, postleitzahl, ort and landescode \
+                         (Korrespondenzanschrift, NAD+Z08)",
+                    ),
+                }
+            }
+        }
+        None => fehlend.push("kunde with a nachname or an organisationsname (NAD+Z07)"),
+    }
+    // A Gas Anmeldung for an Einzug in Neuanlage names neither its Messlokation
+    // nor a Gerät (`[78]`), so only the address says where it is.
+    let neuanlage_gas = pid == 44_042 && order.transaktionsgrund.as_deref() == Some("E02");
+    if neuanlage_gas && order.messlokationsadresse.is_none() {
+        fehlend.push(
+            "messlokationsadresse (a Neuanlage names no Messlokation, so NAD+Z03 identifies it)",
+        );
+    }
+    if let Some(a) = &order.messlokationsadresse {
+        match anschrift_elemente(a) {
+            Some(a) => record.sg12.push(nad("Z03", vec![], vec![], Some(&a))),
+            None => fehlend.push(
+                "messlokationsadresse with strasse, postleitzahl, ort and landescode (NAD+Z03)",
+            ),
+        }
+    }
+    if beginn {
+        match (name(&order.ablesekarte), adresse(&order.ablesekarte)) {
+            (Some((teile, format)), Some(a)) => {
+                record
+                    .sg12
+                    .push(nad("Z05", vec![], c080(&teile, format), Some(&a)));
+            }
+            _ => fehlend.push(
+                "ablesekarte with its name and its whole anschrift (who receives the \
+                 Ablesekarte, NAD+Z05)",
+            ),
+        }
+    }
+    if fehlend.is_empty() {
+        Ok(record)
+    } else {
+        refuse(format!(
+            "the order {pid} states facts the command must carry (UTILMD AHB Strom 2.2 Kap. \
+             10.1/10.2, Gas 1.2 Kap. 6.1/6.2): {}",
+            fehlend.join("; ")
+        ))
+    }
+}
+
+/// Spawn an outbound WiM MSB-Wechsel order (UTILMD 55039/55042/55051/55168,
+/// Gas 44039/44042/44051/44168).
 ///
-/// The caller supplies `melo_id`, `process_date`, and the counterparty MP-ID
-/// (`receiver_mp_id`). Business key = `melo_id`.
+/// **Roles: NB or MSB** — the PID decides the direction and the answer's Frist
+/// ([`mako_wim::antwort_frist_werktage`]):
 ///
-/// Deadline: 5 Werktage for the counterparty's answer (WiM BK6-24-174).
+/// | PID   | Process               | Von  | An   | Antwortfrist |
+/// |-------|-----------------------|------|------|--------------|
+/// | 55039 | Kündigung MSB         | MSBN | MSBA | 3 WT |
+/// | 55042 | Anmeldung MSB         | MSBN | NB   | 5 WT |
+/// | 55051 | Ende MSB (Abmeldung)  | MSBA | NB   | 7 WT |
+/// | 55168 | Verpflichtungsanfrage | NB   | gMSB | 1 WT |
+///
+/// What each order carries beside its Messlokation and date is
+/// [`auftrag_stammdaten`]'s table. The rendered message passes the pre-send
+/// gate before anything is written, so an order that is accepted is one that
+/// can be sent. Business key = `melo_id`.
 pub(super) async fn dispatch_wim_geraetewechsel_beauftragen(
     state: &CommandsApiState,
     payload: &serde_json::Value,
 ) -> Result<DispatchOutcome, DispatchError> {
-    let melo_id = extract_melo_id(payload)?;
-
-    let pid_code = payload
-        .get("pid")
-        .and_then(serde_json::Value::as_u64)
-        .map(|n| n as u32)
-        .unwrap_or(55_042);
-
+    let order: DeviceOrder = device_body(payload)?;
+    let pid_code = order.pid;
     if !mako_wim::DEVICE_CHANGE_PIDS.contains(&pid_code) {
         return Err(DispatchError::InvalidPayload(format!(
             "unsupported WiM MSB-Wechsel PID {pid_code}; expected one of {:?}",
             mako_wim::DEVICE_CHANGE_PIDS
         )));
     }
-
-    let process_date = payload
-        .get("process_date")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| {
-            DispatchError::InvalidPayload(
-                "payload must contain \"process_date\" (YYYYMMDD in German local time)".to_owned(),
-            )
-        })?
-        .to_owned();
-
-    // The counterparty MP-ID cannot be derived from the MeLo alone: for 55039/55042
-    // it is the NB, for 55051/55168 it is the nMSB. The ERP knows which.
-    let receiver_mp_id = payload
-        .get("receiver_mp_id")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| {
-            DispatchError::InvalidPayload(
-                "payload must contain \"receiver_mp_id\" (Marktpartner-ID of the counterparty: \
-                 the MSBA for 55039, the NB for 55042 and 55051, the gMSB for 55168)"
-                    .to_owned(),
-            )
-        })?
-        .to_owned();
+    let stammdaten = auftrag_stammdaten(&order)?;
+    let day = parse_process_date(&order.process_date)?;
+    let process_date = format!("{:04}{:02}{:02}", day.year(), day.month() as u8, day.day());
+    let angaben = mako_wim::geraetewechsel::Auftragsangaben {
+        transaktionsgrund: order.transaktionsgrund,
+        naechstmoeglich: order.naechstmoeglich,
+        beauftragung: order.beauftragung,
+        stammdaten,
+    };
+    let (melo_id, receiver_mp_id) = (MeLo::new(order.melo_id.as_ref()), order.receiver_mp_id);
 
     let pid = Pruefidentifikator::new(pid_code).map_err(DispatchError::InvalidPayload)?;
     let message_ref = MessageRef::new(uuid::Uuid::new_v4().simple().to_string());
@@ -271,6 +401,7 @@ pub(super) async fn dispatch_wim_geraetewechsel_beauftragen(
         melo_id: melo_id.clone(),
         process_date,
         message_ref,
+        angaben,
     };
 
     // Duplicate guard — a meter can be changed more than once, so only a
@@ -294,7 +425,14 @@ pub(super) async fn dispatch_wim_geraetewechsel_beauftragen(
         });
     }
 
-    let workflow_id = WorkflowId::new(mako_wim::WORKFLOW_NAME, latest_format_version());
+    let version = latest_format_version();
+    {
+        use mako_engine::workflow::Workflow as _;
+        let output = WimDeviceChangeWorkflow::handle(&Default::default(), domain_cmd.clone())
+            .map_err(|e| DispatchError::Engine(e.into()))?;
+        super::eog_stammdaten::refuse_what_the_gate_refuses(state, &version, &output.outbox)?;
+    }
+    let workflow_id = WorkflowId::new(mako_wim::WORKFLOW_NAME, version);
 
     // Antwortfrist per process — NOT a flat 5 WT (BK6-24-174 WiM Teil 1):
     // 55039 → 3 WT · 55042 → 5 WT · 55051 → 7 WT · 55168 → 1 WT.
@@ -336,7 +474,9 @@ struct DeviceDecision {
     bemerkung: Option<String>,
     abweichender_termin: Option<String>,
     closure_includes_malo: Option<bool>,
-    stammdaten: Option<serde_json::Value>,
+    kuendigungsfrist: Option<mako_engine::payload::Kuendigungsfrist>,
+    kuendigungstermin: Option<mako_engine::payload::Kuendigungstermin>,
+    stammdaten: Option<mako_engine::payload::Stammdaten>,
     #[serde(rename = "auto_stp")]
     _auto_stp: Option<bool>,
 }
@@ -391,12 +531,17 @@ async fn device_target(
         .try_with(|role| state.parties.mp_id_for_role(role))
         .ok();
     let mut candidates = Vec::new();
-    for identity in state
-        .store
-        .as_process_registry()
-        .lookup_correlated(state.tenant_id, melo)
-        .await?
-    {
+    let registry = state.store.as_process_registry();
+    let mut found = registry.lookup_correlated(state.tenant_id, melo).await?;
+    // An order that named only the Gerät is registered under its reference.
+    if let Some(reference) = requested {
+        found.extend(
+            registry
+                .lookup_correlated(state.tenant_id, &reference.key(""))
+                .await?,
+        );
+    }
+    for identity in found {
         if identity.workflow_id.name.as_ref() != mako_wim::WORKFLOW_NAME
             || process_id.is_some_and(|id| id != identity.process_id)
         {
@@ -418,7 +563,8 @@ async fn device_target(
             (S::GesamtvorgangGemeldet(d), DeviceAction::Assign) if d.received_at.is_some() => d,
             _ => continue,
         };
-        if data.melo_id.as_str() != melo || data.device_category.is_some() {
+        let named = data.melo_id.as_str();
+        if !named.is_empty() && named != melo || data.device_category.is_some() {
             continue;
         }
         if matches!(action, DeviceAction::Report | DeviceAction::Assign)
@@ -497,8 +643,12 @@ fn device_reference(
 /// |---|---|---|
 /// | `melo_id` | yes | Business key of the process being answered |
 /// | `antwortcode` | on Ablehnung | `SG4 STS+E01` DE 9013, from the process's EBD |
-/// | `bemerkung` | no | `FTX+ACB` free text |
-/// | `abweichender_termin` | with `Z01`/`Z12`/`Z14` | The date the answer confirms |
+/// | `bemerkung` | no | A note on the process, never sent: no WiM answer column lists an `FTX` |
+/// | `abweichender_termin` | with `Z01`/`Z12`/`Z14` | The date the answer names |
+/// | `kuendigungsfrist` | with `Z12` | `SG4 DTM+Z01`, the notice period as `ZZRB` (`03MQ`) |
+/// | `kuendigungstermin` | with a Frist ending in `T` | `SG4 DTM+Z10`, `MMDD` |
+/// | `stammdaten` | on a Bestätigung of 55039/55042/55168 and their Gas twins | The sender's record of the Messlokation |
+/// | `closure_includes_malo` | on a 55052 of a `Z33` | Whether the Marktlokation closes too |
 ///
 /// The **technical** APERAK is a separate command on a separate clock
 /// (`wim.geraetewechsel.aperak`, 45 minutes): it says the message could be
@@ -520,9 +670,20 @@ pub(super) async fn dispatch_wim_antwort(
         bemerkung,
         abweichender_termin,
         closure_includes_malo,
+        kuendigungsfrist,
+        kuendigungstermin,
         stammdaten,
         ..
     } = device_body(payload)?;
+    let vertragsbindung = match (kuendigungsfrist, kuendigungstermin) {
+        (Some(frist), termin) => Some(mako_wim::geraetewechsel::Vertragsbindung { frist, termin }),
+        (None, None) => None,
+        (None, Some(_)) => {
+            return Err(DispatchError::InvalidPayload(
+                "kuendigungstermin is stated beside the kuendigungsfrist that runs to it".into(),
+            ));
+        }
+    };
     let abweichender_termin = abweichender_termin
         .as_deref()
         .map(parse_process_date)
@@ -546,9 +707,12 @@ pub(super) async fn dispatch_wim_antwort(
         DeviceAction::Answer,
     )
     .await?;
+    let melo = melo_id.to_string();
     let outcome = dispatch_to_identity_in_version::<WimDeviceChangeWorkflow, _>(
         state,
         identity.clone(),
+        // An order that named no Messlokation is found by it from here on.
+        &[&melo_id],
         move |st, version| {
             let code = match antwortcode.clone() {
                 Some(c) => c,
@@ -556,60 +720,34 @@ pub(super) async fn dispatch_wim_antwort(
                     DispatchError::InvalidPayload("the process owes no answer".into())
                 })?,
             };
-            let assignment = matches!(
-                st.offen(),
-                mako_wim::DeviceChangeState::ValidationPassed(d)
-                    | mako_wim::DeviceChangeState::AperakSent(d)
-                    if matches!(d.pruefidentifikator.as_u32(), 55168 | 44168)
-            );
-            if stammdaten.is_some() && !(bestaetigt && assignment) {
+            let Some(request) = offene_anfrage(st.offen()) else {
                 return Err(DispatchError::InvalidPayload(
-                    "stammdaten requires a gMSB confirmation".into(),
+                    "the process owes no answer".into(),
                 ));
-            }
-            if assignment && closure_includes_malo.is_some() {
-                return Err(DispatchError::InvalidPayload(
-                    "closure_includes_malo belongs to a 55052 closure".into(),
-                ));
-            }
-            let command = if bestaetigt && assignment {
-                if abweichender_termin.is_some() {
-                    return Err(DispatchError::InvalidPayload(
-                        "the gMSB confirms the NB’s assignment date".into(),
-                    ));
-                }
-                let master = stammdaten.as_ref().ok_or_else(|| {
-                    DispatchError::InvalidPayload(
-                        "the gMSB confirmation requires stammdaten for the assigned Messlokation"
-                            .into(),
-                    )
-                })?;
-                let master_data = mako_service::json::from_value(master.clone())
-                    .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
-                DeviceChangeCommand::ConfirmGmsbAssignment {
-                    answer_code: code,
-                    note: bemerkung.clone(),
-                    master_data,
-                }
-            } else {
-                DeviceChangeCommand::DispatchAntwort {
-                    bestaetigt,
-                    antwort_code: code,
-                    bemerkung: bemerkung.clone(),
-                    closure_includes_malo,
-                    abweichender_termin: abweichender_termin.clone(),
-                }
             };
-            if assignment || closure_includes_malo.is_some() {
-                use mako_engine::workflow::Workflow as _;
-                let output = WimDeviceChangeWorkflow::handle(st, command.clone())
-                    .map_err(|e| DispatchError::Engine(e.into()))?;
-                super::eog_stammdaten::refuse_what_the_gate_refuses(
-                    state,
-                    version,
-                    &output.outbox,
-                )?;
+            let antwort = mako_wim::geraetewechsel::antwort_pid_for(request, bestaetigt);
+            let traegt = antwort.is_some_and(mako_wim::geraetewechsel::antwort_traegt_stammdaten);
+            if traegt && stammdaten.as_ref().is_none_or(|s| s.is_empty()) {
+                return Err(DispatchError::InvalidPayload(format!(
+                    "the Bestätigung of a {request} carries the sender's record of the \
+                     Messlokation; state it as \"stammdaten\" (UTILMD AHB Strom 2.2 Kap. \
+                     10.1–10.3, Gas 1.2 Kap. 6.1–6.3)"
+                )));
             }
+            let command = DeviceChangeCommand::DispatchAntwort {
+                messlokation: Some(MeLo::new(&*melo)),
+                bestaetigt,
+                antwort_code: code,
+                bemerkung: bemerkung.clone(),
+                closure_includes_malo,
+                abweichender_termin: abweichender_termin.clone(),
+                vertragsbindung: vertragsbindung.clone(),
+                stammdaten: stammdaten.clone(),
+            };
+            use mako_engine::workflow::Workflow as _;
+            let output = WimDeviceChangeWorkflow::handle(st, command.clone())
+                .map_err(|e| DispatchError::Engine(e.into()))?;
+            super::eog_stammdaten::refuse_what_the_gate_refuses(state, version, &output.outbox)?;
             Ok(command)
         },
     )
@@ -749,15 +887,19 @@ pub(super) fn parse_yyyymmdd(raw: &str) -> Option<time::Date> {
     time::Date::parse(raw, format).ok()
 }
 
+/// The Prüfidentifikator of the inbound order that still awaits its answer.
+fn offene_anfrage(state: &mako_wim::DeviceChangeState) -> Option<u32> {
+    use mako_wim::DeviceChangeState as S;
+    match state {
+        S::ValidationPassed(d) | S::AperakSent(d) => Some(d.pruefidentifikator.as_u32()),
+        _ => None,
+    }
+}
+
 /// The unconditional Zustimmung code for whichever MSB-Wechsel process this
 /// stream is running.
 fn default_zustimmung_for(state: &mako_wim::DeviceChangeState) -> Option<String> {
-    use mako_wim::DeviceChangeState as S;
-    let data = match state {
-        S::ValidationPassed(d) | S::AperakSent(d) => d,
-        _ => return None,
-    };
-    let ebd = mako_wim::geraetewechsel::wim_ebd(data.pruefidentifikator.as_u32())?;
+    let ebd = mako_wim::geraetewechsel::wim_ebd(offene_anfrage(state)?)?;
     // Named on the tree rather than inferred: `E_0202` publishes both `E15`
     // and `Z01` as Muss with no Bedingung, and picking `Z01` for a plain
     // acceptance asserts a Terminänderung that did not happen.
@@ -979,6 +1121,7 @@ pub(super) async fn dispatch_wim_weiterverpflichtung_beantworten(
     dispatch_to_identity_in_version::<WimWeiterverpflichtungWorkflow, _>(
         state,
         identity,
+        &[],
         |current, fv| {
             let WeiterverpflichtungState::AuftragEmpfangen(order) = current.offen() else {
                 return Err(DispatchError::InvalidPayload(

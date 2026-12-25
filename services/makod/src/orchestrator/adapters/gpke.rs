@@ -430,6 +430,68 @@ pub fn gpke_lf_anmeldung_registry() -> AdapterRegistry<GpkeLfAnmeldungWorkflow> 
     registry
 }
 
+/// Build an [`AdapterRegistry`] for the answer to the Lieferant's own 55022 —
+/// a [`LfAnmeldungCommand::HandleStornoAntwort`] from a 55023 / 55024 whose
+/// one Vorgang states `STS+7++E05`, one `STS+E01` from the column's Codeliste
+/// (`S_0086` / `S_0087`) and the 55022's `IDE+24` in its one `RFF+TN` (UTILMD
+/// AHB Strom 2.2 Kap. 9.6).
+#[must_use]
+pub fn gpke_lf_storno_antwort_registry() -> AdapterRegistry<GpkeLfAnmeldungWorkflow> {
+    let mut registry = AdapterRegistry::new();
+    registry.register(FnAdapter::new(
+        is_known_fv,
+        |raw: &dyn Any, _fv: &FormatVersion| {
+            let bad = || {
+                EngineError::Deserialization(
+                    "the Stornierungsantwort lacks its addressed decision".into(),
+                )
+            };
+            let msg = raw.downcast_ref::<AnyMessage>().ok_or_else(bad)?;
+            let AnyMessage::Utilmd(u) = msg else {
+                return Err(bad());
+            };
+            let pid = msg
+                .detect_pruefidentifikator()
+                .map_err(|_| bad())
+                .and_then(convert_pid)?;
+            let codeliste = mako_gpke::lf_stornierung::codeliste(pid.as_u32()).ok_or_else(bad)?;
+            let [tx] = u.transactions() else {
+                return Err(bad());
+            };
+            let count = |category: &str| {
+                tx.sts
+                    .iter()
+                    .filter(|s| s.category.as_deref() == Some(category))
+                    .count()
+            };
+            let status = tx.antwort().ok_or_else(bad)?;
+            if count("7") != 1
+                || count("E01") != 1
+                || tx.transaktionsgrund().is_none_or(|g| g.grund != "E05")
+                || status.codeliste.as_deref() != Some(codeliste)
+            {
+                return Err(bad());
+            }
+            Ok(LfAnmeldungCommand::HandleStornoAntwort {
+                antwort: mako_gpke::lf_stornierung::StornoAntwort {
+                    pid,
+                    referenz: super::original_utilmd_transaction(u)
+                        .ok_or_else(bad)?
+                        .to_owned(),
+                    code: status.code.clone(),
+                    bemerkung: tx
+                        .ftx
+                        .iter()
+                        .find(|f| f.qualifier == "ACB")
+                        .and_then(|f| f.text.clone()),
+                },
+                response_ref: MessageRef::new(msg.message_ref()),
+            })
+        },
+    ));
+    registry
+}
+
 /// Build an [`AdapterRegistry`] for the NB's answer to the Lieferant's
 /// Anmeldung neue Marktlokation (55602–55605) — a
 /// [`LfAnmeldungCommand::HandleNeuanlageAntwort`] carrying the Marktlokation
@@ -988,7 +1050,8 @@ pub fn gpke_zuordnungsmeldung_registry() -> AdapterRegistry<mako_gpke::GpkeZuord
 /// Build an [`AdapterRegistry`] for [`mako_gpke::GpkeKuendigungWorkflow`].
 ///
 /// Adapts inbound UTILMD PID 55016 (Kündigung, LFN → LFA) to a
-/// [`mako_gpke::KuendigungCommand::ReceiveKuendigung`]. The Kündigungstermin is `DTM+93`.
+/// [`mako_gpke::KuendigungCommand::ReceiveKuendigung`]. The Kündigungstermin is `DTM+93`,
+/// or `DTM+471` on a Kündigung „zum nächstmöglichen Termin".
 #[must_use]
 pub fn gpke_kuendigung_registry() -> AdapterRegistry<mako_gpke::GpkeKuendigungWorkflow> {
     let mut registry = AdapterRegistry::new();
@@ -1038,12 +1101,20 @@ pub fn gpke_kuendigung_registry() -> AdapterRegistry<mako_gpke::GpkeKuendigungWo
                     .and_then(|d| d.value_str())
                     .unwrap_or("")
                     .to_owned(),
-                // The Kündigungstermin: `DTM+93` Ende zum.
+                // The Kündigungstermin: `DTM+93` Ende zum, or for a Kündigung
+                // „zum nächstmöglichen Termin" the `DTM+471` that stands in for
+                // it (UTILMD AHB Strom 2.2 Kap. 8.1, S. 60, Bedingungen `[12]`/`[18]`).
                 process_date: super::prozesstag(
                     super::sg4_dtm(
                         u.transactions().first(),
                         edi_energy::utilmd_codes::dtm::ENDE_ZUM,
-                    ),
+                    )
+                    .or_else(|| {
+                        super::sg4_dtm(
+                            u.transactions().first(),
+                            edi_energy::utilmd_codes::dtm::ENDE_NAECHSTMOEGLICH,
+                        )
+                    }),
                     super::utilmd_sparte(u),
                 )?
                 .unwrap_or_default(),
@@ -2180,158 +2251,6 @@ pub fn gpke_sperrung_stornierung_registry() -> AdapterRegistry<GpkeSperrungWorkf
     registry
 }
 
-// ── GPKE Sperrung LF side (ORDRSP 19116/19117 — NB → LF) ────────────────────
-
-/// Adapt the addressed suspension order and cancellation replies at the LF.
-#[must_use]
-pub fn gpke_sperrung_lf_registry() -> AdapterRegistry<GpkeSperrungLfWorkflow> {
-    let mut registry = AdapterRegistry::new();
-    registry.register(FnAdapter::new(
-        is_known_fv,
-        |raw: &dyn Any, _fv: &FormatVersion| {
-            let msg = raw.downcast_ref::<AnyMessage>().ok_or_else(|| {
-                EngineError::Deserialization(
-                    "expected AnyMessage for GPKE Sperrung LF adapter".into(),
-                )
-            })?;
-
-            let pid = msg
-                .detect_pruefidentifikator()
-                .map_err(|e| {
-                    EngineError::Deserialization(format!(
-                        "GPKE Sperrung LF adapter: PID detection failed: {e}"
-                    ))
-                })
-                .and_then(convert_pid)?;
-            let message_ref = MessageRef::new(msg.message_ref());
-
-            match msg {
-                AnyMessage::Ordrsp(o) => {
-                    let sender = MarktpartnerCode::new(
-                        o.sender().and_then(|n| n.party_id.as_deref()).unwrap_or(""),
-                    );
-                    match pid.as_u32() {
-                        // Bestätigung/Ablehnung of the LF's Sperrauftrag (ORDERS 17115).
-                        19116 | 19117 => Ok(SperrungLfCommand::ReceiveOrdrsp {
-                            pid,
-                            is_confirmed: pid.as_u32() == 19116,
-                            message_ref,
-                            sender,
-                            reason: None,
-                        }),
-                        // Bestätigung/Ablehnung of the LF's Stornierung (ORDCHG 39000).
-                        19128 | 19129 => Ok(SperrungLfCommand::ReceiveStornoOrdrsp {
-                            pid,
-                            is_confirmed: pid.as_u32() == 19128,
-                            message_ref,
-                            sender,
-                        }),
-                        other => Err(EngineError::Deserialization(format!(
-                            "GPKE Sperrung LF adapter: unexpected ORDRSP PID {other} \
-                             (expected 19116/19117/19128/19129)"
-                        ))),
-                    }
-                }
-                AnyMessage::Iftsta(_) if pid.as_u32() == 21039 => {
-                    suspension_status_report(msg, pid, message_ref)
-                }
-                _ => Err(EngineError::Deserialization(
-                    "GPKE Sperrung LF adapter: expected ORDRSP (19116/19117/19128/19129) or \
-                     IFTSTA (21039)"
-                        .into(),
-                )),
-            }
-        },
-    ));
-    registry
-}
-
-/// IFTSTA AHB 2.1 ch. 7.2, pp. 45–48. One report addresses one operation at one MaLo.
-fn suspension_status_report(
-    msg: &AnyMessage,
-    pid: Pruefidentifikator,
-    message_ref: MessageRef,
-) -> Result<SperrungLfCommand, EngineError> {
-    use mako_gpke::sperrung_lf::ExecutionStatus;
-    let invalid = || {
-        EngineError::Deserialization(
-            "IFTSTA 21039 requires one addressed MaLo and a valid Z37/Z38 execution status".into(),
-        )
-    };
-    let segments = msg.segments();
-    let mut groups = segments.split(|segment| segment.tag == "CNI");
-    let header = groups.next().ok_or_else(invalid)?;
-    let transaction = groups.next().ok_or_else(invalid)?;
-    if groups.next().is_some() {
-        return Err(invalid());
-    }
-    let party = |role: &str| {
-        let mut parties = header
-            .iter()
-            .filter(|s| s.tag == "NAD" && s.component_str(0, 0) == Some(role));
-        let id = parties.next()?.component_str(1, 0)?;
-        (parties.next().is_none() && id.len() == 13 && id.bytes().all(|b| b.is_ascii_digit()))
-            .then(|| MarktpartnerCode::new(id))
-    };
-    let mut locations = transaction
-        .iter()
-        .filter(|s| s.tag == "LOC" && s.component_str(0, 0) == Some("172"));
-    let location = locations
-        .next()
-        .and_then(|s| s.component_str(1, 0))
-        .filter(|v| !v.is_empty())
-        .ok_or_else(invalid)?;
-    let mut reports = transaction.iter().filter(|s| s.tag == "STS");
-    let report = reports.next().ok_or_else(invalid)?;
-    if locations.next().is_some() || reports.next().is_some() {
-        return Err(invalid());
-    }
-    let (order_pid, outcome) = ExecutionStatus::from_sts(
-        report.component_str(0, 0).ok_or_else(invalid)?,
-        report.component_str(1, 0).ok_or_else(invalid)?,
-        report.component_str(2, 0).ok_or_else(invalid)?,
-        report.component_str(2, 1).ok_or_else(invalid)?,
-    )
-    .ok_or_else(invalid)?;
-    if !super::ahb_verdict(msg).0 {
-        return Err(invalid());
-    }
-    let timestamp = |scope: &[edifact::OwnedSegment], qualifier: &str| {
-        let mut dates = scope
-            .iter()
-            .filter(|s| s.tag == "DTM" && s.component_str(0, 0) == Some(qualifier));
-        let date = dates.next()?;
-        let value = date.component_str(0, 1)?;
-        if dates.next().is_some()
-            || date.component_str(0, 2) != Some("303")
-            || !value.ends_with("+00")
-        {
-            return None;
-        }
-        super::parse_dtm_datetime(value, Some("303"))
-    };
-    let document_at = timestamp(header, "137").ok_or_else(invalid)?;
-    let outcome_at = if outcome == ExecutionStatus::Executed {
-        // IFTSTA AHB 2.1 ch. 7.2, pp. 46–47: [77]/[80], [495], [931].
-        timestamp(transaction, "293")
-            .filter(|completed| *completed <= document_at)
-            .ok_or_else(invalid)?
-    } else {
-        document_at
-    };
-    Ok(SperrungLfCommand::ReceiveIftsta {
-        document_at,
-        outcome_at,
-        sender: party("MS").ok_or_else(invalid)?,
-        receiver: party("MR").ok_or_else(invalid)?,
-        location_id: MaLo::new(location),
-        order_pid: Pruefidentifikator::new(order_pid).map_err(EngineError::Deserialization)?,
-        outcome,
-        pid,
-        message_ref,
-    })
-}
-
 // ── GPKE Allokationsliste — ORDRSP rejection (PIDs 19110/19115) ───────────────
 
 /// Build an [`AdapterRegistry`] for [`GpkeAllokationslisteWorkflow`] (ORDRSP path).
@@ -2693,7 +2612,7 @@ pub fn gpke_stammdaten_registry(
                 });
             }
 
-            let (validation_passed, validation_errors) = super::ahb_verdict(msg);
+            let (mut validation_passed, mut validation_errors) = super::ahb_verdict(msg);
 
             // Build the MaLo attribute patch. `TM`-carried attributes
             // (Bilanzierungsmethode, Fallgruppe) plus the SG8 `SEQ`/SG10
@@ -2757,6 +2676,32 @@ pub fn gpke_stammdaten_registry(
                     EngineError::Deserialization("the Änderung requires its SG4 IDE+24".into())
                 })?
                 .to_owned();
+            // The Lokationsbündelstruktur is the whole Änderung: the bündel
+            // replaces the generic extractors' patch, never joins it. A
+            // message the AHB refuses is answered with its APERAK and carries
+            // no bündel; a shape marktd cannot record is held for the operator.
+            if matches!(pid_u32, 55_173 | 55_175) {
+                use mako_markt::lokationsbuendel::{BuendelFehler, decode_buendel_aenderung};
+                patch.clear();
+                if validation_passed {
+                    match decode_buendel_aenderung(u) {
+                        Ok(buendel) => {
+                            patch.insert(
+                                "lokationsbuendel".into(),
+                                serde_json::to_value(buendel)
+                                    .map_err(|e| EngineError::Serialization(e.to_string()))?,
+                            );
+                        }
+                        Err(e @ BuendelFehler::Verstoss(_)) => {
+                            validation_passed = false;
+                            validation_errors.push(e.to_string());
+                        }
+                        Err(e @ BuendelFehler::NichtAbgebildet(_)) => {
+                            return Err(EngineError::Deserialization(e.to_string()));
+                        }
+                    }
+                }
+            }
             let paket = if pid_u32 == 55_691 {
                 patch.clear();
                 Some(Box::new(mako_markt::repository::PaketChange {

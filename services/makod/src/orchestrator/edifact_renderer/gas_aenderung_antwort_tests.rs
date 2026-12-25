@@ -129,6 +129,15 @@ fn column_codelisten(pid: u32) -> Vec<String> {
 /// `SG4 STS+E01`, and passes the profile the pre-send gate checks.
 #[test]
 fn every_antwort_auf_aenderung_renders_its_code_and_passes_its_column() {
+    // The sweep reaches the NB's 44121 and the 44176 with its two dates.
+    for named in [44_121, 44_176] {
+        assert!(
+            STAMMDATEN_PAIRS
+                .iter()
+                .any(|(_, antwort, _)| *antwort == named),
+            "{named} is not an Antwort auf Änderung"
+        );
+    }
     for (aenderung, antwort_pid, _) in STAMMDATEN_PAIRS {
         let codeliste = antwort_codeliste(*aenderung).expect("a Codeliste");
         assert!(
@@ -144,6 +153,10 @@ fn every_antwort_auf_aenderung_renders_its_code_and_passes_its_column() {
             "{aenderung} → {antwort_pid}: {text}"
         );
         assert!(text.contains("RFF+TN:AEND-VG-1'"), "{antwort_pid}: {text}");
+        assert!(
+            text.contains(&format!("RFF+Z13:{antwort_pid}'")),
+            "{antwort_pid}: {text}"
+        );
         let findings = crate::orchestrator::edifact_renderer::utilmd_ahb_findings(
             &pending,
             TenantId::new(),

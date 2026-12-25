@@ -10,7 +10,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.59.0"
+    "version": "0.60.0"
   },
   "paths": {
     "/api/v1/aggregatorvertraege": {
@@ -3881,8 +3881,8 @@
         "tags": [
           "vertraege"
         ],
-        "summary": "`POST /api/v1/vertraege/{id}/komponenten/{komp}/kuendigung-vorversorger/zurueckziehen`\n— withdraw a component whose Anmeldung a refused Kündigung is holding.",
-        "description": "Nothing reached the Netzbetreiber, so nothing is sent: the component is\n`STORNIERT` and the held Anmeldung dropped.",
+        "summary": "`POST /api/v1/vertraege/{id}/komponenten/{komp}/kuendigung-vorversorger/zurueckziehen`\n— withdraw a component whose Anmeldung is held by the answer to its\nKündigung: refused, storniert, or confirmed for another date.",
+        "description": "The Anmeldung never reached the Netzbetreiber, so nothing is sent: the\ncomponent is `STORNIERT`, the held Anmeldung dropped and the end announced.\nA confirmed Kündigung stays in force at the old supplier; it is recorded\nand listed under `marktprozesse_offen`.",
         "operationId": "kuendigung_vorversorger_zurueckziehen",
         "parameters": [
           {
@@ -4263,7 +4263,7 @@
           "vertraege"
         ],
         "summary": "`POST /api/v1/vertraege/{id}/stornieren` — cancel before supply began.",
-        "description": "Valid for `ANGELEGT` and `IN_BEARBEITUNG`. A registration still waiting in\nthe outbound queue is withdrawn with it; one already sent to `processd` has\nto be cancelled there, and the response says which case this was.",
+        "description": "Valid for `ANGELEGT` and `IN_BEARBEITUNG`; anything else is `409\nvertrag_nicht_stornierbar`. An Anmeldung or a Kündigung beim Vorversorger\nthat has not left yet is withdrawn with it. The contract's status is the\none its components derive, so a component the market refused leaves it\n`ABGELEHNT`.\n\nA market process already at its receiver is not withdrawn. It is named\nunder `marktprozesse_offen` with its `vorgang`, `process_id` and `stand`\n(`offen`, or `bestaetigt` for a confirmed Kündigung) and has to be\nstorniert in `processd`; a component can name two.",
         "operationId": "stornieren",
         "parameters": [
           {
@@ -4308,6 +4308,16 @@
           },
           "404": {
             "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`vertrag_nicht_stornierbar` — the contract is not `ANGELEGT` or `IN_BEARBEITUNG`; `vertrag_ohne_offene_komponente` — it has no component a Stornierung could end",
             "content": {
               "application/json": {
                 "schema": {
@@ -5842,7 +5852,7 @@
           "zum": {
             "type": "string",
             "format": "date",
-            "description": "The requested end of the old contract — `SG4 DTM+93` „Ende zum\"."
+            "description": "The requested end of the old contract — `SG4 DTM+93` „Ende zum\": the\nday it ends at its Tagesbeginn, one after its last day."
           }
         },
         "additionalProperties": false

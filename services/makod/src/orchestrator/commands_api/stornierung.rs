@@ -86,6 +86,102 @@ fn grund(body: &AblehnungBody, codeliste: &str) -> Result<Grund, DispatchError> 
     }
 }
 
+pub(super) fn cmd_gpke_stornierung_initiieren<'a>(
+    s: &'a CommandsApiState,
+    p: &'a serde_json::Value,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<DispatchOutcome, DispatchError>> + Send + 'a>,
+> {
+    Box::pin(dispatch_gpke_stornierung_initiieren(s, p))
+}
+
+/// The Lieferant withdraws its own unanswered Anfrage with UTILMD 55022
+/// (GPKE Teil 4 Kap. 5; UTILMD AHB Strom 2.2 Kap. 9.6).
+///
+/// The Anfrage is the one of the Marktlokation still waiting for its answer;
+/// where an Anmeldung and a Kündigung both wait, `pid` names which. The 55022
+/// is rendered and held against its profile before anything is written, and
+/// the Anfrage's process is indexed under the 55022's `IDE+24` so the 55023 /
+/// 55024 finds it.
+async fn dispatch_gpke_stornierung_initiieren(
+    state: &CommandsApiState,
+    payload: &serde_json::Value,
+) -> Result<DispatchOutcome, DispatchError> {
+    use mako_engine::workflow::Workflow as _;
+    use mako_gpke::lf_anmeldung::{
+        GpkeLfAnmeldungWorkflow, LfAnmeldungCommand, LfAnmeldungState, WORKFLOW_NAME,
+    };
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Body {
+        malo_id: String,
+        #[serde(default, deserialize_with = "super::present_selector")]
+        pid: Option<u32>,
+    }
+    let body: Body = mako_service::json_from_value(payload.clone())
+        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+    let malo = extract_malo_id(&serde_json::json!({"malo_id": body.malo_id}))?;
+    let mut offen = Vec::new();
+    for identity in state
+        .store
+        .as_process_registry()
+        .lookup_correlated(state.tenant_id, malo.as_str())
+        .await
+        .map_err(DispatchError::Engine)?
+        .into_iter()
+        .filter(|id| id.workflow_id.name.as_ref() == WORKFLOW_NAME)
+    {
+        let current = mako_engine::process::Process::<GpkeLfAnmeldungWorkflow, _>::from_identity(
+            state.store.clone(),
+            identity.clone(),
+        )
+        .state()
+        .await?;
+        if let LfAnmeldungState::Pending(data) = current.offen()
+            && body
+                .pid
+                .is_none_or(|pid| pid == data.pruefidentifikator.as_u32())
+        {
+            offen.push((identity, current));
+        }
+    }
+    let (parent, current) = match offen.len() {
+        1 => offen.remove(0),
+        0 => {
+            return Err(DispatchError::InvalidPayload(format!(
+                "no unanswered Anfrage for {malo} (GPKE Teil 4 Kap. 5)"
+            )));
+        }
+        _ => {
+            return Err(DispatchError::InvalidPayload(format!(
+                "more than one unanswered Anfrage for {malo}: name \"pid\""
+            )));
+        }
+    };
+    let LfAnmeldungState::Pending(data) = current.offen() else {
+        unreachable!("only a pending Anfrage is collected")
+    };
+    let vorgangsnummer = super::vorgangsnummer::neu("T");
+    let key = mako_gpke::lf_stornierung::antwort_key(
+        data.sender.as_str(),
+        data.receiver.as_str(),
+        mako_gpke::lf_stornierung::kategorie(data.pruefidentifikator.as_u32()),
+        &vorgangsnummer,
+    );
+    let command = LfAnmeldungCommand::Stornieren {
+        dokument: super::vorgangsnummer::neu("D"),
+        vorgangsnummer,
+    };
+    let out = GpkeLfAnmeldungWorkflow::handle(&current, command.clone())
+        .map_err(|e| DispatchError::Engine(e.into()))?;
+    super::eog_stammdaten::refuse_what_the_gate_refuses(
+        state,
+        &parent.workflow_id.format_version,
+        &out.outbox,
+    )?;
+    dispatch_to_identity::<GpkeLfAnmeldungWorkflow, _>(state, parent, &[&key], || command).await
+}
+
 pub(super) fn cmd_gpke_stornierung_bestaetigen<'a>(
     s: &'a CommandsApiState,
     p: &'a serde_json::Value,
@@ -149,7 +245,21 @@ async fn dispatch_gpke_stornierung_antwort(
         .ok_or_else(|| {
             DispatchError::InvalidPayload("document must name the 55022 BGM number".into())
         })?;
-    let receiver = state.own_mp_id(&["NB"], "marktrolle")?;
+    // Whoever received the 55022 answers it — the NB, or the Altlieferant on
+    // a Kündigung („zurück an den Absender", UTILMD AHB Strom 2.2 Kap. 9.6).
+    let receiver = super::ROLLE
+        .try_with(|role| {
+            state
+                .parties
+                .mp_id_for_role(role)
+                .map(str::to_owned)
+                .ok_or_else(|| {
+                    DispatchError::InvalidPayload(
+                        "configure an MP-ID for the receiving Strom role".into(),
+                    )
+                })
+        })
+        .unwrap_or_else(|_| state.own_mp_id(&["NB", "LF"], "marktrolle"))?;
     let payload = &payload;
     let (transaction, ablehnung) = if ablehnen {
         let body: AblehnungBody = parse_body(payload)?;

@@ -35,6 +35,8 @@ pub struct MarketPatch {
     ist_fernschaltbar: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     konfigurationsprodukte: Option<Vec<ConfigurationProduct>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lokationsbuendel: Option<crate::lokationsbuendel::BuendelAenderung>,
 }
 
 #[derive(serde::Deserialize, serde::Serialize)]

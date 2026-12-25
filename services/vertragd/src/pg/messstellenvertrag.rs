@@ -21,6 +21,8 @@ pub struct MessstellenvertragRow {
     pub customer_id: Option<Uuid>,
     pub vertragsbeginn: Date,
     pub kuendigungsfrist_monate: i32,
+    /// The day the contract ends at its Tagesbeginn, as the Kündigung's
+    /// `DTM+93` states it — one after its last day.
     pub kuendigung_zum: Option<Date>,
     pub kuendigung_eingang: Option<Date>,
     pub frueher_moeglich: Option<Date>,
@@ -41,6 +43,10 @@ pub struct MessstellenvertragView {
     /// `None` once the contract is terminated or ended — there is nothing left
     /// to terminate, and `E_0200` answers `Z34` / `Z29` rather than a date.
     pub naechstmoeglich: Option<Date>,
+    /// The notice period `naechstmoeglich` was computed with, in months, after
+    /// the § 309 Nr. 9 lit. c BGB cap — what an Ablehnung `Z12` states beside
+    /// that date. `None` where `naechstmoeglich` is.
+    pub wirksame_kuendigungsfrist_monate: Option<i32>,
     /// The day `naechstmoeglich` was computed against.
     pub stichtag: Date,
 }
@@ -70,6 +76,14 @@ impl MessstellenvertragRow {
     pub fn view(self, stichtag: Date, haushaltskunde: bool) -> MessstellenvertragView {
         MessstellenvertragView {
             naechstmoeglich: self.naechstmoeglich(stichtag, haushaltskunde),
+            wirksame_kuendigungsfrist_monate: self.naechstmoeglich(stichtag, haushaltskunde).map(
+                |_| {
+                    crate::domain::zulaessige_kuendigungsfrist_monate(
+                        haushaltskunde,
+                        self.kuendigungsfrist_monate,
+                    )
+                },
+            ),
             stichtag,
             vertrag: self,
         }

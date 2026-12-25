@@ -85,8 +85,6 @@ fn payload(rechnung: &rubo4e::current::Rechnung) -> serde_json::Value {
         "invoice_ref":      rechnung.rechnungsnummer,
         "sender_mp_id":     NB,
         "recipient_mp_id":  LF,
-        "msb_mp_id":        NB,
-        "nb_mp_id":         LF,
         "zugehoeriges_dokument": "MSCONSLS0001",
         "preise_mp_id":     NB,
         "rechnung":         rechnung,
@@ -119,10 +117,7 @@ fn wire_valid(
     assert_eq!(&*rendered.sender_mp_id, sender);
     assert_eq!(&*rendered.receiver_mp_id, LF);
     let wire = String::from_utf8_lossy(&rendered.bytes).into_owned();
-    edi_energy::EdiEnergyMessage::validate(&edi_energy::parse(wire.as_bytes()).expect("parse"))
-        .expect("validate")
-        .into_error_result()
-        .unwrap_or_else(|e| panic!("must be AHB-conformant: {e:#?}\n{wire}"));
+    crate::orchestrator::edifact_renderer::assert_sendable(&wire);
     wire
 }
 
@@ -309,7 +304,6 @@ async fn only_the_configured_strom_msb_can_issue_31009() {
     let state = nb_state().await;
     for sender in [Some(NB), Some("9807317000007"), Some(LF), None] {
         let mut command = payload(&nn_rechnung());
-        command["msb_mp_id"] = MSB.into();
         command["sender_mp_id"] = sender.into();
         let result = dispatch_command(
             &state,
@@ -578,6 +572,7 @@ async fn refused_invoice() -> (CommandsApiState, rubo4e::current::Rechnung) {
     process
         .run(
             InvoicCommand::ReceiveRemadv {
+                antworten: Vec::new(),
                 pid: Pruefidentifikator::new(33003).unwrap(),
                 remadv_ref: MessageRef::new("REM-1"),
                 invoice_ref: MessageRef::new(invoice_ref.as_str()),

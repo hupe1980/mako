@@ -360,7 +360,6 @@ async fn a_lieferantenclearingliste_reaches_the_lf_and_is_answered_by_55066() {
             "pid": pid, "sender_mp_id": NB_MP, "listennummer": "VORGANG0001",
             "sender_rolle": "NB",
             "anforderungsart": "abonnement",
-            "marktrolle": "LFN",
             "positionen": {"malo": MALO, "grund":"daten_fehlerhaft"},
         });
         makod::commands_api::dispatch_command(
@@ -1821,6 +1820,7 @@ async fn the_zp_sender_indexes_the_transaction_that_reaches_the_wire() {
             .unwrap();
         let rendered =
             makod::edifact_renderer::render_to_wire_bytes(&entry, &state.parties).unwrap();
+        super::support::assert_sendable(&rendered.bytes);
         let wire = String::from_utf8(rendered.bytes.to_vec()).unwrap();
         assert!(wire.contains("IDE+24+ORIGINAL'"));
         let reply = points(&skeleton(answer, TSO_MP, NB_MP));

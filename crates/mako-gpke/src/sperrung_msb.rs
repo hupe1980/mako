@@ -400,6 +400,9 @@ impl Workflow for GpkeSperrungMsbWorkflow {
     type Command = SperrungMsbCommand;
 
     const DEADLINE_LABELS: &'static [&'static str] = &[ANTWORT_WINDOW_LABEL];
+    /// The lapse is the Zustimmung the source states: the process goes on and
+    /// nobody is in breach.
+    const SCHEDULE_LABELS: &'static [&'static str] = Self::DEADLINE_LABELS;
 
     fn on_deadline(
         deadline: &mako_engine::deadline::Deadline,

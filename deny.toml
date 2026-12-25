@@ -86,11 +86,6 @@ deny = [
 # removed when its duplicate goes.
 
 [[bans.skip]]
-name    = "cloudevents-kit"
-version = "0.2"
-reason  = "gwa-events 0.10 (edmd's imsys envelope) uses cloudevents-kit 0.2. mako-events uses 0.3."
-
-[[bans.skip]]
 name    = "bnum"
 version = "0.12"
 reason  = "iceberg 0.11 (meterstore) reaches bnum 0.12 through fastnum 0.7. metering 0.40 uses 0.14."

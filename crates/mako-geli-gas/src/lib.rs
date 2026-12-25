@@ -203,8 +203,7 @@ pub use partin::{
     WORKFLOW_NAME as GELI_GAS_PARTIN_WORKFLOW_NAME,
 };
 pub use sperrung_lf::{
-    ANTWORT_WINDOW_LABEL as GELI_GAS_SPERRUNG_LF_ANTWORT_WINDOW_LABEL, GasSperrungAuftragData,
-    GasSperrungLfCommand, GasSperrungLfEvent, GasSperrungLfState, GeliGasSperrungLfWorkflow,
+    ANTWORT_WINDOW_LABEL as GELI_GAS_SPERRUNG_LF_ANTWORT_WINDOW_LABEL, GeliGasSperrungLfWorkflow,
     ORDRSP_SPERRUNG_PIDS as GELI_GAS_SPERRUNG_LF_ORDRSP_PIDS,
     ORDRSP_STORNO_PIDS as GELI_GAS_SPERRUNG_LF_ORDRSP_STORNO_PIDS,
     SPERRUNG_ANFRAGE_PIDS as GELI_GAS_SPERRUNG_ANFRAGE_PIDS,
@@ -353,11 +352,12 @@ impl GeliGasModule {
         }
 
         // Gas Sperrung / Entsperrung (LF-side) — PIDs 17115/17117 outbound (LF → GNB),
-        // inbound ORDRSP 19116/19117 (Bestätigung/Ablehnung), Storno ORDRSP 19128/19129.
+        // inbound ORDRSP 19116/19117 (Bestätigung/Ablehnung), Storno ORDRSP 19128/19129
+        // and IFTSTA 21039.
         // PIDs 19116/19117 are shared with GPKE Sperrung Strom, so every Sperrung
         // PID is also registered Sparte-qualified (Gas): the Sparte-agnostic
         // table is last-wins, and the recipient MP-ID names the Sparte.
-        // Regulatory basis: BK7-24-01-009 (GeLi Gas 3.0).
+        // Basis: BDEW-AWH Sperrprozesse Gas V1.0 Kap. 3.
         // Business answer window: per-PID via `mako_fristen::antwort`. APERAK sending Frist: nächster Werktag 12 Uhr (APERAK AHB 1.1 Kap. 2.3.1).
         let sperrung_pid = |router: &mut mako_engine::pid_router::PidRouter, pid, wf: &str| {
             router.register(pid, wf);
@@ -369,12 +369,19 @@ impl GeliGasModule {
         for &pid in sperrung_lf::ORDRSP_STORNO_PIDS {
             sperrung_pid(router, pid, sperrung_lf::WORKFLOW_NAME);
         }
+        // IFTSTA 21039 — the NB reports the outcome of the order (AWH
+        // Sperrprozesse Gas Kap. 3.2.2 Nr. 5, Kap. 3.3.2 Nr. 4).
+        sperrung_pid(
+            router,
+            sperrung_lf::IFTSTA_SPERRUNG_PID.as_u32(),
+            sperrung_lf::WORKFLOW_NAME,
+        );
 
         // Gas Sperrung / Entsperrung (GNB-side / NB-role) — inbound ORDERS 17115/17117
         // from LF, plus ORDCHG 39000 (Stornierung) and ORDRSP 19118/19119 from gMSB.
         // PIDs 17115/17116/17117 are shared with GPKE Sperrung Strom (NB-role) and
         // resolve by the recipient's Sparte (registered Gas-qualified above).
-        // Regulatory basis: BK7-24-01-009 (AWH Sperrprozesse Gas).
+        // Basis: BDEW-AWH Sperrprozesse Gas V1.0 Kap. 3.
         // Business answer window: per-PID via `mako_fristen::antwort`. APERAK sending Frist: nächster Werktag 12 Uhr (APERAK AHB 1.1 Kap. 2.3.1).
         // 17116 is the GNB's own outbound Anfrage to the gMSB; the gMSB
         // receives it on `geli-gas-sperrung-msb` (`register_pids_with_roles`).
@@ -492,6 +499,10 @@ impl mako_engine::builder::EngineModule for GeliGasModule {
             ProfileRequirement {
                 message_type: "ORDERS",
                 label: "ORDERS Gas Sperrung / Entsperrung (17115, 17117)",
+            },
+            ProfileRequirement {
+                message_type: "IFTSTA",
+                label: "IFTSTA Gas Auftragsstatus Sperren (21039)",
             },
             ProfileRequirement {
                 message_type: "PARTIN",

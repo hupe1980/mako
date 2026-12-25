@@ -51,10 +51,14 @@
 //                                    /malo/{id}/sect14a,
 //                                    billing-candidates, expiring, Kündigungsfrist,
 //                                    Preisgarantie
-//   "create-vertrag"               — POST /api/v1/kunden/{id}/vertraege
+//   "create-vertrag"               — POST /api/v1/kunden/{id}/vertraege and
+//                                    …/kuendigung-vorversorger/freigeben
+//                                    (LF and ADMIN only)
 //   "kuendigen-vertrag"            — POST /api/v1/vertraege/{id}/kuendigen and
 //                                    /widerruf-kuendigung
-//   "stornieren-vertrag"           — POST /api/v1/vertraege/{id}/stornieren
+//   "stornieren-vertrag"           — POST /api/v1/vertraege/{id}/stornieren and
+//                                    …/kuendigung-vorversorger/zurueckziehen
+//                                    (LF and ADMIN only)
 //   "tarifwechsel-vertrag"         — POST /api/v1/vertraege/{id}/tarifwechsel
 //   "write-preisgarantie"          — PUT  /api/v1/vertraege/{id}/preisgarantie
 //   "write-netzentgeltmodule"      — POST /api/v1/malo/{id}/sect14a (§ 14a EnWG module state)
@@ -159,9 +163,7 @@ permit(
         Action::"manage-portal-identitaeten",
         Action::"export-kunde",
         Action::"anonymize-kunde",
-        Action::"create-vertrag",
         Action::"kuendigen-vertrag",
-        Action::"stornieren-vertrag",
         Action::"tarifwechsel-vertrag",
         Action::"write-preisgarantie",
         Action::"write-netzentgeltmodule",
@@ -176,6 +178,26 @@ permit(
     (context.principal_roles.contains("LF") ||
      context.principal_roles.contains("MSB") ||
      context.principal_roles.contains("ESA") ||
+     context.principal_roles.contains("ADMIN"))
+};
+
+// ── Lieferbeginn ─────────────────────────────────────────────────────────────
+// Creating a supply contract and releasing an Anmeldung a refused Kündigung
+// holds; ending a supply contract before supply began and withdrawing such a
+// component. The contract is the Lieferant's — every component carries its
+// MP-ID — and its creation queues the Lieferant's own market messages: the
+// Anmeldung (55001 / 44001) and the Kündigung beim Vorversorger (55016 /
+// 44016). The Stornierung ends that Lieferbeginn and the online order the
+// contract came from (`order@1` `cancelled`), which only the Lieferant may
+// take or read. So both are the Lieferant's alone: an MSB or ESA credential
+// neither starts nor cancels a supply contract.
+permit(
+    principal,
+    action in [Action::"create-vertrag", Action::"stornieren-vertrag"],
+    resource
+) when {
+    context.principal_tenant == context.resource_tenant &&
+    (context.principal_roles.contains("LF") ||
      context.principal_roles.contains("ADMIN"))
 };
 

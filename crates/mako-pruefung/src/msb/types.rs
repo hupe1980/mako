@@ -74,7 +74,12 @@ pub struct AnmeldungMsb {
     ///
     /// WiM Teil 1 Kap. 2.3.2 Nr. 1 Ziff. 2 makes one of the two mandatory and
     /// Nr. 2 Ziff. 1 makes checking it the NB's first duty.
-    pub versicherung_liegt_vor: bool,
+    ///
+    /// `None` when the message states neither: `SG4 AGR+9:Z04` is Kann on
+    /// 55042 and 44042 (UTILMD AHB Strom 2.2 Kap. 10.2, S. 677; Gas 1.2 Kap.
+    /// 6.2, S. 247), so an order without it is valid and a person decides
+    /// whether `ZB6` answers it.
+    pub versicherung_liegt_vor: Option<bool>,
     /// Whether the NB's own records show the Messlokation.
     ///
     /// `None` when the lookup could not be performed — a transport failure is

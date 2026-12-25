@@ -26994,6 +26994,14 @@ export interface Api {
               "application/json": VertragdApiError;
             };
           };
+          409: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": VertragdApiError;
+            };
+          };
         };
       };
     };
@@ -35359,7 +35367,8 @@ export interface ProcessdApiError {
  */
 export interface ProcessdEndSupplyRequest {
   /**
-   * Lieferende, ISO-8601 date (`YYYY-MM-DD`).
+   * `SG4 DTM+93`, ISO-8601 date: the day the supply ends at its
+   * Tagesbeginn, one after the last supplied day.
    */
   lieferende_datum: string;
   /**
@@ -35387,7 +35396,8 @@ export interface ProcessdEndSupplyGasRequest {
    */
   malo_id: string;
   /**
-   * Lieferende, `YYYYMMDD` (gesetzliche deutsche Zeit).
+   * `SG4 DTM+93`, `YYYYMMDD`: the day the supply ends at its
+   * Tagesbeginn (06:00), one after the last supplied Gastag.
    */
   process_date: string;
   /**
@@ -35446,7 +35456,8 @@ export interface ProcessdResolveKlaerfallRequest {
  */
 export interface ProcessdKuendigungRequest {
   /**
-   * „Ende zum", ISO-8601 date — `SG4 DTM+93`.
+   * „Ende zum", ISO-8601 date — `SG4 DTM+93`: the day the contract ends
+   * at its Tagesbeginn, one after its last day.
    */
   kuendigung_datum: string;
   /**
@@ -35474,7 +35485,8 @@ export interface ProcessdKuendigungGasRequest {
    */
   malo_id: string;
   /**
-   * „Ende zum", `YYYYMMDD` — `SG4 DTM+93`.
+   * „Ende zum", `YYYYMMDD` — `SG4 DTM+93`: the day the contract ends at
+   * its Tagesbeginn, one after its last day.
    */
   process_date: string;
 }
@@ -35515,6 +35527,11 @@ export interface ProcessdOperatorAnswer {
    */
   abrechnungsintervall_monate?: number | null;
   /**
+   * The date an MSB-Wechsel answer under `Z01`, `Z12` or `Z14` names, or
+   * the date a refused Kündigung could still be given to, `YYYY-MM-DD`.
+   */
+  abweichender_termin?: string | null;
+  /**
    * The EBD Antwortcode (`SG4 STS+E01` / `AJT`).
    */
   antwort_code?: string | null;
@@ -35530,6 +35547,15 @@ export interface ProcessdOperatorAnswer {
    * `FTX+ACB` Erläuterung.
    */
   bemerkung?: string | null;
+  /**
+   * Whom that end was confirmed to: `kunde` or `lieferant`.
+   */
+  bestaetigt_gegenueber?: string | null;
+  /**
+   * The end of supply an Ablehnung Kündigung says is already confirmed,
+   * `YYYY-MM-DD` (`SG4 DTM+Z05` / `DTM+Z06`).
+   */
+  bestaetigtes_ende?: string | null;
   /**
    * The Bilanzkreis an E/G Zustimmung names, where the entry's own facts
    * did not resolve one.
@@ -35547,17 +35573,38 @@ export interface ProcessdOperatorAnswer {
    */
   enfg?: string | null;
   /**
+   * The contract's Kündigungsfrist a Kündigung refused for
+   * Vertragsbindung states: `ZZRB` (`03MQ`). On a Kündigung MSB a Frist
+   * ending in `T` adds the day it runs to (`03MT+0930`); on a supply
+   * contract that day is `abweichender_termin`.
+   */
+  kuendigungsfrist?: string | null;
+  /**
+   * The Messlokation an MSB-Wechsel answer is about, where the order named
+   * only the Gerät or an address and the entry lists `melo_id` among the
+   * facts it still needs.
+   */
+  melo_id?: string | null;
+  /**
    * Complete commercial QUOTES offer or IFTSTA refusal, from UNH through UNT.
    */
   nachricht?: string | null;
   /**
-   * Complete Messlokation master data for a 55169/44169 assignment confirmation.
+   * The sender's record of the Messlokation on the Bestätigung of a
+   * Kündigung, an Anmeldung or a Verpflichtungsanfrage MSB.
    */
   stammdaten?: {} | null;
   /**
    * `SG10 CCI+Z36` on a Strom 55014 — `ZC9`, `ZD0` or `ZE3`.
    */
   versorgungsart?: string | null;
+  /**
+   * The Vorjahresverbrauch in kWh a Bestätigung Kündigung states (`SG9
+   * QTY+Z09`) — a Strom 55017 of a verbrauchende Marktlokation, every Gas
+   * 44017 — where the entry lists `vorjahresverbrauch_kwh` among the facts
+   * it still needs.
+   */
+  vorjahresverbrauch_kwh?: number | null;
 }
 export interface ProcessdReviewResult {
   assessed: number;
@@ -36792,7 +36839,8 @@ export interface VertragdAnmeldeAngaben {
  */
 export interface VertragdKuendigungBeimVorversorger {
   /**
-   * The requested end of the old contract — `SG4 DTM+93` „Ende zum".
+   * The requested end of the old contract — `SG4 DTM+93` „Ende zum": the
+   * day it ends at its Tagesbeginn, one after its last day.
    */
   zum: BusinessDate;
 }
@@ -38400,7 +38448,8 @@ export interface VertragdDelivery {
  */
 export interface VertragdKuendigungBeimVorversorger1 {
   /**
-   * The requested end of the old contract — `SG4 DTM+93` „Ende zum".
+   * The requested end of the old contract — `SG4 DTM+93` „Ende zum": the
+   * day it ends at its Tagesbeginn, one after its last day.
    */
   zum: BusinessDate;
 }

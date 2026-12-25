@@ -7,51 +7,71 @@
     "participant": 1,
     "command": {
       "InitiateSperrung": {
-        "pid": 17115,
-        "gnb_gln": "4012345678901",
-        "location_id": "50MALO000000001G",
-        "message_ref": "MSG-T",
-        "gesendet_am": "1970-01-01 00:00:00.0 +00:00:00"
+        "issued_at": "2027-01-01 09:00:00.0 +00:00:00",
+        "lf_mp_id": "9870012345678",
+        "instruction": {
+          "contact": {
+            "name": "Operations",
+            "channels": [
+              {
+                "qualifier": "TE",
+                "address": "+492211234"
+              }
+            ]
+          },
+          "timing": {
+            "earliest_start": "2027-01-11T08:00:00Z"
+          }
+        },
+        "nb_mp_id": "9807317000007",
+        "location_id": "DE00123456789012345678901234567890",
+        "message_ref": "LF-SPERR-T"
       }
     },
     "events": [
       {
-        "event_id": "fc9b8376-7fb8-4d08-9f72-c62befc02d69",
-        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/c5ab695f-0db6-4e69-9fc4-431218c6bc42",
+        "event_id": "1b4e204e-7ccd-4c6a-a7c3-415022c4cd58",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/9b2b5538-573c-4cb0-b401-c44dd708ed09",
         "sequence_number": 1,
-        "timestamp": "2026-12-13T20:45:34.500966Z",
-        "deadlines": [
-          {
-            "id": "c381f6ef-79a8-41cc-82ae-35c32b05bd1e",
-            "label": "geli-gas-sperrung-lf-antwort",
-            "due_at": "1970-01-02T23:59:59.999999999+01:00",
-            "fired": false
-          }
-        ],
-        "correlation_id": "d7c3d277-62a1-456d-a9d3-7b693ed4e03a",
+        "timestamp": "2026-12-13T20:45:34.792406Z",
+        "correlation_id": "947224fa-5020-4337-a52e-8d0e18731b57",
         "causation_id": null,
-        "conversation_id": "a176081d-83ba-4945-a525-00a524b57dd4",
-        "process_id": "c5ab695f-0db6-4e69-9fc4-431218c6bc42",
+        "conversation_id": "d12fd6ea-d66e-4c02-a5b4-2ad97df37e5b",
+        "process_id": "9b2b5538-573c-4cb0-b401-c44dd708ed09",
         "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
         "workflow_id": {
           "name": "geli-gas-sperrung-lf",
           "format_version": "FV2026-04-01"
         },
-        "event_type": "GasSperrungLfAuftragInitiiert",
+        "event_type": "SperrungLfAuftragInitiiert",
         "schema_version": 1,
         "payload": {
           "type": "AuftragInitiiert",
           "data": {
-            "location_id": "50MALO000000001G",
-            "gnb_gln": "4012345678901",
+            "instruction": {
+              "contact_name": "Operations",
+              "contact_channels": [
+                [
+                  "TE",
+                  "+492211234"
+                ]
+              ],
+              "timing": {
+                "earliest_start": "2027-01-11T08:00:00Z"
+              }
+            },
+            "issued_at": "2027-01-01T09:00:00Z",
+            "lf_mp_id": "9870012345678",
+            "location_id": "DE00123456789012345678901234567890",
+            "nb_mp_id": "9807317000007",
             "pruefidentifikator": 17115,
-            "message_ref": "MSG-T"
+            "message_ref": "LF-SPERR-T"
           }
         },
         "verlauf": {
           "richtung": "ausgang",
           "pid": 17115,
-          "message_ref": "MSG-T"
+          "message_ref": "LF-SPERR-T"
         },
         "akteur": {
           "art": "system"
@@ -61,13 +81,29 @@
     "outbox": [
       {
         "message_type": "ORDERS",
-        "recipient": "4012345678901",
+        "recipient": "9807317000007",
         "payload": {
           "pid": 17115,
+          "sender": "9870012345678",
           "sparte": "gas",
-          "message_ref": "MSG-T",
-          "document_id": "MSG-T",
-          "location": "50MALO000000001G"
+          "message_ref": "LF-SPERR-T",
+          "document_code": "Z51",
+          "document_id": "LF-SPERR-T",
+          "supplier_instruction": {
+            "contact": {
+              "name": "Operations",
+              "channels": [
+                {
+                  "qualifier": "TE",
+                  "address": "+492211234"
+                }
+              ]
+            },
+            "timing": {
+              "earliest_start": "2027-01-11T08:00:00Z"
+            }
+          },
+          "location": "DE00123456789012345678901234567890"
         },
         "deliver_after": null,
         "payload_schema": null,
@@ -76,19 +112,28 @@
         "eingriff": null
       }
     ],
-    "deadlines": [
-      {
-        "label": "geli-gas-sperrung-lf-antwort",
-        "due_at": "1970-01-02 23:59:59.999999999 +01:00:00"
-      }
-    ],
+    "deadlines": [],
     "state": {
       "status": "AuftragGesendet",
       "data": {
-        "location_id": "50MALO000000001G",
-        "gnb_gln": "4012345678901",
+        "instruction": {
+          "contact_name": "Operations",
+          "contact_channels": [
+            [
+              "TE",
+              "+492211234"
+            ]
+          ],
+          "timing": {
+            "earliest_start": "2027-01-11T08:00:00Z"
+          }
+        },
+        "issued_at": "2027-01-01T09:00:00Z",
+        "lf_mp_id": "9870012345678",
+        "location_id": "DE00123456789012345678901234567890",
+        "nb_mp_id": "9807317000007",
         "pruefidentifikator": 17115,
-        "message_ref": "MSG-T"
+        "message_ref": "LF-SPERR-T"
       }
     }
   },
@@ -100,37 +145,37 @@
     "participant": 1,
     "command": {
       "SendStornierung": {
-        "message_ref": "CHG-T"
+        "message_ref": "LF-STORNO-T"
       }
     },
     "events": [
       {
-        "event_id": "24978ff6-5136-4639-94c7-15df513997a0",
-        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/c5ab695f-0db6-4e69-9fc4-431218c6bc42",
+        "event_id": "794ddd4d-d4ae-48ba-aad4-5abb135c681a",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/9b2b5538-573c-4cb0-b401-c44dd708ed09",
         "sequence_number": 2,
-        "timestamp": "2026-12-13T20:45:34.501891Z",
-        "correlation_id": "1bc2457b-a6b6-4826-b061-4a28c3476e0b",
+        "timestamp": "2026-12-13T20:45:34.793325Z",
+        "correlation_id": "d069bd98-4b47-4d57-ac5b-2d1b896c23f5",
         "causation_id": null,
-        "conversation_id": "f7f6d01b-cc48-4d6d-bd83-fc813ed2a81c",
-        "process_id": "c5ab695f-0db6-4e69-9fc4-431218c6bc42",
+        "conversation_id": "0a8be478-40c5-4c38-b569-93545859c63a",
+        "process_id": "9b2b5538-573c-4cb0-b401-c44dd708ed09",
         "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
         "workflow_id": {
           "name": "geli-gas-sperrung-lf",
           "format_version": "FV2026-04-01"
         },
-        "event_type": "GasSperrungLfStornierungGesendet",
+        "event_type": "SperrungLfStornierungGesendet",
         "schema_version": 1,
         "payload": {
           "type": "StornierungGesendet",
           "data": {
             "pid": 39000,
-            "message_ref": "CHG-T"
+            "message_ref": "LF-STORNO-T"
           }
         },
         "verlauf": {
           "richtung": "ausgang",
           "pid": 39000,
-          "message_ref": "CHG-T"
+          "message_ref": "LF-STORNO-T"
         },
         "akteur": {
           "art": "system"
@@ -140,11 +185,13 @@
     "outbox": [
       {
         "message_type": "ORDCHG",
-        "recipient": "4012345678901",
+        "recipient": "9807317000007",
         "payload": {
           "pid": 39000,
-          "message_ref": "CHG-T",
-          "order_reference": "MSG-T",
+          "sender": "9870012345678",
+          "message_ref": "LF-STORNO-T",
+          "document_code": "Z51",
+          "order_reference": "LF-SPERR-T",
           "sparte": "gas"
         },
         "deliver_after": null,
@@ -158,10 +205,24 @@
     "state": {
       "status": "StornierungGesendet",
       "data": {
-        "location_id": "50MALO000000001G",
-        "gnb_gln": "4012345678901",
+        "instruction": {
+          "contact_name": "Operations",
+          "contact_channels": [
+            [
+              "TE",
+              "+492211234"
+            ]
+          ],
+          "timing": {
+            "earliest_start": "2027-01-11T08:00:00Z"
+          }
+        },
+        "issued_at": "2027-01-01T09:00:00Z",
+        "lf_mp_id": "9870012345678",
+        "location_id": "DE00123456789012345678901234567890",
+        "nb_mp_id": "9807317000007",
         "pruefidentifikator": 17115,
-        "message_ref": "MSG-T"
+        "message_ref": "LF-SPERR-T"
       }
     }
   }

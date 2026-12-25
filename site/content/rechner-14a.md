@@ -1,6 +1,6 @@
 +++
 title = "§ 14a Modul 1 or Modul 2 — which saves more?"
-description = "Compare the two forms of the § 14a EnWG Netzentgelt reduction for a heat pump or wallbox: the Netzbetreiber's Pauschale (Modul 1) against an Arbeitspreis cut to 40 % on the device's own meter (Modul 2)."
+description = "Compare the § 14a EnWG Netzentgelt reductions for a heat pump or wallbox: the flat Modul 1 against Modul 2, a 40 % Arbeitspreis on the device’s own meter."
 template = "validator-tool.html"
 path = "rechner/14a"
 

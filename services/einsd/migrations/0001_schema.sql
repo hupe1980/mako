@@ -383,6 +383,21 @@ CREATE TABLE eeg_anlagen (
         OR (erzeugungsart = 'WIND_OFFSHORE' AND pilot_wind_basis = 'OFFSHORE_PILOT')
         OR pilot_wind_basis IS NULL
     ),
+    -- § 36i EEG starts the support of tendered onshore wind a fixed number of
+    -- months after the award at the latest, and § 100 Abs. 8 EEG 2027 reads
+    -- § 36i by the award's Gebotstermin. The Förderende of such a row is
+    -- derived from both dates, so a row without either has no derivable end of
+    -- support, and one whose Gebotstermin follows its award counts the months
+    -- from the wrong day.
+    CONSTRAINT wind_onshore_zuschlag_termine CHECK (
+        erzeugungsart <> 'WIND_ONSHORE'
+        OR ausschreibungs_zuschlag_id IS NULL
+        OR (
+            zuschlag_datum IS NOT NULL
+            AND gebotstermin IS NOT NULL
+            AND gebotstermin <= zuschlag_datum
+        )
+    ),
     -- §100 EEG: the date the operator declared, in Textform to the NB, that
     -- §§51 and 51a shall apply to this Bestandsanlage. The declaration runs at
     -- the earliest from the end of the calendar year in which the plant is

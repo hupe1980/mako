@@ -1,4 +1,4 @@
-#![cfg(feature = "paket-input")]
+#![cfg(feature = "utilmd-input")]
 
 use mako_markt::paket_assignment::{PaketOperation, decode_paket_changes};
 use rubo4e::identifiers::PaketId;

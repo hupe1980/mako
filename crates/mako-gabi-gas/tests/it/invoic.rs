@@ -101,6 +101,7 @@ async fn an_inbound_remadv_is_refused() {
     let err = p
         .run(
             InvoicCommand::ReceiveRemadv {
+                antworten: Vec::new(),
                 pid: Pruefidentifikator::new(33002).unwrap(),
                 remadv_ref: MessageRef::new("REM-1"),
                 invoice_ref: MessageRef::new("INV-1"),

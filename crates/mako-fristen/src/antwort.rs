@@ -591,7 +591,8 @@ pub const GPKE: &[AntwortObligation] = &[
         frist: FristShape::EndOfWerktag(1),
         family: Family::Gpke,
         source: "BK6-24-174 GPKE Teil 2 Kap. 3.5.1.2 Prozessschritt 2 — „spätester ÜT ist der \
-                 1. WT nach dem ÜT von Nr. 1\"",
+                 1. WT nach dem ÜT von Nr. 1\"; Gas: BDEW-AWH Sperrprozesse Gas V1.0 \
+                 Kap. 3.2.2 Nr. 2 (S. 9)",
     },
     AntwortObligation {
         trigger_pid: 17_117,
@@ -602,7 +603,8 @@ pub const GPKE: &[AntwortObligation] = &[
         frist: FristShape::EndOfWerktag(1),
         family: Family::Gpke,
         source: "BK6-24-174 GPKE Teil 2 Kap. 3.5.2.2 Prozessschritt 2 — „spätester ÜT ist der \
-                 1. WT nach dem ÜT von Nr. 1\"",
+                 1. WT nach dem ÜT von Nr. 1\"; Gas: BDEW-AWH Sperrprozesse Gas V1.0 \
+                 Kap. 3.3.2 Nr. 2 (S. 17)",
     },
     AntwortObligation {
         trigger_pid: 39_000,
@@ -613,7 +615,8 @@ pub const GPKE: &[AntwortObligation] = &[
         frist: FristShape::EndOfWerktag(1),
         family: Family::Gpke,
         source: "BK6-24-174 GPKE Teil 2 Kap. 3.5.3.2 Prozessschritt 2 — „spätester ÜT ist der \
-                 1. WT nach dem ÜT\"",
+                 1. WT nach dem ÜT\"; Gas: BDEW-AWH Sperrprozesse Gas V1.0 Kap. 3.4.2 \
+                 Nr. 2 (S. 23)",
     },
     AntwortObligation {
         trigger_pid: 17_116,
@@ -624,7 +627,9 @@ pub const GPKE: &[AntwortObligation] = &[
         frist: FristShape::EndOfWerktag(3),
         family: Family::Gpke,
         source: "BK6-24-174 GPKE Teil 2 Kap. 3.5.1.2 Prozessschritt 4 — „spätester ÜT ist der \
-                 3. WT nach dem ÜT von Nr. 3\"; Fristverstreichen gilt als Zustimmung",
+                 3. WT nach dem ÜT von Nr. 3\"; Fristverstreichen gilt als Zustimmung. Gas: \
+                 BDEW-AWH Sperrprozesse Gas V1.0 Kap. 3.2.2 Nr. 4 (S. 11), dieselbe Frist \
+                 und dieselbe Folge",
     },
     AntwortObligation {
         trigger_pid: 17_102,

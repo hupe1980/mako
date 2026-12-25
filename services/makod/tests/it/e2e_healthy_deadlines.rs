@@ -162,6 +162,9 @@ async fn a_healthy_gas_anmeldung_survives_every_deadline() {
                 obligations: vec![],
                 displacements: None,
                 stammdaten: mako_engine::payload::Stammdaten::default(),
+                termin: None,
+                kuendigungsangaben: mako_engine::lf_vorgang::Kuendigungsangaben::default(),
+                ablehnung: mako_geli_gas::lieferbeginn::AnmeldungAblehnung::default(),
             },
             RunOptions::system().attempts(3),
         )
@@ -230,6 +233,9 @@ async fn a_processable_gas_anmeldung_registers_no_aperak_window() {
 
 fn msb_anmeldung(pid: u32) -> DeviceChangeCommand {
     DeviceChangeCommand::ReceiveUtilmd {
+        naechstmoeglich: false,
+        beauftragung: false,
+
         document_number: "BGM-TEST-1".to_owned(),
         pid: Pruefidentifikator::new(pid).expect("PID"),
         sender: MarktpartnerCode::new(MSBN_ID),
@@ -277,11 +283,14 @@ async fn healthy_beginn_msb(pid: u32, strom: bool) {
     process
         .run(
             DeviceChangeCommand::DispatchAntwort {
+                messlokation: None,
                 bestaetigt: true,
                 antwort_code: "E15".to_owned(),
                 bemerkung: None,
                 closure_includes_malo: None,
                 abweichender_termin: None,
+                vertragsbindung: None,
+                stammdaten: None,
             },
             RunOptions::system().attempts(3),
         )

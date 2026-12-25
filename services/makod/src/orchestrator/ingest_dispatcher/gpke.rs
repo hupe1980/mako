@@ -91,49 +91,11 @@ impl EdifactIngestDispatcher {
                 }),
             },
             // ── GPKE Sperrung — LF side ───────────────────────────────────────
-            // PIDs 19116/19117: Bestätigung/Ablehnung Sperrauftrag (NB → LF) — resume.
-            "gpke-sperrung-lf" => match pid {
-                // 19116/19117 answer the Sperrauftrag (ORDERS 17115);
-                // 19128/19129 answer the Stornierung (ORDCHG 39000);
-                // 21039 is the IFTSTA Auftragsstatus after execution.
-                19116 | 19117 | 19128 | 19129 | 21039 => {
-                    let cmd = adapters::gpke_sperrung_lf_registry().dispatch(raw, &fv)?;
-                    if let mako_gpke::SperrungLfCommand::ReceiveIftsta {
-                        document_at,
-                        receiver,
-                        ..
-                    } = &cmd
-                    {
-                        if *document_at > received_at {
-                            return Err(EngineError::Deserialization(
-                                "IFTSTA document date exceeds receipt".into(),
-                            ));
-                        }
-                        if self.mp_id_registry.as_ref().is_some_and(|registry| {
-                            registry.ahb_rolle(receiver.as_str()) != Some("LF")
-                                || registry.sparte_of(receiver.as_str())
-                                    != Some(crate::party_registry::RoleSparte::Strom)
-                        }) {
-                            return Ok(IngestOutcome::Skipped {
-                                workflow_name: "gpke-sperrung-lf",
-                                reason: "unaddressed_recipient",
-                            });
-                        }
-                    }
-                    let key = supplier_suspension_reply_key(msg, pid, &cmd).unwrap_or_default();
-                    self.resume_by_key::<GpkeSperrungLfWorkflow>(
-                        inbound,
-                        &key,
-                        "gpke-sperrung-lf",
-                        cmd,
-                    )
+            "gpke-sperrung-lf" => {
+                let registry = adapters::gpke_sperrung_lf_registry();
+                self.resume_supplier_suspension(&registry, msg, pid, inbound)
                     .await
-                }
-                _ => Ok(IngestOutcome::Skipped {
-                    workflow_name: "gpke-sperrung-lf",
-                    reason: "pid_not_in_resume_table",
-                }),
-            },
+            }
             // ── GPKE SupplierChange — NB side ────────────────────────────────
             // PIDs 55001, 55004, 55077: Anmeldung / Abmeldung (LF → NB) — spawn.
             "gpke-supplier-change" => match pid {
@@ -665,6 +627,42 @@ impl EdifactIngestDispatcher {
                     let key = addressed_reply_key(msg, category, |lf, peer, transaction| {
                         mako_gpke::utilmd_transaction_key(original, lf, peer, transaction)
                     });
+                    let name = "gpke-lf-anmeldung";
+                    let receipt = match self.market_document_receipt(msg, name).await? {
+                        Ok(receipt) => receipt,
+                        Err(outcome) => return Ok(outcome),
+                    };
+                    self.resume_by_key_indexing::<GpkeLfAnmeldungWorkflow>(
+                        inbound,
+                        &key,
+                        name,
+                        cmd,
+                        &[],
+                        &[&receipt.address, &receipt.contents],
+                    )
+                    .await
+                }
+                // The answer to the LF's own 55022 — resume the Anfrage it
+                // withdraws, found under the 55022's `IDE+24` (`RFF+TN`) and
+                // the `BGM` category the answer repeats.
+                answer if mako_gpke::lf_stornierung::ANTWORT_PIDS_LF.contains(&answer) => {
+                    let category = match msg {
+                        AnyMessage::Utilmd(u) => u
+                            .bgm()
+                            .map(|bgm| bgm.document_code.clone())
+                            .unwrap_or_default(),
+                        _ => String::new(),
+                    };
+                    let key = addressed_reply_key(msg, &category, |lf, peer, reference| {
+                        mako_gpke::lf_stornierung::antwort_key(lf, peer, &category, reference)
+                    });
+                    if key.is_empty() {
+                        return Ok(IngestOutcome::Skipped {
+                            workflow_name: "gpke-lf-anmeldung",
+                            reason: "missing_market_reference",
+                        });
+                    }
+                    let cmd = adapters::gpke_lf_storno_antwort_registry().dispatch(raw, &fv)?;
                     let name = "gpke-lf-anmeldung";
                     let receipt = match self.market_document_receipt(msg, name).await? {
                         Ok(receipt) => receipt,

@@ -34,6 +34,7 @@ import { Icon, type IconName } from "../design/Icon";
 import { Kbd } from "../design/Kbd";
 import { Notice } from "../design/Panel";
 import { Skeleton } from "../design/Skeleton";
+import { faktenZumCode } from "../format/fakt";
 import { useT } from "../i18n";
 import type { QuelleId } from "../inbox/model";
 import { useQuellen, useVorschlaege } from "../inbox/quellen";
@@ -682,7 +683,7 @@ export function AktionForm({
         )}
         {a.fakten && a.fakten.length > 0 && (
           <FaktFelder
-            fakten={a.fakten}
+            fakten={faktenZumCode(a.fakten, werte.code)}
             werte={werte.fakten ?? {}}
             onChange={(feld, wert) =>
               setWerte({ ...werte, fakten: { ...werte.fakten, [feld]: wert } })

@@ -5262,7 +5262,7 @@ fn the_kwk_zuschlag_is_blended_across_the_leistungsanteile() {
     assert_eq!(zuschlag_ct_kwh(&nicht_eingespeist), Some(dec!(1.6375)));
 }
 
-/// § 100 Abs. 1 EEG 2027 (BT-Drs. 21/9691 S. 129) keeps an existing plant on
+/// § 100 Abs. 1 EEG 2027 (BGBl. 2026 I Nr. 426 S. 44) keeps an existing plant on
 /// the EEG 2023, so a reduction in January 2027 is read from it. Without a
 /// recorded commissioning day nothing says which statute the reduction comes
 /// from, and the period is refused.
@@ -5352,7 +5352,7 @@ fn an_opted_in_plant_without_approval_gets_no_uplift_and_keeps_its_rule() {
 
 // ── A plant commissioned from 2027 has no tabled EEG Fassung ─────────────────
 
-/// The EEG 2027 (BT-Drs. 21/9691) is not tabled, so a plant commissioned from
+/// The EEG 2027 (BGBl. 2026 I Nr. 426) is not tabled, so a plant commissioned from
 /// 01.01.2027 is refused rather than computed on EEG 2023 arithmetic — unless
 /// its award comes from an earlier Gebotstermin (§ 100 Abs. 1).
 #[test]

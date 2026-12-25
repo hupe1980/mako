@@ -60,17 +60,19 @@ pub(crate) use vertraege::close_due_supply;
 pub use vertraege::{
     BillingCandidateRow, CreateKomponenteInput, CreateRahmenvertragInput,
     CreateVersorgungsvertragInput, InsertedKomponente, InsertedVertrag, KuendigungInput,
-    KuendigungResult, KundeAnmeldedaten, PortfolioItemRow, RahmenvertragMaloRow, TarifwechselInput,
-    WiderrufResult, beende_komponenten, billing_candidates_in_window, derive_vertrag_status,
-    fetch_komponente, fetch_preisgarantie, fetch_rahmenvertrag, fetch_vertrag,
-    fetch_vertrag_by_malo, insert_rahmenvertrag, insert_versorgungsvertrag,
-    insert_versorgungsvertrag_tx, kuendige_vertrag, kunde_anmeldedaten, list_aktive_malo_ids,
-    list_all_rahmenvertraege, list_billing_candidates, list_komponenten, list_offene_vertraege,
-    list_pending_kuendigungen, list_portfolio_by_kunde, list_rahmenvertraege_by_kunde,
-    list_rahmenvertrag_malos, list_versorgungsvertraege_by_rahmenvertrag, list_vertraege_by_kunde,
-    list_vertraege_by_referenz, mark_kuendigung_bestaetigt, storniere_vertrag,
-    storniere_vertrag_tx, supply_components, update_komponente_status, update_vertrag_status,
-    upsert_preisgarantie, widerruf_kuendigung,
+    KuendigungResult, KundeAnmeldedaten, PortfolioItemRow, RahmenvertragMaloRow, StornierungError,
+    TarifwechselInput, WiderrufResult, beende_komponenten, billing_candidates_in_window,
+    derive_vertrag_status, fetch_komponente, fetch_preisgarantie, fetch_rahmenvertrag,
+    fetch_vertrag, fetch_vertrag_by_malo, insert_rahmenvertrag, insert_versorgungsvertrag,
+    insert_versorgungsvertrag_tx, kuendige_vertrag, kuendigung_process_nachtragen,
+    kunde_anmeldedaten, list_aktive_malo_ids, list_all_rahmenvertraege, list_billing_candidates,
+    list_komponenten, list_offene_vertraege, list_pending_kuendigungen, list_portfolio_by_kunde,
+    list_rahmenvertraege_by_kunde, list_rahmenvertrag_malos,
+    list_versorgungsvertraege_by_rahmenvertrag, list_vertraege_by_kunde,
+    list_vertraege_by_referenz, mark_kuendigung_bestaetigt, storniere_vertrag_tx,
+    storno_anmeldung_nachtragen, storno_kuendigung_markieren, storno_marke_fortschreiben,
+    supply_components, update_komponente_status, update_vertrag_status, upsert_preisgarantie,
+    widerruf_kuendigung,
 };
 
 // ── Row types ─────────────────────────────────────────────────────────────────
@@ -201,6 +203,15 @@ pub struct VersorgungsvertragRow {
     pub completed_at: Option<time::OffsetDateTime>,
 }
 
+/// One marked market process of a component its contract ended — an entry of
+/// `marktprozesse_offen`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct StornoVorgang<'a> {
+    pub vorgang: crate::events::Marktvorgang,
+    pub process_id: &'a str,
+    pub stand: crate::events::StornoMarktprozess,
+}
+
 /// One supply position of a contract — a commodity at a market location.
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct VertragskomponenteRow {
@@ -219,6 +230,23 @@ pub struct VertragskomponenteRow {
     pub lieferende: Option<Date>,
     pub status: String,
     pub mako_process_id: Option<String>,
+    /// `processd`'s process of the Kündigung beim Vorversorger, once it left.
+    #[serde(skip)]
+    pub kuendigung_process_id: Option<String>,
+    /// The answer the Kündigung beim Vorversorger last received.
+    #[serde(skip)]
+    pub kuendigung_antwortcode: Option<String>,
+    #[serde(skip)]
+    pub kuendigung_codeliste: Option<String>,
+    /// `OFFEN`, `BESTAETIGT` or `BEENDET` on a component the contract ended
+    /// while its Anmeldung was with the market
+    /// ([`crate::events::StornoMarktprozess`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub storno_anmeldung: Option<String>,
+    /// The same for its Kündigung beim Vorversorger; a component can carry
+    /// both marks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub storno_kuendigung: Option<String>,
     pub abgelehnt_erc: Option<String>,
     pub abgelehnt_reason: Option<String>,
     pub ablese_auftrag_id: Option<Uuid>,
@@ -229,6 +257,35 @@ pub struct VertragskomponenteRow {
 }
 
 impl VertragskomponenteRow {
+    /// Each market process this component is marked for, with `processd`'s
+    /// id of it and where it stands: the Anmeldung first, then the Kündigung
+    /// beim Vorversorger.
+    #[must_use]
+    pub fn storno_vorgaenge(&self) -> Vec<StornoVorgang<'_>> {
+        use crate::events::{Marktvorgang, StornoMarktprozess};
+        [
+            (
+                Marktvorgang::Anmeldung,
+                &self.mako_process_id,
+                &self.storno_anmeldung,
+            ),
+            (
+                Marktvorgang::KuendigungVorversorger,
+                &self.kuendigung_process_id,
+                &self.storno_kuendigung,
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(vorgang, process_id, marke)| {
+            Some(StornoVorgang {
+                vorgang,
+                process_id: process_id.as_deref()?,
+                stand: StornoMarktprozess::from_db(marke.as_deref()?)?,
+            })
+        })
+        .collect()
+    }
+
     /// Commodities whose supply start and end run through MaKo (GPKE /
     /// GeLi Gas). Everything else — HEMS, e-mobility, services — is fulfilled
     /// directly and never produces a UTILMD.

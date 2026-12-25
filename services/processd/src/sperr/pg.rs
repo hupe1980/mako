@@ -833,6 +833,7 @@ pub async fn report_outcome(
         };
         if !code.is_some_and(|code| {
             mako_gpke::sperrung_lf::ExecutionStatus::from_sts(
+                mako_engine::types::Sparte::Strom,
                 order.order_type.iftsta_qualifier(),
                 status.iftsta_code().unwrap_or_default(),
                 code,

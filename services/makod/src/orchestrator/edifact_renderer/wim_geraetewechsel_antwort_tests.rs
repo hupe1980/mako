@@ -119,16 +119,9 @@ fn wire_under(
     String::from_utf8(rendered.bytes).expect("utf-8")
 }
 
-/// The profile findings on `text`, judged on today's date as the gate does.
+/// What the pre-send gate refuses in `text`.
 fn findings(text: &str) -> Vec<String> {
-    edi_energy::parse(text.as_bytes())
-        .expect("the message parses")
-        .validate_on_date(mako_fristen::heute())
-        .expect("a profile is registered")
-        .errors()
-        .iter()
-        .map(|e| e.message.to_string())
-        .collect()
+    super::sending_refusals(text)
 }
 
 /// APERAK AHB 1.1 chapter 3, p. 26, names both the delivery and the business document.
@@ -297,7 +290,7 @@ fn a_bestellung_answer_carries_the_ausfuehrungsdatum_and_passes_its_column() {
         (Sparte::Strom, "Z13", "Z32", "DTM+203:202611302300?+00:303'"),
         (Sparte::Gas, "Z13", "Z32", "DTM+203:202612010500?+00:303'"),
     ] {
-        for (code, pid) in [(zustimmung, "19001"), (ablehnung, "19002")] {
+        for (code, pid) in [(zustimmung, 19_001), (ablehnung, 19_002)] {
             let answer = antwort(17_001, sparte, code);
             for edition in ["FV2026-04-01", "FV2026-10-01"] {
                 let fv = mako_engine::version::FormatVersion::parse(edition).unwrap();
@@ -355,8 +348,7 @@ fn an_ordrsp_renders_in_the_release_of_its_process() {
         .expect("the message parses")
         .validate_on_date(time::macros::date!(2026 - 09 - 15))
         .expect("a profile is registered")
-        .errors()
-        .iter()
+        .sending_refusals()
         .map(|e| e.message.to_string())
         .collect();
     assert!(found.is_empty(), "{found:#?}\n{text}");

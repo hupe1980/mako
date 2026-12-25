@@ -411,6 +411,12 @@ impl Workflow for GpkeAllokationslisteWorkflow {
                         pid: Some(orders_pid.as_u32()),
                         location: malo.as_ref().map(|m| m.as_str().to_owned()),
                         message_ref: Some(message_ref.as_str().to_owned()),
+                        // The 17110 is the Gas LF's, the 17114 the Strom NB's.
+                        sparte: Some(if orders_pid.as_u32() == ORDERS_ANFRAGE_GAS_PID {
+                            mako_engine::types::Sparte::Gas
+                        } else {
+                            mako_engine::types::Sparte::Strom
+                        }),
                         ..Default::default()
                     },
                     &payload,

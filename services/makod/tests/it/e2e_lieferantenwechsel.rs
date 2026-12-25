@@ -592,7 +592,10 @@ impl<S: ScenarioStore> MockLfa<S> {
                 mako_gpke::KuendigungCommand::SendAntwort {
                     // `A09` „Zustimmung" — E_0614 Prüfschritt 120. The Cluster it
                     // sits in is what selects 55017 over 55018.
-                    antwort: mako_gpke::LfAntwort::zustimmung("A09", "E_0614"),
+                    // A ZW4 Kündigung is answered with the Vorjahresverbrauch
+                    // (UTILMD AHB Strom 2.2 Kap. 8.1, S. 63, Bedingung [480]).
+                    antwort: mako_gpke::LfAntwort::zustimmung("A09", "E_0614")
+                        .with_vorjahresverbrauch(3_250),
                 },
                 RunOptions::system(),
             )

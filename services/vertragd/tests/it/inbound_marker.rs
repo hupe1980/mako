@@ -440,6 +440,125 @@ async fn a_confirmation_sends_the_contracts_verbraucher_status() {
     }
 }
 
+/// A confirmed Stornierung of a component's Anmeldung — 55023 for Strom,
+/// 44023 for Gas — ends the component `STORNIERT` and the contract with it;
+/// redelivered against the stornierte component it changes nothing. A
+/// cancellation of the other Sparte's PID is not this component's answer.
+/// The end is announced once, with the caller's reference and `anlass` =
+/// `marktantwort`, and the product ends `cancelled` with it: a silent end
+/// leaves the ERP waiting on an Anmeldung that no longer exists.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn a_confirmed_stornierung_of_the_anmeldung_ends_the_component() {
+    let (pool, _pg) = test_pool().await;
+    let kunde = make_kunde(&pool, TENANT).await;
+    let created =
+        pg::insert_versorgungsvertrag(&pool, kunde, TENANT, TENANT, &vertrag_input("C-STORNO"))
+            .await
+            .expect("create");
+    let sparte: String =
+        sqlx::query_scalar("SELECT sparte FROM vertragskomponenten WHERE vertrag_id = $1")
+            .bind(created.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let (own, other) = if sparte == "STROM" {
+        (55_023, 44_023)
+    } else {
+        (44_023, 55_023)
+    };
+    sqlx::query(
+        "UPDATE vertragskomponenten SET mako_process_id = 'P-STORNO', status = 'ANGEMELDET'
+          WHERE vertrag_id = $1",
+    )
+    .bind(created.id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let ce = |id: &str, pid: u32| {
+        serde_json::json!({
+            "dataclassification":"confidential", "datacategory":"standard", "dataregulation":"GDPR",
+            "specversion": "1.0", "id": id, "source": mako_service::source("marktd", TENANT),
+            "type": mako_events::mako::PROCESS_COMPLETED,
+            "data": { "process_id": "P-STORNO", "pid": pid, "accepted": true,
+                      "outcome": "cancelled", "antwortcode": "E15",
+                      "codeliste": if pid == 55_023 { "S_0086" } else { "G_0004" } },
+        })
+    };
+    let status = || {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_as::<_, (String, String)>(
+                "SELECT k.status, v.status FROM vertragskomponenten k
+                   JOIN versorgungsvertraege v ON v.id = k.vertrag_id WHERE v.id = $1",
+            )
+            .bind(created.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    assert_eq!(
+        post(&pool, "/api/v1/events", &ce("ce-storno-other", other)).await,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(status().await.0, "ANGEMELDET");
+    assert_eq!(
+        post(&pool, "/api/v1/events", &ce("ce-storno-1", own)).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        status().await,
+        ("STORNIERT".to_owned(), "STORNIERT".to_owned())
+    );
+    let announced = || {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, serde_json::Value>(
+                "SELECT envelope FROM event_outbox WHERE ce_type = $1
+                  ORDER BY envelope->'data' ? 'profile'",
+            )
+            .bind(mako_events::vertrag::LIEFERBEGINN_STORNIERT)
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    // The component's own end, then the product's: this Stornierung leaves
+    // the whole contract STORNIERT.
+    let events = announced().await;
+    assert_eq!(events.len(), 2, "{events:?}");
+    for event in &events {
+        assert_eq!(event["causationid"], "ce-storno-1");
+        assert_eq!(event["subject"], created.id.to_string());
+    }
+    let product = &events[1]["data"];
+    assert_eq!(product["profile"], "product-lifecycle@1");
+    assert_eq!(product["state"], "cancelled");
+    assert_eq!(product["previous_state"], "created");
+    assert_eq!(product["reason"]["code"], "withdrawn");
+    assert_eq!(product["extensions"]["de.mako"]["anlass"], "marktantwort");
+    let data = &events[0]["data"];
+    assert!(data.get("profile").is_none(), "{data}");
+    assert_eq!(data["erp_contract_id"], "C-STORNO");
+    assert_eq!(data["komp_id"], created.komponenten[0].id.to_string());
+    assert_eq!(data["anlass"], "marktantwort");
+    assert_eq!(data["antwortcode"], "E15");
+    assert_eq!(
+        data["codeliste"],
+        if own == 55_023 { "S_0086" } else { "G_0004" }
+    );
+    assert_eq!(
+        post(&pool, "/api/v1/events", &ce("ce-storno-2", own)).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        status().await,
+        ("STORNIERT".to_owned(), "STORNIERT".to_owned())
+    );
+    assert_eq!(announced().await.len(), 2);
+}
+
 /// The grid operator's answer to one component is announced with the
 /// references of whoever handed the contract over — and a refusal carries the
 /// Antwortcode with the Codeliste that defines it, which is also what the

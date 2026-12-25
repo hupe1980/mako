@@ -1,0 +1,574 @@
+{
+  "anyOf": [
+    {
+      "$ref": "#/$defs/OrderChange"
+    },
+    {
+      "$ref": "#/$defs/ProductTransition",
+      "description": "The contract is `STORNIERT` as a whole: its product ends `cancelled`."
+    },
+    {
+      "$ref": "#/$defs/LieferbeginnStorniert",
+      "description": "The component of a contract that was not created from an order."
+    }
+  ],
+  "x-dataschemas": {
+    "order@1": "urn:open-utility-stack:order:1",
+    "product-lifecycle@1": "urn:open-utility-stack:product-lifecycle:1"
+  },
+  "title": "MarketWithdrawal",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "OrderChange": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "profile": {
+          "type": "string",
+          "const": "order@1"
+        },
+        "client_reference": {
+          "type": "string"
+        },
+        "order": {
+          "$ref": "#/$defs/OrderId"
+        },
+        "state": {
+          "$ref": "#/$defs/OrderState"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OrderItem"
+          }
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OrderReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "extensions": {
+          "$ref": "#/$defs/OrderExtensions"
+        }
+      },
+      "required": [
+        "profile",
+        "client_reference",
+        "order",
+        "state",
+        "items",
+        "at",
+        "extensions"
+      ]
+    },
+    "OrderId": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "required": [
+        "id"
+      ]
+    },
+    "OrderState": {
+      "type": "string",
+      "enum": [
+        "acknowledged",
+        "rejected",
+        "inProgress",
+        "completed",
+        "partial",
+        "failed",
+        "cancelled"
+      ]
+    },
+    "OrderItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string",
+          "const": "add"
+        },
+        "product": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OrderId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/OrderState"
+        },
+        "effective": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EffectiveDate"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "action",
+        "state"
+      ],
+      "if": {
+        "properties": {
+          "state": {
+            "const": "completed"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "effective"
+        ]
+      }
+    },
+    "EffectiveDate": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "date": {
+          "type": "string",
+          "format": "date"
+        },
+        "zone": {
+          "type": "string",
+          "const": "Europe/Berlin"
+        }
+      },
+      "required": [
+        "date",
+        "zone"
+      ]
+    },
+    "OrderReason": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ReasonCode"
+        }
+      },
+      "required": [
+        "code"
+      ]
+    },
+    "ReasonCode": {
+      "type": "string",
+      "enum": [
+        "order.refused",
+        "market.rejected",
+        "other",
+        "withdrawn"
+      ]
+    },
+    "OrderExtensions": {
+      "type": "object",
+      "properties": {
+        "de.mako": {
+          "$ref": "#/$defs/NativeFact"
+        },
+        "energy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EnergyLocation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "de.mako"
+      ],
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)*$"
+      },
+      "additionalProperties": {
+        "type": "object"
+      }
+    },
+    "NativeFact": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "type": "string"
+        },
+        "vertrag_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "vertrags_nr": {
+          "type": "string"
+        },
+        "customer_id": {
+          "type": "string",
+          "description": "The Kunde the contract is with — the customer number of the portfolio\nroute.",
+          "format": "uuid"
+        },
+        "erp_contract_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The caller's contract reference, where the contract was created with one."
+        },
+        "bestellreferenz": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The front end's order reference, where the contract came from an order."
+        },
+        "komp_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "sparte": {
+          "type": "string"
+        },
+        "malo_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lieferbeginn": {
+          "type": "string",
+          "description": "The day supply begins, as the contract holds it.",
+          "format": "date"
+        },
+        "anlass": {
+          "$ref": "#/$defs/StornierungsAnlass",
+          "description": "Whether the market confirmed the Stornierung or the contract was\nstorniert here; only `marktantwort` says the market process ended."
+        },
+        "antwortcode": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The receiver's Antwortcode, where its answer carried one; always\nabsent under `vertragsstornierung`."
+        },
+        "codeliste": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The Codeliste that defines `antwortcode`."
+        }
+      },
+      "required": [
+        "type",
+        "vertrag_id",
+        "vertrags_nr",
+        "customer_id",
+        "erp_contract_id",
+        "bestellreferenz",
+        "komp_id",
+        "sparte",
+        "malo_id",
+        "lieferbeginn",
+        "anlass",
+        "antwortcode",
+        "codeliste"
+      ],
+      "description": "Contract and component of a Lieferbeginn storniert before supply began,\nwith what ended it."
+    },
+    "StornierungsAnlass": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "marktantwort",
+          "description": "The receiver confirmed the Stornierung of the Anmeldung — UTILMD 55023\n(Strom) or 44023 (Gas). The market process is over."
+        },
+        {
+          "type": "string",
+          "const": "vertragsstornierung",
+          "description": "The contract, or this component of it, was storniert in this service.\nAn Anmeldung that already left for the market is not withdrawn by it\nand may still be answered."
+        }
+      ],
+      "description": "What ended a component's Lieferbeginn before supply began."
+    },
+    "EnergyLocation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "marktlokation": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "marktlokation"
+      ]
+    },
+    "ProductTransition": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "profile": {
+          "type": "string",
+          "const": "product-lifecycle@1"
+        },
+        "state": {
+          "type": "string",
+          "const": "cancelled"
+        },
+        "previous_state": {
+          "$ref": "#/$defs/PreviousState"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProductReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "client_reference": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "contract": {
+          "type": "string",
+          "pattern": "^mako:vertrag/\\S+$",
+          "maxLength": 160
+        },
+        "product": {
+          "$ref": "#/$defs/SupplyProduct"
+        },
+        "effective": {
+          "$ref": "#/$defs/EffectiveDate"
+        },
+        "sector": {
+          "$ref": "#/$defs/SupplySector"
+        },
+        "extensions": {
+          "$ref": "#/$defs/ProductExtensions"
+        }
+      },
+      "required": [
+        "profile",
+        "state",
+        "previous_state",
+        "contract",
+        "product",
+        "effective",
+        "sector",
+        "extensions"
+      ],
+      "if": {
+        "properties": {
+          "state": {
+            "const": "pendingTerminate"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "reason"
+        ]
+      }
+    },
+    "PreviousState": {
+      "type": "string",
+      "enum": [
+        "created",
+        "active",
+        "pendingActive",
+        "pendingTerminate"
+      ]
+    },
+    "ProductReason": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ReasonCode2"
+        }
+      },
+      "required": [
+        "code"
+      ]
+    },
+    "ReasonCode2": {
+      "type": "string",
+      "enum": [
+        "terminated-by-customer",
+        "terminated-by-supplier",
+        "withdrawn"
+      ]
+    },
+    "SupplyProduct": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "number": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "\\S"
+        }
+      },
+      "required": [
+        "id",
+        "number"
+      ]
+    },
+    "SupplySector": {
+      "type": "string",
+      "enum": [
+        "electricity",
+        "gas",
+        "heat",
+        "water",
+        "charging",
+        "other"
+      ]
+    },
+    "ProductExtensions": {
+      "type": "object",
+      "properties": {
+        "de.mako": {
+          "$ref": "#/$defs/NativeFact"
+        },
+        "energy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EnergyLocation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "de.mako"
+      ],
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)*$"
+      },
+      "additionalProperties": {
+        "type": "object"
+      }
+    },
+    "LieferbeginnStorniert": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "vertrag_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "vertrags_nr": {
+          "type": "string"
+        },
+        "customer_id": {
+          "type": "string",
+          "description": "The Kunde the contract is with — the customer number of the portfolio\nroute.",
+          "format": "uuid"
+        },
+        "erp_contract_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The caller's contract reference, where the contract was created with one."
+        },
+        "bestellreferenz": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The front end's order reference, where the contract came from an order."
+        },
+        "komp_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "sparte": {
+          "type": "string"
+        },
+        "malo_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lieferbeginn": {
+          "type": "string",
+          "description": "The day supply begins, as the contract holds it.",
+          "format": "date"
+        },
+        "anlass": {
+          "$ref": "#/$defs/StornierungsAnlass",
+          "description": "Whether the market confirmed the Stornierung or the contract was\nstorniert here; only `marktantwort` says the market process ended."
+        },
+        "antwortcode": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The receiver's Antwortcode, where its answer carried one; always\nabsent under `vertragsstornierung`."
+        },
+        "codeliste": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The Codeliste that defines `antwortcode`."
+        }
+      },
+      "required": [
+        "vertrag_id",
+        "vertrags_nr",
+        "customer_id",
+        "erp_contract_id",
+        "bestellreferenz",
+        "komp_id",
+        "sparte",
+        "malo_id",
+        "lieferbeginn",
+        "anlass",
+        "antwortcode",
+        "codeliste"
+      ],
+      "description": "Contract and component of a Lieferbeginn storniert before supply began,\nwith what ended it."
+    }
+  },
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.vertrag.lieferbeginn.storniert.json"
+}

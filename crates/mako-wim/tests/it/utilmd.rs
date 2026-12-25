@@ -110,6 +110,8 @@ async fn end_to_end_geraetewechsel_pipeline() {
 
     let device_id = DeviceId::new("ZHR-12345678");
     let command = DeviceChangeCommand::ReceiveUtilmd {
+        naechstmoeglich: false,
+        beauftragung: false,
         document_number,
         transaktionsgrund: Some("E03".to_owned()),
         pid,
@@ -299,6 +301,9 @@ async fn wrong_pid_returns_workflow_error() {
     let result = process
         .run(
             DeviceChangeCommand::ReceiveUtilmd {
+                naechstmoeglich: false,
+                beauftragung: false,
+
                 document_number: "BGM-TEST-1".to_owned(),
                 transaktionsgrund: Some("E03".to_owned()),
                 pid: Pruefidentifikator::new(55001).unwrap(), // GPKE PID — wrong for WiM

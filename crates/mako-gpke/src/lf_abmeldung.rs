@@ -829,20 +829,13 @@ impl Workflow for GpkeLfAbmeldungWorkflow {
                 );
                 // Neither answer column lists an `SG5` (UTILMD AHB Strom 2.2
                 // Kap. 8.10): `SG6 RFF+TN` ties the answer to the 55007. Both
-                // make `SG4 STS+7` with the 55007's Transaktionsgrund Muss.
+                // make `SG4 STS+7` with the 55007's Transaktionsgrund Muss and
+                // list no Ergänzung — only the 55007 column does.
                 if let Some(p) = answer.payload.as_object_mut() {
                     p.remove("malo");
                 }
-                for (key, value) in [
-                    ("transaktionsgrund", &data.transaktionsgrund),
-                    (
-                        "transaktionsgrund_ergaenzung",
-                        &data.transaktionsgrund_ergaenzung,
-                    ),
-                ] {
-                    if let Some(v) = value {
-                        answer.payload[key] = serde_json::Value::String(v.clone());
-                    }
+                if let Some(grund) = &data.transaktionsgrund {
+                    answer.payload["transaktionsgrund"] = serde_json::Value::String(grund.clone());
                 }
                 // `SG4 DTM+206` — Muss on the 55008 under `Z33` (`[79]`); the
                 // 55009 column lists no date at all.
@@ -1146,7 +1139,8 @@ mod tests {
     }
 
     /// Neither answer column lists an `SG5`, and both make `SG4 STS+7` with
-    /// the 55007's Transaktionsgrund Muss (UTILMD AHB Strom 2.2 Kap. 8.10).
+    /// the 55007's Transaktionsgrund Muss; the Transaktionsgrundergänzung is
+    /// listed on the 55007 column alone (UTILMD AHB Strom 2.2 Kap. 8.10).
     #[test]
     fn the_answer_restates_the_transaktionsgrund_and_names_no_lokation() {
         let LfAbmeldungCommand::ReceiveAnkuendigung {
@@ -1198,7 +1192,11 @@ mod tests {
                 .find(|o| &*o.message_type == "UTILMD")
                 .expect("the answer");
             assert_eq!(answer.payload["transaktionsgrund"], "ZQ7");
-            assert_eq!(answer.payload["transaktionsgrund_ergaenzung"], "ZW4");
+            assert!(
+                answer.payload.get("transaktionsgrund_ergaenzung").is_none(),
+                "{}",
+                answer.payload
+            );
             assert_eq!(answer.payload["referenz_vorgangsnummer"], "NNV1234");
             assert!(answer.payload.get("malo").is_none(), "{}", answer.payload);
         }

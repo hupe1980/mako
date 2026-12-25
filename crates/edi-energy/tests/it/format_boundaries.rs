@@ -111,3 +111,38 @@ proptest! {
         }
     }
 }
+
+/// `[209]` reads the DE 2379 of the DTM it stands on: a Kündigungstermin is
+/// `MMDD` under `106` and a day boundary under `303` (UTILMD AHB Strom 2.2
+/// Kap. 10.1, S. 672, `X [UB1] ∧ [209]`; UTILMD MIG Strom S2.2 S. 54), so the
+/// zone is asked of the second alone.
+#[cfg(feature = "utilmd")]
+#[test]
+fn a_kuendigungstermin_is_checked_in_the_format_it_states() {
+    use edi_energy::EdiEnergyMessage as _;
+    let refusals = |termin: &str| {
+        let wire =
+            include_str!("../fixtures/utilmd/valid/beispiel_55041_ablehnung_kuendigung_msb.edi")
+                .replace("S2.1", "S2.2")
+                .replace(
+                    "STS+7++E03'",
+                    &format!(
+                        "DTM+157:202704292200?+00:303'DTM+Z01:03MT:Z01'DTM+Z10:{termin}'STS+7++E03'"
+                    ),
+                )
+                .replace("STS+E01++E11:S_0054'", "STS+E01++Z12:S_0054'")
+                .replace("UNT+12+", "UNT+15+");
+        let report = edi_energy::parse(wire.as_bytes())
+            .unwrap()
+            .validate_on_date(time::macros::date!(2026 - 10 - 02))
+            .unwrap();
+        report
+            .sending_refusals()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(refusals("0501:106"), Vec::<String>::new());
+    assert_eq!(refusals("202704302200?+00:303"), Vec::<String>::new());
+    let wrong = refusals("202704301200?+00:303");
+    assert!(wrong.iter().any(|r| r.contains("UB1")), "{wrong:?}");
+}

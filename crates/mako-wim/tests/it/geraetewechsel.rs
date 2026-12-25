@@ -48,6 +48,9 @@ fn make_process() -> Process<WimDeviceChangeWorkflow, InMemoryEventStore> {
 
 fn receive_utilmd_cmd(validation_passed: bool) -> DeviceChangeCommand {
     DeviceChangeCommand::ReceiveUtilmd {
+        naechstmoeglich: false,
+        beauftragung: false,
+
         document_number: "BGM-TEST-1".to_owned(),
         transaktionsgrund: Some("E03".to_owned()),
         pid: Pruefidentifikator::new(55_042).unwrap(),
@@ -112,11 +115,14 @@ async fn happy_path_full_lifecycle() {
     // `E_0201`. The APERAK above only said the message was processable.
     p.run(
         DeviceChangeCommand::DispatchAntwort {
+            messlokation: None,
             bestaetigt: true,
             antwort_code: "E15".to_owned(),
             bemerkung: None,
             closure_includes_malo: None,
             abweichender_termin: None,
+            vertragsbindung: None,
+            stammdaten: None,
         },
         RunOptions::system(),
     )
@@ -294,11 +300,14 @@ async fn deadline_on_completed_is_absorbed() {
     .unwrap();
     p.run(
         DeviceChangeCommand::DispatchAntwort {
+            messlokation: None,
             bestaetigt: true,
             antwort_code: "E15".to_owned(),
             bemerkung: None,
             closure_includes_malo: None,
             abweichender_termin: None,
+            vertragsbindung: None,
+            stammdaten: None,
         },
         RunOptions::system(),
     )
@@ -385,11 +394,14 @@ async fn projection_tracks_full_lifecycle() {
     .unwrap();
     p.run(
         DeviceChangeCommand::DispatchAntwort {
+            messlokation: None,
             bestaetigt: true,
             antwort_code: "E15".to_owned(),
             bemerkung: None,
             closure_includes_malo: None,
             abweichender_termin: None,
+            vertragsbindung: None,
+            stammdaten: None,
         },
         RunOptions::system(),
     )
@@ -481,6 +493,7 @@ fn initiate_cmd(pid: u32) -> DeviceChangeCommand {
         melo_id: MeLo::new("DE00123456789012345678901234567890"),
         process_date: "20260801".to_owned(),
         message_ref: MessageRef::new("WIM-GW-OUT-001"),
+        angaben: Default::default(),
     }
 }
 
@@ -815,6 +828,8 @@ fn antwort_pid_table_is_complete_and_consistent() {
 async fn a_refused_gas_verpflichtungsanfrage_is_answered_on_44170() {
     let p = make_process();
     let DeviceChangeCommand::ReceiveUtilmd {
+        naechstmoeglich: false,
+        beauftragung: false,
         document_number,
         sender,
         receiver,
@@ -832,6 +847,8 @@ async fn a_refused_gas_verpflichtungsanfrage_is_answered_on_44170() {
     };
     p.run(
         DeviceChangeCommand::ReceiveUtilmd {
+            naechstmoeglich: false,
+            beauftragung: false,
             document_number,
             transaktionsgrund: Some("E03".to_owned()),
             pid: Pruefidentifikator::new(44_168).unwrap(),
@@ -857,11 +874,14 @@ async fn a_refused_gas_verpflichtungsanfrage_is_answered_on_44170() {
     let out = WimDeviceChangeWorkflow::handle(
         &state,
         DeviceChangeCommand::DispatchAntwort {
+            messlokation: None,
             bestaetigt: false,
             antwort_code: "Z07".to_owned(),
             bemerkung: None,
             closure_includes_malo: None,
             abweichender_termin: None,
+            vertragsbindung: None,
+            stammdaten: None,
         },
     )
     .expect("a refused Gas Verpflichtungsanfrage has an answer PID");
@@ -971,6 +991,9 @@ fn the_inbound_antwort_deadline_is_sized_per_pid() {
         let out = WimDeviceChangeWorkflow::handle(
             &DeviceChangeState::New,
             DeviceChangeCommand::ReceiveUtilmd {
+                naechstmoeglich: false,
+                beauftragung: false,
+
                 document_number: "BGM-TEST-1".to_owned(),
                 transaktionsgrund: Some("E03".to_owned()),
                 pid: Pruefidentifikator::new(pid).expect("valid PID"),

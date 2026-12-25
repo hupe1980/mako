@@ -927,7 +927,7 @@ const TRANCHE: &str = "51238696020";
 /// and the NB's Bestätigung 55603 names the Tranche it formed — `SG5 LOC+Z21`
 /// and the `SG8 SEQ+Z15` „Daten der Tranche" with its `QTY+11` share and
 /// `CCI+Z37` basis, Muss behind `ZW2` (Bedingung `[478]`, UTILMD AHB Strom 2.2
-/// S. 113, 119–120). A Bestätigung without it is refused naming it; with it
+/// S. 114 and 120). A Bestätigung without it is refused naming it; with it
 /// the answer passes its column and resumes the Lieferant's process.
 #[tokio::test]
 async fn a_zw2_55603_names_its_tranche() {

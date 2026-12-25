@@ -157,15 +157,15 @@ pub struct SubmitCommandParams {
     /// | Command | Required fields |
     /// |---|---|
     /// | `gpke.lieferbeginn.anmelden` | `malo_id` (11-digit), `lieferbeginn_datum` (YYYY-MM-DD), `transaktionsgrund` (`E01` Ein-/Auszug, `E03` Wechsel), `bilanzkreis`, `haushaltskunde`, `enfg_grundlage` (`ZF9`/`ZG0`/`ZG1`, with `enfg_grund` beside `ZF9`), `kunde`, optional `transaktionsgrund_ergaenzung` (`ZW4` default, `ZAP`) — `mako_markt::commands::GpkeLieferbeginnAnmelden`, no other key |
-    /// | `gpke.lieferende.anmelden` | `malo_id`, `lieferende_datum`, `transaktionsgrund`, optional `transaktionsgrund_ergaenzung` (default: the MaLo's energy direction) |
+    /// | `gpke.lieferende.anmelden` | `malo_id`, `lieferende_datum` (the `DTM+93`: the day after the last supplied day), `transaktionsgrund`, optional `transaktionsgrund_ergaenzung` (default: the MaLo's energy direction) |
     /// | `gpke.kuendigung.anmelden` | `malo_id`, `kuendigung_datum`, `lfa_mp_id` (the Altlieferant) |
     /// | `geli.lieferbeginn.anmelden` | `malo_id` (gas), `process_date` (YYYYMMDD), `transaktionsgrund`, `bilanzkreis`, `abrechnungsintervall_monate`, `haushaltskunde`, `netznutzungsvertrag`, `netznutzung_zahler`, `gemeinderabatt_prozent`, `kunde`, `ablesekarte` — `mako_markt::commands::GeliLieferbeginnAnmelden`, no other key |
     /// | `geli.lieferende.anmelden` | `malo_id` (gas), `process_date` (YYYYMMDD), `transaktionsgrund` — `mako_markt::commands::GeliLieferendeAnmelden`, no other key |
     /// | `geli.kuendigung.anmelden` | `malo_id` (gas), `process_date` (YYYYMMDD), `lfa_mp_id` (the Altlieferant) — `mako_markt::commands::GeliKuendigungAnmelden`, no other key |
     /// | `geli.stammdaten-aenderung.beantworten` | `process_id`, `antwort_code` (a code of the Antwort column's Codeliste — `E15` on a 44115) — `mako_markt::commands::GeliStammdatenAenderungBeantworten`, no other key |
     /// | `geli.stammdaten-aenderung.senden` | `malo_id` (gas), `pid` (44112, 44123, 44175, 44109 or 44120), `empfaenger_mp_id`, `aenderungsdatum` / `vertragsbeginn` (YYYYMMDD), `gruppen` (the changed groups on a 44112 / 44109, none otherwise); on a 44109 the LF's `abrechnungsintervall_monate`, `haushaltskunde`, `kunde`, on a 44120 its `bilanzkreis` — `mako_markt::commands::GeliStammdatenAenderungSenden`, no other key |
-    /// | `wim.geraetewechsel.beauftragen` | `melo_id`, `process_date` (YYYYMMDD), `receiver_mp_id` |
-    /// | `mabis.abrechnung.einleiten` | `bilanzierungsgebiet`, `abrechnungszeitraum_von`, `abrechnungszeitraum_bis` |
+    /// | `wim.geraetewechsel.beauftragen` | `pid` (55039, 55042, 55051, 55168; Gas 44039, 44042, 44051, 44168), `melo_id`, `process_date` (YYYYMMDD), `receiver_mp_id`, optional `transaktionsgrund` (default `E03`); a Kündigung also `kunde` and optional `naechstmoeglich`, an Anmeldung `kunde` with its `anschrift` and `ablesekarte`, both optional `messlokationsadresse`, a Verpflichtungsanfrage `stammdaten` — no other key |
+    /// | `mabis.abrechnung.einleiten` | `zeitreihe`, `mabis_zp_id`, `bilanzierungsmonat`, `version`, `biko_id`, `absender_mp_id` |
     #[schemars(
         example = "{\"malo_id\": \"51238696012\", \"lieferbeginn_datum\": \"2026-10-01\", \"transaktionsgrund\": \"E03\", \"bilanzkreis\": \"11XBK-LF-------9\", \"haushaltskunde\": true, \"enfg_grundlage\": \"ZG1\", \"kunde\": {\"nachname\": \"Mustermann\", \"anschrift\": {\"strasse\": \"Hauptstraße\", \"hausnummer\": \"1\", \"postleitzahl\": \"50667\", \"ort\": \"Köln\", \"landescode\": \"DE\"}}}"
     )]
@@ -2216,12 +2216,15 @@ fn geli_lieferbeginn_text(malo_id: &str, process_date: &str) -> String {
 /// Arguments for the `wim-geraetewechsel` prompt.
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 pub struct WimGeraetewechselArgs {
-    /// 11-digit Messlokations-ID.
+    /// The order: 55039 Kündigung, 55042 Anmeldung, 55051 Ende, 55168
+    /// Verpflichtungsanfrage; Gas 44039, 44042, 44051, 44168.
+    pub pid: String,
+    /// 33-character Messlokations-ID.
     pub melo_id: String,
     /// Requested execution date (YYYYMMDD, German local time).
     pub process_date: String,
-    /// Marktpartner-ID of the counterparty: the NB for PIDs 55039/55042,
-    /// the nMSB for 55051/55168.
+    /// Marktpartner-ID of the counterparty: the MSBA on a Kündigung, the NB on
+    /// an Anmeldung and an Ende, the gMSB on a Verpflichtungsanfrage.
     pub receiver_mp_id: String,
     /// Initiating Marktrolle: NB or MSB.
     pub marktrolle: String,
@@ -2267,6 +2270,7 @@ impl MakodMcpHandler {
         &self,
         Parameters(args): Parameters<WimGeraetewechselArgs>,
     ) -> Vec<PromptMessage> {
+        let pid = &args.pid;
         let melo_id = &args.melo_id;
         let date = &args.process_date;
         let receiver = &args.receiver_mp_id;
@@ -2274,18 +2278,25 @@ impl MakodMcpHandler {
         vec![PromptMessage::new_text(
             Role::User,
             format!(
-                "I need to initiate a WiM Gerätewechsel (meter device change) \
+                "I need to send the WiM MSB-Wechsel order {pid} \
                  for MeLo {melo_id} on {date}, acting as {marktrolle}.\n\
                  \n\
                  Please:\n\
-                 1. Call `submit_command` with:\n\
+                 1. Ask me for the facts the order carries and never invent one: a Kündigung \
+                    the Kunde (`kunde`), an Anmeldung the Kunde with its address and who \
+                    receives the Ablesekarte (`ablesekarte`), a Verpflichtungsanfrage the \
+                    Netzbetreiber's record (`stammdaten`), an Ende nothing more.\n\
+                 2. Call `submit_command` with:\n\
                     - command: \"wim.geraetewechsel.beauftragen\"\n\
                     - marktrolle: \"{marktrolle}\"\n\
-                    - payload: {{\"melo_id\": \"{melo_id}\", \"process_date\": \"{date}\", \
-                       \"receiver_mp_id\": \"{receiver}\"}}\n\
-                 2. Report the process_id and status.\n\
-                 3. Explain next steps — the answer Frist is the PID's:\n{frist}",
-                frist = render_fristen(&[55_039, 55_042, 55_051, 55_168]),
+                    - payload: {{\"pid\": {pid}, \"melo_id\": \"{melo_id}\", \
+                       \"process_date\": \"{date}\", \"receiver_mp_id\": \"{receiver}\", …}}\n\
+                    A refusal names each missing fact.\n\
+                 3. Report the process_id and status.\n\
+                 4. Explain next steps — the answer Frist is the PID's:\n{frist}",
+                frist = render_fristen(&[
+                    55_039, 55_042, 55_051, 55_168, 44_039, 44_042, 44_051, 44_168
+                ]),
             ),
         )]
     }
@@ -2342,9 +2353,11 @@ impl MakodMcpHandler {
                  Call `submit_command` with:\n\
                  - command: \"wim.geraetewechsel.bestaetigen\" or \".ablehnen\"\n\
                  - marktrolle: \"NB\" (or \"GNB\")\n\
-                 - payload: {{\"melo_id\": \"<Messlokation>\", \"antwortcode\": \"<G_00xx code>\"}}\n\n\
-                 **Valid ERC codes:** A02 (Bilanzierungsgebiet mismatch), A05 (unknown GMSB), A97 (invalid date), A99 (Mindestvorlauffrist not met).\n\n\
+                 - payload: {{\"melo_id\": \"<Messlokation>\", \"antwortcode\": \"<code of the tree>\"}}\n\n\
+                 A Bestätigung also carries your record of the Messlokation as `stammdaten`.\n\n\
+                 **The codes of E_2002, the tree of the 44042:**\n{codes}\n\n\
                  **Note:** `processd` auto-STP handles this automatically when configured. Manual dispatch is only needed for escalated cases.",
+                    codes = render_codes(mako_pruefung::codes::EBD_ANMELDUNG_MSB_GAS),
                     frist = render_fristen(&[44_042])
                 ),
             ),
@@ -2384,7 +2397,7 @@ impl MakodMcpHandler {
                  execute/fail endpoints. Call them by hand only when driving `makod` without it.\n\n\
                  The **LF side** is a different command set: `gpke.sperrung.beauftragen`\n\
                  (17115), `gpke.entsperrung.beauftragen` (17117), `gpke.sperrung.stornieren`\n\
-                 (ORDCHG 39000).\n\n\
+                 (ORDCHG 39000) — for Gas the same three under `geli.`, issued as `LFG`.\n\n\
                  **Source:** GPKE Teil 2 Kap. 3.5 (BK6-24-174 Anlage 1b); ORDERS PIDs 17115/17117, IFTSTA 21039.",
             ),
         ]
@@ -2735,11 +2748,21 @@ fn render_fristen(pids: &[u32]) -> String {
         .join("\n")
 }
 
+/// The answer codes `ebd` publishes, one per line with their Cluster and wording.
+fn render_codes(ebd: &str) -> String {
+    use mako_pruefung::codes::{Cluster, codes_im_cluster};
+    [Cluster::Zustimmung, Cluster::Ablehnung]
+        .into_iter()
+        .flat_map(|cluster| codes_im_cluster(ebd, cluster))
+        .map(|c| format!("- `{}` ({}): {}", c.code, c.cluster.label(), c.bedeutung))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// What to expect after a command succeeds: the answer Frist of every PID the
 /// command waits on, rendered from `mako_fristen::antwort` ([`render_frist`]).
 /// A PID the catalogue knows no Frist for gets none.
 fn next_steps_hint(command: &str) -> String {
-    const WIM_STROM: &[u32] = &[55_039, 55_042, 55_051, 55_168];
     const WIM_BEIDE: &[u32] = &[
         55_039, 55_042, 55_051, 55_168, 44_039, 44_042, 44_051, 44_168,
     ];
@@ -2749,6 +2772,12 @@ fn next_steps_hint(command: &str) -> String {
         "gpke.kuendigung.anmelden" => ("Kündigung sent to the LFA.", &[55_016]),
         "geli.lieferbeginn.anmelden" => ("Anmeldung sent to the GNB.", &[44_001]),
         "geli.lieferende.anmelden" => ("Abmeldung sent to the GNB.", &[44_004]),
+        "gpke.stornierung.initiieren" => {
+            return "Stornierung (UTILMD 55022) sent. The receiver of the Anfrage answers with \
+                    UTILMD 55023 (Bestätigung) or 55024 (Ablehnung); no answer Frist is \
+                    catalogued for 55022."
+                .to_owned();
+        }
         "geli.stornierung.initiieren" => {
             return "Stornierung (UTILMD 44022) sent. The original recipient answers with UTILMD 44023 \
                     (Bestätigung) or 44024 (Ablehnung); no answer Frist is catalogued for \
@@ -2764,23 +2793,29 @@ fn next_steps_hint(command: &str) -> String {
         "gpke.sperrung.bestaetigen" | "gpke.sperrung.fehlgeschlagen" => {
             return "The NB recorded the field report on the addressed supplier order.".to_owned();
         }
+        "geli.sperrung.beauftragen" => (
+            "Sperrauftrag sent to the GNB. After its answer the GNB executes within 6 \
+             Werktage of the frühestmöglichen Sperrtermin (AWH Sperrprozesse Gas V1.0 \
+             Kap. 3.2.2 Nr. 1) and reports via IFTSTA 21039.",
+            &[17_115],
+        ),
         "gpke.sperrung.beauftragen" => (
             "Sperrauftrag sent to the NB. After its answer the NB executes within the \
              window GPKE Teil 2 Kap. 3.5.1.2 Nr. 1 sets after the frühestmöglichen \
              Sperrtermin and reports via IFTSTA 21039.",
             &[17_115],
         ),
-        "gpke.entsperrung.beauftragen" => (
+        "gpke.entsperrung.beauftragen" | "geli.entsperrung.beauftragen" => (
             "Entsperrauftrag sent to the NB, which reports the execution via IFTSTA 21039.",
             &[17_117],
         ),
-        "gpke.sperrung.stornieren" => (
+        "gpke.sperrung.stornieren" | "geli.sperrung.stornieren" => (
             "Stornierung (ORDCHG 39000) sent. Only valid until the NB has executed.",
             &[39_000],
         ),
         "wim.geraetewechsel.beauftragen" => (
             "MSB-Wechsel order sent. The window is the PID's:",
-            WIM_STROM,
+            WIM_BEIDE,
         ),
         "wim.geraetewechsel.bestaetigen" | "wim.geraetewechsel.ablehnen" => (
             "MSB-Wechsel answer dispatched. The window is the inbound PID's, not the \
@@ -2815,10 +2850,12 @@ pub(crate) fn command_refusal(error: crate::commands_api::DispatchError) -> Call
         ),
         DispatchError::AmbiguousProcess {
             business_key,
-            count,
-        } => CallToolResult::structured_error(
-            serde_json::json!({"code":"ambiguous_process","business_key":business_key,"count":count}),
-        ),
+            candidates,
+        } => CallToolResult::structured_error(serde_json::json!({
+            "code": "ambiguous_process",
+            "business_key": business_key,
+            "candidates": candidates,
+        })),
         other => CallToolResult::error(vec![ContentBlock::text(dispatch_error_to_string(other))]),
     }
 }
@@ -2868,10 +2905,12 @@ pub(crate) fn dispatch_error_to_string(e: crate::commands_api::DispatchError) ->
         }
         DispatchError::AmbiguousProcess {
             business_key,
-            count,
+            candidates,
         } => {
             format!(
-                "ambiguous_process: {count} processes match '{business_key}'. Check the transaction reference."
+                "ambiguous_process: {} open processes match '{business_key}'. Select one with process_id: {}",
+                candidates.len(),
+                serde_json::json!(candidates)
             )
         }
         DispatchError::DuplicateProcess {
@@ -3881,7 +3920,9 @@ mod next_steps_tests {
         ("gpke.sperrung.stornieren", &[39_000]),
         (
             "wim.geraetewechsel.beauftragen",
-            &[55_039, 55_042, 55_051, 55_168],
+            &[
+                55_039, 55_042, 55_051, 55_168, 44_039, 44_042, 44_051, 44_168,
+            ],
         ),
         (
             "wim.geraetewechsel.bestaetigen",
@@ -3918,6 +3959,7 @@ mod next_steps_tests {
     fn an_uncatalogued_pid_gets_no_frist() {
         for (command, pid) in [
             ("geli.stornierung.initiieren", 44_022),
+            ("gpke.stornierung.initiieren", 55_022),
             ("geli.datenabruf.anfragen", 17_103),
         ] {
             assert!(antwort_obligation(pid).is_none(), "{pid}");

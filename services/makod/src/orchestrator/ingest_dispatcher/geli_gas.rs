@@ -57,10 +57,9 @@ impl EdifactIngestDispatcher {
 
         match workflow_name {
             // ── Sperrung Gas — gMSB side (ORDERS 17116) ──────────────────────
-            // The GNB's Anfrage Sperrung. The gMSB's Frist is set by the BDEW
-            // AWH Sperrprozesse Gas, which is not mirrored, so no window opens;
-            // its own workflow name keeps a combined GNB/gMSB from resuming its
-            // own Sperrauftrag on the same MaLo.
+            // The GNB's Anfrage Sperrung, owed within 3 WT (AWH Sperrprozesse
+            // Gas V1.0 Kap. 3.2.2 Nr. 4). Its own workflow name keeps a combined
+            // GNB/gMSB from resuming its own Sperrauftrag on the same MaLo.
             "geli-gas-sperrung-msb" => {
                 match pid {
                     mako_geli_gas::sperrung_msb::ANFRAGE_PID => {
@@ -87,8 +86,13 @@ impl EdifactIngestDispatcher {
                         }
                         let location = anfrage.malo.as_str().to_owned();
                         let _guard = self.key_locks.acquire(&location).await;
+                        let frist: Vec<(&'static str, time::OffsetDateTime)> =
+                            mako_geli_gas::sperrung_msb::antwortfrist(received_at)
+                                .map(|due| (mako_geli_gas::sperrung_msb::ANTWORT_WINDOW_LABEL, due))
+                                .into_iter()
+                                .collect();
                         self.spawn_or_resume_keyed::<mako_geli_gas::sperrung_msb::GeliGasSperrungMsbWorkflow>(
-                        inbound, &reference.key(""), "geli-gas-sperrung-msb", cmd, &fv, &[], &[&location], Some(occupied_by_own_reference),
+                        inbound, &reference.key(""), "geli-gas-sperrung-msb", cmd, &fv, &frist, &[&location], Some(occupied_by_own_reference),
                     )
                     .await
                     }
@@ -167,28 +171,11 @@ impl EdifactIngestDispatcher {
                 }),
             },
             // ── GeLi Gas Sperrung — LF side ───────────────────────────────────
-            // PIDs 19116/19117: Gas-Bestätigung/Ablehnung (GNB → LFG) — resume.
-            "geli-gas-sperrung-lf" => match pid {
-                // 19116/19117 answer the Gas-Sperrauftrag (ORDERS 17115);
-                // 19128/19129 answer the Stornierung (ORDCHG 39000).
-                19116 | 19117 | 19128 | 19129 => {
-                    let cmd = adapters::geli_gas_sperrung_lf_registry().dispatch(raw, &fv)?;
-                    let key =
-                        supplier_suspension_ordrsp_key(msg, pid, mako_engine::types::Sparte::Gas)
-                            .unwrap_or_default();
-                    self.resume_by_key::<GeliGasSperrungLfWorkflow>(
-                        inbound,
-                        &key,
-                        "geli-gas-sperrung-lf",
-                        cmd,
-                    )
+            "geli-gas-sperrung-lf" => {
+                let registry = adapters::geli_gas_sperrung_lf_registry();
+                self.resume_supplier_suspension(&registry, msg, pid, inbound)
                     .await
-                }
-                _ => Ok(IngestOutcome::Skipped {
-                    workflow_name: "geli-gas-sperrung-lf",
-                    reason: "pid_not_in_resume_table",
-                }),
-            },
+            }
             // ── GeLi Gas SupplierChange ──────────────────────────────────────
             // 44008/44009, 44011/44012, 44014/44015: the LF's answer to an
             // Anfrage this GNB sent (44007, 44010, 44013) — resume the GNB's

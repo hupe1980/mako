@@ -56,7 +56,7 @@ use rust_decimal::RoundingStrategy;
 use std::collections::HashMap;
 use std::marker::PhantomData;
 
-use mako_engine::envelope::{Richtung, Verlauf};
+use mako_engine::envelope::{Antwortcode, Richtung, Verlauf};
 use mako_engine::types::Pruefidentifikator;
 use mako_engine::{
     envelope::EventEnvelope,
@@ -660,11 +660,23 @@ pub enum InvoicEvent {
         is_confirmed: bool,
         /// Date of the issuer response, only on the first eligible refusal.
         comdis_due: Option<time::Date>,
+        /// Every `AJT` of the REMADV in message order, as received — DE 4465
+        /// the Code des Prüfschritts, DE 1082 the EBD or Codeliste that
+        /// publishes it (REMADV MIG 2.9e, SG7 `AJT` S. 20, the
+        /// Positionsebene S. 28). Neither is checked against a catalogue:
+        /// what arrived is what the process records.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        antworten: Vec<Antwortcode>,
     },
     /// A COMDIS 29001 refused our REMADV (payer role).
     ComdisAbLehnungReceived {
         /// BGM document number of the COMDIS.
         comdis_ref: MessageRef,
+        /// The `SG3 AJT` of the COMDIS as received — DE 4465 the Code des
+        /// Prüfschritts, DE 1082 the EBD or Codeliste (COMDIS MIG 1.0g,
+        /// S. 16–17).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        antwort: Option<Antwortcode>,
     },
 }
 
@@ -724,7 +736,7 @@ impl EventPayload for InvoicEvent {
                 pid: Some(COMDIS_ABLEHNUNG_PID.as_u32()),
                 message_ref: Some(message_ref.as_str().to_owned()),
             }),
-            Self::ComdisAbLehnungReceived { comdis_ref } => Some(Verlauf {
+            Self::ComdisAbLehnungReceived { comdis_ref, .. } => Some(Verlauf {
                 richtung: Richtung::Eingang,
                 pid: None,
                 message_ref: Some(comdis_ref.as_str().to_owned()),
@@ -740,6 +752,16 @@ impl EventPayload for InvoicEvent {
             Self::ValidationPassed { .. }
             | Self::Rejected { .. }
             | Self::DeadlineExpired { .. } => None,
+        }
+    }
+
+    /// The first `AJT` an inbound REMADV or COMDIS states. An outbound
+    /// Nicht-Zahlungsavis keeps its codes in the queued message, not here.
+    fn antwort(&self) -> Option<Antwortcode> {
+        match self {
+            Self::RemadvReceived { antworten, .. } => antworten.first().cloned(),
+            Self::ComdisAbLehnungReceived { antwort, .. } => antwort.clone(),
+            _ => None,
         }
     }
 }
@@ -816,6 +838,10 @@ pub enum InvoicCommand {
         recipient: MarktpartnerCode,
         /// Invoice named in SG5 DOC DE1004.
         invoice_ref: MessageRef,
+        /// Every `AJT` of the REMADV in message order, read at the transport
+        /// boundary and left as it arrived.
+        #[cfg_attr(feature = "testing", serde(default))]
+        antworten: Vec<Antwortcode>,
     },
     /// Accept the payer’s refusal by sending the validated 31004 for this invoice.
     // Verified wire evidence must be constructed through its validator, even in fixtures.
@@ -835,6 +861,9 @@ pub enum InvoicCommand {
         original: InvoiceParties,
         /// BGM document number of the COMDIS.
         comdis_ref: MessageRef,
+        /// The `SG3 AJT` of the COMDIS, left as it arrived.
+        #[cfg_attr(feature = "testing", serde(default))]
+        antwort: Option<Antwortcode>,
     },
     /// Settle the invoice — REMADV **33001** Zahlungsavis to the issuer.
     SettleInvoice {
@@ -1287,6 +1316,7 @@ impl<F: InvoicFamily> Workflow for InvoicWorkflow<F> {
                 sender,
                 recipient,
                 invoice_ref,
+                antworten,
             } => {
                 if !F::SENDS_INVOIC {
                     return Err(WorkflowError::rejected(format!(
@@ -1341,6 +1371,7 @@ impl<F: InvoicFamily> Workflow for InvoicWorkflow<F> {
                     sender,
                     is_confirmed,
                     comdis_due: due,
+                    antworten,
                 }]);
                 if let Some(due) = due {
                     out.deadlines
@@ -1429,6 +1460,7 @@ impl<F: InvoicFamily> Workflow for InvoicWorkflow<F> {
             InvoicCommand::ReceiveComdis {
                 comdis_ref,
                 original,
+                antwort,
             } => {
                 if let Some(data) = state.data()
                     && !F::CORRECTNESS_INVOICE_PIDS.contains(&data.pruefidentifikator.as_u32())
@@ -1471,7 +1503,10 @@ impl<F: InvoicFamily> Workflow for InvoicWorkflow<F> {
                     .caused_by(0),
                 ];
                 let mut out = WorkflowOutput::with_outbox(
-                    vec![InvoicEvent::ComdisAbLehnungReceived { comdis_ref }],
+                    vec![InvoicEvent::ComdisAbLehnungReceived {
+                        comdis_ref,
+                        antwort,
+                    }],
                     outbox,
                 );
                 if let Some(due) = second_due {
@@ -1749,6 +1784,7 @@ mod tests {
                 remadv_ref: MessageRef::new("REM-1"),
                 sender: MarktpartnerCode::new("9900987654321"),
                 is_confirmed: true,
+                antworten: Vec::new(),
             }
             .verlauf(),
             Some(Verlauf {

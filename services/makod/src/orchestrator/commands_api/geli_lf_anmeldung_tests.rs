@@ -26,7 +26,7 @@ async fn lfg_state() -> CommandsApiState {
     let state = CommandsApiState {
         tenant_id: TenantId::from_tenant(LF_MP_ID),
         tenant: "stadtwerke-test".to_owned(),
-        parties: crate::party_registry::MpIdRegistry::single(LF_MP_ID),
+        parties: crate::party_registry::MpIdRegistry::single_as(LF_MP_ID, "LFG"),
         configured_marktrollen: vec!["LFG".to_owned()],
         max_body_bytes: 1_048_576,
         snapshot_interval: 100,
@@ -240,13 +240,10 @@ async fn a_44001_from_a_full_contract_passes_its_profile() {
     assert_eq!(sent[0].recipient.as_ref(), GNB_MP_ID);
 
     let edi = wire(&sent[0]);
-    let parsed = edi_energy::parse(&edi.chars().map(|c| c as u8).collect::<Vec<u8>>())
-        .expect("the 44001 parses back");
-    let report = edi_energy::EdiEnergyMessage::validate_on_date(&parsed, mako_fristen::heute())
-        .expect("validates");
-    assert!(report.is_valid(), "{:#?}\n{edi}", report.errors());
+    crate::orchestrator::edifact_renderer::assert_sendable(&edi);
 
     for segment in [
+        "RFF+Z13:44001'",
         "IMD++Z36+Z12'",
         "STS+7++E03'",
         "LOC+172+51238696012'",
@@ -393,15 +390,7 @@ async fn door_findings(command: &str, body: serde_json::Value) -> Vec<String> {
     let sent = utilmd(&state).await;
     assert_eq!(sent.len(), 1, "{command}: one UTILMD");
     let edi = wire(&sent[0]);
-    let parsed = edi_energy::parse(&edi.chars().map(|c| c as u8).collect::<Vec<u8>>())
-        .expect("the UTILMD parses back");
-    let report = edi_energy::EdiEnergyMessage::validate_on_date(&parsed, mako_fristen::heute())
-        .expect("validates");
-    let mut found: Vec<String> = report
-        .errors()
-        .iter()
-        .map(|e| e.message.to_string())
-        .collect();
+    let mut found = crate::orchestrator::edifact_renderer::sending_refusals(&edi);
     if !found.is_empty() {
         found.push(edi.replace('\'', "'\n"));
     }
@@ -483,7 +472,9 @@ async fn a_44016_goes_to_the_altlieferant_and_passes_its_profile() {
     .expect("accepted");
     let sent = utilmd(&state).await;
     assert_eq!(sent[0].recipient.as_ref(), LFA_MP_ID);
-    assert!(wire(&sent[0]).contains(&format!("NAD+MR+{LFA_MP_ID}::332'")));
+    let edi = wire(&sent[0]);
+    assert!(edi.contains("RFF+Z13:44016'"), "{edi}");
+    assert!(edi.contains(&format!("NAD+MR+{LFA_MP_ID}::332'")), "{edi}");
 
     let refused = dispatch_command(
         &state,
@@ -1080,7 +1071,8 @@ async fn the_altlieferant_refuses_a_late_withdrawal_and_can_decline_a_timely_one
     let incoming = |bytes: &str| edi_energy::parse(bytes.as_bytes()).expect("wire");
     let deliver =
         |msg| dispatcher.dispatch(msg, mako_geli_gas::STORNIERUNG_WORKFLOW_NAME, 44_022, time);
-    let decline_original = serde_json::json!({"malo_id":MALO_ID,"antwort_code":"Z12"});
+    let decline_original = serde_json::json!({"malo_id":MALO_ID,"antwort_code":"Z12",
+        "abweichender_termin":"2028-01-01","kuendigungsfrist":"01MT"});
     let msg = incoming(&request);
     assert!(matches!(
         deliver(&msg).await.unwrap(),
@@ -1111,6 +1103,15 @@ async fn the_altlieferant_refuses_a_late_withdrawal_and_can_decline_a_timely_one
     dispatch_command(&state, actor.clone(), "geli.stornierung.ablehnen", &decline)
         .await
         .unwrap();
+    // Without the contract facts of its code the Ablehnung stays unsent.
+    let bare = serde_json::json!({"malo_id":MALO_ID,"antwort_code":"Z12"});
+    let err = dispatch_command(&state, actor.clone(), "geli.kuendigung.ablehnen", &bare)
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{err:?}").contains("abweichender_termin, kuendigungsfrist"),
+        "{err:?}"
+    );
     dispatch_command(
         &state,
         actor.clone(),
@@ -1131,6 +1132,14 @@ async fn the_altlieferant_refuses_a_late_withdrawal_and_can_decline_a_timely_one
         docs.iter().filter(|d| d.payload["pid"] == 44_018).count(),
         1
     );
+    let sent = wire(docs.iter().find(|d| d.payload["pid"] == 44_018).unwrap());
+    for segment in [
+        "DTM+157:202801010500?+00:303'",
+        "DTM+Z01:01MT:Z01'",
+        "DTM+Z10:0101:106'",
+    ] {
+        assert!(sent.contains(segment), "{segment} in {sent}");
+    }
     assert!(!docs.iter().any(|d| d.payload["pid"] == 44_023));
     let refusals: Vec<_> = docs.iter().filter(|d| d.payload["pid"] == 44_024).collect();
     assert_eq!(refusals.len(), 2);
@@ -1140,4 +1149,138 @@ async fn the_altlieferant_refuses_a_late_withdrawal_and_can_decline_a_timely_one
         refusals.iter().any(|d| d.payload["antwort_code"] == "ZE1"
             && d.payload["referenz_vorgangsnummer"] == "SECOND")
     );
+}
+
+/// A stand-in marktd serving a Gas Marktlokation with its Kunde and address.
+async fn stammdaten_marktd() -> mako_markt::marktd_client::MarktdClient {
+    use axum::{extract::Path, routing::get};
+    let anschrift = mako_markt::utilmd_stammdaten::Anschrift {
+        strasse: Some("Musterstr.".into()),
+        hausnummer: Some("1".into()),
+        postleitzahl: Some("12345".into()),
+        ort: Some("Musterstadt".into()),
+        ortsteil: None,
+        landescode: Some("DE".into()),
+    };
+    let record = mako_markt::utilmd_stammdaten::MaloUtilmdStammdaten {
+        malo_id: MALO_ID.into(),
+        sparte: mako_markt::domain::Sparte::Gas,
+        stichtag: time::macros::date!(2026 - 12 - 31),
+        netzebene: None,
+        gasqualitaet: None,
+        marktgebiet: None,
+        anschrift: Some(anschrift.clone()),
+        kunde: Some(mako_markt::utilmd_stammdaten::Kunde {
+            nachname: Some("Mustermann".into()),
+            vorname: Some("Erika".into()),
+            organisationsname: None,
+            anschrift: Some(anschrift),
+        }),
+        zaehlwerke: vec![],
+        bilanzierung: None,
+        netznutzung: None,
+        messlokationen: vec![],
+    };
+    let app = axum::Router::new().route(
+        "/api/v1/malos/{id}/utilmd-stammdaten",
+        get(move |Path(_): Path<String>| {
+            let record = record.clone();
+            async move { axum::Json(record) }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind stand-in marktd");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move { axum::serve(listener, app).await.expect("serve") });
+    mako_markt::marktd_client::MarktdClient::new(
+        format!("http://{addr}"),
+        secrecy::SecretString::from("test-key"),
+        reqwest::Client::new(),
+    )
+}
+
+/// The Altlieferant's Bestätigung Kündigung 44017 states its Vorjahresverbrauch
+/// beside the Kunde des LF and the Marktlokationsanschrift marktd holds, and
+/// passes its profile (UTILMD AHB Gas 1.2 Kap. 5.3, S. 33–35); without the
+/// figure, or with it on the Ablehnung, the door refuses.
+#[tokio::test]
+async fn the_altlieferants_44017_carries_its_stammdaten_and_passes_its_profile() {
+    let mut state = lfg_state().await;
+    let actor = mako_engine::envelope::Akteur::System;
+    dispatch_command(
+        &state,
+        actor.clone(),
+        "geli.kuendigung.anmelden",
+        &serde_json::json!({"malo_id":MALO_ID,"process_date":"20261231","lfa_mp_id":LFA_MP_ID}),
+    )
+    .await
+    .unwrap();
+    deliver_gas_request(&state, 44_016).await;
+    state.parties = Arc::new(
+        crate::party_registry::MpIdRegistry::from_config(&[crate::config::PartyConfig {
+            mp_id: LFA_MP_ID.into(),
+            roles: vec!["LFG".into()],
+            primary: true,
+            agency: None,
+            as4: None,
+        }])
+        .unwrap(),
+    );
+    state.marktd_client = Some(Arc::new(stammdaten_marktd().await));
+
+    let ohne = serde_json::json!({"malo_id":MALO_ID,"antwort_code":"E15"});
+    let err = dispatch_command(&state, actor.clone(), "geli.kuendigung.bestaetigen", &ohne)
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{err:?}").contains("vorjahresverbrauch_kwh"),
+        "{err:?}"
+    );
+    let ablehnung = serde_json::json!({"malo_id":MALO_ID,"antwort_code":"Z12",
+        "abweichender_termin":"2028-01-01","kuendigungsfrist":"01MT","vorjahresverbrauch_kwh":18_000});
+    assert!(
+        dispatch_command(
+            &state,
+            actor.clone(),
+            "geli.kuendigung.ablehnen",
+            &ablehnung
+        )
+        .await
+        .is_err()
+    );
+
+    let mit =
+        serde_json::json!({"malo_id":MALO_ID,"antwort_code":"E15","vorjahresverbrauch_kwh":18_000});
+    dispatch_command(&state, actor, "geli.kuendigung.bestaetigen", &mit)
+        .await
+        .unwrap();
+    let sent = utilmd(&state)
+        .await
+        .into_iter()
+        .find(|m| m.payload["pid"] == 44_017)
+        .expect("the 44017 is written");
+    let rendered =
+        crate::orchestrator::edifact_renderer::render_to_wire_bytes(&sent, &state.parties).unwrap();
+    let text: String = rendered.bytes.iter().map(|&b| char::from(b)).collect();
+    for place in [
+        "SEQ+Z01'",
+        "QTY+Z09:18000:KWH'",
+        "NAD+Z09+++",
+        "NAD+DP++++Musterstr. 1+Musterstadt++12345+DE'",
+    ] {
+        assert!(text.contains(place), "{place} in {text}");
+    }
+    let pending = mako_engine::outbox::PendingOutbox::new(
+        &*sent.message_type,
+        &*sent.recipient,
+        sent.payload.clone(),
+    );
+    let findings = crate::orchestrator::edifact_renderer::utilmd_ahb_findings(
+        &pending,
+        state.tenant_id,
+        &latest_format_version(),
+    )
+    .expect("the 44017 renders");
+    assert!(findings.is_empty(), "44017: {findings:#?}");
 }

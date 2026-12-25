@@ -281,9 +281,12 @@ struct Tree {
 /// tree that actually answers with them.
 ///
 /// So a section contributes its codes to itself, to every heading whose section
-/// number is a dotted prefix of its own, and — when it is a `G_####` Codeliste —
-/// to the nearest `E_####` tree heading before it, which is the tree it lists
-/// codes for.
+/// number is a dotted prefix of its own, and — when it is a `G_####` or
+/// `S_####` Codeliste — to the nearest `E_####` tree heading before it, which
+/// is the tree it lists codes for.
+///
+/// A Codeliste is a section of its own because its rows are read differently
+/// from a tree's: see [`code_tokens`].
 fn parse_document(text: &str) -> BTreeMap<String, Tree> {
     let lines: Vec<&str> = text.lines().collect();
     let heads: Vec<(usize, String, String)> = lines
@@ -303,14 +306,15 @@ fn parse_document(text: &str) -> BTreeMap<String, Tree> {
     for (n, (start, num, _)) in heads.iter().enumerate() {
         let end = heads.get(n + 1).map_or(lines.len(), |(i, ..)| *i);
         let (_, _, id) = &heads[n];
-        // This section, every ancestor section by number, and — for a `G_####`
-        // Codeliste — the tree it lists codes for.
+        // This section, every ancestor section by number, and — for a
+        // `G_####`/`S_####` Codeliste — the tree it lists codes for.
         let mut owners: Vec<&String> = heads
             .iter()
             .filter(|(_, other, _)| is_ancestor_or_self(other, num))
             .map(|(_, _, oid)| oid)
             .collect();
-        if id.starts_with('G') {
+        let codeliste = is_codeliste_id(id);
+        if codeliste {
             if let Some((_, _, tree)) = heads[..n]
                 .iter()
                 .rev()
@@ -320,7 +324,7 @@ fn parse_document(text: &str) -> BTreeMap<String, Tree> {
             }
         }
         for (li, line) in lines[*start..end].iter().enumerate() {
-            for tok in code_tokens(line) {
+            for tok in code_tokens(line, codeliste) {
                 // `Cluster:` sits in the Hinweis column — same line as the code,
                 // or the next one when the row wraps.
                 let cluster = cluster_after(line, &tok).or_else(|| {
@@ -376,13 +380,18 @@ fn heading(line: &str) -> Option<(String, String)> {
     is_tree_id(id).then(|| (num.to_owned(), id.to_owned()))
 }
 
-/// `E_0510` / `G_0083` — one letter, an underscore, four digits.
+/// `E_0510` / `G_0083` / `S_0109` — one letter, an underscore, four digits.
 fn is_tree_id(s: &str) -> bool {
     let b = s.as_bytes();
     b.len() == 6
-        && (b[0] == b'E' || b[0] == b'G')
+        && matches!(b[0], b'E' | b'G' | b'S')
         && b[1] == b'_'
         && b[2..].iter().all(u8::is_ascii_digit)
+}
+
+/// A separately numbered Codeliste: `G_####` (Gas) or `S_####` (Strom).
+fn is_codeliste_id(id: &str) -> bool {
+    id.starts_with('G') || id.starts_with('S')
 }
 
 /// The answer-code tokens on one line.
@@ -392,15 +401,23 @@ fn is_tree_id(s: &str) -> bool {
 /// `Z##`/`E##`. A Codeliste row is recognised by its Nutzung column — `O`, `M`
 /// or `X`, depending on the table — so prose that happens to contain a number
 /// is not mistaken for a code.
-fn code_tokens(line: &str) -> Vec<String> {
+///
+/// Inside a Codeliste (`in_codeliste`) the Nutzung column is required of an
+/// `A##` as well. A Codeliste's Bedingung column names codes of **another**
+/// list: `S_0109` (EBD 4.3 Kap. 6.10.4, S. 157–159) admits `Z58` only after a
+/// REMADV that refused with `A01` or `A02` of `E_0406`, and those two are not
+/// codes `S_0109` publishes. A published row carries its Nutzung; a quoted
+/// precondition does not.
+fn code_tokens(line: &str, in_codeliste: bool) -> Vec<String> {
     let f: Vec<&str> = line.split_whitespace().collect();
     let mut out = Vec::new();
     for (i, w) in f.iter().enumerate() {
         let w = w.trim_end_matches(['.', ',']);
         // Either code space: an `A##` needs no context, a Codelisten code is
         // only a code when the Nutzung column follows it.
-        let is_code = is_a_code(w)
-            || (matches!(f.get(i + 1), Some(&"O") | Some(&"M") | Some(&"X")) && is_listed_code(w));
+        let nutzung_follows = matches!(f.get(i + 1), Some(&"O") | Some(&"M") | Some(&"X"));
+        let is_code = (is_a_code(w) && (nutzung_follows || !in_codeliste))
+            || (nutzung_follows && is_listed_code(w));
         if is_code {
             out.push(w.to_owned());
         }
@@ -576,6 +593,75 @@ mod tests {
         std::fs::create_dir_all(&mirror).unwrap();
         std::fs::write(mirror.join(format!("{}.pdf", super::EBD_STEM)), b"invalid").unwrap();
         assert!(!super::run(root.path().to_str().unwrap()));
+    }
+
+    /// A Codeliste's Bedingung column quotes the codes of the list the previous
+    /// answer drew from. Read as published, they are nine codes `E_0452` would
+    /// have to carry and does not have — or, once listed as exempt, nine holes
+    /// in the completeness check.
+    #[test]
+    fn a_quoted_precondition_is_not_a_code_the_codeliste_publishes() {
+        // EBD 4.3 Kap. 6.10.3–6.10.5, S. 157–160, in `pdftotext -layout` order,
+        // abridged: the rows `Z59`, `Z60` and `Z62`, the page breaks, what
+        // `Z61` prints after its code list, the continuation lines of `A99`
+        // and the prose under `E_0407` are left out.
+        let excerpt = "\
+6.10.3         E_0452_Nicht-Zahlungsavis prüfen
+
+6.10.4         S_0109_Nichtzahlungsavis prüfen
+
+ Code          Nutzung                   Bedingung bei Nut-             Bedingung bei Nutzung von         Name
+                                         zung der Codes aus             Codes aus dem EBD E_0406
+                                         S_0103
+ Z58           X                        --                              Dieser Code ist nur zu verwen-    Anmeldung wurde bestätigt
+                                                                        den, wenn in vorheriger REMADV
+                                                                        zur Ablehnung der Zahlung einer
+                                                                        der Codes
+
+                                                                        A01
+                                                                        A02
+
+                                                                        verwendet wurde.
+
+ Z61           X                        Dieser Code ist nur zu          Dieser Code ist nur zu verwen-      NN-MSCONS wurde übersendet
+                                        verwenden, wenn in              den, wenn in vorheriger REMADV
+                                        vorheriger REMADV               zur Ablehnung der Zahlung einer
+                                        zur Ablehnung der               der Codes
+                                        Zahlung der Code Z07
+                                                                        A13
+                                        = \"Netznutzungsmess-
+                                                                        A14
+                                        werte / - energiemen-
+                                                                        A15
+                                        gen fehlen\"
+                                                                        A34
+                                        verwendet wurde.
+                                                                        verwendet wurde.
+
+ A99           X                        Dieser Code ist nur zu          Dieser Code ist nur zu verwen-   Sonstiges (erfordert Erläuterung im Segment FTX)
+
+6.10.5          E_0407_erneut Netznutzungsabrechnung prüfen
+
+ 900           Ist ein zuvor nicht spezifizierter Fehler aufgetreten?   ja           A70   Cluster: Ablehnung
+";
+        let doc = super::parse_document(excerpt);
+        let codes = |id: &str| -> Vec<&str> {
+            doc.get(id)
+                .unwrap_or_else(|| panic!("{id} is a section"))
+                .codes
+                .iter()
+                .map(String::as_str)
+                .collect()
+        };
+        // The Codeliste is a section of its own and lends its rows to the tree
+        // it is printed under.
+        assert_eq!(codes("S_0109"), ["A99", "Z58", "Z61"]);
+        assert_eq!(codes("E_0452"), ["A99", "Z58", "Z61"]);
+        // A Prüfschritt tree's `A##` needs no Nutzung column.
+        assert_eq!(codes("E_0407"), ["A70"]);
+        assert_eq!(super::code_tokens(" A01", true), Vec::<String>::new());
+        assert_eq!(super::code_tokens(" A01", false), ["A01"]);
+        assert_eq!(super::code_tokens(" A99   X   Sonstiges", true), ["A99"]);
     }
 
     #[test]

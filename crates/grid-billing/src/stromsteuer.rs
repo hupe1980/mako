@@ -24,24 +24,13 @@ use rust_decimal::Decimal;
 /// ```
 #[must_use]
 pub fn stromsteuer_for_year(year: i32) -> Option<Decimal> {
-    if VOR_ABGABEN.contains(&year) {
-        return Some(REGELSATZ_SEIT_2003);
-    }
     satz(year).map(|rate| rate.value)
 }
-
-/// The years before `abgaben`'s series begins (2021) on the § 3 StromStG rate
-/// of 20,50 EUR/MWh, in force since 01.01.2003 (BGBl. I 2002 S. 4602).
-const VOR_ABGABEN: std::ops::RangeInclusive<i32> = 2003..=2020;
-const REGELSATZ_SEIT_2003: Decimal = rust_decimal::dec!(2.05);
 
 /// The provision the ordinary rate of a calendar year rests on, as an invoice
 /// line cites it.
 #[must_use]
 pub fn stromsteuer_rechtsgrundlage(year: i32) -> &'static str {
-    if VOR_ABGABEN.contains(&year) {
-        return "§ 3 StromStG";
-    }
     satz(year).map_or("§ 3 StromStG", |rate| rate.law)
 }
 

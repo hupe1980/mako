@@ -117,6 +117,7 @@ pub mod profile;
 pub mod projection;
 pub mod registry;
 pub mod snapshot;
+pub mod sperrung_lf;
 #[cfg(feature = "slatedb")]
 pub mod store_slatedb;
 pub mod trace_ctx;

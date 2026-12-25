@@ -26,7 +26,7 @@ use mako_engine::types::{MaLo, MarktpartnerCode};
 /// Defined in [`mako_engine::lf_vorgang`] rather than here because GeLi Gas
 /// emits the same contract for 44007 / 44010 / 44016 and `processd` parses both
 /// with one parser; two definitions drift.
-pub use mako_engine::lf_vorgang::LfVorgangsdaten;
+pub use mako_engine::lf_vorgang::{Kuendigungsangaben, LfVorgangsdaten};
 
 /// The supplier's answer, as the ERP or `processd` decides it.
 ///
@@ -111,6 +111,36 @@ pub struct LfAntwort {
     /// benötigt werden" — so a MaLo fed by two Messlokationen names both.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub messlokationen: Vec<AntwortMesslokation>,
+    /// `SG4 STS+Z35` — the LFA's own Antwortcode, which the NB restates beside
+    /// `A50` / `A57` (UTILMD AHB Strom Bedingungen `[356]` / `[84]`; GPKE Teil 2
+    /// Kap. 2.1.2 Nr. 6: „der NB gibt zusätzlich den Grund der Ablehnung des
+    /// LFA an").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dritter: Option<Box<DritterAntwort>>,
+    /// `SG8 SEQ+Z01` `SG9 QTY+Z09` — the „Vorjahresverbrauch vom Lieferant" in
+    /// kWh, without decimals, that a Bestätigung Kündigung 55017 of a
+    /// verbrauchende Marktlokation states (Bedingung `[480]`, UTILMD AHB Strom
+    /// 2.2 Kap. 8.1, S. 63). The LFA's own billing figure, not a forecast.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vorjahresverbrauch_kwh: Option<u64>,
+    /// The contract facts a 55018 states beside its code; empty on every other
+    /// answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kuendigungsangaben: Option<Box<Kuendigungsangaben>>,
+}
+
+/// The third party's answer an Ablehnung restates in `SG4 STS+Z35`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DritterAntwort {
+    /// The LFA's `E_0624` Antwortcode.
+    pub antwortcode: String,
+    /// `C555` DE 9012 — the erzeugende Marktlokation or Tranche the restated
+    /// answer is about, with its [`objekt`](Self::objekt).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub referenz_lokation: Option<String>,
+    /// The second DE 9013 — `ZW3` Erzeugende Marktlokation or `ZW5` Tranche.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub objekt: Option<String>,
 }
 
 /// What a GPKE Antwort-PID's Prüfschablone admits, beyond the Antwortcode.
@@ -291,6 +321,9 @@ impl LfAntwort {
             geplantes_produktpaket: None,
             malo_msb: None,
             messlokationen: Vec::new(),
+            dritter: None,
+            vorjahresverbrauch_kwh: None,
+            kuendigungsangaben: None,
         }
     }
 
@@ -309,6 +342,9 @@ impl LfAntwort {
             geplantes_produktpaket: None,
             malo_msb: None,
             messlokationen: Vec::new(),
+            dritter: None,
+            vorjahresverbrauch_kwh: None,
+            kuendigungsangaben: None,
         }
     }
 
@@ -366,6 +402,22 @@ impl LfAntwort {
         self.termin = Some(yyyymmdd.into());
         self
     }
+
+    /// State the contract facts of a 55018 —
+    /// [`kuendigungsangaben`](Self::kuendigungsangaben).
+    #[must_use]
+    pub fn with_kuendigungsangaben(mut self, angaben: Kuendigungsangaben) -> Self {
+        self.kuendigungsangaben = Some(Box::new(angaben));
+        self
+    }
+
+    /// State the Vorjahresverbrauch a 55017 carries —
+    /// [`vorjahresverbrauch_kwh`](Self::vorjahresverbrauch_kwh).
+    #[must_use]
+    pub fn with_vorjahresverbrauch(mut self, kwh: u64) -> Self {
+        self.vorjahresverbrauch_kwh = Some(kwh);
+        self
+    }
 }
 
 /// Build the outbound UTILMD that carries an LF answer.
@@ -390,7 +442,7 @@ pub fn antwort_outbox(
     process_date: &str,
     referenz_vorgangsnummer: Option<&str>,
 ) -> PendingOutbox {
-    let payload = mako_engine::payload::UtilmdPayload {
+    let mut payload = mako_engine::payload::UtilmdPayload {
         pid: response_pid,
         // The answer travels back the way the request came: our own MP-ID as
         // sender, the requester as receiver.
@@ -403,9 +455,38 @@ pub fn antwort_outbox(
         bemerkung: antwort.bemerkung.clone(),
         bilanzkreis: antwort.bilanzkreis.clone(),
         referenz_vorgangsnummer: referenz_vorgangsnummer.map(str::to_owned),
+        dritter_antwortcode: antwort.dritter.as_ref().map(|d| d.antwortcode.clone()),
+        dritter_referenz_lokation: antwort
+            .dritter
+            .as_ref()
+            .and_then(|d| d.referenz_lokation.clone()),
+        dritter_objekt: antwort.dritter.as_ref().and_then(|d| d.objekt.clone()),
+        stammdaten: antwort
+            .vorjahresverbrauch_kwh
+            .map(vorjahresverbrauch)
+            .unwrap_or_default(),
         ..Default::default()
     };
+    if let Some(angaben) = &antwort.kuendigungsangaben {
+        angaben.trage_ein(&mut payload);
+    }
     PendingOutbox::typed(sender.as_str(), &payload)
+}
+
+/// `SG8 SEQ+Z01` „Daten der Marktlokation" with its `SG9 QTY+Z09:<kWh>:KWH`.
+fn vorjahresverbrauch(kwh: u64) -> mako_engine::payload::Stammdaten {
+    use mako_engine::payload::{Stammdaten, StammdatenBlock, StammdatenSegment};
+    Stammdaten {
+        bloecke: vec![StammdatenBlock {
+            seq: "Z01".to_owned(),
+            zeitraum_id: None,
+            segmente: vec![StammdatenSegment {
+                tag: "QTY".to_owned(),
+                elemente: vec![vec!["Z09".to_owned(), kwh.to_string(), "KWH".to_owned()]],
+            }],
+        }],
+        ..Stammdaten::default()
+    }
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 # Validation verdict per fixture: <path>\t<severity>\t<rule id>.
 # Regenerate with BLESS_VALIDATION_SNAPSHOT=1; read the diff before committing.
-# 86 fixtures, 232 lines.
+# 86 fixtures, 231 lines.
 aperak/invalid/missing_acw_ref.edi	error	AHB-col1-SG5-00012-MISSING
 aperak/invalid/missing_acw_ref.edi	error	MIG-SG5-00012-REQUIRED
 aperak/valid/anerkennungsmeldung.edi	clean
@@ -11,7 +11,6 @@ contrl/invalid/missing_uci.edi	error	MIG-00002-UCI-REQUIRED
 contrl/valid/accepted.edi	clean
 contrl/valid/rejected.edi	clean
 iftsta/valid/beispiel_21042_umsetzungsstatus.edi	clean
-insrpt/valid/pid_23012_zs1.edi	info	AHB-23012-00018-DTM-2380-CONDITION-UNKNOWN
 insrpt/valid/pid_23012_zs1.edi	info	AHB-23012-00025-RFF-CONDITION-UNKNOWN
 invoic/valid/beispiel_31001_abschlagsrechnung.edi	info	AHB-31001-00033-DTM-2380-CONDITION-UNKNOWN
 mscons/invalid/bad_melo.edi	error	SEM-MSCONS-LOCATION-FORMAT

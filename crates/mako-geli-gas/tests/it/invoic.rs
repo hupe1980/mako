@@ -100,6 +100,7 @@ async fn a_correctness_notice_requires_a_prior_refusal() {
     let err = p
         .run(
             InvoicCommand::ReceiveComdis {
+                antwort: None,
                 original: mako_invoic::InvoiceParties {
                     sender: MarktpartnerCode::new("9900357000004"),
                     recipient: MarktpartnerCode::new("4012345000023"),

@@ -1039,13 +1039,13 @@ pub fn specimen_invoice() -> en16931::Invoice {
         means_code: Some(Code::from("58")),
         means_text: Some("SEPA-Überweisung".to_owned()),
         remittance_information: inv.number.clone(),
-        means: Some(en16931::invoice::PaymentMeans::CreditTransfer(vec![
-            en16931::invoice::CreditTransfer {
-                account_identifier: Some("DE89370400440532013000".to_owned()),
-                account_name: inv.seller.name.clone(),
-                provider_identifier: Some("COBADEFFXXX".to_owned()),
-            },
-        ])),
+        credit_transfers: vec![en16931::invoice::CreditTransfer {
+            account_identifier: Some("DE89370400440532013000".to_owned()),
+            account_name: inv.seller.name.clone(),
+            provider_identifier: Some("COBADEFFXXX".to_owned()),
+        }],
+        card: None,
+        direct_debit: None,
     });
 
     // BG-20 — one document-level allowance, because production emits them: a

@@ -2208,8 +2208,8 @@ where
                         // Restore the previous (first) owner and emit a warning so the operator
                         // can investigate.  A panic would be too strict: some shared PIDs
                         // (e.g. REMADV 33001/33002) are legitimately claimed by both GPKE and
-                        // WiM billing; conversation-ID routing is the long-term solution, but
-                        // first-wins gives correct behaviour for all current deployments.
+                        // WiM billing, and ingest selects between them by the invoice the
+                        // reply answers; first-wins only names the default.
                         pid_owners.insert(pid, prev); // restore first owner
                         tracing::warn!(
                             pid,
@@ -2242,9 +2242,9 @@ where
             // a PID split across the two Sparten cannot collide. Two modules of
             // the *same* Sparte claiming one PID still can — COMDIS 29001 is
             // claimed by both GPKE and WiM billing — and that pair is resolved
-            // by conversation-ID correlation at ingest, not by this table. What
-            // the key buys is that neither of them can be displaced by the Gas
-            // claim on the same PID.
+            // at ingest by the invoice the notice answers (issuer, payer and
+            // invoice number), not by this table. What the key buys is that
+            // neither of them can be displaced by the Gas claim on the same PID.
             for (pid, sparte, wf) in scratch.registered_commodity_entries() {
                 pid_router.register_with_sparte(pid, sparte, wf);
             }

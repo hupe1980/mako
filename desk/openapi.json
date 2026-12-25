@@ -40943,8 +40943,8 @@
         "tags": [
           "vertraege"
         ],
-        "summary": "`POST /api/v1/vertraege/{id}/komponenten/{komp}/kuendigung-vorversorger/zurueckziehen`\n— withdraw a component whose Anmeldung a refused Kündigung is holding.",
-        "description": "Nothing reached the Netzbetreiber, so nothing is sent: the component is\n`STORNIERT` and the held Anmeldung dropped.",
+        "summary": "`POST /api/v1/vertraege/{id}/komponenten/{komp}/kuendigung-vorversorger/zurueckziehen`\n— withdraw a component whose Anmeldung is held by the answer to its\nKündigung: refused, storniert, or confirmed for another date.",
+        "description": "The Anmeldung never reached the Netzbetreiber, so nothing is sent: the\ncomponent is `STORNIERT`, the held Anmeldung dropped and the end announced.\nA confirmed Kündigung stays in force at the old supplier; it is recorded\nand listed under `marktprozesse_offen`.",
         "operationId": "vertragd.kuendigung_vorversorger_zurueckziehen",
         "parameters": [
           {
@@ -41325,7 +41325,7 @@
           "vertraege"
         ],
         "summary": "`POST /api/v1/vertraege/{id}/stornieren` — cancel before supply began.",
-        "description": "Valid for `ANGELEGT` and `IN_BEARBEITUNG`. A registration still waiting in\nthe outbound queue is withdrawn with it; one already sent to `processd` has\nto be cancelled there, and the response says which case this was.",
+        "description": "Valid for `ANGELEGT` and `IN_BEARBEITUNG`; anything else is `409\nvertrag_nicht_stornierbar`. An Anmeldung or a Kündigung beim Vorversorger\nthat has not left yet is withdrawn with it. The contract's status is the\none its components derive, so a component the market refused leaves it\n`ABGELEHNT`.\n\nA market process already at its receiver is not withdrawn. It is named\nunder `marktprozesse_offen` with its `vorgang`, `process_id` and `stand`\n(`offen`, or `bestaetigt` for a confirmed Kündigung) and has to be\nstorniert in `processd`; a component can name two.",
         "operationId": "vertragd.stornieren",
         "parameters": [
           {
@@ -41370,6 +41370,16 @@
           },
           "404": {
             "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/vertragd.ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`vertrag_nicht_stornierbar` — the contract is not `ANGELEGT` or `IN_BEARBEITUNG`; `vertrag_ohne_offene_komponente` — it has no component a Stornierung could end",
             "content": {
               "application/json": {
                 "schema": {
@@ -55490,7 +55500,7 @@
           },
           "process_date": {
             "type": "string",
-            "description": "Lieferende, `YYYYMMDD` (gesetzliche deutsche Zeit)."
+            "description": "`SG4 DTM+93`, `YYYYMMDD`: the day the supply ends at its\nTagesbeginn (06:00), one after the last supplied Gastag."
           },
           "transaktionsgrund": {
             "type": "string",
@@ -55509,7 +55519,7 @@
         "properties": {
           "lieferende_datum": {
             "type": "string",
-            "description": "Lieferende, ISO-8601 date (`YYYY-MM-DD`)."
+            "description": "`SG4 DTM+93`, ISO-8601 date: the day the supply ends at its\nTagesbeginn, one after the last supplied day."
           },
           "malo_id": {
             "type": "string",
@@ -55911,7 +55921,7 @@
           },
           "process_date": {
             "type": "string",
-            "description": "„Ende zum\", `YYYYMMDD` — `SG4 DTM+93`."
+            "description": "„Ende zum\", `YYYYMMDD` — `SG4 DTM+93`: the day the contract ends at\nits Tagesbeginn, one after its last day."
           }
         }
       },
@@ -55926,7 +55936,7 @@
         "properties": {
           "kuendigung_datum": {
             "type": "string",
-            "description": "„Ende zum\", ISO-8601 date — `SG4 DTM+93`."
+            "description": "„Ende zum\", ISO-8601 date — `SG4 DTM+93`: the day the contract ends\nat its Tagesbeginn, one after its last day."
           },
           "lfa_mp_id": {
             "type": "string",
@@ -56050,6 +56060,13 @@
             "description": "`SG6 DTM+Z20` on a Gas 44014 — 1, 3, 6 or 12.",
             "minimum": 0
           },
+          "abweichender_termin": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The date an MSB-Wechsel answer under `Z01`, `Z12` or `Z14` names, or\nthe date a refused Kündigung could still be given to, `YYYY-MM-DD`."
+          },
           "antwort_code": {
             "type": [
               "string",
@@ -56078,6 +56095,20 @@
             ],
             "description": "`FTX+ACB` Erläuterung."
           },
+          "bestaetigt_gegenueber": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Whom that end was confirmed to: `kunde` or `lieferant`."
+          },
+          "bestaetigtes_ende": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The end of supply an Ablehnung Kündigung says is already confirmed,\n`YYYY-MM-DD` (`SG4 DTM+Z05` / `DTM+Z06`)."
+          },
           "bilanzkreis": {
             "type": [
               "string",
@@ -56099,6 +56130,20 @@
             ],
             "description": "The Grundlage nach EnFG on a Strom 55014 — `ZG0`, `ZG1` or\n`ZF9+<Grund der Privilegierung>` ([`enfg_werte`])."
           },
+          "kuendigungsfrist": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The contract's Kündigungsfrist a Kündigung refused for\nVertragsbindung states: `ZZRB` (`03MQ`). On a Kündigung MSB a Frist\nending in `T` adds the day it runs to (`03MT+0930`); on a supply\ncontract that day is `abweichender_termin`."
+          },
+          "melo_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The Messlokation an MSB-Wechsel answer is about, where the order named\nonly the Gerät or an address and the entry lists `melo_id` among the\nfacts it still needs."
+          },
           "nachricht": {
             "type": [
               "string",
@@ -56111,7 +56156,7 @@
               "object",
               "null"
             ],
-            "description": "Complete Messlokation master data for a 55169/44169 assignment confirmation."
+            "description": "The sender's record of the Messlokation on the Bestätigung of a\nKündigung, an Anmeldung or a Verpflichtungsanfrage MSB."
           },
           "versorgungsart": {
             "type": [
@@ -56119,6 +56164,15 @@
               "null"
             ],
             "description": "`SG10 CCI+Z36` on a Strom 55014 — `ZC9`, `ZD0` or `ZE3`."
+          },
+          "vorjahresverbrauch_kwh": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The Vorjahresverbrauch in kWh a Bestätigung Kündigung states (`SG9\nQTY+Z09`) — a Strom 55017 of a verbrauchende Marktlokation, every Gas\n44017 — where the entry lists `vorjahresverbrauch_kwh` among the facts\nit still needs.",
+            "minimum": 0
           }
         },
         "additionalProperties": false
@@ -58294,7 +58348,7 @@
           "zum": {
             "type": "string",
             "format": "date",
-            "description": "The requested end of the old contract — `SG4 DTM+93` „Ende zum\"."
+            "description": "The requested end of the old contract — `SG4 DTM+93` „Ende zum\": the\nday it ends at its Tagesbeginn, one after its last day."
           }
         },
         "additionalProperties": false

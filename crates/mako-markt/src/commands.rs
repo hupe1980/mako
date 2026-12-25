@@ -39,6 +39,9 @@ pub const GPKE_LIEFERENDE_ANMELDEN: &str = "gpke.lieferende.anmelden";
 /// LFN: send the Kündigung to the Altlieferant — UTILMD 55016, answered
 /// 55017 / 55018 (`E_0614`). The Gas twin is [`GELI_KUENDIGUNG_ANMELDEN`].
 pub const GPKE_KUENDIGUNG_ANMELDEN: &str = "gpke.kuendigung.anmelden";
+/// LF: withdraw an own unanswered Anfrage — UTILMD 55022, answered 55023 /
+/// 55024 (GPKE Teil 4 Kap. 5). The Gas twin is [`GELI_STORNIERUNG_INITIIEREN`].
+pub const GPKE_STORNIERUNG_INITIIEREN: &str = "gpke.stornierung.initiieren";
 /// NB: confirm an inbound Abmeldung (inbound 55004 → UTILMD 55005, EBD `E_0607`).
 pub const GPKE_LIEFERENDE_BESTAETIGEN: &str = "gpke.lieferende.bestaetigen";
 /// NB: reject an inbound Abmeldung (inbound 55004 → UTILMD 55006, EBD `E_0607`).
@@ -108,6 +111,12 @@ pub const GPKE_SPERRUNG_BEAUFTRAGEN: &str = "gpke.sperrung.beauftragen";
 pub const GPKE_ENTSPERRUNG_BEAUFTRAGEN: &str = "gpke.entsperrung.beauftragen";
 /// LF → NB: cancel an addressed supplier order (ORDCHG 39000).
 pub const GPKE_SPERRUNG_STORNIEREN: &str = "gpke.sperrung.stornieren";
+/// LFG: order a disconnection on a Gas Marktlokation (ORDERS 17115).
+pub const GELI_SPERRUNG_BEAUFTRAGEN: &str = "geli.sperrung.beauftragen";
+/// LFG: order the reconnection (ORDERS 17117).
+pub const GELI_ENTSPERRUNG_BEAUFTRAGEN: &str = "geli.entsperrung.beauftragen";
+/// LFG: cancel either order while the GNB has not carried it out (ORDCHG 39000).
+pub const GELI_SPERRUNG_STORNIEREN: &str = "geli.sperrung.stornieren";
 /// NB: report a Sperrauftrag as carried out (IFTSTA on the 17115 process).
 pub const GPKE_SPERRUNG_BESTAETIGEN: &str = "gpke.sperrung.bestaetigen";
 /// NB: report a Sperrauftrag as not carried out (IFTSTA on the 17115 process).
@@ -318,11 +327,10 @@ pub const GPKE_DATENABRUF_ABLEHNEN: &str = "gpke.datenabruf.ablehnen";
 pub const GPKE_DATENABRUF_WERTE_SENDEN: &str = "gpke.datenabruf.werte-senden";
 /// MSB / NB: answer a received GPKE Teil 3 ORDERS (17130, 17121, 17118,
 /// 17129, 17128, 17120, 17123) with ORDRSP 19132 / 19120 / 19127 / 19131 /
-/// Issue a configuration ORDERS and identify the original for its market response.
-pub const GPKE_CONFIGURATION_ORDER: &str = "gpke.configuration.order";
-
 /// 19130 / 19121 / 19124.
 pub const GPKE_KONFIGURATION_BEANTWORTEN: &str = "gpke.konfiguration.beantworten";
+/// Issue a configuration ORDERS and identify the original for its market response.
+pub const GPKE_CONFIGURATION_ORDER: &str = "gpke.configuration.order";
 /// LF / NB / MSB: send an Anforderung von Werten (ORDERS 17004) to the MSB.
 pub const GPKE_DATENABRUF_ANFORDERN: &str = "gpke.datenabruf.anfordern";
 /// Issue a reviewed electricity metering complaint (ORDERS 17113).
@@ -382,6 +390,7 @@ pub const DISPATCHED_BY_SERVICES: &[&str] = &[
     GPKE_NEUANLAGE_ABLEHNEN,
     GPKE_LIEFERENDE_ANMELDEN,
     GPKE_KUENDIGUNG_ANMELDEN,
+    GPKE_STORNIERUNG_INITIIEREN,
     GPKE_LIEFERENDE_BESTAETIGEN,
     GPKE_LIEFERENDE_ABLEHNEN,
     GPKE_NB_LIEFERENDE_ANKUENDIGEN,
@@ -441,6 +450,9 @@ pub const DISPATCHED_BY_SERVICES: &[&str] = &[
     GPKE_SPERRUNG_BEAUFTRAGEN,
     GPKE_ENTSPERRUNG_BEAUFTRAGEN,
     GPKE_SPERRUNG_STORNIEREN,
+    GELI_SPERRUNG_BEAUFTRAGEN,
+    GELI_ENTSPERRUNG_BEAUFTRAGEN,
+    GELI_SPERRUNG_STORNIEREN,
     GPKE_SPERRUNG_BESTAETIGEN,
     GPKE_SPERRUNG_FEHLGESCHLAGEN,
     GELI_EOG_ANMELDEN,
@@ -1020,7 +1032,7 @@ pub struct Tranchengroesse {
 /// | `geplantes_produktpaket` | `SG6 RFF+Z60`, the Anmeldung's `SEQ+Z79` Produktpaket-ID by default | S. 100, 115 |
 /// | `messlokationen` | `SG5 LOC+Z17` and one `SG8 SEQ+ZF3` each — on 55602 behind `ZW7` (`[483]`), on 55603 always (`[623]`) | S. 100, 106, 114, 122 |
 /// | `malo_msb` | `SG8 SEQ+Z98` `SG10 CCI+++ZB3` — wherever Messlokationen are named | S. 105, 119 |
-/// | `tranche` | `SG5 LOC+Z21` and `SG8 SEQ+Z15` — on a 55603 behind `ZW2` (`[478]`), nowhere else | S. 113, 119–120 |
+/// | `tranche` | `SG5 LOC+Z21` and `SG8 SEQ+Z15` — on a 55603 behind `ZW2` (`[478]`), nowhere else | S. 114, 120 |
 ///
 /// An Ablehnung carries none of them. Either answer names the Marktlokation by
 /// `malo_id`, or — when the NB could not identify it — the process by
@@ -1060,7 +1072,7 @@ pub struct GpkeNeuanlageBeantworten {
 }
 
 /// The Tranche a Bestätigung 55603 names in Geschäftsvorfall 3 (UTILMD AHB
-/// Strom 2.2 Kap. 8.5, S. 113, 119–120).
+/// Strom 2.2 Kap. 8.5, S. 114, 120).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AntwortTranche {

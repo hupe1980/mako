@@ -1308,7 +1308,7 @@ pub async fn widerruf_vertrag(
         .await
         .map_err(internal)?
         .ok_or_else(kein_online_vertrag)?;
-    widerruf_des_vertrags(&ctx, id, &b, &input).await
+    widerruf_des_vertrags(&ctx, id, &b, &input, claims.sub()).await
 }
 
 /// `POST /api/v1/bestellungen/{id}/widerruf` — the Widerruf of an order: an
@@ -1342,7 +1342,7 @@ pub async fn widerruf_bestellung(
         .map_err(internal)?
         .ok_or(ApiError::NotFound)?;
     if let Some(vertrag_id) = b.vertrag_id {
-        return widerruf_des_vertrags(&ctx, vertrag_id, &b, &input).await;
+        return widerruf_des_vertrags(&ctx, vertrag_id, &b, &input, claims.sub()).await;
     }
     pruefe_abgesendet(&input)?;
     let mut tx = ctx.pool.begin().await.map_err(internal)?;
@@ -1427,6 +1427,7 @@ async fn widerruf_des_vertrags(
     vertrag_id: Uuid,
     b: &store::BestellungRow,
     input: &WiderrufInput,
+    aktor: &str,
 ) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
     pruefe_abgesendet(input)?;
     let vertrag = require_vertrag(ctx, vertrag_id).await?;
@@ -1487,9 +1488,17 @@ async fn widerruf_des_vertrags(
         let lieferbeginn = komponenten.iter().map(|k| k.lieferbeginn).min();
         match status.as_str() {
             "ANGELEGT" | "IN_BEARBEITUNG" => {
-                pg::storniere_vertrag_tx(&mut tx, vertrag_id, ctx.tenant())
+                let storno = pg::storniere_vertrag_tx(&mut tx, vertrag_id, ctx.tenant(), aktor)
                     .await
-                    .map_err(internal)?;
+                    .map_err(|e| internal(e.into_storage()))?;
+                // The Widerruf withdraws no market process that already left.
+                super::vertraege::marktprozesse_offen_melden(
+                    &mut tx,
+                    ctx.tenant(),
+                    &storno.beendet,
+                    None,
+                )
+                .await?;
                 (Some("STORNIERT"), None, None)
             }
             "AKTIV" | "TEILERFUELLUNG" | "GEKÜNDIGT" => {
@@ -1520,9 +1529,14 @@ async fn widerruf_des_vertrags(
         (None, None, None)
     };
     if rechtzeitig {
-        store::vertrag_widerrufen(&mut tx, ctx.tenant(), vertrag_id)
-            .await
-            .map_err(internal)?;
+        store::vertrag_widerrufen(
+            &mut tx,
+            ctx.tenant(),
+            vertrag_id,
+            wirkung == Some("STORNIERT"),
+        )
+        .await
+        .map_err(internal)?;
     }
     let w = store::insert_widerruf(
         &mut tx,

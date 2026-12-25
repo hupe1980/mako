@@ -70,6 +70,15 @@ pub enum RoleSparte {
     Both,
 }
 
+impl From<mako_engine::types::Sparte> for RoleSparte {
+    fn from(sparte: mako_engine::types::Sparte) -> Self {
+        match sparte {
+            mako_engine::types::Sparte::Strom => Self::Strom,
+            mako_engine::types::Sparte::Gas => Self::Gas,
+        }
+    }
+}
+
 /// Metadata for a single BDEW Marktrolle entry in `ROLE_TABLE`.
 struct RoleEntry {
     /// Normalised uppercase abbreviation (used in `[[party]]` config).
@@ -664,10 +673,17 @@ impl MpIdRegistry {
     #[cfg(test)]
     #[must_use]
     pub fn single(mp_id: &str) -> std::sync::Arc<Self> {
+        Self::single_as(mp_id, "NB")
+    }
+
+    /// A one-party registry for tests whose only party holds `role`.
+    #[cfg(test)]
+    #[must_use]
+    pub fn single_as(mp_id: &str, role: &str) -> std::sync::Arc<Self> {
         std::sync::Arc::new(
             Self::from_config(&[crate::config::PartyConfig {
                 mp_id: mp_id.to_owned(),
-                roles: vec!["NB".to_owned()],
+                roles: vec![role.to_owned()],
                 primary: true,
                 agency: None,
                 as4: None,
@@ -811,19 +827,21 @@ impl MpIdRegistry {
 
     /// Sender MP-ID for ORDERS messages that do not embed `"sender"`.
     ///
-    /// The PID → sending-role table is taken from the Kommunikation columns of
-    /// the BDEW *Anwendungsübersicht Prüfidentifikatoren* 4.0. Every ORDERS PID
-    /// `makod` routes is either in it or listed as exempt with a reason, pinned
-    /// by `orders_sender_coverage`.
+    /// The sending Marktrolle is read from Tabelle 1 of the BDEW
+    /// *Anwendungsübersicht der Prüfidentifikatoren* 4.0 („Kommunikation von",
+    /// with the PID's Sparten) through [`edi_energy::kommunikation::sendet`],
+    /// so a PID the table adds has a sender without an edit here. Every
+    /// declared role that sends the PID in the Sparte is a candidate: one
+    /// MP-ID among them is the sender.
     ///
-    /// A handful of PIDs are shared between Strom and Gas and name the same
-    /// Marktrolle in both — `17115`/`17117` are a Sperrauftrag from the LF in
-    /// GPKE and from the LFG in the AWH Sperrprozesse Gas. Pass the emitting
-    /// workflow's `sparte` and the right one is chosen; pass `None` and the two
-    /// are weighed against each other.
+    /// Pass the emitting workflow's `sparte` for a PID published in both — the
+    /// Sperrauftrag 17115 is the LF's in GPKE and the LFG's in the AWH
+    /// Sperrprozesse Gas; with `None` both Sparten are weighed.
     ///
-    /// `None` when no declared role sends the PID and the deployment has more
-    /// than one MP-ID: the caller refuses rather than send under another
+    /// `None` when the declared senders hold different MP-IDs — 17004 is sent
+    /// by the LF, the MSB and the NB, and the workflow knows which it is — or
+    /// when no declared role sends the PID and the deployment has more than
+    /// one MP-ID: the caller refuses rather than send under another
     /// Marktrolle's code.
     #[must_use]
     pub fn sender_mp_id_for_orders_pid(
@@ -831,104 +849,78 @@ impl MpIdRegistry {
         pid: u32,
         sparte: Option<mako_engine::types::Sparte>,
     ) -> Option<&str> {
+        use edi_energy::profile::Sparte as AhbSparte;
         use mako_engine::types::Sparte;
-        match pid {
-            // ── Sperrung / Entsperrung (PIDs 17115–17117) ──────────────────
-            // LF initiates Sperrung Strom; LFG initiates Sperrung Gas.
-            17115 | 17117 => match sparte {
-                Some(Sparte::Strom) => self.mp_id_for_role_or_sole("LF"),
-                Some(Sparte::Gas) => self.mp_id_for_role_or_sole("LFG"),
-                None => self.resolve_ambiguous(pid, "LF", "LFG"),
-            },
-            // NB / GNB issues Entsperrung / MSB-Beauftragung.
-            17116 => match sparte {
-                Some(Sparte::Strom) => self.mp_id_for_role_or_sole("NB"),
-                Some(Sparte::Gas) => self.mp_id_for_role_or_sole("GNB"),
-                None => self.resolve_ambiguous(pid, "NB", "GNB"),
-            },
 
-            // ── GPKE Konfigurationseinrichtung (NB → MSB, Teil 3) ───────────
-            17134 | 17135 => self.mp_id_for_role_or_sole("NB"),
+        // ORDERS AHB 1.1b Kap. 4.9.2 and 4.10: the incoming MSB orders from
+        // the outgoing one. Tabelle 1 names it „MSBN", which `ahb_rolle`
+        // folds onto every MSB, so the incoming one is chosen here.
+        if matches!(pid, 17001 | 17009) {
+            let strom = self
+                .mp_id_for_role("NMSB")
+                .or_else(|| self.mp_id_for_role("MSB"));
+            let gas = self.mp_id_for_role("GMSB");
+            return match sparte {
+                Some(Sparte::Strom) => strom,
+                Some(Sparte::Gas) => gas,
+                None => match (strom, gas) {
+                    (Some(a), Some(b)) if a != b => None,
+                    (a, b) => a.or(b),
+                },
+            };
+        }
 
-            // ORDERS AHB 1.1b chapters 4.9.2 and 4.10: the incoming MSB orders from the outgoing MSB.
-            17001 | 17009 => {
-                let strom = self
-                    .mp_id_for_role("NMSB")
-                    .or_else(|| self.mp_id_for_role("MSB"));
-                let gas = self.mp_id_for_role("GMSB");
-                match sparte {
-                    Some(Sparte::Strom) => strom,
-                    Some(Sparte::Gas) => gas,
-                    None => match (strom, gas) {
-                        (Some(a), Some(b)) if a != b => None,
-                        (a, b) => a.or(b),
-                    },
+        let sparten: &[AhbSparte] = match sparte {
+            Some(Sparte::Strom) => &[AhbSparte::Strom],
+            Some(Sparte::Gas) => &[AhbSparte::Gas],
+            None => &[AhbSparte::Strom, AhbSparte::Gas],
+        };
+        let mut found: Option<&str> = None;
+        for (role, mp_id) in &self.role_to_gln {
+            let (Some(entry), Some(ahb)) = (find_role(role), ahb_rolle(role)) else {
+                continue;
+            };
+            let sendet = sparten.iter().any(|s| {
+                let rolle_in_sparte = matches!(
+                    (entry.sparte, s),
+                    (RoleSparte::Both, _)
+                        | (RoleSparte::Strom, AhbSparte::Strom)
+                        | (RoleSparte::Gas, AhbSparte::Gas)
+                );
+                rolle_in_sparte
+                    && (edi_energy::kommunikation::sendet(pid, ahb, *s) == Some(true)
+                        || zurueckgezogen_sendet(pid, ahb, *s))
+            });
+            if !sendet {
+                continue;
+            }
+            match found {
+                None => found = Some(mp_id.as_ref()),
+                Some(f) if f == mp_id.as_ref() => {}
+                Some(_) => {
+                    tracing::warn!(
+                        pid,
+                        "ORDERS sender MP-ID is ambiguous: several declared \
+                         Marktrollen send this PID under different MP-IDs. \
+                         Set \"sender\" in the ORDERS payload.",
+                    );
+                    return None;
                 }
             }
-            17002..=17008 | 17010..=17011 => self.mp_id_for_role_or_sole("NB"),
-
-            // ── Datenabruf / Reklamation (LF → NB/MSB) ─────────────────────
-            17102 | 17113 => self.mp_id_for_role_or_sole("LF"),
-
-            // ── Allokationsliste Gas (LF → NB) ──────────────────────────────
-            17110 => self.mp_id_for_role_or_sole("LFG"),
-            17114 => self.mp_id_for_role_or_sole("NB"),
-
-            // ── GPKE Konfigurationsänderung (LF → NB/MSB, Teil 3) ──────────
-            17120..=17133 => self.mp_id_for_role_or_sole("LF"),
-
-            // ── GeLi Gas 2.0 Anforderung Brennwert / Zustandszahl ───────────
-            // PID overview 4.0 row 37780: LF → NB, GeLi Gas — so the Gas LF.
-            // This was `resolve_ambiguous(LFG, GNB)`: the GNB is the *receiver*
-            // and never the sender, so a dual-fuel deployment resolved it as
-            // ambiguous and fell back to the primary MP-ID.
-            17103 => self.mp_id_for_role_or_sole("LFG"),
-
-            // ── GPKE Teil 4 Geschäftsdatenanfrage vom MSB Gas ───────────────
-            // PID overview 4.0 row 25560: **MSB (Gas) → NB (Strom)** — a Gas
-            // Messstellenbetreiber asking a Strom Netzbetreiber. Neither LFG nor
-            // GNB is the sender.
-            17104 => self.mp_id_for_role_or_sole("GMSB"),
-
-            // ── GeLi Gas Geschäftsdatenanfrage (LF → NB, Gas) ───────────────
-            17101 => self.mp_id_for_role_or_sole("LFG"),
-
-            // ── MaBiS Anforderungen (BK6-24-174) ────────────────────────────
-            // Sender per the PID overview 4.0 Kommunikation columns.
-            17201 | 17202 | 17210 | 17211 => self.mp_id_for_role_or_sole("LF"),
-            17203 | 17204 | 17207 => self.mp_id_for_role_or_sole("BKV"),
-            17205 | 17206 => self.mp_id_for_role_or_sole("NB"),
-            17208 => self.mp_id_for_role_or_sole("UNB"),
-
-            // ── Redispatch 2.0 Anforderung Ausfallarbeit (anfNB → ANB) ──────
-            17209 => self.mp_id_for_role_or_sole("NB"),
-
-            // No sending Marktrolle known: only a single-party deployment
-            // has an answer that is not another role's code.
-            _ => self.sole_mp_id(),
         }
+        found.or_else(|| self.sole_mp_id())
     }
+}
 
-    // ── Private helpers ───────────────────────────────────────────────────────
-
-    fn resolve_ambiguous(&self, pid: u32, role_a: &str, role_b: &str) -> Option<&str> {
-        match (self.mp_id_for_role(role_a), self.mp_id_for_role(role_b)) {
-            (Some(a), Some(b)) if a == b => Some(a),
-            (Some(_), Some(_)) => {
-                tracing::warn!(
-                    pid,
-                    role_a,
-                    role_b,
-                    "ORDERS sender MP-ID is ambiguous: {role_a} and {role_b} have \
-                     different MP-IDs. Set \"sender\" in the ORDERS payload.",
-                );
-                None
-            }
-            (Some(a), None) => Some(a),
-            (None, Some(b)) => Some(b),
-            (None, None) => self.sole_mp_id(),
-        }
-    }
+/// A sender for an ORDERS PID that the overview 4.0 no longer lists but a
+/// still-binding release carries: 17114, Anforderung der bilanzierten Menge,
+/// NB → ÜNB in Strom (its `NAD+MS` takes `9` or `293`), is in ORDERS AHB 1.1a
+/// Kap. 4.2.2 (fv20260401) and dropped from AHB 1.1b (fv20261001).
+fn zurueckgezogen_sendet(pid: u32, rolle: &str, sparte: edi_energy::profile::Sparte) -> bool {
+    matches!(
+        (pid, rolle, sparte),
+        (17114, "NB", edi_energy::profile::Sparte::Strom)
+    )
 }
 
 // ── Validation ────────────────────────────────────────────────────────────────
@@ -1502,67 +1494,66 @@ mod tests {
 
 #[cfg(test)]
 mod orders_sender_coverage {
-    use super::MpIdRegistry;
+    use super::{MpIdRegistry, ahb_rolle, find_role, zurueckgezogen_sendet};
     use crate::config::PartyConfig;
+    use edi_energy::profile::Sparte as AhbSparte;
+    use mako_engine::types::Sparte;
 
-    /// Every ORDERS Prüfidentifikator `makod` routes must have a known sending
-    /// Marktrolle, or an entry here saying why the primary MP-ID is right.
-    ///
-    /// # Why this is a test
-    ///
-    /// `sender_mp_id_for_orders_pid` is a hand-maintained PID → role table with
-    /// a catch-all that returns the primary MP-ID. Fourteen routed ORDERS PIDs
-    /// — the whole MaBiS 17201–17211 block, the Redispatch Ausfallarbeit
-    /// request, and the GeLi Gas Geschäftsdatenanfrage — fell through it. In a
-    /// single-MP-ID deployment that is invisible; in the VIU configuration
-    /// Allgemeine Festlegungen Kap. 2.13 mandates, where every Marktrolle has its
-    /// own MP-ID, it is the wrong `NAD+MS` on the wire. That is the same defect
-    /// class as the role-lookup fallback this table already had fixed once, and
-    /// a table nothing reconciles against the router will drift again.
-    ///
-    /// The fixture gives each role a distinct MP-ID, so a fallback to the
-    /// primary is detectable rather than coincidentally correct.
-    const EXEMPT: &[(u32, &str)] = &[
-        // "weiterer MSB" (PID overview 4.0, GPKE Teil 3) is not one of the
-        // Marktrollen `[[party]]` accepts — it is a second MSB at the same
-        // Lokation, not the neuer/abgebender pair `NMSB`/`AMSB` model. The
-        // workflow sets `sender` explicitly rather than have the table guess.
-        (
-            17118,
-            "sender is the weiterer MSB — set explicitly by the workflow",
-        ),
-        // RB HKN-R → NB. mako is the receiving NB and never the sender.
-        (17301, "RB HKN-R is the sender; mako only receives this PID"),
+    /// One MP-ID per Marktrolle, as Allgemeine Festlegungen Kap. 2.13 has a
+    /// VIU declare them, so a fallback to another role's code is visible.
+    const PARTIES: &[(&str, &str)] = &[
+        ("NB", "9900001000001"),
+        ("LF", "9900001000002"),
+        ("MSB", "9900001000003"),
+        ("BKV", "9900001000004"),
+        ("UNB", "9900001000005"),
+        ("ESA", "9900001000006"),
+        ("GNB", "9800001000001"),
+        ("LFG", "9800001000002"),
+        ("GMSB", "9800001000003"),
     ];
 
-    /// The Sparte the emitting workflow states for a shared PID.
-    ///
-    /// Only the Sperrprozesse PIDs are shared between GPKE and the AWH
-    /// Sperrprozesse Gas; the coverage check exercises the Gas half, since the
-    /// Strom half resolves to the NB/LF this fixture makes primary-adjacent.
-    fn sparte_of(pid: u32) -> Option<mako_engine::types::Sparte> {
-        matches!(pid, 17001 | 17009 | 17115..=17117).then_some(mako_engine::types::Sparte::Gas)
+    fn registry() -> MpIdRegistry {
+        let configs: Vec<PartyConfig> = PARTIES
+            .iter()
+            .enumerate()
+            .map(|(i, (role, mp_id))| PartyConfig {
+                mp_id: (*mp_id).to_owned(),
+                roles: vec![(*role).to_owned()],
+                primary: i == 0,
+                agency: None,
+                as4: None,
+            })
+            .collect();
+        MpIdRegistry::from_config(&configs).expect("a VIU registry with one MP-ID per Marktrolle")
     }
 
-    fn registry() -> MpIdRegistry {
-        let party = |mp_id: &str, roles: &[&str], primary: bool| PartyConfig {
-            mp_id: mp_id.to_owned(),
-            roles: roles.iter().map(|s| (*s).to_owned()).collect(),
-            primary,
-            agency: None,
-            as4: None,
-        };
-        MpIdRegistry::from_config(&[
-            party("9900001000001", &["NB"], true),
-            party("9900001000002", &["LF"], false),
-            party("9900001000003", &["MSB"], false),
-            party("9900001000004", &["BKV"], false),
-            party("9900001000005", &["UNB"], false),
-            party("9800001000001", &["GNB"], false),
-            party("9800001000002", &["LFG"], false),
-            party("9800001000003", &["GMSB"], false),
-        ])
-        .expect("a VIU registry with one MP-ID per Marktrolle")
+    fn ahb(sparte: Sparte) -> AhbSparte {
+        match sparte {
+            Sparte::Strom => AhbSparte::Strom,
+            Sparte::Gas => AhbSparte::Gas,
+        }
+    }
+
+    /// The fixture's roles that send `pid` in `sparte`, per Tabelle 1.
+    fn senders(pid: u32, sparte: Sparte) -> Vec<&'static str> {
+        PARTIES
+            .iter()
+            .filter(|(role, _)| {
+                let entry = find_role(role).expect("a known role");
+                let in_sparte = matches!(
+                    (entry.sparte, sparte),
+                    (super::RoleSparte::Both, _)
+                        | (super::RoleSparte::Strom, Sparte::Strom)
+                        | (super::RoleSparte::Gas, Sparte::Gas)
+                );
+                let rolle = ahb_rolle(role).expect("an AHB role");
+                in_sparte
+                    && (edi_energy::kommunikation::sendet(pid, rolle, ahb(sparte)) == Some(true)
+                        || zurueckgezogen_sendet(pid, rolle, ahb(sparte)))
+            })
+            .map(|(_, mp_id)| *mp_id)
+            .collect()
     }
 
     /// The ORDERS PIDs `site/content/docs/regulatory/pid-reference.md` lists as
@@ -1587,47 +1578,59 @@ mod orders_sender_coverage {
         pids
     }
 
+    /// Every routed ORDERS PID has a sender in Tabelle 1 (or a still-binding
+    /// AHB), so the derivation has something to read.
     #[test]
-    fn every_routed_orders_pid_resolves_a_sending_role() {
-        let reg = registry();
-        let primary = reg.primary_mp_id();
-        let exempt: std::collections::HashMap<u32, &str> = EXEMPT.iter().copied().collect();
-
-        let mut fell_through = Vec::new();
-        for pid in routed_orders_pids() {
-            if exempt.contains_key(&pid) {
-                continue;
-            }
-            // The NB is the primary here, so a PID whose real sender *is* the
-            // NB is indistinguishable from a fallback. Those are listed in the
-            // table explicitly, so check the table rather than the value.
-            let sender = reg.sender_mp_id_for_orders_pid(pid, sparte_of(pid));
-            if sender.is_none() || (sender == Some(primary) && !NB_SENT.contains(&pid)) {
-                fell_through.push(pid);
-            }
-        }
+    fn every_routed_orders_pid_has_a_published_sender() {
+        let unpublished: Vec<u32> = routed_orders_pids()
+            .into_iter()
+            .filter(|&pid| {
+                let gesendet = |s| {
+                    ["NB", "LF", "MSB", "ÜNB", "BKV", "BIKO", "ESA", "RB"]
+                        .iter()
+                        .any(|r| {
+                            edi_energy::kommunikation::sendet(pid, r, s) == Some(true)
+                                || zurueckgezogen_sendet(pid, r, s)
+                        })
+                };
+                !gesendet(AhbSparte::Strom) && !gesendet(AhbSparte::Gas)
+            })
+            .collect();
         assert!(
-            fell_through.is_empty(),
-            "these routed ORDERS PIDs have no sending Marktrolle, so a multi-role \
-             deployment refuses to render them: {fell_through:?}\n\
-             Add each to sender_mp_id_for_orders_pid, or to EXEMPT with a reason."
+            unpublished.is_empty(),
+            "routed ORDERS PIDs no published row lets any role send: {unpublished:?}"
         );
     }
 
-    /// PIDs whose sender genuinely is the Netzbetreiber, which is the primary
-    /// in the fixture above.
-    const NB_SENT: &[u32] = &[
-        17002, 17004, 17005, 17006, 17007, 17008, 17011,
-        17114, // Anforderung der bilanzierten Menge, NB → ÜNB
-        17116, // Entsperrung / MSB-Beauftragung
-        17134, 17135, // GPKE Konfigurationseinrichtung
-        17205, 17206, // MaBiS NB → BIKO / ÜNB
-        17209, // Redispatch Anforderung Ausfallarbeit
-    ];
+    /// The resolved MP-ID is always a role Tabelle 1 lets send the PID in the
+    /// Sparte, and a PID exactly one declared role sends always resolves.
+    #[test]
+    fn the_sender_is_the_one_published_role_or_none() {
+        let reg = registry();
+        let mut wrong = Vec::new();
+        for pid in routed_orders_pids() {
+            for sparte in [Sparte::Strom, Sparte::Gas] {
+                let allowed = senders(pid, sparte);
+                let got = reg.sender_mp_id_for_orders_pid(pid, Some(sparte));
+                let ok = match (allowed.as_slice(), got) {
+                    // 17001/17009 pick the incoming MSB among several.
+                    (_, Some(mp)) => allowed.contains(&mp),
+                    ([_], None) => false,
+                    (_, None) => true,
+                };
+                if !ok {
+                    wrong.push((pid, sparte, got.map(str::to_owned), allowed));
+                }
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "(pid, sparte, resolved, published senders): {wrong:?}"
+        );
+    }
 
     #[test]
     fn msbn_orders_use_the_incoming_meter_operator_in_the_requested_sector() {
-        use mako_engine::types::Sparte;
         let parties = registry();
         for pid in [17001, 17009] {
             assert_eq!(
@@ -1642,23 +1645,58 @@ mod orders_sender_coverage {
         }
     }
 
-    /// The roles the table names must be roles `[[party]]` accepts, or the
-    /// lookup refuses in every multi-role deployment.
+    /// The PIDs a hand-written table named wrongly resolve to the role
+    /// Tabelle 1 names.
     #[test]
-    fn the_named_roles_resolve_in_a_viu_registry() {
+    fn the_published_role_sends() {
         let reg = registry();
-        for (pid, expected) in [
-            (17201_u32, "9900001000002"), // LF
-            (17203, "9900001000004"),     // BKV
-            (17208, "9900001000005"),     // ÜNB
-            (17101, "9800001000002"),     // LFG (Gas)
-            (17205, "9900001000001"),     // NB
+        for (pid, sparte, expected) in [
+            (17121_u32, Sparte::Strom, "9900001000001"), // NB, not the LF
+            (17135, Sparte::Strom, "9900001000003"),     // MSB, not the NB
+            (17005, Sparte::Strom, "9900001000002"),     // LF
+            (17007, Sparte::Strom, "9900001000006"),     // ESA
+            (17104, Sparte::Gas, "9800001000003"),       // „MSB (Gas)"
+            (17115, Sparte::Gas, "9800001000002"),       // LFG
+            (17116, Sparte::Gas, "9800001000001"),       // GNB
+            (17114, Sparte::Strom, "9900001000001"),     // AHB 1.1a, NB → ÜNB
+            (17201, Sparte::Strom, "9900001000002"),     // LF
+            (17203, Sparte::Strom, "9900001000004"),     // BKV
+            (17208, Sparte::Strom, "9900001000005"),     // ÜNB
         ] {
             assert_eq!(
-                reg.sender_mp_id_for_orders_pid(pid, sparte_of(pid)),
+                reg.sender_mp_id_for_orders_pid(pid, Some(sparte)),
                 Some(expected),
-                "PID {pid} resolved to the wrong Marktrolle's MP-ID"
+                "PID {pid} in {sparte:?}"
             );
         }
+        // 17004 is the LF's, the MSB's and the NB's: the workflow names it.
+        assert_eq!(
+            reg.sender_mp_id_for_orders_pid(17004, Some(Sparte::Strom)),
+            None
+        );
+        // 17115 without a Sparte weighs the LF against the LFG.
+        assert_eq!(reg.sender_mp_id_for_orders_pid(17115, None), None);
+        // A deployment holding one of 17004's senders sends it.
+        let lf_only = MpIdRegistry::from_config(&[
+            PartyConfig {
+                mp_id: "9900001000002".to_owned(),
+                roles: vec!["LF".to_owned()],
+                primary: true,
+                agency: None,
+                as4: None,
+            },
+            PartyConfig {
+                mp_id: "9800001000001".to_owned(),
+                roles: vec!["GNB".to_owned()],
+                primary: false,
+                agency: None,
+                as4: None,
+            },
+        ])
+        .expect("registry");
+        assert_eq!(
+            lf_only.sender_mp_id_for_orders_pid(17004, Some(Sparte::Strom)),
+            Some("9900001000002")
+        );
     }
 }

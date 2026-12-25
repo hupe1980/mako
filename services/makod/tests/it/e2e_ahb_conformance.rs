@@ -563,6 +563,8 @@ async fn ahb_44039_kuendigung_msb_gas_validates_and_dispatches<S: ScenarioStore>
 
     // Step 3: Execute with the authoritative AHB result (no bypass).
     let exec_cmd = DeviceChangeCommand::ReceiveUtilmd {
+        naechstmoeglich: false,
+        beauftragung: false,
         document_number,
         transaktionsgrund,
         pid: cmd_pid,
@@ -986,6 +988,8 @@ async fn assert_wim_device_change_dispatches<S: ScenarioStore>(
     process
         .run(
             DeviceChangeCommand::ReceiveUtilmd {
+                naechstmoeglich: false,
+                beauftragung: false,
                 document_number,
                 // `SG4 STS+7` is Muss on every WiM MSB-Wechsel PID; the fixture
                 // carries one and the answer will echo it.

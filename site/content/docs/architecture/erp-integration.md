@@ -576,7 +576,7 @@ A storage failure on the lookup is `503 idempotency_unavailable` — retry.
 For a second Anmeldung, branch on the response `code` even with a fresh key.
 
 - `duplicate_process` identifies one live process. Adopt its `process_id` after checking the request matches.
-- `ambiguous_process` gives the match count. Check the original transaction before proceeding.
+- `ambiguous_process` lists the open `candidates`. Resend with one of them as `process_id`.
 - `invalid_state` means the process cannot take this command.
 
 ```json

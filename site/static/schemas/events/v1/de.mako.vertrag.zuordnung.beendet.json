@@ -48,7 +48,7 @@
     },
     "zuordnungsende": {
       "type": "string",
-      "description": "The Zuordnungsende the Netzbetreiber stated (`DTM+93`), now the\ncomponent's Lieferende.",
+      "description": "The last day of supply: the day before the Zuordnungsende the\nNetzbetreiber stated (`DTM+93`), now the component's Lieferende.",
       "format": "date"
     },
     "grund": {

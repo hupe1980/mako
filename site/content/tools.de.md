@@ -1,12 +1,12 @@
 +++
 title = "Werkzeuge — EDIFACT-Validator und Rechner für den Energiemarkt"
-description = "Kostenlose Werkzeuge für den deutschen Energiemarkt, im Browser: EDIFACT-Nachricht prüfen, Antwortcode und Frist nachschlagen, IDs prüfen, und Preisobergrenze Smart Meter, EEG-Vergütung, Umlagen 2027 und § 14a-Module rechnen."
+description = "Kostenlose Werkzeuge für den Energiemarkt im Browser: EDIFACT-Validator, Antwortcodes, Fristen, ID-Prüfung, Smart-Meter-Kosten, EEG-Vergütung, Umlagen 2027, § 14a."
 template = "tools.html"
 path = "de/werkzeuge"
 
 [extra]
 translated_from = "content/tools.md"
-source_sha256 = "7ffe81c826be327d0a54bd058b1103bb79f9edc8b1e327020cdf571b04fea428"
+source_sha256 = "6d59d65526b03c252f8a7de76d01ee46dc43269e7a45271b2127fb76af3693ec"
 privacy = "Jedes Werkzeug läuft in deinem Browser · nichts verlässt den Tab"
 heading = "Werkzeuge"
 lede = "Die Regeln, mit denen mako abrechnet, als **kleine Werkzeuge im Browser** — derselbe Code, nach WebAssembly übersetzt. Jede Antwort nennt ihre Quelle."

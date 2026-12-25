@@ -372,6 +372,17 @@ impl LifecycleFact for Aktiv {
     const STATE: &'static str = "active";
 }
 
+/// The Stornierung that leaves the whole contract `STORNIERT` ends the
+/// product before supply began.
+impl LifecycleFact for super::LieferbeginnStorniert {
+    const STATE: &'static str = "cancelled";
+    fn reason(&self) -> Option<ProductReason> {
+        Some(ProductReason {
+            code: ReasonCode::Withdrawn,
+        })
+    }
+}
+
 impl LifecycleFact for KuendigungWiderrufen {
     const STATE: &'static str = "active";
 }

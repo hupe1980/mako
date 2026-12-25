@@ -268,6 +268,24 @@ pub struct UtilmdPayload {
     /// Anfrage (UTILMD AHB Gas 1.2 Kap. 5.12.1, Bedingung `[528]`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vertragsbeginn: Option<String>,
+    /// `SG4 DTM+Z05` — the end of supply already confirmed to the customer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kunde_bestaetigtes_ende: Option<String>,
+    /// `SG4 DTM+Z06` — the end of supply already confirmed to a supplier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lieferant_bestaetigtes_ende: Option<String>,
+    /// `SG4 DTM+Z01` Kündigungsfrist — beside a refusal for Vertragsbindung,
+    /// where the process date rides `DTM+157`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kuendigungsfrist: Option<Kuendigungsfrist>,
+    /// `SG4 DTM+Z10` Kündigungstermin, `MMDD` — where the Kündigungsfrist runs
+    /// to a named Termin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kuendigungstermin: Option<Kuendigungstermin>,
+    /// `SG4 AGR+9:Z04` „Vertrag zwischen AN und MSB" — the MSBN's Versicherung
+    /// on an Anmeldung MSB that the Anschlussnutzer commissioned it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub beauftragung: bool,
     /// `SG4 SG6 RFF+TN` — the request's `IDE+24`, on every answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub referenz_vorgangsnummer: Option<String>,
@@ -289,9 +307,18 @@ pub struct UtilmdPayload {
     /// `STS+E01` DE 1131 — the Codeliste the code comes from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub antwort_codeliste: Option<String>,
-    /// `SG4 STS+Z35` — the LFA's own code, restated on `A50`/`A57`.
+    /// `SG4 STS+Z35` — the LFA's own code, restated on `A50`/`A57` (Strom) and
+    /// on `Z35` (Gas).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dritter_antwortcode: Option<String>,
+    /// `SG4 DTM+Z07` — the Lieferbeginn of the Anmeldung in Bearbeitung a Gas
+    /// 44003 refuses with `ZC5` for, `YYYYMMDD`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lieferbeginn_in_bearbeitung: Option<String>,
+    /// `SG4 DTM+Z08` — the day the GNB takes Anmeldungen for the Marktlokation
+    /// again, beside `ZC5`, `YYYYMMDD`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub naechste_bearbeitung: Option<String>,
     /// `STS+Z35` `C555` DE 9012.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dritter_referenz_lokation: Option<String>,
@@ -482,6 +509,120 @@ pub struct UtiltsAntwort {
     pub code: String,
     /// DE 9012 — the Zeitraum-ID it answers.
     pub zeitraum_id: u32,
+}
+
+/// `SG4 DTM+Z01` DE 2380 in the format `ZZRB`: two digits, the unit (`T` Tage,
+/// `W` Wochen, `M` Monate) and what the Frist runs to (`M` Monatsende, `Q`
+/// Quartalsende, `H` Halbjahresende, `J` Jahresende, `T` the Kündigungstermin,
+/// `R` rollierend) — UTILMD MIG Strom S2.2, segment 00028, S. 52.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String", deny_unknown_fields)]
+pub struct Kuendigungsfrist(String);
+
+impl Kuendigungsfrist {
+    /// A Frist of `monate` that may end on any day (`03MR`); `None` past the
+    /// two digits the format has.
+    #[must_use]
+    pub fn rollierend_monate(monate: u32) -> Option<Self> {
+        (monate <= 99).then(|| Self(format!("{monate:02}MR")))
+    }
+
+    /// The `ZZRB` value.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Whether the Frist runs to the end of a month, quarter, half-year or year.
+    #[must_use]
+    pub fn endet_mit_monat(&self) -> bool {
+        self.0.ends_with(['M', 'Q', 'H', 'J'])
+    }
+
+    /// Whether the Frist runs to a Termin that `SG4 DTM+Z10` must name.
+    #[must_use]
+    pub fn nennt_termin(&self) -> bool {
+        self.0.ends_with('T')
+    }
+}
+
+impl TryFrom<String> for Kuendigungsfrist {
+    type Error = String;
+
+    fn try_from(s: String) -> Result<Self, String> {
+        match s.as_bytes() {
+            [z1, z2, r, b]
+                if z1.is_ascii_digit()
+                    && z2.is_ascii_digit()
+                    && b"TWM".contains(r)
+                    && b"MQHJTR".contains(b) =>
+            {
+                Ok(Self(s))
+            }
+            _ => Err(format!(
+                "kuendigungsfrist {s:?} is not ZZRB: two digits, T/W/M, then M/Q/H/J/T/R — \
+                 03MQ is three months to the end of a quarter"
+            )),
+        }
+    }
+}
+
+impl From<Kuendigungsfrist> for String {
+    fn from(f: Kuendigungsfrist) -> Self {
+        f.0
+    }
+}
+
+/// `SG4 DTM+Z10` DE 2380 in the format `106` — the `MMDD` a Kündigungsfrist
+/// runs to. The 29.02. is not transmitted (UTILMD MIG Strom S2.2, segment
+/// 00029, S. 54).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String", deny_unknown_fields)]
+pub struct Kuendigungstermin(String);
+
+impl Kuendigungstermin {
+    /// The Termin a Frist to `day` runs to; the 29.02. is stated as 0228.
+    #[must_use]
+    pub fn am(day: time::Date) -> Self {
+        match (day.month(), day.day()) {
+            (time::Month::February, 29) => Self("0228".to_owned()),
+            (m, d) => Self(format!("{:02}{d:02}", u8::from(m))),
+        }
+    }
+
+    /// The `MMDD` value.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for Kuendigungstermin {
+    type Error = String;
+
+    fn try_from(s: String) -> Result<Self, String> {
+        let day = (s.len() == 4 && s.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| (s[..2].parse::<u8>(), s[2..].parse::<u8>()));
+        // 2023 is no leap year, so the 29.02. is refused with every other day
+        // no year has.
+        match day {
+            Some((Ok(m), Ok(d)))
+                if time::Month::try_from(m)
+                    .is_ok_and(|m| time::Date::from_calendar_date(2023, m, d).is_ok()) =>
+            {
+                Ok(Self(s))
+            }
+            _ => Err(format!(
+                "kuendigungstermin {s:?} is not a MMDD day; the 29.02. is stated as 0228"
+            )),
+        }
+    }
+}
+
+impl From<Kuendigungstermin> for String {
+    fn from(t: Kuendigungstermin) -> Self {
+        t.0
+    }
 }
 
 /// Stammdaten a Vorgang carries whole: every `SG5 LOC`, `SG6` segment, `SG8`
@@ -1693,6 +1834,31 @@ pub fn undeclared_key(message_type: &str, payload: &serde_json::Value) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_kuendigungsfrist_and_its_termin_are_only_what_the_mig_admits() {
+        for ok in ["03MQ", "30TM", "02WT", "14TR", "01MH", "03MJ"] {
+            let frist = Kuendigungsfrist::try_from(ok.to_owned()).expect(ok);
+            assert_eq!(frist.nennt_termin(), ok.ends_with('T'));
+        }
+        for bad in ["", "3MQ", "03MX", "03JQ", "003M", "03MQQ", "ÄMQ"] {
+            assert!(Kuendigungsfrist::try_from(bad.to_owned()).is_err(), "{bad}");
+        }
+        assert_eq!(
+            Kuendigungsfrist::rollierend_monate(1).unwrap().as_str(),
+            "01MR"
+        );
+        assert!(Kuendigungsfrist::rollierend_monate(100).is_none());
+        for ok in ["0501", "0228", "1231"] {
+            assert!(Kuendigungstermin::try_from(ok.to_owned()).is_ok(), "{ok}");
+        }
+        for bad in ["0229", "1301", "0431", "501", "20260501", "ä01"] {
+            assert!(
+                Kuendigungstermin::try_from(bad.to_owned()).is_err(),
+                "{bad}"
+            );
+        }
+    }
 
     /// The two constructors pair the Anwendungsfall with the presence of an
     /// error code, which is what decides `BGM`.

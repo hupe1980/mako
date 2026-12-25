@@ -563,6 +563,7 @@ mod tests {
     fn settlement_selects_only_rules_without_an_approval_hold() {
         use NegativpreisRegime as R;
 
+        let tag = DeliveryDate::ymd(2027, 1, 1).unwrap();
         for regime in [
             R::Keine,
             R::Eeg2017,
@@ -570,7 +571,7 @@ mod tests {
             R::Eeg2023Gestaffelt,
             R::Solarspitzen,
         ] {
-            assert_eq!(regime.price_rule().held(), None, "{regime:?}");
+            assert_eq!(regime.price_rule().held_on(tag), None, "{regime:?}");
         }
     }
 

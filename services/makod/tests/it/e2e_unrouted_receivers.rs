@@ -119,6 +119,39 @@ fn set_element(wire: &str, prefix: &str, value: &str) -> String {
     format!("{}{value}{}", &wire[..at], &wire[end..])
 }
 
+/// A 55173 with the skeleton's header and Vorgang and one Zeitraum from
+/// 01.01.2026 (`DTM+Z25`, 00:00 MEZ in UTC) — no later than the day after the
+/// message date (condition `[131]`): its Marktlokation in the
+/// structure „Verbrauch mit einer Messlokation (Standard)" at its Objektcode
+/// (Codeliste der Lokationsbündelstrukturen 1.0, Kap. 4.2), in the `SEQ+Z58`
+/// the `RFF+Z31` makes Muss (UTILMD AHB Strom 2.2 Kap. 9.1.10, conditions
+/// `[335]`, `[2359]`).
+fn mit_objektcode(wire: &str) -> String {
+    let (head, rest) = wire.split_once("LOC+").expect("SG5");
+    let malo = wire
+        .split_once("LOC+Z16+")
+        .and_then(|(_, rest)| rest.split_once(':'))
+        .expect("the skeleton names its Marktlokation")
+        .0;
+    let tail = rest
+        .split_once("UNT+")
+        .and_then(|(_, t)| t.split_once('\''))
+        .expect("UNT ends")
+        .1;
+    let body = format!(
+        "{head}LOC+Z16+{malo}:::1'RFF+Z13:55173'RFF+Z49::1'DTM+Z25:202512312300?+00:303'\
+         SEQ+Z78+1'RFF+Z31:9992000000026'SEQ+Z58+1'RFF+Z18:{malo}'RFF+Z33:9992000001016'"
+    );
+    let count = body
+        .split_once("UNH+")
+        .expect("UNH")
+        .1
+        .matches('\'')
+        .count()
+        + 1;
+    format!("{body}UNT+{count}+1'{tail}")
+}
+
 async fn store_and_dispatcher() -> (SlateDbStore, EdifactIngestDispatcher) {
     let store = SlateDbStore::open_in_memory()
         .await
@@ -165,8 +198,13 @@ fn an_lf_strom_deployment_routes_the_abrechnungsdaten_it_receives() {
 #[tokio::test]
 async fn an_inbound_55126_opens_the_lfs_rueckmeldung() {
     for pid in [55_126, 55_218, 55_672, 55_173, 55_225] {
-        let (_, dispatcher) = store_and_dispatcher().await;
-        let msg = edi_energy::parse(skeleton(pid).as_bytes()).expect("parses");
+        let (store, dispatcher) = store_and_dispatcher().await;
+        let wire = if pid == 55_173 {
+            mit_objektcode(&skeleton(pid))
+        } else {
+            skeleton(pid)
+        };
+        let msg = edi_energy::parse(wire.as_bytes()).expect("parses");
         let outcome = dispatcher
             .dispatch(
                 &msg,
@@ -179,7 +217,83 @@ async fn an_inbound_55126_opens_the_lfs_rueckmeldung() {
             matches!(outcome, Ok(IngestOutcome::Spawned { .. })),
             "{pid}: {outcome:?}"
         );
+        if pid == 55_173 {
+            // The structure reaches marktd as the apply intent's one patch.
+            use mako_engine::outbox::OutboxStore as _;
+            let apply = store
+                .pending_now(100)
+                .await
+                .expect("outbox")
+                .into_iter()
+                .find(|m| m.message_type.as_ref() == "ProcessCompleted")
+                .expect("the apply intent");
+            assert_eq!(apply.payload["objekt"], "LOKATIONSBUENDEL");
+            let zeitraum = &apply.payload["stammdaten_patch"]["lokationsbuendel"]["zeitraeume"][0];
+            assert_eq!(zeitraum["ab"], "2026-01-01");
+            assert_eq!(zeitraum["struktur"], "9992000000026");
+            assert_eq!(zeitraum["objekte"][0]["objektcode"], "9992000001016");
+        }
     }
+}
+
+/// A bündel change the AHB refuses is answered with the APERAK it names and
+/// applies nothing; a conformant one marktd has no record for — „Keine
+/// Daten" (`RFF+Z53`) — is held for the operator, never refused to the NB.
+#[tokio::test]
+async fn a_refused_bundle_change_is_answered_and_an_unrecorded_one_held() {
+    use mako_engine::outbox::OutboxStore as _;
+    let wire = mit_objektcode(&skeleton(55_173));
+
+    let (store, dispatcher) = store_and_dispatcher().await;
+    let ohne_code = wire.replace("RFF+Z33:9992000001016'", "");
+    let msg = edi_energy::parse(ohne_code.as_bytes()).expect("parses");
+    let outcome = dispatcher
+        .dispatch(
+            &msg,
+            mako_gpke::STAMMDATEN_WORKFLOW_NAME,
+            55_173,
+            time::OffsetDateTime::now_utc(),
+        )
+        .await;
+    assert!(
+        matches!(outcome, Ok(IngestOutcome::Spawned { .. })),
+        "{outcome:?}"
+    );
+    let outbox = store.pending_now(100).await.expect("outbox");
+    let types: Vec<_> = outbox.iter().map(|m| m.message_type.as_ref()).collect();
+    assert_eq!(types, ["APERAK"]);
+    assert_eq!(outbox[0].payload["error_code"], "Z29");
+
+    let (_, dispatcher) = store_and_dispatcher().await;
+    let keine_daten = wire.replace(
+        "SEQ+Z78+1'",
+        "DTM+Z26:202606302200?+00:303'RFF+Z53::2'DTM+Z25:202606302200?+00:303'SEQ+Z78+1'",
+    );
+    let keine_daten = {
+        let (body, tail) = keine_daten.split_once("UNT+").expect("UNT");
+        let count = body
+            .split_once("UNH+")
+            .expect("UNH")
+            .1
+            .matches('\'')
+            .count()
+            + 1;
+        let tail = tail.split_once('\'').expect("UNT ends").1;
+        format!("{body}UNT+{count}+1'{tail}")
+    };
+    let msg = edi_energy::parse(keine_daten.as_bytes()).expect("parses");
+    let outcome = dispatcher
+        .dispatch(
+            &msg,
+            mako_gpke::STAMMDATEN_WORKFLOW_NAME,
+            55_173,
+            time::OffsetDateTime::now_utc(),
+        )
+        .await;
+    assert!(
+        matches!(&outcome, Err(e) if e.to_string().contains("RFF+Z53")),
+        "{outcome:?}"
+    );
 }
 
 /// A `lf-gas` deployment routes the marktlokationsscharfe Allokationsliste
@@ -754,7 +868,7 @@ fn commands_state(
     CommandsApiState {
         tenant_id: TenantId::from_tenant(own),
         tenant: "stadtwerke-test".to_owned(),
-        parties: crate::support::single_party(own),
+        parties: crate::support::single_party_as(own, rolle),
         configured_marktrollen: vec![rolle.to_owned()],
         max_body_bytes: 1_048_576,
         snapshot_interval: 100,

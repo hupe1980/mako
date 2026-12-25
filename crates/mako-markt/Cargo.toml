@@ -13,7 +13,7 @@ categories       = ["data-structures"]
 
 [features]
 openapi = ["dep:utoipa"]
-paket-input = ["dep:edi-energy"]
+utilmd-input = ["dep:edi-energy"]
 ## JSON Schema for market-data records and embedded BO4E documents.
 json-schema = ["dep:schemars"]
 ## Enables `MakodClient` — the typed HTTP client for the `makod` admin and

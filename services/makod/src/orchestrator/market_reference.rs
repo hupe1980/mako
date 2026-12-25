@@ -423,8 +423,11 @@ pub(crate) fn received_order_event(
         );
         return reference.is_valid().then_some(reference);
     }
-    if event.workflow_id.name.as_ref() == mako_gpke::sperrung_lf::WORKFLOW_NAME {
-        if let mako_gpke::sperrung_lf::SperrungLfEvent::AuftragInitiiert {
+    if matches!(
+        event.workflow_id.name.as_ref(),
+        mako_gpke::sperrung_lf::WORKFLOW_NAME | mako_geli_gas::sperrung_lf::WORKFLOW_NAME
+    ) {
+        if let mako_engine::sperrung_lf::SperrungLfEvent::AuftragInitiiert {
             lf_mp_id,
             nb_mp_id,
             message_ref,

@@ -1,6 +1,6 @@
 +++
 title = "Getting Started"
-description = "One command to a running, seeded mako: `just dev` builds and starts every service with the Desk and fills one Stadtwerk; `just demo` runs the released images without Rust."
+description = "Run mako with one command: `just dev` builds every service and the Desk and seeds one Stadtwerk; `just demo` runs the released images without Rust."
 weight = 2
 +++
 Two commands start mako. Both run the same world — **Stadtwerke Musterstadt**,

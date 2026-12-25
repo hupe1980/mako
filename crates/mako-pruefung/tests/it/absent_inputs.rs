@@ -671,7 +671,7 @@ mod msb {
                     gewuenschter_zuordnungsbeginn: date!(2026 - 06 - 01),
                     sparte: Sparte::Strom,
                     einrichtungsart: Einrichtungsart::BestehenderMessstellenbetrieb,
-                    versicherung_liegt_vor: true,
+                    versicherung_liegt_vor: Some(true),
                     melo_bekannt: Some(true),
                     msb_rahmenvertrag: Some(RahmenvertragBefund::Abgeschlossen),
                 },

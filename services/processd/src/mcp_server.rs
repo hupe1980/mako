@@ -304,13 +304,42 @@ pub struct QueueActionParams {
     /// among the facts it still needs.
     #[serde(default)]
     pub enfg: Option<String>,
+    /// The Vorjahresverbrauch in kWh a Bestätigung Kündigung states (`SG9
+    /// QTY+Z09`) — a Strom 55017 of a verbrauchende Marktlokation, every Gas
+    /// 44017 — where the entry lists `vorjahresverbrauch_kwh` among the facts
+    /// it still needs.
+    #[serde(default)]
+    pub vorjahresverbrauch_kwh: Option<u64>,
     /// The complete reviewed QUOTES offer or IFTSTA refusal, from UNH through UNT.
     #[serde(default)]
     pub nachricht: Option<String>,
-    /// Complete Messlokation master data for a 55169/44169 assignment confirmation.
+    /// The sender's record of the Messlokation on the Bestätigung of a
+    /// Kündigung, an Anmeldung or a Verpflichtungsanfrage MSB.
     #[serde(default)]
     #[schemars(with = "Option<std::collections::BTreeMap<String, serde_json::Value>>")]
     pub stammdaten: Option<mako_engine::payload::Stammdaten>,
+    /// The Messlokation an MSB-Wechsel answer is about, where the order named
+    /// only the Gerät or an address and the entry lists `melo_id` among the
+    /// facts it still needs.
+    #[serde(default)]
+    pub melo_id: Option<String>,
+    /// The end of supply an Ablehnung Kündigung says is already confirmed,
+    /// `YYYY-MM-DD` (`SG4 DTM+Z05` / `DTM+Z06`).
+    #[serde(default)]
+    pub bestaetigtes_ende: Option<String>,
+    /// Whom that end was confirmed to: `kunde` or `lieferant`.
+    #[serde(default)]
+    pub bestaetigt_gegenueber: Option<String>,
+    /// The date an MSB-Wechsel answer under `Z01`, `Z12` or `Z14` names, or
+    /// the date a refused Kündigung could still be given to, `YYYY-MM-DD`.
+    #[serde(default)]
+    pub abweichender_termin: Option<String>,
+    /// The contract's Kündigungsfrist a Kündigung refused for
+    /// Vertragsbindung states: `ZZRB` (`03MQ`). On a Kündigung MSB a Frist
+    /// ending in `T` adds the day it runs to (`03MT+0930`); on a supply
+    /// contract that day is `abweichender_termin`.
+    #[serde(default)]
+    pub kuendigungsfrist: Option<String>,
     /// The `body_sha256` `rehearse_decision` reported for the body you were
     /// shown; the decision is refused when the body it would send is another.
     #[serde(default)]
@@ -329,7 +358,13 @@ impl QueueActionParams {
             versorgungsart: self.versorgungsart.clone(),
             abrechnungsintervall_monate: self.abrechnungsintervall_monate,
             enfg: self.enfg.clone(),
+            vorjahresverbrauch_kwh: self.vorjahresverbrauch_kwh,
             stammdaten: self.stammdaten.clone(),
+            melo_id: self.melo_id.clone(),
+            bestaetigtes_ende: self.bestaetigtes_ende.clone(),
+            bestaetigt_gegenueber: self.bestaetigt_gegenueber.clone(),
+            abweichender_termin: self.abweichender_termin.clone(),
+            kuendigungsfrist: self.kuendigungsfrist.clone(),
             nachricht: self.nachricht.clone(),
             body_sha256: self.body_sha256.clone(),
         }

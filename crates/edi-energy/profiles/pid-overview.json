@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "source_document": "BDEW Anwendungsübersicht der Prüfidentifikatoren 4.0 - konsolidierte Lesefassung mit Fehlerkorrekturen Stand: 12.08.2026 (Anwendungsübersicht_der_Prüfidentifikatoren_4.0_-_konsolidierte_Lesefassung_mit_Fehlerkorrekturen_Stand_12.08.2026.pdf, SHA-256 599bf735792208effbe141f77a72bb8f8ff91d6be6227f7efcb9fb41256b6290), Tabelle 1 „Prüfidentifikator zu Prozessschritt\"",
+  "source_document": "BDEW Anwendungsübersicht der Prüfidentifikatoren 4.0 - konsolidierte Lesefassung mit Fehlerkorrekturen Stand: 19.11.2026 (Anwendungsübersicht_der_Prüfidentifikatoren_4.0_-_konsolidierte_Lesefassung_mit_Fehlerkorrekturen_Stand_19.11.2026.pdf, SHA-256 c3e1db6872c5d13335deecef3a23564a81150ba454e8e77e4383cb64f317b1d5), Tabelle 1 „Prüfidentifikator zu Prozessschritt\"",
   "ahbs": {
     "COMDIS AHB": [
       "29001",
@@ -4907,5 +4907,4413 @@
       "geschaeftsvorfall": false,
       "stelle": []
     }
+  },
+  "kommunikation": {
+    "13002": [
+      {
+        "von": "LF",
+        "an": "NB"
+      },
+      {
+        "von": "MSB",
+        "an": "NB"
+      },
+      {
+        "von": "MSBN",
+        "an": "MSBA"
+      },
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "NB",
+        "an": "MSB"
+      },
+      {
+        "von": "NBA",
+        "an": "NBN"
+      }
+    ],
+    "13003": [
+      {
+        "von": "BIKO",
+        "an": "BKV"
+      },
+      {
+        "von": "BIKO",
+        "an": "NB"
+      },
+      {
+        "von": "BIKO",
+        "an": "ÜNB"
+      },
+      {
+        "von": "NB",
+        "an": "BIKO"
+      },
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "NB (LPB)",
+        "an": "ÜNB"
+      },
+      {
+        "von": "NB (verantwortlicher NB)",
+        "an": "NB (benachbarter NB)"
+      },
+      {
+        "von": "ÜNB",
+        "an": "BIKO"
+      },
+      {
+        "von": "ÜNB",
+        "an": "BKV"
+      },
+      {
+        "von": "ÜNB",
+        "an": "LF"
+      },
+      {
+        "von": "ÜNB",
+        "an": "NB"
+      }
+    ],
+    "13005": [
+      {
+        "von": "BIKO",
+        "an": "BKV (NB)"
+      },
+      {
+        "von": "BIKO",
+        "an": "BKV (ÜNB)"
+      },
+      {
+        "von": "BIKO",
+        "an": "NB"
+      }
+    ],
+    "13006": [
+      {
+        "von": "LF",
+        "an": "MSB (Messlokation)"
+      },
+      {
+        "von": "LF",
+        "an": "NB"
+      },
+      {
+        "von": "MSB",
+        "an": "NB"
+      },
+      {
+        "von": "MSB (entspricht MSB am Objekt Marktlokation)",
+        "an": "LF"
+      },
+      {
+        "von": "MSB (entspricht MSB am Objekt Marktlokation)",
+        "an": "NB"
+      },
+      {
+        "von": "MSB (entspricht MSB am Objekt Marktlokation)",
+        "an": "ÜNB"
+      },
+      {
+        "von": "MSB (entspricht MSB am Objekt Messlokation)",
+        "an": "MSB (entspricht MSB am Objekt Marktlokation)"
+      },
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "NB",
+        "an": "MSB"
+      },
+      {
+        "von": "NB",
+        "an": "MSB (Messlokation)"
+      }
+    ],
+    "13007": [
+      {
+        "von": "MSB",
+        "an": "NB"
+      },
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "NB",
+        "an": "NB"
+      }
+    ],
+    "13008": [
+      {
+        "von": "MSB",
+        "an": "NB"
+      },
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "NB",
+        "an": "MGV"
+      },
+      {
+        "von": "NB",
+        "an": "MSB"
+      },
+      {
+        "von": "NB",
+        "an": "NB"
+      }
+    ],
+    "13009": [
+      {
+        "von": "MSB",
+        "an": "NB"
+      },
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "NB",
+        "an": "MSB"
+      }
+    ],
+    "13010": [
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "NB",
+        "an": "MSB"
+      }
+    ],
+    "13011": [
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "NB",
+        "an": "MSB"
+      }
+    ],
+    "13012": [
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "NB",
+        "an": "MSB"
+      }
+    ],
+    "13013": [
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "13014": [
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "13015": [
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "13016": [
+      {
+        "von": "MSB",
+        "an": "LF"
+      },
+      {
+        "von": "MSB (entspricht dem MSB am Objekt Marktlokation)",
+        "an": "LF"
+      },
+      {
+        "von": "MSB (entspricht dem MSB am Objekt Marktlokation)",
+        "an": "NB"
+      },
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "13017": [
+      {
+        "von": "LF",
+        "an": "MSB (Messlokation)"
+      },
+      {
+        "von": "MSB",
+        "an": "LF"
+      },
+      {
+        "von": "MSB (entspricht MSBA am Objekt Messlokation)",
+        "an": "MSB (entspricht MSBN am Objekt Messlokation)"
+      },
+      {
+        "von": "MSB (entspricht MSBN am Objekt Messlokation)",
+        "an": "MSB (entspricht MSBA am Objekt Messlokation)"
+      },
+      {
+        "von": "MSB (entspricht dem MSB am Objekt Marktlokation)",
+        "an": "LF"
+      },
+      {
+        "von": "MSB (entspricht dem MSB am Objekt Marktlokation)",
+        "an": "NB"
+      },
+      {
+        "von": "MSB (entspricht dem MSB am Objekt Messlokation)",
+        "an": "MSB (entspricht dem MSB am Objekt Marktlokation)"
+      },
+      {
+        "von": "NB",
+        "an": "MSB (Messlokation)"
+      },
+      {
+        "von": "NB",
+        "an": "RB HKN-R"
+      }
+    ],
+    "13018": [
+      {
+        "von": "MSB",
+        "an": "LF"
+      },
+      {
+        "von": "MSB (entspricht dem MSB am Objekt Marktlokation)",
+        "an": "LF"
+      },
+      {
+        "von": "MSB (entspricht dem MSB am Objekt Marktlokation)",
+        "an": "NB"
+      },
+      {
+        "von": "MSB (entspricht dem MSB am Objekt Messlokation)",
+        "an": "MSB (entspricht dem MSB am Objekt Marktlokation)"
+      },
+      {
+        "von": "NB (verantwortlicher NB)",
+        "an": "NB (benachbarter NB)"
+      },
+      {
+        "von": "NB (verantwortlicher NB)",
+        "an": "ÜNB"
+      }
+    ],
+    "13019": [
+      {
+        "von": "MSB",
+        "an": "LF"
+      },
+      {
+        "von": "MSB (entspricht dem MSB am Objekt Marktlokation)",
+        "an": "LF"
+      },
+      {
+        "von": "MSB (entspricht dem MSB am Objekt Marktlokation)",
+        "an": "NB"
+      },
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "NB",
+        "an": "RB HKN-R"
+      }
+    ],
+    "13020": [
+      {
+        "von": "BIKO",
+        "an": "BKV (LF)"
+      },
+      {
+        "von": "BIKO",
+        "an": "BKV (NB)"
+      },
+      {
+        "von": "BIKO",
+        "an": "BKV (des anfNB)"
+      },
+      {
+        "von": "BIKO",
+        "an": "BKV (ÜNB)"
+      },
+      {
+        "von": "BIKO",
+        "an": "NB (ANB)"
+      },
+      {
+        "von": "NB (ANB)",
+        "an": "BIKO"
+      },
+      {
+        "von": "NB (ANB)",
+        "an": "ÜNB"
+      },
+      {
+        "von": "ÜNB",
+        "an": "BIKO"
+      }
+    ],
+    "13021": [
+      {
+        "von": "BTR",
+        "an": "NB (ANB)"
+      },
+      {
+        "von": "NB (ANB)",
+        "an": "NB (anf. NB)"
+      }
+    ],
+    "13022": [
+      {
+        "von": "BTR",
+        "an": "NB"
+      },
+      {
+        "von": "NB",
+        "an": "BTR"
+      },
+      {
+        "von": "NB (ANB)",
+        "an": "LF"
+      },
+      {
+        "von": "NB (ANB)",
+        "an": "NB (anfNB)"
+      },
+      {
+        "von": "NB (anfNB)",
+        "an": "NB (ANB)"
+      }
+    ],
+    "13023": [
+      {
+        "von": "NB (ANB)",
+        "an": "LF"
+      }
+    ],
+    "13025": [
+      {
+        "von": "MSB",
+        "an": "LF"
+      },
+      {
+        "von": "MSB (entspricht dem MSB am Objekt Marktlokation)",
+        "an": "LF"
+      },
+      {
+        "von": "MSB (entspricht dem MSB am Objekt Marktlokation)",
+        "an": "NB"
+      },
+      {
+        "von": "MSB (entspricht dem MSB am Objekt Marktlokation)",
+        "an": "ÜNB"
+      },
+      {
+        "von": "NB",
+        "an": "RB HKN-R"
+      }
+    ],
+    "13026": [
+      {
+        "von": "BIKO",
+        "an": "BKV (NB)"
+      },
+      {
+        "von": "BIKO",
+        "an": "BKV (ÜNB)"
+      },
+      {
+        "von": "BIKO",
+        "an": "NB"
+      }
+    ],
+    "13027": [
+      {
+        "von": "MSB",
+        "an": "ESA"
+      },
+      {
+        "von": "MSB",
+        "an": "LF"
+      },
+      {
+        "von": "MSB",
+        "an": "NB"
+      }
+    ],
+    "13028": [
+      {
+        "von": "NB",
+        "an": "MSB"
+      }
+    ],
+    "15001": [
+      {
+        "von": "MSB (entspricht MSBA am Objekt Messlokation)",
+        "an": "MSB (entspricht MSBN am Objekt Messlokation)"
+      },
+      {
+        "von": "MSBA",
+        "an": "MSBN"
+      }
+    ],
+    "15002": [
+      {
+        "von": "MSB (entspricht MSB am Objekt Marktlokation)",
+        "an": "LF"
+      }
+    ],
+    "15003": [
+      {
+        "von": "MSB",
+        "an": "ESA"
+      }
+    ],
+    "15004": [
+      {
+        "von": "MSB",
+        "an": "LF"
+      },
+      {
+        "von": "MSB",
+        "an": "NB"
+      }
+    ],
+    "15005": [
+      {
+        "von": "MSB (entspricht MSB am Objekt Messlokation)",
+        "an": "LF"
+      },
+      {
+        "von": "MSB (entspricht MSB am Objekt Messlokation)",
+        "an": "NB"
+      }
+    ],
+    "17001": [
+      {
+        "von": "MSB (entspricht MSBN am Objekt Messlokation)",
+        "an": "MSB (entspricht MSBA am Objekt Messlokation)"
+      },
+      {
+        "von": "MSBN",
+        "an": "MSBA"
+      }
+    ],
+    "17002": [
+      {
+        "von": "NB",
+        "an": "MSB (entspricht MSBA am Objekt Messlokation)"
+      },
+      {
+        "von": "NB",
+        "an": "MSBA"
+      }
+    ],
+    "17004": [
+      {
+        "von": "LF",
+        "an": "MSB (entspricht MSB am Objekt Marktlokation)"
+      },
+      {
+        "von": "MSB (entspricht MSB am Objekt Marktlokation)",
+        "an": "MSB (entspricht MSB am Objekt Messlokation)"
+      },
+      {
+        "von": "NB",
+        "an": "MSB"
+      },
+      {
+        "von": "NB",
+        "an": "MSB (entspricht MSB am Objekt Marktlokation)"
+      }
+    ],
+    "17005": [
+      {
+        "von": "LF",
+        "an": "MSB (entspricht MSB am Objekt Marktlokation)"
+      }
+    ],
+    "17006": [
+      {
+        "von": "LF",
+        "an": "MSB (entspricht MSB am Objekt Marktlokation)"
+      },
+      {
+        "von": "MSB (entspricht MSB am Objekt Marktlokation)",
+        "an": "LF"
+      }
+    ],
+    "17007": [
+      {
+        "von": "ESA",
+        "an": "MSB"
+      }
+    ],
+    "17008": [
+      {
+        "von": "ESA",
+        "an": "MSB"
+      }
+    ],
+    "17009": [
+      {
+        "von": "MSB (entspricht MSBN am Objekt Messlokation)",
+        "an": "MSB (entspricht MSBA am Objekt Messlokation)"
+      },
+      {
+        "von": "MSBN",
+        "an": "MSBA"
+      }
+    ],
+    "17011": [
+      {
+        "von": "LF",
+        "an": "MSB (entspricht MSB am Objekt Messlokation)"
+      },
+      {
+        "von": "NB",
+        "an": "MSB (entspricht MSB am Objekt Messlokation)"
+      }
+    ],
+    "17101": [
+      {
+        "von": "LF",
+        "an": "NB"
+      }
+    ],
+    "17102": [
+      {
+        "von": "LF",
+        "an": "MSB"
+      },
+      {
+        "von": "LF",
+        "an": "NB"
+      }
+    ],
+    "17103": [
+      {
+        "von": "LF",
+        "an": "NB"
+      }
+    ],
+    "17104": [
+      {
+        "von": "MSB (Gas)",
+        "an": "NB (Strom)"
+      }
+    ],
+    "17110": [
+      {
+        "von": "LF",
+        "an": "NB"
+      }
+    ],
+    "17113": [
+      {
+        "von": "LF",
+        "an": "MSB (entspricht MSB am Objekt Marktlokation)"
+      },
+      {
+        "von": "MSB (entspricht MSB am Objekt Marktlokation)",
+        "an": "MSB (entspricht MSB am Objekt Messlokation)"
+      },
+      {
+        "von": "NB",
+        "an": "MSB (entspricht MSB am Objekt Marktlokation)"
+      },
+      {
+        "von": "ÜNB",
+        "an": "MSB (entspricht MSB am Objekt Marktlokation)"
+      }
+    ],
+    "17115": [
+      {
+        "von": "LF",
+        "an": "NB"
+      }
+    ],
+    "17116": [
+      {
+        "von": "NB",
+        "an": "MSB"
+      }
+    ],
+    "17117": [
+      {
+        "von": "LF",
+        "an": "NB"
+      }
+    ],
+    "17118": [
+      {
+        "von": "MSB",
+        "an": "weiterer MSB"
+      },
+      {
+        "von": "weiterer MSB",
+        "an": "MSB"
+      }
+    ],
+    "17120": [
+      {
+        "von": "LF",
+        "an": "NB"
+      }
+    ],
+    "17121": [
+      {
+        "von": "NB",
+        "an": "MSB"
+      }
+    ],
+    "17122": [
+      {
+        "von": "LF",
+        "an": "NB"
+      },
+      {
+        "von": "MSB",
+        "an": "LF"
+      },
+      {
+        "von": "MSB",
+        "an": "NB"
+      },
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "17123": [
+      {
+        "von": "LF",
+        "an": "MSB"
+      },
+      {
+        "von": "LF",
+        "an": "NB"
+      }
+    ],
+    "17126": [
+      {
+        "von": "MSB (Strom /Gas)",
+        "an": "NB"
+      }
+    ],
+    "17128": [
+      {
+        "von": "LF",
+        "an": "MSB"
+      },
+      {
+        "von": "MSB",
+        "an": "weiterer MSB"
+      },
+      {
+        "von": "NB",
+        "an": "MSB"
+      }
+    ],
+    "17129": [
+      {
+        "von": "LF",
+        "an": "MSB"
+      },
+      {
+        "von": "MSB",
+        "an": "weiterer MSB"
+      },
+      {
+        "von": "NB",
+        "an": "MSB"
+      },
+      {
+        "von": "weiterer MSB",
+        "an": "MSB"
+      }
+    ],
+    "17130": [
+      {
+        "von": "LF",
+        "an": "MSB"
+      },
+      {
+        "von": "MSB",
+        "an": "weiterer MSB"
+      },
+      {
+        "von": "NB",
+        "an": "MSB"
+      }
+    ],
+    "17131": [
+      {
+        "von": "LF",
+        "an": "MSB"
+      },
+      {
+        "von": "NB",
+        "an": "MSB"
+      }
+    ],
+    "17132": [
+      {
+        "von": "LF",
+        "an": "NB"
+      },
+      {
+        "von": "MSB",
+        "an": "NB"
+      }
+    ],
+    "17133": [
+      {
+        "von": "LF",
+        "an": "NB"
+      }
+    ],
+    "17134": [
+      {
+        "von": "NB",
+        "an": "MSB"
+      }
+    ],
+    "17135": [
+      {
+        "von": "MSB",
+        "an": "weiterer MSB"
+      }
+    ],
+    "17201": [
+      {
+        "von": "LF",
+        "an": "NB"
+      }
+    ],
+    "17202": [
+      {
+        "von": "LF",
+        "an": "NB"
+      },
+      {
+        "von": "LF",
+        "an": "ÜNB"
+      }
+    ],
+    "17203": [
+      {
+        "von": "BKV",
+        "an": "NB"
+      },
+      {
+        "von": "BKV",
+        "an": "ÜNB"
+      }
+    ],
+    "17204": [
+      {
+        "von": "BKV",
+        "an": "BIKO"
+      }
+    ],
+    "17205": [
+      {
+        "von": "NB",
+        "an": "BIKO"
+      }
+    ],
+    "17206": [
+      {
+        "von": "NB",
+        "an": "ÜNB"
+      }
+    ],
+    "17207": [
+      {
+        "von": "BKV",
+        "an": "ÜNB"
+      }
+    ],
+    "17208": [
+      {
+        "von": "ÜNB",
+        "an": "BIKO"
+      }
+    ],
+    "17209": [
+      {
+        "von": "NB (anfNB)",
+        "an": "NB (ANB)"
+      }
+    ],
+    "17210": [
+      {
+        "von": "LF",
+        "an": "NB (ANB)"
+      }
+    ],
+    "17211": [
+      {
+        "von": "LF",
+        "an": "NB"
+      }
+    ],
+    "17301": [
+      {
+        "von": "RB HKN-R",
+        "an": "NB"
+      }
+    ],
+    "19001": [
+      {
+        "von": "MSB (entspricht MSBA am Objekt Messlokation)",
+        "an": "MSB (entspricht MSBN am Objekt Messlokation)"
+      },
+      {
+        "von": "MSBA",
+        "an": "MSBN"
+      }
+    ],
+    "19002": [
+      {
+        "von": "MSB (entspricht MSBA am Objekt Messlokation)",
+        "an": "MSB (entspricht MSBN am Objekt Messlokation)"
+      },
+      {
+        "von": "MSBA",
+        "an": "MSBN"
+      }
+    ],
+    "19003": [
+      {
+        "von": "MSB (entspricht MSBA am Objekt Messlokation)",
+        "an": "NB"
+      },
+      {
+        "von": "MSBA",
+        "an": "NB"
+      }
+    ],
+    "19004": [
+      {
+        "von": "MSB (entspricht MSBA am Objekt Messlokation)",
+        "an": "NB"
+      },
+      {
+        "von": "MSBA",
+        "an": "NB"
+      }
+    ],
+    "19005": [
+      {
+        "von": "MSB (entspricht MSB am Objekt Messlokation)",
+        "an": "LF"
+      },
+      {
+        "von": "MSB (entspricht MSB am Objekt Messlokation)",
+        "an": "NB"
+      }
+    ],
+    "19006": [
+      {
+        "von": "MSB (entspricht MSB am Objekt Messlokation)",
+        "an": "LF"
+      },
+      {
+        "von": "MSB (entspricht MSB am Objekt Messlokation)",
+        "an": "NB"
+      }
+    ],
+    "19007": [
+      {
+        "von": "MSB",
+        "an": "NB"
+      },
+      {
+        "von": "MSB (entspricht MSB am Objekt Marktlokation)",
+        "an": "LF"
+      },
+      {
+        "von": "MSB (entspricht MSB am Objekt Marktlokation)",
+        "an": "NB"
+      },
+      {
+        "von": "MSB (entspricht MSB am Objekt Messlokation)",
+        "an": "MSB (entspricht MSB am Objekt Marktlokation)"
+      }
+    ],
+    "19009": [
+      {
+        "von": "LF",
+        "an": "MSB (entspricht MSB am Objekt Marktlokation)"
+      },
+      {
+        "von": "MSB (entspricht MSB am Objekt Marktlokation)",
+        "an": "LF"
+      }
+    ],
+    "19010": [
+      {
+        "von": "LF",
+        "an": "MSB (entspricht MSB am Objekt Marktlokation)"
+      },
+      {
+        "von": "MSB (entspricht MSB am Objekt Marktlokation)",
+        "an": "LF"
+      }
+    ],
+    "19011": [
+      {
+        "von": "MSB",
+        "an": "ESA"
+      }
+    ],
+    "19012": [
+      {
+        "von": "MSB",
+        "an": "ESA"
+      }
+    ],
+    "19013": [
+      {
+        "von": "MSB",
+        "an": "ESA"
+      }
+    ],
+    "19014": [
+      {
+        "von": "MSB",
+        "an": "ESA"
+      }
+    ],
+    "19015": [
+      {
+        "von": "MSB (entspricht MSBA am Objekt Messlokation)",
+        "an": "MSB (entspricht MSBN am Objekt Messlokation)"
+      },
+      {
+        "von": "MSBA",
+        "an": "MSBN"
+      }
+    ],
+    "19016": [
+      {
+        "von": "MSB (entspricht MSBA am Objekt Messlokation)",
+        "an": "MSB (entspricht MSBN am Objekt Messlokation)"
+      },
+      {
+        "von": "MSBA",
+        "an": "MSBN"
+      }
+    ],
+    "19101": [
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "NB",
+        "an": "MSB"
+      },
+      {
+        "von": "NB",
+        "an": "MSB (Strom /Gas)"
+      }
+    ],
+    "19102": [
+      {
+        "von": "MSB",
+        "an": "LF"
+      },
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "19103": [
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "19104": [
+      {
+        "von": "NB (Strom)",
+        "an": "MSB (Gas)"
+      }
+    ],
+    "19110": [
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "19114": [
+      {
+        "von": "MSB (entspricht MSB am Objekt Marktlokation)",
+        "an": "LF"
+      },
+      {
+        "von": "MSB (entspricht MSB am Objekt Marktlokation)",
+        "an": "NB"
+      },
+      {
+        "von": "MSB (entspricht MSB am Objekt Marktlokation)",
+        "an": "ÜNB"
+      },
+      {
+        "von": "MSB (entspricht MSB am Objekt Messlokation)",
+        "an": "MSB (entspricht MSB am Objekt Marktlokation)"
+      }
+    ],
+    "19116": [
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "19117": [
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "19118": [
+      {
+        "von": "MSB",
+        "an": "NB"
+      }
+    ],
+    "19119": [
+      {
+        "von": "MSB",
+        "an": "NB"
+      }
+    ],
+    "19120": [
+      {
+        "von": "MSB",
+        "an": "NB"
+      }
+    ],
+    "19121": [
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "19123": [
+      {
+        "von": "LF",
+        "an": "MSB"
+      },
+      {
+        "von": "LF",
+        "an": "NB"
+      },
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "NB",
+        "an": "MSB"
+      }
+    ],
+    "19124": [
+      {
+        "von": "MSB",
+        "an": "LF"
+      },
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "19127": [
+      {
+        "von": "MSB",
+        "an": "weiterer MSB"
+      },
+      {
+        "von": "weiterer MSB",
+        "an": "MSB"
+      }
+    ],
+    "19128": [
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "19129": [
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "19130": [
+      {
+        "von": "MSB",
+        "an": "LF"
+      },
+      {
+        "von": "MSB",
+        "an": "NB"
+      },
+      {
+        "von": "weiterer MSB",
+        "an": "MSB"
+      }
+    ],
+    "19131": [
+      {
+        "von": "MSB",
+        "an": "LF"
+      },
+      {
+        "von": "MSB",
+        "an": "NB"
+      },
+      {
+        "von": "MSB",
+        "an": "weiterer MSB"
+      },
+      {
+        "von": "weiterer MSB",
+        "an": "MSB"
+      }
+    ],
+    "19132": [
+      {
+        "von": "MSB",
+        "an": "LF"
+      },
+      {
+        "von": "MSB",
+        "an": "NB"
+      },
+      {
+        "von": "weiterer MSB",
+        "an": "MSB"
+      }
+    ],
+    "19133": [
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "19204": [
+      {
+        "von": "ÜNB",
+        "an": "BKV"
+      }
+    ],
+    "19301": [
+      {
+        "von": "NB",
+        "an": "RB HKN-R"
+      }
+    ],
+    "19302": [
+      {
+        "von": "NB",
+        "an": "RB HKN-R"
+      }
+    ],
+    "21000": [
+      {
+        "von": "LF",
+        "an": "NB"
+      },
+      {
+        "von": "LF",
+        "an": "NB (ANB)"
+      },
+      {
+        "von": "LF",
+        "an": "ÜNB"
+      }
+    ],
+    "21001": [
+      {
+        "von": "NB (benachbarter NB)",
+        "an": "NB (verantwortlicher NB)"
+      }
+    ],
+    "21002": [
+      {
+        "von": "BIKO",
+        "an": "NB"
+      },
+      {
+        "von": "BIKO",
+        "an": "NB (ANB)"
+      },
+      {
+        "von": "BIKO",
+        "an": "ÜNB"
+      }
+    ],
+    "21003": [
+      {
+        "von": "BIKO",
+        "an": "NB"
+      },
+      {
+        "von": "BIKO",
+        "an": "NB (ANB)"
+      },
+      {
+        "von": "BIKO",
+        "an": "ÜNB"
+      }
+    ],
+    "21004": [
+      {
+        "von": "BIKO",
+        "an": "BKV"
+      },
+      {
+        "von": "BIKO",
+        "an": "BKV (des LF)"
+      },
+      {
+        "von": "BIKO",
+        "an": "BKV (des anfNB)"
+      },
+      {
+        "von": "BIKO",
+        "an": "NB"
+      },
+      {
+        "von": "BIKO",
+        "an": "NB (benachbarter NB)"
+      },
+      {
+        "von": "BIKO",
+        "an": "NB (verantwortlicher NB)"
+      }
+    ],
+    "21005": [
+      {
+        "von": "BKV",
+        "an": "BIKO"
+      },
+      {
+        "von": "BKV (des LF)",
+        "an": "BIKO"
+      },
+      {
+        "von": "BKV (des anfNB)",
+        "an": "BIKO"
+      },
+      {
+        "von": "NB",
+        "an": "BIKO"
+      }
+    ],
+    "21007": [
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "NB",
+        "an": "MSBA"
+      }
+    ],
+    "21009": [
+      {
+        "von": "MSBN",
+        "an": "NB"
+      }
+    ],
+    "21010": [
+      {
+        "von": "MSB (entspricht MSBN am Objekt Messlokation)",
+        "an": "MSB (entspricht MSBA am Objekt Messlokation)"
+      },
+      {
+        "von": "MSB (entspricht gMSB am Objekt Messlokation)",
+        "an": "NB"
+      },
+      {
+        "von": "MSBN",
+        "an": "MSBA"
+      },
+      {
+        "von": "MSBN",
+        "an": "NB"
+      }
+    ],
+    "21011": [
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "NB",
+        "an": "MSBA"
+      },
+      {
+        "von": "NB",
+        "an": "MSBN"
+      }
+    ],
+    "21012": [
+      {
+        "von": "NB",
+        "an": "MSBN"
+      }
+    ],
+    "21013": [
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "NB",
+        "an": "MSBA"
+      },
+      {
+        "von": "NB",
+        "an": "MSBN"
+      }
+    ],
+    "21018": [
+      {
+        "von": "NB",
+        "an": "MSB (entspricht MSBA am Objekt Messlokation)"
+      }
+    ],
+    "21025": [
+      {
+        "von": "MSB (entspricht MSB am Objekt Messlokation)",
+        "an": "LF"
+      },
+      {
+        "von": "MSB (entspricht gMSB am Objekt Messlokation)",
+        "an": "LF"
+      }
+    ],
+    "21027": [
+      {
+        "von": "MSB (entspricht MSB am Objekt Messlokation)",
+        "an": "NB"
+      },
+      {
+        "von": "MSB (entspricht gMSB am Objekt Messlokation)",
+        "an": "NB"
+      },
+      {
+        "von": "MSB (entspricht wMSB am Objekt Messlokation)",
+        "an": "MSB (entspricht gMSB am Objekt Messlokation)"
+      }
+    ],
+    "21028": [
+      {
+        "von": "MSB",
+        "an": "NB"
+      }
+    ],
+    "21029": [
+      {
+        "von": "MSB (entspricht gMSB am Objekt Messlokation)",
+        "an": "LF"
+      },
+      {
+        "von": "MSB (entspricht gMSB am Objekt Messlokation)",
+        "an": "MSB (entspricht wMSB am Objekt Messlokation)"
+      },
+      {
+        "von": "MSB (entspricht gMSB am Objekt Messlokation)",
+        "an": "NB"
+      }
+    ],
+    "21030": [
+      {
+        "von": "MSB (entspricht wMSB am Objekt Messlokation)",
+        "an": "MSB (entspricht gMSB am Objekt Messlokation)"
+      }
+    ],
+    "21031": [
+      {
+        "von": "MSB (entspricht wMSB am Objekt Messlokation)",
+        "an": "MSB (entspricht gMSB am Objekt Messlokation)"
+      }
+    ],
+    "21032": [
+      {
+        "von": "LF",
+        "an": "MSB (entspricht MSB am Objekt Marktlokation)"
+      }
+    ],
+    "21033": [
+      {
+        "von": "MSB",
+        "an": "ESA"
+      },
+      {
+        "von": "MSB",
+        "an": "LF"
+      },
+      {
+        "von": "MSB",
+        "an": "NB"
+      },
+      {
+        "von": "MSB (entspricht MSB am Objekt Marktlokation)",
+        "an": "LF"
+      },
+      {
+        "von": "MSB (entspricht MSB am Objekt Messlokation)",
+        "an": "LF"
+      },
+      {
+        "von": "MSB (entspricht MSB am Objekt Messlokation)",
+        "an": "NB"
+      }
+    ],
+    "21035": [
+      {
+        "von": "LF",
+        "an": "NB"
+      }
+    ],
+    "21036": [
+      {
+        "von": "MSB (entspricht MSBN am Objekt Messlokation)",
+        "an": "MSB (entspricht MSBA am Objekt Messlokation)"
+      },
+      {
+        "von": "MSBN",
+        "an": "MSBA"
+      }
+    ],
+    "21037": [
+      {
+        "von": "NB",
+        "an": "BTR"
+      }
+    ],
+    "21038": [
+      {
+        "von": "BTR",
+        "an": "NB"
+      }
+    ],
+    "21039": [
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "NB",
+        "an": "MSB"
+      },
+      {
+        "von": "NB",
+        "an": "ÜNB"
+      }
+    ],
+    "21040": [
+      {
+        "von": "NB",
+        "an": "MSB"
+      }
+    ],
+    "21042": [
+      {
+        "von": "MSB",
+        "an": "ESA"
+      }
+    ],
+    "21043": [
+      {
+        "von": "MSB",
+        "an": "LF"
+      },
+      {
+        "von": "MSB",
+        "an": "NB"
+      },
+      {
+        "von": "MSB",
+        "an": "weiterer MSB"
+      },
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "weiterer MSB",
+        "an": "MSB"
+      }
+    ],
+    "21044": [
+      {
+        "von": "MSB",
+        "an": "LF"
+      },
+      {
+        "von": "MSB",
+        "an": "NB"
+      }
+    ],
+    "21045": [
+      {
+        "von": "LF",
+        "an": "NB"
+      }
+    ],
+    "21047": [
+      {
+        "von": "LF",
+        "an": "MSB"
+      },
+      {
+        "von": "LF",
+        "an": "NB"
+      },
+      {
+        "von": "MSB",
+        "an": "LF"
+      },
+      {
+        "von": "MSB",
+        "an": "NB"
+      },
+      {
+        "von": "MSB",
+        "an": "weiterer MSB"
+      },
+      {
+        "von": "MSB",
+        "an": "ÜNB"
+      },
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "NB",
+        "an": "MSB"
+      },
+      {
+        "von": "NB",
+        "an": "ÜNB"
+      }
+    ],
+    "23001": [
+      {
+        "von": "LF",
+        "an": "MSB"
+      },
+      {
+        "von": "NB",
+        "an": "MSB"
+      },
+      {
+        "von": "Störungsmelder",
+        "an": "MSB (entspricht MSB am Objekt Messlokation)"
+      }
+    ],
+    "23003": [
+      {
+        "von": "MSB",
+        "an": "LF"
+      },
+      {
+        "von": "MSB",
+        "an": "NB"
+      },
+      {
+        "von": "MSB (entspricht MSB am Objekt Messlokation)",
+        "an": "Störungsmelder"
+      }
+    ],
+    "23004": [
+      {
+        "von": "MSB",
+        "an": "LF"
+      },
+      {
+        "von": "MSB",
+        "an": "NB"
+      },
+      {
+        "von": "MSB (entspricht MSB am Objekt Messlokation)",
+        "an": "Störungsmelder"
+      }
+    ],
+    "23005": [
+      {
+        "von": "MSB",
+        "an": "NB"
+      },
+      {
+        "von": "MSB (entspricht MSB am Objekt Messlokation)",
+        "an": "MSB (entspricht MSB am Objekt Marktlokation)"
+      }
+    ],
+    "23008": [
+      {
+        "von": "MSB",
+        "an": "LF"
+      },
+      {
+        "von": "MSB",
+        "an": "NB"
+      },
+      {
+        "von": "MSB (entspricht MSB am Objekt Messlokation)",
+        "an": "Störungsmelder"
+      }
+    ],
+    "23009": [
+      {
+        "von": "MSB",
+        "an": "NB"
+      },
+      {
+        "von": "MSB (entspricht MSB am Objekt Messlokation)",
+        "an": "MSB (entspricht MSB am Objekt Marktlokation)"
+      }
+    ],
+    "23011": [
+      {
+        "von": "MSB (entspricht MSB am Objekt Marktlokation)",
+        "an": "LF"
+      },
+      {
+        "von": "MSB (entspricht MSB am Objekt Marktlokation)",
+        "an": "NB"
+      },
+      {
+        "von": "MSB (entspricht MSB am Objekt Marktlokation)",
+        "an": "ÜNB"
+      }
+    ],
+    "23012": [
+      {
+        "von": "MSB (entspricht MSB am Objekt Marktlokation)",
+        "an": "LF"
+      },
+      {
+        "von": "MSB (entspricht MSB am Objekt Marktlokation)",
+        "an": "NB"
+      },
+      {
+        "von": "MSB (entspricht MSB am Objekt Marktlokation)",
+        "an": "ÜNB"
+      }
+    ],
+    "25001": [
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "NB",
+        "an": "MSB (entspricht dem MSB am Objekt Messlokation)"
+      },
+      {
+        "von": "NB (entspricht NBA)",
+        "an": "NB (entspricht NBN)"
+      }
+    ],
+    "25004": [
+      {
+        "von": "LF",
+        "an": "MSB"
+      },
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "NB",
+        "an": "MSB"
+      }
+    ],
+    "25005": [
+      {
+        "von": "LF",
+        "an": "MSB"
+      },
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "NB",
+        "an": "MSB"
+      }
+    ],
+    "25006": [
+      {
+        "von": "LF",
+        "an": "MSB"
+      },
+      {
+        "von": "LF",
+        "an": "NB"
+      },
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "NB",
+        "an": "MSB"
+      }
+    ],
+    "25007": [
+      {
+        "von": "LF",
+        "an": "MSB"
+      },
+      {
+        "von": "LF",
+        "an": "NB"
+      },
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "NB",
+        "an": "MSB"
+      }
+    ],
+    "25008": [
+      {
+        "von": "LF",
+        "an": "MSB"
+      },
+      {
+        "von": "LF",
+        "an": "NB"
+      },
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "NB",
+        "an": "MSB"
+      }
+    ],
+    "25009": [
+      {
+        "von": "LF",
+        "an": "MSB"
+      },
+      {
+        "von": "LF",
+        "an": "NB"
+      },
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "NB",
+        "an": "MSB"
+      }
+    ],
+    "25010": [
+      {
+        "von": "MSB (entspricht dem MSB am Objekt Messlokation)",
+        "an": "NB"
+      }
+    ],
+    "27001": [
+      {
+        "von": "BIKO",
+        "an": "BKV"
+      }
+    ],
+    "27002": [
+      {
+        "von": "MSB",
+        "an": "LF"
+      },
+      {
+        "von": "MSB",
+        "an": "NB"
+      }
+    ],
+    "27003": [
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "29001": [
+      {
+        "von": "MSB",
+        "an": "ESA"
+      },
+      {
+        "von": "MSB",
+        "an": "LF"
+      },
+      {
+        "von": "MSB",
+        "an": "NB"
+      },
+      {
+        "von": "MSB (entspricht MSB am Objekt Marktlokation)",
+        "an": "NB"
+      },
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "29002": [
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "31001": [
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "31002": [
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "31003": [
+      {
+        "von": "MSB (entspricht MSBA am Objekt Messlokation)",
+        "an": "MSB (entspricht MSBN am Objekt Messlokation oder gMSB am Objekt Messlokation)"
+      },
+      {
+        "von": "MSBA",
+        "an": "MSBN"
+      },
+      {
+        "von": "MSBA",
+        "an": "NB"
+      }
+    ],
+    "31004": [
+      {
+        "von": "MSB",
+        "an": "ESA"
+      },
+      {
+        "von": "MSB",
+        "an": "LF"
+      },
+      {
+        "von": "MSB",
+        "an": "NB"
+      },
+      {
+        "von": "MSB (entspricht MSB am Objekt Marktlokation)",
+        "an": "LF"
+      },
+      {
+        "von": "MSB (entspricht MSB am Objekt Marktlokation)",
+        "an": "NB"
+      },
+      {
+        "von": "MSB (entspricht MSBA am Objekt Messlokation)",
+        "an": "MSB (entspricht MSBN am Objekt Messlokation oder gMSB am Objekt Messlokation)"
+      },
+      {
+        "von": "MSBA",
+        "an": "MSBN"
+      },
+      {
+        "von": "MSBA",
+        "an": "NB"
+      },
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "NB",
+        "an": "MGV"
+      },
+      {
+        "von": "NB",
+        "an": "TK (KN)"
+      }
+    ],
+    "31005": [
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "31006": [
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "31007": [
+      {
+        "von": "NB",
+        "an": "MGV"
+      }
+    ],
+    "31008": [
+      {
+        "von": "NB",
+        "an": "MGV"
+      }
+    ],
+    "31009": [
+      {
+        "von": "MSB",
+        "an": "ESA"
+      },
+      {
+        "von": "MSB",
+        "an": "LF"
+      },
+      {
+        "von": "MSB",
+        "an": "NB"
+      },
+      {
+        "von": "MSB (entspricht MSB am Objekt Marktlokation)",
+        "an": "LF"
+      },
+      {
+        "von": "MSB (entspricht MSB am Objekt Marktlokation)",
+        "an": "NB"
+      }
+    ],
+    "31010": [
+      {
+        "von": "NB",
+        "an": "KN"
+      }
+    ],
+    "31011": [
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "33001": [
+      {
+        "von": "ESA",
+        "an": "MSB"
+      },
+      {
+        "von": "KN",
+        "an": "NB"
+      },
+      {
+        "von": "LF",
+        "an": "MSB"
+      },
+      {
+        "von": "LF",
+        "an": "MSB (entspricht MSB am Objekt Marktlokation)"
+      },
+      {
+        "von": "LF",
+        "an": "NB"
+      },
+      {
+        "von": "MGV",
+        "an": "NB"
+      },
+      {
+        "von": "MSB (entspricht MSBN am Objekt Messlokation oder gMSB am Objekt Messlokation)",
+        "an": "MSB (entspricht MSBA am Objekt Messlokation)"
+      },
+      {
+        "von": "MSBN",
+        "an": "MSBA"
+      },
+      {
+        "von": "NB",
+        "an": "MSB"
+      },
+      {
+        "von": "NB",
+        "an": "MSB (entspricht MSB am Objekt Marktlokation)"
+      },
+      {
+        "von": "NB",
+        "an": "MSBA"
+      }
+    ],
+    "33002": [
+      {
+        "von": "ESA",
+        "an": "MSB"
+      },
+      {
+        "von": "KN",
+        "an": "NB"
+      },
+      {
+        "von": "LF",
+        "an": "MSB"
+      },
+      {
+        "von": "LF",
+        "an": "MSB (entspricht MSB am Objekt Marktlokation)"
+      },
+      {
+        "von": "LF",
+        "an": "NB"
+      },
+      {
+        "von": "MGV",
+        "an": "NB"
+      },
+      {
+        "von": "MSB (entspricht MSBN am Objekt Messlokation oder gMSB am Objekt Messlokation)",
+        "an": "MSB (entspricht MSBA am Objekt Messlokation)"
+      },
+      {
+        "von": "MSBN",
+        "an": "MSBA"
+      },
+      {
+        "von": "NB",
+        "an": "MSB"
+      },
+      {
+        "von": "NB",
+        "an": "MSB (entspricht MSB am Objekt Marktlokation)"
+      },
+      {
+        "von": "NB",
+        "an": "MSBA"
+      }
+    ],
+    "33003": [
+      {
+        "von": "ESA",
+        "an": "MSB"
+      },
+      {
+        "von": "LF",
+        "an": "MSB"
+      },
+      {
+        "von": "LF",
+        "an": "MSB (entspricht MSB am Objekt Marktlokation)"
+      },
+      {
+        "von": "LF",
+        "an": "NB"
+      },
+      {
+        "von": "MSB (entspricht MSBN am Objekt Messlokation oder gMSB am Objekt Messlokation)",
+        "an": "MSB (entspricht MSBA am Objekt Messlokation)"
+      },
+      {
+        "von": "NB",
+        "an": "MSB"
+      },
+      {
+        "von": "NB",
+        "an": "MSB (entspricht MSB am Objekt Marktlokation)"
+      }
+    ],
+    "33004": [
+      {
+        "von": "ESA",
+        "an": "MSB"
+      },
+      {
+        "von": "LF",
+        "an": "MSB"
+      },
+      {
+        "von": "LF",
+        "an": "MSB (entspricht MSB am Objekt Marktlokation)"
+      },
+      {
+        "von": "LF",
+        "an": "NB"
+      },
+      {
+        "von": "MSB (entspricht MSBN am Objekt Messlokation oder gMSB am Objekt Messlokation)",
+        "an": "MSB (entspricht MSBA am Objekt Messlokation)"
+      },
+      {
+        "von": "NB",
+        "an": "MSB"
+      },
+      {
+        "von": "NB",
+        "an": "MSB (entspricht MSB am Objekt Marktlokation)"
+      }
+    ],
+    "35001": [
+      {
+        "von": "MSB (entspricht MSBN am Objekt Messlokation)",
+        "an": "MSB (entspricht MSBA am Objekt Messlokation)"
+      },
+      {
+        "von": "MSBN",
+        "an": "MSBA"
+      }
+    ],
+    "35002": [
+      {
+        "von": "LF",
+        "an": "MSB (entspricht MSB am Objekt Marktlokation)"
+      }
+    ],
+    "35003": [
+      {
+        "von": "ESA",
+        "an": "MSB"
+      }
+    ],
+    "35004": [
+      {
+        "von": "LF",
+        "an": "MSB"
+      },
+      {
+        "von": "NB",
+        "an": "MSB"
+      }
+    ],
+    "35005": [
+      {
+        "von": "LF",
+        "an": "MSB (entspricht MSB am Objekt Messlokation)"
+      },
+      {
+        "von": "NB",
+        "an": "MSB (entspricht MSB am Objekt Messlokation)"
+      }
+    ],
+    "37000": [
+      {
+        "von": "LF",
+        "an": "LF"
+      },
+      {
+        "von": "LF",
+        "an": "MSB"
+      },
+      {
+        "von": "LF",
+        "an": "NB"
+      },
+      {
+        "von": "LF",
+        "an": "ÜNB"
+      }
+    ],
+    "37001": [
+      {
+        "von": "NB",
+        "an": "BIKO"
+      },
+      {
+        "von": "NB",
+        "an": "BKV"
+      },
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "NB",
+        "an": "MSB"
+      },
+      {
+        "von": "NB",
+        "an": "NB"
+      },
+      {
+        "von": "NB",
+        "an": "ÜNB"
+      }
+    ],
+    "37002": [
+      {
+        "von": "MSB",
+        "an": "ESA"
+      },
+      {
+        "von": "MSB",
+        "an": "LF"
+      },
+      {
+        "von": "MSB",
+        "an": "MSB"
+      },
+      {
+        "von": "MSB",
+        "an": "NB"
+      },
+      {
+        "von": "MSB",
+        "an": "ÜNB"
+      }
+    ],
+    "37003": [
+      {
+        "von": "BKV",
+        "an": "BIKO"
+      },
+      {
+        "von": "BKV",
+        "an": "NB"
+      },
+      {
+        "von": "BKV",
+        "an": "ÜNB"
+      }
+    ],
+    "37004": [
+      {
+        "von": "BIKO",
+        "an": "BKV"
+      },
+      {
+        "von": "BIKO",
+        "an": "NB"
+      },
+      {
+        "von": "BIKO",
+        "an": "ÜNB"
+      }
+    ],
+    "37005": [
+      {
+        "von": "ÜNB",
+        "an": "BIKO"
+      },
+      {
+        "von": "ÜNB",
+        "an": "BKV"
+      },
+      {
+        "von": "ÜNB",
+        "an": "LF"
+      },
+      {
+        "von": "ÜNB",
+        "an": "MSB"
+      },
+      {
+        "von": "ÜNB",
+        "an": "NB"
+      }
+    ],
+    "37006": [
+      {
+        "von": "ESA",
+        "an": "MSB"
+      }
+    ],
+    "37008": [
+      {
+        "von": "LF",
+        "an": "LF"
+      },
+      {
+        "von": "LF",
+        "an": "MSB"
+      },
+      {
+        "von": "LF",
+        "an": "NB"
+      }
+    ],
+    "37009": [
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "NB",
+        "an": "MGV"
+      },
+      {
+        "von": "NB",
+        "an": "MSB"
+      },
+      {
+        "von": "NB",
+        "an": "NB"
+      }
+    ],
+    "37010": [
+      {
+        "von": "MSB",
+        "an": "LF"
+      },
+      {
+        "von": "MSB",
+        "an": "MSB"
+      },
+      {
+        "von": "MSB",
+        "an": "NB"
+      }
+    ],
+    "37011": [
+      {
+        "von": "MGV",
+        "an": "NB"
+      }
+    ],
+    "37012": [
+      {
+        "von": "NB Gas",
+        "an": "MSB Strom"
+      }
+    ],
+    "37013": [
+      {
+        "von": "MSB Gas",
+        "an": "MSB Strom"
+      }
+    ],
+    "37014": [
+      {
+        "von": "MSB Strom",
+        "an": "MSB Gas"
+      },
+      {
+        "von": "MSB Strom",
+        "an": "NB Gas"
+      }
+    ],
+    "39000": [
+      {
+        "von": "LF",
+        "an": "NB"
+      }
+    ],
+    "39001": [
+      {
+        "von": "NB",
+        "an": "MSB"
+      }
+    ],
+    "39002": [
+      {
+        "von": "ESA",
+        "an": "MSB"
+      }
+    ],
+    "44001": [
+      {
+        "von": "LF (entspricht LFN)",
+        "an": "NB"
+      }
+    ],
+    "44002": [
+      {
+        "von": "NB",
+        "an": "LF (entspricht LFN)"
+      }
+    ],
+    "44003": [
+      {
+        "von": "NB",
+        "an": "LF (entspricht LFN)"
+      }
+    ],
+    "44004": [
+      {
+        "von": "LF",
+        "an": "NB"
+      }
+    ],
+    "44005": [
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "44006": [
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "44007": [
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "44008": [
+      {
+        "von": "LF",
+        "an": "NB"
+      }
+    ],
+    "44009": [
+      {
+        "von": "LF",
+        "an": "NB"
+      }
+    ],
+    "44010": [
+      {
+        "von": "NB",
+        "an": "LF (entspricht LFA)"
+      }
+    ],
+    "44011": [
+      {
+        "von": "LF (entspricht LFA)",
+        "an": "NB"
+      }
+    ],
+    "44012": [
+      {
+        "von": "LF (entspricht LFA)",
+        "an": "NB"
+      }
+    ],
+    "44013": [
+      {
+        "von": "NB",
+        "an": "LF (entspricht E/G)"
+      }
+    ],
+    "44014": [
+      {
+        "von": "LF (entspricht E/G)",
+        "an": "NB"
+      }
+    ],
+    "44015": [
+      {
+        "von": "LF (entspricht E/G)",
+        "an": "NB"
+      }
+    ],
+    "44016": [
+      {
+        "von": "LF (entspricht LFN)",
+        "an": "LF (entspricht LFA)"
+      }
+    ],
+    "44017": [
+      {
+        "von": "LF (entspricht LFA)",
+        "an": "LF (entspricht LFN)"
+      }
+    ],
+    "44018": [
+      {
+        "von": "LF (entspricht LFA)",
+        "an": "LF (entspricht LFN)"
+      }
+    ],
+    "44019": [
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "44020": [
+      {
+        "von": "LF",
+        "an": "NB"
+      }
+    ],
+    "44021": [
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "44022": [
+      {
+        "von": "Beteiligte wie bei Ursprungsnachricht",
+        "an": "Beteiligte wie bei Ursprungsnachricht"
+      }
+    ],
+    "44023": [
+      {
+        "von": "Empfänger einer Stornierungsanfrage",
+        "an": "Sender einer Stornierungsanfrage"
+      }
+    ],
+    "44024": [
+      {
+        "von": "Empfänger einer Stornierungsanfrage",
+        "an": "Sender einer Stornierungsanfrage"
+      }
+    ],
+    "44035": [
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "44036": [
+      {
+        "von": "NB",
+        "an": "LF (entspricht LFN)"
+      }
+    ],
+    "44037": [
+      {
+        "von": "NB",
+        "an": "LF (entspricht LFA)"
+      }
+    ],
+    "44038": [
+      {
+        "von": "NB",
+        "an": "LF (zukünftige LF)"
+      }
+    ],
+    "44039": [
+      {
+        "von": "MSBN",
+        "an": "MSBA"
+      }
+    ],
+    "44040": [
+      {
+        "von": "MSBA",
+        "an": "MSBN"
+      }
+    ],
+    "44041": [
+      {
+        "von": "MSBA",
+        "an": "MSBN"
+      }
+    ],
+    "44042": [
+      {
+        "von": "MSBN",
+        "an": "NB"
+      }
+    ],
+    "44043": [
+      {
+        "von": "NB",
+        "an": "MSBN"
+      }
+    ],
+    "44044": [
+      {
+        "von": "NB",
+        "an": "MSBN"
+      }
+    ],
+    "44051": [
+      {
+        "von": "MSBA",
+        "an": "NB"
+      }
+    ],
+    "44052": [
+      {
+        "von": "NB",
+        "an": "MSBA"
+      }
+    ],
+    "44053": [
+      {
+        "von": "NB",
+        "an": "MSBA"
+      }
+    ],
+    "44060": [
+      {
+        "von": "NB",
+        "an": "MSB (Strom /Gas)"
+      }
+    ],
+    "44101": [
+      {
+        "von": "NB (entspricht NBN)",
+        "an": "MSB"
+      }
+    ],
+    "44102": [
+      {
+        "von": "NB (entspricht NBN)",
+        "an": "MSB"
+      }
+    ],
+    "44103": [
+      {
+        "von": "NB (entspricht NBN)",
+        "an": "LF"
+      }
+    ],
+    "44104": [
+      {
+        "von": "NB (entspricht NBN)",
+        "an": "LF"
+      }
+    ],
+    "44105": [
+      {
+        "von": "LF",
+        "an": "NB (entspricht NBN)"
+      }
+    ],
+    "44109": [
+      {
+        "von": "LF",
+        "an": "NB"
+      }
+    ],
+    "44111": [
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "44112": [
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "NB (Verantwortlicher)",
+        "an": "LF (weiterer LF als Berechtigter)"
+      }
+    ],
+    "44113": [
+      {
+        "von": "NB",
+        "an": "MSB"
+      },
+      {
+        "von": "NB",
+        "an": "MSBA"
+      },
+      {
+        "von": "NB (Verantwortlicher)",
+        "an": "MSB (Berechtigter)"
+      }
+    ],
+    "44115": [
+      {
+        "von": "LF",
+        "an": "NB"
+      },
+      {
+        "von": "LF (weiterer LF als Berechtigter)",
+        "an": "NB (Verantwortlicher)"
+      },
+      {
+        "von": "MSB",
+        "an": "NB"
+      },
+      {
+        "von": "MSB (Berechtigter)",
+        "an": "NB (Verantwortlicher)"
+      }
+    ],
+    "44116": [
+      {
+        "von": "MSB",
+        "an": "NB"
+      }
+    ],
+    "44117": [
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "NB (Verteiler)",
+        "an": "LF (weiterer LF als Berechtigter)"
+      }
+    ],
+    "44119": [
+      {
+        "von": "LF",
+        "an": "NB"
+      },
+      {
+        "von": "LF (weiterer LF als Berechtigter)",
+        "an": "NB (Verteiler)"
+      },
+      {
+        "von": "NB",
+        "an": "MSB"
+      }
+    ],
+    "44120": [
+      {
+        "von": "LF",
+        "an": "NB"
+      }
+    ],
+    "44121": [
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "44123": [
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "NB (Verantwortlicher)",
+        "an": "LF (weiterer LF als Berechtigter)"
+      }
+    ],
+    "44124": [
+      {
+        "von": "LF",
+        "an": "NB"
+      },
+      {
+        "von": "LF (weiterer LF als Berechtigter)",
+        "an": "NB (Verantwortlicher)"
+      }
+    ],
+    "44137": [
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "44138": [
+      {
+        "von": "LF",
+        "an": "NB"
+      }
+    ],
+    "44139": [
+      {
+        "von": "LF",
+        "an": "NB"
+      },
+      {
+        "von": "LF (Berechtigter)",
+        "an": "NB (Verantwortlicher)"
+      }
+    ],
+    "44140": [
+      {
+        "von": "MSB",
+        "an": "NB"
+      }
+    ],
+    "44142": [
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "NB",
+        "an": "MSB"
+      },
+      {
+        "von": "NB (Verantwortlicher)",
+        "an": "LF (Berechtigter)"
+      }
+    ],
+    "44143": [
+      {
+        "von": "LF (Berechtigter)",
+        "an": "NB (Verteiler)"
+      }
+    ],
+    "44145": [
+      {
+        "von": "NB (Verteiler)",
+        "an": "LF (Berechtigter)"
+      }
+    ],
+    "44146": [
+      {
+        "von": "NB (Verteiler)",
+        "an": "LF (Berechtigter)"
+      }
+    ],
+    "44147": [
+      {
+        "von": "NB (Verteiler)",
+        "an": "MSB (Berechtigter)"
+      }
+    ],
+    "44148": [
+      {
+        "von": "NB",
+        "an": "MSB"
+      }
+    ],
+    "44149": [
+      {
+        "von": "MSB",
+        "an": "NB"
+      },
+      {
+        "von": "MSB (Berechtigter)",
+        "an": "NB (Verteiler)"
+      }
+    ],
+    "44150": [
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "44151": [
+      {
+        "von": "LF",
+        "an": "NB"
+      }
+    ],
+    "44152": [
+      {
+        "von": "LF",
+        "an": "NB"
+      }
+    ],
+    "44156": [
+      {
+        "von": "LF (Berechtigter)",
+        "an": "NB (Verantwortlicher)"
+      }
+    ],
+    "44157": [
+      {
+        "von": "NB (Verantwortlicher)",
+        "an": "LF (Berechtigter)"
+      }
+    ],
+    "44159": [
+      {
+        "von": "MSB",
+        "an": "NB"
+      }
+    ],
+    "44160": [
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "NB (Verteiler)",
+        "an": "LF (weiterer LF als Berechtigter)"
+      }
+    ],
+    "44161": [
+      {
+        "von": "LF",
+        "an": "NB"
+      },
+      {
+        "von": "LF (weiterer LF als Berechtigter)",
+        "an": "NB (Verteiler)"
+      },
+      {
+        "von": "NB",
+        "an": "MSB"
+      }
+    ],
+    "44162": [
+      {
+        "von": "LF (Berechtigter)",
+        "an": "NB (Verteiler)"
+      }
+    ],
+    "44163": [
+      {
+        "von": "NB (Verteiler)",
+        "an": "LF (Berechtigter)"
+      }
+    ],
+    "44164": [
+      {
+        "von": "NB (Verteiler)",
+        "an": "LF (Berechtigter)"
+      }
+    ],
+    "44165": [
+      {
+        "von": "NB (Verteiler)",
+        "an": "MSB (Berechtigter)"
+      }
+    ],
+    "44166": [
+      {
+        "von": "NB",
+        "an": "MSB"
+      }
+    ],
+    "44167": [
+      {
+        "von": "MSB",
+        "an": "NB"
+      },
+      {
+        "von": "MSB (Berechtigter)",
+        "an": "NB (Verteiler)"
+      }
+    ],
+    "44168": [
+      {
+        "von": "NB",
+        "an": "gMSB"
+      }
+    ],
+    "44169": [
+      {
+        "von": "gMSB",
+        "an": "NB"
+      }
+    ],
+    "44170": [
+      {
+        "von": "gMSB",
+        "an": "NB"
+      }
+    ],
+    "44175": [
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "44176": [
+      {
+        "von": "LF",
+        "an": "NB"
+      }
+    ],
+    "44180": [
+      {
+        "von": "LF (Berechtigter)",
+        "an": "NB (Verantwortlicher)"
+      }
+    ],
+    "44181": [
+      {
+        "von": "NB (Verantwortlicher)",
+        "an": "LF (Berechtigter)"
+      }
+    ],
+    "44182": [
+      {
+        "von": "NB (Verantwortlicher)",
+        "an": "LF (Berechtigter)"
+      }
+    ],
+    "44183": [
+      {
+        "von": "NB",
+        "an": "MSB"
+      }
+    ],
+    "55001": [
+      {
+        "von": "LFN",
+        "an": "NB"
+      }
+    ],
+    "55002": [
+      {
+        "von": "NB",
+        "an": "LFN"
+      }
+    ],
+    "55003": [
+      {
+        "von": "NB",
+        "an": "LFN"
+      }
+    ],
+    "55004": [
+      {
+        "von": "LF",
+        "an": "NB"
+      }
+    ],
+    "55005": [
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "55006": [
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "55007": [
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "55008": [
+      {
+        "von": "LF",
+        "an": "NB"
+      }
+    ],
+    "55009": [
+      {
+        "von": "LF",
+        "an": "NB"
+      }
+    ],
+    "55010": [
+      {
+        "von": "NB",
+        "an": "LFA"
+      }
+    ],
+    "55011": [
+      {
+        "von": "LFA",
+        "an": "NB"
+      }
+    ],
+    "55012": [
+      {
+        "von": "LFA",
+        "an": "NB"
+      }
+    ],
+    "55013": [
+      {
+        "von": "NB",
+        "an": "LF (Notiz \"entspricht E/G\")"
+      }
+    ],
+    "55014": [
+      {
+        "von": "LF (Notiz \"entspricht E/G\")",
+        "an": "NB"
+      }
+    ],
+    "55015": [
+      {
+        "von": "LF (Notiz \"entspricht E/G\")",
+        "an": "NB"
+      }
+    ],
+    "55016": [
+      {
+        "von": "LFN",
+        "an": "LFA"
+      }
+    ],
+    "55017": [
+      {
+        "von": "LFA",
+        "an": "LFN"
+      }
+    ],
+    "55018": [
+      {
+        "von": "LFA",
+        "an": "LFN"
+      }
+    ],
+    "55022": [
+      {
+        "von": "Beteiligte wie bei Ursprungsnachricht",
+        "an": "Beteiligte wie bei Ursprungsnachricht"
+      }
+    ],
+    "55023": [
+      {
+        "von": "Empfänger einer Stornierungsanfrage",
+        "an": "Sender einer Stornierungsanfrage"
+      }
+    ],
+    "55024": [
+      {
+        "von": "Empfänger einer Stornierungsanfrage",
+        "an": "Sender einer Stornierungsanfrage"
+      }
+    ],
+    "55035": [
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "55036": [
+      {
+        "von": "NB",
+        "an": "LFN"
+      }
+    ],
+    "55037": [
+      {
+        "von": "NB",
+        "an": "LFA"
+      }
+    ],
+    "55038": [
+      {
+        "von": "NB",
+        "an": "LFZ"
+      }
+    ],
+    "55039": [
+      {
+        "von": "MSB (entspricht MSBN am Objekt Messlokation)",
+        "an": "MSB (entspricht MSBA am Objekt Messlokation)"
+      }
+    ],
+    "55040": [
+      {
+        "von": "MSB (entspricht MSBA am Objekt Messlokation)",
+        "an": "MSB (entspricht MSBN am Objekt Messlokation)"
+      }
+    ],
+    "55041": [
+      {
+        "von": "MSB (entspricht MSBA am Objekt Messlokation)",
+        "an": "MSB (entspricht MSBN am Objekt Messlokation)"
+      }
+    ],
+    "55042": [
+      {
+        "von": "MSBN",
+        "an": "NB"
+      }
+    ],
+    "55043": [
+      {
+        "von": "NB",
+        "an": "MSBN"
+      }
+    ],
+    "55044": [
+      {
+        "von": "NB",
+        "an": "MSBN"
+      }
+    ],
+    "55051": [
+      {
+        "von": "MSB (entspricht MSBA am Objekt Messlokation)",
+        "an": "NB"
+      }
+    ],
+    "55052": [
+      {
+        "von": "NB",
+        "an": "MSB (entspricht MSBA am Objekt Messlokation)"
+      }
+    ],
+    "55053": [
+      {
+        "von": "NB",
+        "an": "MSB (entspricht MSBA am Objekt Messlokation)"
+      }
+    ],
+    "55060": [
+      {
+        "von": "NB",
+        "an": "MSB"
+      }
+    ],
+    "55062": [
+      {
+        "von": "BIKO",
+        "an": "BKV"
+      },
+      {
+        "von": "BIKO",
+        "an": "NB"
+      },
+      {
+        "von": "BIKO",
+        "an": "ÜNB"
+      },
+      {
+        "von": "NB",
+        "an": "BIKO"
+      },
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "NB (LPB)",
+        "an": "ÜNB"
+      },
+      {
+        "von": "NB (verantwortlicher NB)",
+        "an": "BIKO"
+      },
+      {
+        "von": "NB (verantwortlicher NB)",
+        "an": "NB (benachbarter NB)"
+      },
+      {
+        "von": "ÜNB",
+        "an": "BIKO"
+      },
+      {
+        "von": "ÜNB",
+        "an": "BKV"
+      },
+      {
+        "von": "ÜNB",
+        "an": "LF"
+      },
+      {
+        "von": "ÜNB",
+        "an": "NB"
+      }
+    ],
+    "55063": [
+      {
+        "von": "BIKO",
+        "an": "BKV"
+      },
+      {
+        "von": "BIKO",
+        "an": "NB"
+      },
+      {
+        "von": "BIKO",
+        "an": "ÜNB"
+      },
+      {
+        "von": "NB",
+        "an": "BIKO"
+      },
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "NB (LPB)",
+        "an": "ÜNB"
+      },
+      {
+        "von": "NB (verantwortlicher NB)",
+        "an": "BIKO"
+      },
+      {
+        "von": "NB (verantwortlicher NB)",
+        "an": "NB (benachbarter NB)"
+      },
+      {
+        "von": "ÜNB",
+        "an": "BIKO"
+      },
+      {
+        "von": "ÜNB",
+        "an": "BKV"
+      },
+      {
+        "von": "ÜNB",
+        "an": "LF"
+      },
+      {
+        "von": "ÜNB",
+        "an": "NB"
+      }
+    ],
+    "55064": [
+      {
+        "von": "BIKO",
+        "an": "NB"
+      },
+      {
+        "von": "BIKO",
+        "an": "NB (verantwortlicher NB)"
+      },
+      {
+        "von": "BIKO",
+        "an": "ÜNB"
+      },
+      {
+        "von": "NB (benachbarter NB)",
+        "an": "NB (verantwortlicher NB)"
+      }
+    ],
+    "55065": [
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "ÜNB",
+        "an": "LF"
+      }
+    ],
+    "55066": [
+      {
+        "von": "LF",
+        "an": "NB"
+      },
+      {
+        "von": "LF",
+        "an": "ÜNB"
+      }
+    ],
+    "55067": [
+      {
+        "von": "NB",
+        "an": "BKV"
+      },
+      {
+        "von": "ÜNB",
+        "an": "BKV"
+      }
+    ],
+    "55069": [
+      {
+        "von": "BIKO",
+        "an": "NB"
+      },
+      {
+        "von": "BIKO",
+        "an": "ÜNB"
+      }
+    ],
+    "55070": [
+      {
+        "von": "BIKO",
+        "an": "BKV"
+      }
+    ],
+    "55071": [
+      {
+        "von": "BKV",
+        "an": "NB"
+      }
+    ],
+    "55072": [
+      {
+        "von": "BKV",
+        "an": "NB"
+      }
+    ],
+    "55073": [
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "NB",
+        "an": "MSB"
+      }
+    ],
+    "55074": [
+      {
+        "von": "NB",
+        "an": "RB HKN-R"
+      }
+    ],
+    "55075": [
+      {
+        "von": "NB",
+        "an": "RB HKN-R"
+      }
+    ],
+    "55076": [
+      {
+        "von": "RB HKN-R",
+        "an": "NB"
+      }
+    ],
+    "55077": [
+      {
+        "von": "LFN",
+        "an": "NB"
+      }
+    ],
+    "55078": [
+      {
+        "von": "NB",
+        "an": "LFN"
+      }
+    ],
+    "55080": [
+      {
+        "von": "NB",
+        "an": "LFN"
+      }
+    ],
+    "55095": [
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "55109": [
+      {
+        "von": "LF",
+        "an": "NB"
+      }
+    ],
+    "55110": [
+      {
+        "von": "LF",
+        "an": "MSB"
+      }
+    ],
+    "55126": [
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "NB (entspricht NBA)",
+        "an": "NB (entspricht NBN)"
+      }
+    ],
+    "55136": [
+      {
+        "von": "MSB",
+        "an": "LF"
+      }
+    ],
+    "55137": [
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "55156": [
+      {
+        "von": "LF",
+        "an": "NB"
+      }
+    ],
+    "55168": [
+      {
+        "von": "NB",
+        "an": "MSB (entspricht gMSB am Objekt Messlokation)"
+      }
+    ],
+    "55169": [
+      {
+        "von": "MSB (entspricht gMSB am Objekt Messlokation)",
+        "an": "NB"
+      }
+    ],
+    "55170": [
+      {
+        "von": "MSB (entspricht gMSB am Objekt Messlokation)",
+        "an": "NB"
+      }
+    ],
+    "55173": [
+      {
+        "von": "NB",
+        "an": "MSB"
+      }
+    ],
+    "55175": [
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "55177": [
+      {
+        "von": "MSB",
+        "an": "NB"
+      }
+    ],
+    "55180": [
+      {
+        "von": "LF",
+        "an": "NB"
+      }
+    ],
+    "55194": [
+      {
+        "von": "NB (Strom)",
+        "an": "MSB (Gas)"
+      }
+    ],
+    "55195": [
+      {
+        "von": "ÜNB",
+        "an": "NB"
+      }
+    ],
+    "55196": [
+      {
+        "von": "NB",
+        "an": "ÜNB"
+      }
+    ],
+    "55197": [
+      {
+        "von": "NB (ANB)",
+        "an": "ÜNB"
+      }
+    ],
+    "55198": [
+      {
+        "von": "NB (ANB)",
+        "an": "ÜNB"
+      }
+    ],
+    "55199": [
+      {
+        "von": "NB (ANB)",
+        "an": "LF"
+      }
+    ],
+    "55200": [
+      {
+        "von": "NB (ANB)",
+        "an": "LF"
+      }
+    ],
+    "55201": [
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "55202": [
+      {
+        "von": "LF",
+        "an": "NB"
+      }
+    ],
+    "55203": [
+      {
+        "von": "NB (ANB)",
+        "an": "BIKO"
+      }
+    ],
+    "55204": [
+      {
+        "von": "BIKO",
+        "an": "NB (ANB)"
+      }
+    ],
+    "55205": [
+      {
+        "von": "BIKO",
+        "an": "BKV (des LF)"
+      }
+    ],
+    "55206": [
+      {
+        "von": "NB (ANB)",
+        "an": "BIKO"
+      }
+    ],
+    "55207": [
+      {
+        "von": "BIKO",
+        "an": "NB (ANB)"
+      }
+    ],
+    "55208": [
+      {
+        "von": "BIKO",
+        "an": "BKV (des LF)"
+      }
+    ],
+    "55209": [
+      {
+        "von": "NB (ANB)",
+        "an": "BIKO"
+      }
+    ],
+    "55210": [
+      {
+        "von": "BIKO",
+        "an": "NB (ANB)"
+      }
+    ],
+    "55211": [
+      {
+        "von": "BIKO",
+        "an": "BKV (des anfNB)"
+      }
+    ],
+    "55212": [
+      {
+        "von": "NB (ANB)",
+        "an": "BIKO"
+      }
+    ],
+    "55213": [
+      {
+        "von": "BIKO",
+        "an": "NB (ANB)"
+      }
+    ],
+    "55214": [
+      {
+        "von": "BIKO",
+        "an": "BKV (des anfNB)"
+      }
+    ],
+    "55218": [
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "NB (entspricht NBA)",
+        "an": "NB (entspricht NBN)"
+      }
+    ],
+    "55220": [
+      {
+        "von": "LF",
+        "an": "NB"
+      }
+    ],
+    "55223": [
+      {
+        "von": "ÜNB",
+        "an": "NB"
+      }
+    ],
+    "55224": [
+      {
+        "von": "NB",
+        "an": "ÜNB"
+      }
+    ],
+    "55225": [
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "NB (entspricht NBA)",
+        "an": "NB (entspricht NBN)"
+      }
+    ],
+    "55227": [
+      {
+        "von": "LF",
+        "an": "NB"
+      }
+    ],
+    "55230": [
+      {
+        "von": "LF",
+        "an": "NB"
+      }
+    ],
+    "55232": [
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "55235": [
+      {
+        "von": "NB (verantwortlicher NB der NGZ)",
+        "an": "NB (benachbarter NB)"
+      },
+      {
+        "von": "NB (verantwortlicher NB der NGZ)",
+        "an": "ÜNB"
+      }
+    ],
+    "55236": [
+      {
+        "von": "NB (verantwortlicher NB der NGZ)",
+        "an": "NB (benachbarter NB)"
+      },
+      {
+        "von": "NB (verantwortlicher NB der NGZ)",
+        "an": "ÜNB"
+      }
+    ],
+    "55237": [
+      {
+        "von": "NB (benachbarter NB)",
+        "an": "NB (verantwortlicher NB der NGZ)"
+      }
+    ],
+    "55238": [
+      {
+        "von": "NB (LPB)",
+        "an": "NB (VNB)"
+      }
+    ],
+    "55239": [
+      {
+        "von": "NB (VNB)",
+        "an": "NB (LPB)"
+      }
+    ],
+    "55240": [
+      {
+        "von": "NB (VNB)",
+        "an": "LF"
+      }
+    ],
+    "55241": [
+      {
+        "von": "LF",
+        "an": "NB (VNB)"
+      }
+    ],
+    "55242": [
+      {
+        "von": "NB (LPB)",
+        "an": "NB (VNB)"
+      }
+    ],
+    "55243": [
+      {
+        "von": "NB (VNB)",
+        "an": "NB (LPB)"
+      }
+    ],
+    "55553": [
+      {
+        "von": "MSB",
+        "an": "LF"
+      },
+      {
+        "von": "MSB",
+        "an": "NB"
+      },
+      {
+        "von": "MSB",
+        "an": "weiterer MSB"
+      }
+    ],
+    "55555": [
+      {
+        "von": "LF",
+        "an": "MSB"
+      },
+      {
+        "von": "NB",
+        "an": "MSB"
+      },
+      {
+        "von": "weiterer MSB",
+        "an": "MSB"
+      }
+    ],
+    "55557": [
+      {
+        "von": "MSB",
+        "an": "NB"
+      }
+    ],
+    "55559": [
+      {
+        "von": "NB",
+        "an": "MSB"
+      }
+    ],
+    "55600": [
+      {
+        "von": "LF",
+        "an": "NB"
+      }
+    ],
+    "55601": [
+      {
+        "von": "LF",
+        "an": "NB"
+      }
+    ],
+    "55602": [
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "55603": [
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "55604": [
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "55605": [
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "55607": [
+      {
+        "von": "NB",
+        "an": "LFN"
+      },
+      {
+        "von": "NB",
+        "an": "LFN (Notiz \"LF des Unternehmens Netzbetreiber\")"
+      }
+    ],
+    "55608": [
+      {
+        "von": "LFN",
+        "an": "NB"
+      },
+      {
+        "von": "LFN (Notiz \"LF des Unternehmens Netzbetreiber\")",
+        "an": "NB"
+      }
+    ],
+    "55609": [
+      {
+        "von": "LFN",
+        "an": "NB"
+      },
+      {
+        "von": "LFN (Notiz \"LF des Unternehmens Netzbetreiber\")",
+        "an": "NB"
+      }
+    ],
+    "55611": [
+      {
+        "von": "NB",
+        "an": "MSB"
+      },
+      {
+        "von": "NB",
+        "an": "MSBZ"
+      }
+    ],
+    "55613": [
+      {
+        "von": "NB",
+        "an": "ÜNB"
+      }
+    ],
+    "55614": [
+      {
+        "von": "ÜNB",
+        "an": "NB"
+      }
+    ],
+    "55615": [
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "NB (entspricht NBA)",
+        "an": "NB (entspricht NBN)"
+      }
+    ],
+    "55616": [
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "NB (entspricht NBA)",
+        "an": "NB (entspricht NBN)"
+      }
+    ],
+    "55617": [
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "NB (entspricht NBA)",
+        "an": "NB (entspricht NBN)"
+      }
+    ],
+    "55618": [
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "NB (entspricht NBA)",
+        "an": "NB (entspricht NBN)"
+      }
+    ],
+    "55619": [
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "NB (entspricht NBA)",
+        "an": "NB (entspricht NBN)"
+      }
+    ],
+    "55620": [
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "NB (entspricht NBA)",
+        "an": "NB (entspricht NBN)"
+      }
+    ],
+    "55621": [
+      {
+        "von": "LF",
+        "an": "NB"
+      }
+    ],
+    "55622": [
+      {
+        "von": "LF",
+        "an": "NB"
+      }
+    ],
+    "55623": [
+      {
+        "von": "LF",
+        "an": "NB"
+      }
+    ],
+    "55624": [
+      {
+        "von": "LF",
+        "an": "NB"
+      }
+    ],
+    "55625": [
+      {
+        "von": "LF",
+        "an": "NB"
+      }
+    ],
+    "55626": [
+      {
+        "von": "LF",
+        "an": "NB"
+      }
+    ],
+    "55627": [
+      {
+        "von": "NB",
+        "an": "MSB"
+      }
+    ],
+    "55628": [
+      {
+        "von": "NB",
+        "an": "MSB"
+      }
+    ],
+    "55629": [
+      {
+        "von": "NB",
+        "an": "MSB"
+      }
+    ],
+    "55630": [
+      {
+        "von": "NB",
+        "an": "MSB"
+      }
+    ],
+    "55632": [
+      {
+        "von": "NB",
+        "an": "MSB"
+      }
+    ],
+    "55633": [
+      {
+        "von": "MSB",
+        "an": "NB"
+      }
+    ],
+    "55634": [
+      {
+        "von": "MSB",
+        "an": "NB"
+      }
+    ],
+    "55635": [
+      {
+        "von": "MSB",
+        "an": "NB"
+      }
+    ],
+    "55636": [
+      {
+        "von": "MSB",
+        "an": "NB"
+      }
+    ],
+    "55638": [
+      {
+        "von": "MSB",
+        "an": "NB"
+      }
+    ],
+    "55639": [
+      {
+        "von": "MSB",
+        "an": "NB"
+      }
+    ],
+    "55640": [
+      {
+        "von": "MSB",
+        "an": "NB"
+      }
+    ],
+    "55641": [
+      {
+        "von": "MSB",
+        "an": "NB"
+      }
+    ],
+    "55642": [
+      {
+        "von": "MSB",
+        "an": "NB"
+      }
+    ],
+    "55643": [
+      {
+        "von": "MSB",
+        "an": "NB"
+      }
+    ],
+    "55644": [
+      {
+        "von": "NB",
+        "an": "MSB"
+      }
+    ],
+    "55645": [
+      {
+        "von": "NB",
+        "an": "MSB"
+      }
+    ],
+    "55646": [
+      {
+        "von": "NB",
+        "an": "MSB"
+      }
+    ],
+    "55647": [
+      {
+        "von": "NB",
+        "an": "MSB"
+      }
+    ],
+    "55648": [
+      {
+        "von": "NB",
+        "an": "MSB"
+      }
+    ],
+    "55649": [
+      {
+        "von": "MSB",
+        "an": "LF"
+      }
+    ],
+    "55650": [
+      {
+        "von": "MSB",
+        "an": "LF"
+      }
+    ],
+    "55651": [
+      {
+        "von": "MSB",
+        "an": "LF"
+      }
+    ],
+    "55652": [
+      {
+        "von": "MSB",
+        "an": "LF"
+      }
+    ],
+    "55653": [
+      {
+        "von": "MSB",
+        "an": "LF"
+      }
+    ],
+    "55654": [
+      {
+        "von": "LF",
+        "an": "MSB"
+      }
+    ],
+    "55655": [
+      {
+        "von": "LF",
+        "an": "MSB"
+      }
+    ],
+    "55656": [
+      {
+        "von": "LF",
+        "an": "MSB"
+      }
+    ],
+    "55657": [
+      {
+        "von": "LF",
+        "an": "MSB"
+      }
+    ],
+    "55658": [
+      {
+        "von": "LF",
+        "an": "MSB"
+      }
+    ],
+    "55659": [
+      {
+        "von": "MSB",
+        "an": "weiterer MSB"
+      }
+    ],
+    "55660": [
+      {
+        "von": "MSB",
+        "an": "weiterer MSB"
+      }
+    ],
+    "55661": [
+      {
+        "von": "MSB",
+        "an": "weiterer MSB"
+      }
+    ],
+    "55662": [
+      {
+        "von": "MSB",
+        "an": "weiterer MSB"
+      }
+    ],
+    "55663": [
+      {
+        "von": "MSB",
+        "an": "weiterer MSB"
+      }
+    ],
+    "55664": [
+      {
+        "von": "weiterer MSB",
+        "an": "MSB"
+      }
+    ],
+    "55665": [
+      {
+        "von": "weiterer MSB",
+        "an": "MSB"
+      }
+    ],
+    "55666": [
+      {
+        "von": "weiterer MSB",
+        "an": "MSB"
+      }
+    ],
+    "55667": [
+      {
+        "von": "weiterer MSB",
+        "an": "MSB"
+      }
+    ],
+    "55669": [
+      {
+        "von": "weiterer MSB",
+        "an": "MSB"
+      }
+    ],
+    "55670": [
+      {
+        "von": "NB",
+        "an": "ÜNB"
+      }
+    ],
+    "55671": [
+      {
+        "von": "ÜNB",
+        "an": "NB"
+      }
+    ],
+    "55672": [
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "NB (entspricht NBA)",
+        "an": "NB (entspricht NBN)"
+      }
+    ],
+    "55673": [
+      {
+        "von": "LF",
+        "an": "NB"
+      }
+    ],
+    "55674": [
+      {
+        "von": "NB",
+        "an": "ÜNB"
+      }
+    ],
+    "55675": [
+      {
+        "von": "ÜNB",
+        "an": "NB"
+      }
+    ],
+    "55684": [
+      {
+        "von": "MSB",
+        "an": "ÜNB"
+      }
+    ],
+    "55685": [
+      {
+        "von": "ÜNB",
+        "an": "MSB"
+      }
+    ],
+    "55686": [
+      {
+        "von": "MSB",
+        "an": "ÜNB"
+      }
+    ],
+    "55687": [
+      {
+        "von": "ÜNB",
+        "an": "MSB"
+      }
+    ],
+    "55688": [
+      {
+        "von": "NB",
+        "an": "ÜNB"
+      }
+    ],
+    "55689": [
+      {
+        "von": "ÜNB",
+        "an": "NB"
+      }
+    ],
+    "55690": [
+      {
+        "von": "NB (entspricht NBA)",
+        "an": "NB (entspricht NBN)"
+      }
+    ],
+    "55691": [
+      {
+        "von": "NB",
+        "an": "LF"
+      },
+      {
+        "von": "NB",
+        "an": "MSB"
+      },
+      {
+        "von": "NB",
+        "an": "ÜNB"
+      },
+      {
+        "von": "NB (entspricht NBA)",
+        "an": "NB (entspricht NBN)"
+      }
+    ],
+    "55692": [
+      {
+        "von": "LF",
+        "an": "NB"
+      },
+      {
+        "von": "MSB",
+        "an": "NB"
+      },
+      {
+        "von": "ÜNB",
+        "an": "NB"
+      }
+    ],
+    "55693": [
+      {
+        "von": "LF",
+        "an": "NB"
+      }
+    ],
+    "55694": [
+      {
+        "von": "NB",
+        "an": "LF"
+      }
+    ],
+    "70095": [
+      {
+        "von": "NB",
+        "an": "MGV"
+      }
+    ],
+    "70096": [
+      {
+        "von": "NB",
+        "an": "MGV"
+      }
+    ]
   }
 }

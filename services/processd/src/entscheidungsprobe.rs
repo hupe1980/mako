@@ -252,10 +252,30 @@ pub struct RehearseDecisionParams {
     pub abrechnungsintervall_monate: Option<u8>,
     /// E/G EnFG basis.
     pub enfg: Option<String>,
-    /// Complete Messlokation master data for a 55169/44169 assignment confirmation.
+    /// Vorjahresverbrauch in kWh a held Bestätigung Kündigung owes.
+    pub vorjahresverbrauch_kwh: Option<u64>,
+    /// The sender's record of the Messlokation on the Bestätigung of a
+    /// Kündigung, an Anmeldung or a Verpflichtungsanfrage MSB.
     #[serde(default)]
     #[schemars(with = "Option<std::collections::BTreeMap<String, serde_json::Value>>")]
     pub stammdaten: Option<mako_engine::payload::Stammdaten>,
+    /// The Messlokation an MSB-Wechsel answer is about, where the order named
+    /// only the Gerät or an address and the entry lists `melo_id` among the
+    /// facts it still needs.
+    pub melo_id: Option<String>,
+    /// The end of supply an Ablehnung Kündigung says is already confirmed,
+    /// `YYYY-MM-DD` (`SG4 DTM+Z05` / `DTM+Z06`).
+    pub bestaetigtes_ende: Option<String>,
+    /// Whom that end was confirmed to: `kunde` or `lieferant`.
+    pub bestaetigt_gegenueber: Option<String>,
+    /// The date an MSB-Wechsel answer under `Z01`, `Z12` or `Z14` names, or
+    /// the date a refused Kündigung could still be given to, `YYYY-MM-DD`.
+    pub abweichender_termin: Option<String>,
+    /// The contract's Kündigungsfrist a Kündigung refused for
+    /// Vertragsbindung states: `ZZRB` (`03MQ`). On a Kündigung MSB a Frist
+    /// ending in `T` adds the day it runs to (`03MT+0930`); on a supply
+    /// contract that day is `abweichender_termin`.
+    pub kuendigungsfrist: Option<String>,
 }
 
 #[rmcp::tool_router(router = decision_probe_tool_router, vis = "pub(crate)")]
@@ -304,7 +324,13 @@ impl crate::mcp_server::ProcessdMcpHandler {
             versorgungsart: p.versorgungsart,
             abrechnungsintervall_monate: p.abrechnungsintervall_monate,
             enfg: p.enfg,
+            vorjahresverbrauch_kwh: p.vorjahresverbrauch_kwh,
             stammdaten: p.stammdaten,
+            melo_id: p.melo_id,
+            bestaetigtes_ende: p.bestaetigtes_ende,
+            bestaetigt_gegenueber: p.bestaetigt_gegenueber,
+            abweichender_termin: p.abweichender_termin,
+            kuendigungsfrist: p.kuendigungsfrist,
             ..OperatorAnswer::default()
         };
         serde_json::to_value(rehearse(&entry, p.freigeben, &operator))

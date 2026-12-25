@@ -681,7 +681,9 @@ pub fn wim_registry(received_at: time::OffsetDateTime) -> AdapterRegistry<WimDev
                     })
                     .unwrap_or(""),
             );
-            // RFF+MG identifies the meter. RFF+Z13 identifies the process.
+            // RFF+MG identifies the meter, or on an MSB-Wechsel order the
+            // Zähleinrichtungsdaten (SG8 SEQ+Z03 SG10 CAV+Z30). RFF+Z13
+            // identifies the process.
             let device_id = DeviceId::new(
                 u.transactions()
                     .first()
@@ -690,12 +692,30 @@ pub fn wim_registry(received_at: time::OffsetDateTime) -> AdapterRegistry<WimDev
                             .iter()
                             .flat_map(|seq| &seq.references)
                             .find(|r| r.qualifier == "MG")
+                            .and_then(|r| r.reference.as_deref())
+                            .or_else(|| t.sequences.iter().find_map(|seq| seq.value("Z30")))
                     })
-                    .and_then(|r| r.reference.as_deref())
                     .unwrap_or(""),
             );
 
             Ok(DeviceChangeCommand::ReceiveUtilmd {
+                // `DTM+471` and no `DTM+93`: the Kündigung asks for the next
+                // possible date, and is confirmed where a fixed one is refused
+                // (WiM Teil 1 Kap. 2.2.1).
+                naechstmoeglich: {
+                    use edi_energy::utilmd_codes::dtm;
+                    let states = |q| {
+                        super::sg4_dtm(u.transactions().first(), q)
+                            .is_some_and(|d| d.value.is_some())
+                    };
+                    states(dtm::ENDE_NAECHSTMOEGLICH) && !states(dtm::ENDE_ZUM)
+                },
+                beauftragung: msg.segments().iter().any(|s| {
+                    s.tag == "AGR"
+                        && s.component_str(0, 0) == Some("9")
+                        && s.component_str(0, 1) == Some("Z04")
+                }),
+
                 document_number: super::document_number(msg).unwrap_or_default().to_owned(),
                 pid,
                 sender: MarktpartnerCode::new(

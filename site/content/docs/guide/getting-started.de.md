@@ -1,11 +1,11 @@
 +++
 title = "Loslegen"
-description = "Ein Befehl bis zu einem laufenden, befüllten mako: `just dev` baut und startet jeden Dienst mit dem Desk und befüllt ein Stadtwerk; `just demo` startet die veröffentlichten Images ohne Rust."
+description = "mako mit einem Befehl starten: `just dev` baut alle Dienste und das Desk und befüllt ein Stadtwerk; `just demo` startet die fertigen Images ohne Rust."
 weight = 2
 
 [extra]
 translated_from = "content/docs/guide/getting-started.md"
-source_sha256 = "3c040c39cad5a3424cc96e54a5e0bf29838c6a1d1be33b985920b5ccc72e582f"
+source_sha256 = "f77b667def70eda04e88f3425d257f62b68edde6b5d32ae843ef0602f34cabc2"
 
 +++
 Zwei Befehle starten mako. Beide fahren dieselbe Welt hoch — die **Stadtwerke

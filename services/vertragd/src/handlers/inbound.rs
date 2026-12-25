@@ -114,9 +114,16 @@ pub async fn cloud_event(
             .await
             .map_err(ApiError::internal)?;
             if let Some(k) = component {
-                let outcome = checked_answer(&ce, &k.sparte, &k.lf_mp_id, AnswerKind::Anmeldung)?;
-                if matches!(k.status.as_str(), "ANGELEGT" | "ANGEMELDET") {
-                    apply_outcome(&ctx, &mut tx, &k, &outcome, Some(ce_id)).await?;
+                if k.storno_anmeldung.is_some() {
+                    antwort_nach_vertragsstornierung(&ctx, &mut tx, &k, &ce, ce_id).await?;
+                } else if ce["data"]["outcome"] == "cancelled" {
+                    anmeldung_storniert(&ctx, &mut tx, &k, &ce, ce_id).await?;
+                } else {
+                    let outcome =
+                        checked_answer(&ce, &k.sparte, &k.lf_mp_id, AnswerKind::Anmeldung)?;
+                    if matches!(k.status.as_str(), "ANGELEGT" | "ANGEMELDET") {
+                        apply_outcome(&ctx, &mut tx, &k, &outcome, Some(ce_id)).await?;
+                    }
                 }
             }
         }
@@ -126,6 +133,260 @@ pub async fn cloud_event(
         .await
         .map_err(|e| ApiError::Internal(e.into()))?;
     Ok(StatusCode::OK)
+}
+
+/// The receiver confirmed the Stornierung of a component's Anmeldung —
+/// UTILMD 55023 (Strom) or 44023 (Gas). No supply begins under the withdrawn
+/// Anmeldung, so a component still waiting on it ends `STORNIERT`, as under
+/// the contract's own Stornierung, the contract's status follows its
+/// components, and the end is announced once ([`storniert_melden`]). A
+/// component that already left that wait is left as it is.
+async fn anmeldung_storniert(
+    ctx: &Ctx,
+    tx: &mut sqlx::PgConnection,
+    k: &pg::VertragskomponenteRow,
+    ce: &serde_json::Value,
+    cause: &str,
+) -> ApiResult<()> {
+    let data = &ce["data"];
+    checked_cancellation(k, data)?;
+    if !matches!(k.status.as_str(), "ANGELEGT" | "ANGEMELDET") {
+        return Ok(());
+    }
+    if !pg::update_komponente_status(&mut *tx, k.id, "STORNIERT", None, None, None, None)
+        .await
+        .map_err(ApiError::Internal)?
+    {
+        return Ok(());
+    }
+    let alle = pg::list_komponenten(&mut *tx, k.vertrag_id)
+        .await
+        .map_err(ApiError::Internal)?;
+    let vertrag_status = pg::derive_vertrag_status(&alle);
+    pg::update_vertrag_status(&mut *tx, k.vertrag_id, ctx.tenant(), vertrag_status)
+        .await
+        .map_err(ApiError::Internal)?;
+    storniert_melden(
+        ctx,
+        tx,
+        k,
+        &alle,
+        Storniert {
+            anlass: events::StornierungsAnlass::Marktantwort,
+            antwortcode: data["antwortcode"].as_str().map(str::to_owned),
+            codeliste: data["codeliste"].as_str().map(str::to_owned),
+            cause: Some(cause),
+            vertrag_storniert: vertrag_status == "STORNIERT",
+        },
+    )
+    .await?;
+    // The contract may now be STORNIERT, which its own Stornierung refuses:
+    // a Kündigung still in force at the old supplier is named here or never.
+    let markiert = pg::storno_kuendigung_markieren(&mut *tx, k.id)
+        .await
+        .map_err(ApiError::Internal)?;
+    super::vertraege::marktprozesse_offen_melden(
+        tx,
+        ctx.tenant(),
+        markiert.as_slice(),
+        Some(cause),
+    )
+    .await?;
+    Ok(())
+}
+
+/// A confirmed Stornierung must name the component's Sparte — 55023 (Strom)
+/// or 44023 (Gas) — and, where it names a supplier, this one.
+fn checked_cancellation(k: &pg::VertragskomponenteRow, data: &serde_json::Value) -> ApiResult<()> {
+    let sparte = match data["pid"].as_u64() {
+        Some(55_023) => "STROM",
+        Some(44_023) => "GAS",
+        _ => return Err(invalid_answer()),
+    };
+    if sparte != k.sparte
+        || data["accepted"] != true
+        || data
+            .get("new_supplier")
+            .is_some_and(|lf| lf.as_str() != Some(k.lf_mp_id.as_str()))
+    {
+        return Err(invalid_answer());
+    }
+    Ok(())
+}
+
+/// The market answered an Anmeldung whose component the contract had already
+/// ended (`storno_anmeldung`). The component stays `STORNIERT` — the
+/// contract is over — and the answer is recorded on the mark and announced
+/// as `de.mako.vertrag.stornierung.marktprozess`: a confirmation leaves the
+/// Marktlokation zugeordnet with no contract, which a person resolves; a
+/// refusal or a confirmed Stornierung ends the market process. Answering 200
+/// without the record would drop the confirmation where nobody sees it.
+///
+/// An answer that does not move the mark records nothing, so a redelivery
+/// under a new event id announces nothing twice. The mark of the component's
+/// Kündigung beim Vorversorger is not touched.
+async fn antwort_nach_vertragsstornierung(
+    ctx: &Ctx,
+    tx: &mut sqlx::PgConnection,
+    k: &pg::VertragskomponenteRow,
+    ce: &serde_json::Value,
+    cause: &str,
+) -> ApiResult<()> {
+    let data = &ce["data"];
+    let (stand, antwortcode, codeliste) = if data["outcome"] == "cancelled" {
+        checked_cancellation(k, data)?;
+        (
+            events::StornoMarktprozess::Beendet,
+            data["antwortcode"].as_str().map(str::to_owned),
+            data["codeliste"].as_str().map(str::to_owned),
+        )
+    } else {
+        let outcome = checked_answer(ce, &k.sparte, &k.lf_mp_id, AnswerKind::Anmeldung)?;
+        let stand = if outcome.confirmed {
+            events::StornoMarktprozess::Bestaetigt
+        } else {
+            events::StornoMarktprozess::Beendet
+        };
+        (stand, outcome.antwortcode, outcome.antwort_codeliste)
+    };
+    let vorgang = events::Marktvorgang::Anmeldung;
+    if !pg::storno_marke_fortschreiben(&mut *tx, k.id, vorgang, stand)
+        .await
+        .map_err(ApiError::Internal)?
+    {
+        return Ok(());
+    }
+    events::storno_marktprozess_melden(
+        tx,
+        ctx.tenant(),
+        k,
+        events::Marktprozessstand {
+            vorgang,
+            stand,
+            antwortcode,
+            codeliste,
+            cause: Some(cause),
+        },
+    )
+    .await
+    .map_err(ApiError::Internal)
+}
+
+/// What one ended component's announcement carries beside the component.
+pub(super) struct Storniert<'a> {
+    pub anlass: events::StornierungsAnlass,
+    pub antwortcode: Option<String>,
+    pub codeliste: Option<String>,
+    /// The inbound event that caused the end, where one did.
+    pub cause: Option<&'a str>,
+    /// This component's end leaves the whole contract `STORNIERT`.
+    pub vertrag_storniert: bool,
+}
+
+/// Announce, in the caller's transaction, that component `k` ended
+/// `STORNIERT` before supply began: `de.mako.vertrag.lieferbeginn.storniert`
+/// as the order item's state for an ordered component and as the native
+/// payload otherwise. Where it leaves the whole contract `STORNIERT`
+/// (`vertrag_storniert`), the product's `cancelled` transition follows, on
+/// either route. A contract that ends `ABGELEHNT` — a component the market
+/// refused beside the ones ended here — announces no product transition:
+/// `product-lifecycle@1` as this service emits it has no state for a refused
+/// product, and its order reports the refusal.
+///
+/// `alle` is the contract's components as the update left them.
+pub(super) async fn storniert_melden(
+    ctx: &Ctx,
+    tx: &mut sqlx::PgConnection,
+    k: &pg::VertragskomponenteRow,
+    alle: &[pg::VertragskomponenteRow],
+    s: Storniert<'_>,
+) -> ApiResult<()> {
+    let fact = events::LieferbeginnStorniert {
+        vertrag: pg::vertraege::vertragsbezug(tx, k.vertrag_id, ctx.tenant())
+            .await
+            .map_err(ApiError::Internal)?,
+        komponente: events::Komponentenbezug {
+            komp_id: k.id,
+            sparte: k.sparte.clone(),
+            malo_id: k.malo_id.clone(),
+            lieferbeginn: k.lieferbeginn.to_string(),
+        },
+        anlass: s.anlass,
+        antwortcode: s.antwortcode,
+        codeliste: s.codeliste,
+    };
+    let order = if k.order_item_id.is_some() {
+        Some(
+            pg::bestellungen::fetch_bestellung_by_vertrag(&mut *tx, ctx.tenant(), k.vertrag_id)
+                .await
+                .map_err(ApiError::Internal)?
+                .ok_or_else(|| {
+                    ApiError::internal(anyhow::anyhow!("ordered component has no order"))
+                })?,
+        )
+    } else {
+        None
+    };
+    let mut envelopes = Vec::with_capacity(2);
+    envelopes.push(match &order {
+        Some(order) => events::market_order_event(
+            ctx.tenant(),
+            order,
+            alle,
+            k.malo_id.as_deref(),
+            s.cause,
+            fact.clone(),
+        )
+        .map_err(ApiError::Internal)?,
+        None => {
+            let event = events::typed_event(
+                k.vertrag_id,
+                ctx.tenant(),
+                &events::MarketWithdrawal::Native(fact.clone()),
+            )
+            .map_err(ApiError::internal)?;
+            match s.cause {
+                Some(cause) => event.extension("causationid", cause),
+                None => event,
+            }
+        }
+    });
+    if s.vertrag_storniert {
+        // `created` is the only state a contract can end `STORNIERT` from: a
+        // confirmed component makes it AKTIV or TEILERFUELLUNG, and neither
+        // the Stornierung nor the derived status leaves those for STORNIERT.
+        let product = events::product_transition(
+            tx,
+            ctx.tenant(),
+            k.vertrag_id,
+            mako_fristen::heute(),
+            events::PreviousState::Created,
+            fact,
+        )
+        .await
+        .map_err(ApiError::Internal)?;
+        let mut event = events::typed_event(
+            k.vertrag_id,
+            ctx.tenant(),
+            &events::MarketWithdrawal::Product(product),
+        )
+        .map_err(ApiError::internal)?
+        .with_dataschema("urn:open-utility-stack:product-lifecycle:1")
+        .with_partition_key(k.vertrag_id.to_string());
+        if let Some(cause) = s.cause {
+            event = event.extension("causationid", cause);
+        }
+        if let Some(order) = &order {
+            event = event.extension("correlationid", order.id.to_string());
+        }
+        envelopes.push(event);
+    }
+    for event in &envelopes {
+        mako_service::outbox::enqueue(&mut *tx, event)
+            .await
+            .map_err(ApiError::internal)?;
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -343,8 +604,15 @@ pub(super) async fn apply_outcome(
             if let Some(order) = &order {
                 event = event.extension("correlationid", order.id.to_string());
                 envelopes.push(
-                    events::market_order_event(ctx.tenant(), order, &alle, location, cause, fact)
-                        .map_err(ApiError::Internal)?,
+                    events::market_order_event(
+                        ctx.tenant(),
+                        order,
+                        &alle,
+                        location,
+                        Some(cause),
+                        fact,
+                    )
+                    .map_err(ApiError::Internal)?,
                 );
             }
             envelopes.push(event);
@@ -357,14 +625,19 @@ pub(super) async fn apply_outcome(
                 reason: outcome.reason.clone(),
             };
             envelopes.push(match &order {
-                Some(order) => {
-                    events::market_order_event(ctx.tenant(), order, &alle, location, cause, fact)
-                        .map_err(ApiError::Internal)?
-                }
+                Some(order) => events::market_order_event(
+                    ctx.tenant(),
+                    order,
+                    &alle,
+                    location,
+                    Some(cause),
+                    fact,
+                )
+                .map_err(ApiError::Internal)?,
                 None => events::typed_event(
                     k.vertrag_id,
                     ctx.tenant(),
-                    &events::MarketRefusal::Operator(fact),
+                    &events::MarketRefusal::Native(fact),
                 )
                 .map_err(ApiError::internal)?
                 .extension("causationid", cause),

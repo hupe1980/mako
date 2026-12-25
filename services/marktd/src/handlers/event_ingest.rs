@@ -72,25 +72,43 @@ fn verify_request_receipt(event: &InboundMakoEvent, tenant: &str) -> Result<(), 
     Ok(())
 }
 
+/// The Bestätigung einer Stornierung of each Sparte — its PID, the Codeliste
+/// of its `E15` and the workflows that hold the withdrawn Anfrage (UTILMD AHB
+/// Gas 1.2 Kap. 5.2; UTILMD AHB Strom 2.2 Kap. 9.6).
+const STORNIERUNG_BESTAETIGT: &[(u32, &str, &[&str])] = &[
+    (
+        44_023,
+        "G_0004",
+        &["geli-gas-lf-anmeldung", "geli-gas-supplier-change"],
+    ),
+    (55_023, "S_0086", &["gpke-lf-anmeldung"]),
+];
+
 /// A confirmed withdrawal changes only the addressed supplier order.
 fn withdrawal_identity(event: &InboundMakoEvent) -> Result<(), ApiError> {
     if event.ce_type != mako_events::mako::PROCESS_COMPLETED || event.data["outcome"] != "cancelled"
     {
         return Ok(());
     }
-    if event.extensions.makopid != Some(44_023)
-        || event.data["pid"] != 44_023
-        || !matches!(
-            event.extensions.makoworkflow.as_deref(),
-            Some("geli-gas-lf-anmeldung" | "geli-gas-supplier-change")
-        )
+    let known = STORNIERUNG_BESTAETIGT
+        .iter()
+        .any(|(pid, codeliste, workflows)| {
+            event.extensions.makopid == Some(*pid)
+                && event.data["pid"] == *pid
+                && event.data["codeliste"] == *codeliste
+                && event
+                    .extensions
+                    .makoworkflow
+                    .as_deref()
+                    .is_some_and(|w| workflows.contains(&w))
+        });
+    if !known
         || event.data["accepted"] != true
         || event.data["antwortcode"] != "E15"
-        || event.data["codeliste"] != "G_0004"
         || crate::events::process_id(event).is_none()
     {
         return Err(
-            ApiError::unprocessable("invalid Gas cancellation identity or decision")
+            ApiError::unprocessable("invalid cancellation identity or decision")
                 .with_code("assignment_receipt_invalid"),
         );
     }
@@ -434,7 +452,8 @@ pub async fn ingest_event(
     if event.ce_type == mako_events::mako::PROCESS_COMPLETED
         && matches!(
             event.extensions.makopid,
-            Some(55_002 | 55_003 | 55_078 | 55_080)
+            // 55023: the confirmed Stornierung of the Anmeldung settles its receipt too.
+            Some(55_002 | 55_003 | 55_078 | 55_080 | 55_023)
         )
     {
         match sqlx::query("UPDATE anmeldung_receipt SET resolved = true WHERE tenant = $1 AND process_id = $2 AND malo_id = $3 AND lf_mp_id = $4 AND NOT resolved")
@@ -546,6 +565,15 @@ pub async fn ingest_event(
         .await
         {
             Ok(evts) => stammdaten_events = evts,
+            // A refusal is the change's own fault and final: makod
+            // dead-letters a 4xx instead of redelivering it.
+            Err(
+                e @ (mako_markt::error::MdmError::Forbidden { .. }
+                | mako_markt::error::MdmError::Unprocessable { .. }),
+            ) => {
+                warn!(event_id = %event_id_for_vs, error = %e, "event_ingest: Stammdatenänderung refused");
+                return crate::handlers::mdm_error(e).into_response();
+            }
             Err(e) => {
                 return ApiError::internal(anyhow::Error::from(e).context(format!(
                     "event_ingest: Stammdatenänderung apply for event {event_id_for_vs} failed — rolling back"
@@ -785,7 +813,9 @@ pub async fn derive_zuordnungsermaechtigung(
 const ANMELDUNG_PIDS: &[u32] = &[55_001, 55_077, 44_001];
 
 fn cancelled_registration(pid: u32, data: &serde_json::Value) -> bool {
-    pid == 44_023 && data["outcome"] == "cancelled" && data["new_supplier"].is_string()
+    STORNIERUNG_BESTAETIGT.iter().any(|(p, ..)| *p == pid)
+        && data["outcome"] == "cancelled"
+        && data["new_supplier"].is_string()
 }
 
 /// Outbound answers that confirm an Anmeldung — 55002 for 55001, **55078** for
@@ -845,6 +875,17 @@ fn gap_detected(
 /// 55008 — and „Antwortet der LF in Prozessschritt 2 nicht fristgerecht, beendet
 /// der NB die Zuordnung" — the 55007 the NB sends `ohne_antwort`. A 55009 leaves
 /// the LF zugeordnet, and a completion whose verdict is a refusal ends nothing.
+/// The last day of supply an event's end date states.
+///
+/// makod names the day the supply ends at its Tagesbeginn, as the `DTM+93`
+/// does; `lf_zuordnung.zuordnungsende` and `versorgungsstatus.lieferende` are
+/// the last supplied day. Stored as it stands, the date supplies a day too
+/// long and collides with a successor beginning that day.
+fn letzter_liefertag(wire: &str) -> Option<time::Date> {
+    let zum = mako_fristen::ende::EndeZum::new(parse_civil_date(wire)?);
+    Some(zum.letzter_tag()?.tag())
+}
+
 fn supply_end_pid(pid: u32) -> bool {
     matches!(pid, 55005 | 44005 | 55008 | 55007)
 }
@@ -871,7 +912,7 @@ fn supply_end(
         .ok()?;
     Some((
         supplier,
-        parse_civil_date(data["process_date"].as_str()?)?,
+        letzter_liefertag(data["process_date"].as_str()?)?,
         process.filter(|id| !id.is_nil())?,
     ))
 }
@@ -1103,7 +1144,7 @@ pub async fn derive_supply_state(
         let fall_b = data
             .get("lfa_lieferende")
             .and_then(|v| v.as_str())
-            .and_then(parse_civil_date);
+            .and_then(letzter_liefertag);
         let displaced: Vec<crate::pg::versorgung::DisplacedSupplier> = data
             .get("displaced_assignments")
             .map(|v| serde_json::from_value(v.clone()))
@@ -1480,14 +1521,16 @@ fn parse_civil_date(s: &str) -> Option<time::Date> {
 /// enqueue beside it.
 ///
 /// Object-generic counterpart of the MaLo-only path: the workflow tags the
-/// `ProcessCompleted` with `objekt` (`MARKTLOKATION` / `MESSLOKATION` /
-/// `NETZLOKATION` / `TRANCHE`) and the object's own location id, and we route to
-/// the matching `patch_stammdaten`. §14a SR/TR objects carry no grounded generic
-/// attributes (source-gated) and fall through to an acknowledged-only log.
+/// `ProcessCompleted` with `objekt` (`MARKTLOKATION`, `MESSLOKATION`,
+/// `NETZLOKATION`, `TRANCHE`, `TECHNISCHE_RESSOURCE`, `STEUERBARE_RESSOURCE`,
+/// `LOKATIONSBUENDEL`) and the object's own location id, and we route to that
+/// object's write.
 ///
-/// An unknown object, an invalid id or an empty patch is a no-op; a database
-/// failure is returned, so the caller rolls the idempotency marker back and
-/// makod redelivers.
+/// A sender marktd does not record in the PID's sending role for that object
+/// on each day the change takes effect is refused [`MdmError::Forbidden`] — which includes
+/// an object marktd does not hold, since no role is recorded for it. An
+/// invalid id or an empty patch is a no-op; a database failure is returned,
+/// so the caller rolls the idempotency marker back and makod redelivers.
 async fn apply_object_stammdaten(
     conn: &mut sqlx::PgConnection,
     tenant: &str,
@@ -1498,8 +1541,8 @@ async fn apply_object_stammdaten(
     patch_val: &serde_json::Value,
 ) -> Result<Vec<MarktEvent>, mako_markt::error::MdmError> {
     use crate::pg::{
-        MsbDetails, PgMaloRepository, PgMeloMsbRepository, PgMeloRepository,
-        PgSteuerbareRessourceRepository,
+        MsbDetails, PgLokationsbuendelRepository, PgMaloRepository, PgMeloMsbRepository,
+        PgMeloRepository, PgSteuerbareRessourceRepository,
     };
     use mako_markt::repository::{
         MaloStammdatenPatch, MeloStammdatenPatch, NeloStammdatenPatch,
@@ -1552,6 +1595,59 @@ async fn apply_object_stammdaten(
         applied
     };
     let mut out = Vec::new();
+    // Nothing to write — a Paket change carries its operations, authorised
+    // by their signed receipt, beside an empty patch.
+    if patch_val.as_object().is_none_or(serde_json::Map::is_empty) {
+        return Ok(out);
+    }
+
+    // Only the Verantwortlicher changes an object: the sender must hold the
+    // role the Anwendungsübersicht der Prüfidentifikatoren names as the PID's
+    // „Kommunikation von", for that object, on every day the change takes
+    // effect — the Änderungsdatum, or each Zeitraum's begin of a bündel, whose
+    // 55173 / 55175 carries no `DTM+157`.
+    let unprocessable = |reason: String| mako_markt::error::MdmError::Unprocessable { reason };
+    let buendel = if objekt == "LOKATIONSBUENDEL" {
+        let aenderung: mako_markt::lokationsbuendel::BuendelAenderung =
+            serde_json::from_value(patch_val["lokationsbuendel"].clone())
+                .map_err(|e| unprocessable(format!("invalid Lokationsbündelstruktur: {e}")))?;
+        Some(aenderung)
+    } else {
+        None
+    };
+    let tage: Vec<time::Date> = match &buendel {
+        Some(aenderung) => aenderung.zeitraeume.iter().map(|z| z.ab).collect(),
+        None => aenderungsdatum
+            .and_then(parse_civil_date)
+            .into_iter()
+            .collect(),
+    };
+    if tage.is_empty() {
+        return Err(unprocessable(
+            "a Stammdatenänderung needs the day it takes effect".into(),
+        ));
+    }
+    let sender = market_event.data["sender"].as_str().unwrap_or_default();
+    let rollen = edi_energy::kommunikation::sendende_parteien(pid).unwrap_or_default();
+    for tag in tage {
+        let mut zustaendig = false;
+        for partei in &rollen {
+            if let edi_energy::kommunikation::Partei::Rolle(rolle) = *partei
+                && crate::pg::zustaendigkeit::ist_zustaendig_tx(
+                    conn, tenant, objekt, object_id, rolle, sender, tag,
+                )
+                .await?
+            {
+                zustaendig = true;
+                break;
+            }
+        }
+        if !zustaendig {
+            return Err(mako_markt::error::MdmError::Forbidden {
+                reason: "the sender holds no role marktd records for this object that may send this PID",
+            });
+        }
+    }
 
     match objekt {
         // The Paket-ID change is carried on the MaLo (LOC+Z16).
@@ -1670,6 +1766,19 @@ async fn apply_object_stammdaten(
                 out.push(event(false)?);
             }
         }
+        // The Änderung der Lokationsbündelstruktur (55173 / 55175) names the
+        // bündel by its Marktlokation; the patch places each object in it.
+        "LOKATIONSBUENDEL" => {
+            let Some(aenderung) = &buendel else {
+                return Ok(out);
+            };
+            if changed(
+                PgLokationsbuendelRepository::apply_aenderung_tx(conn, tenant, aenderung).await?,
+                "Lokationsbündel",
+            ) {
+                out.push(event(true)?);
+            }
+        }
         // MeLo standorteigenschaften deep attributes still travel in
         // characteristic groups whose per-attribute mapping is gated on the
         // §14a UTILMD AHB. Acknowledged without a typed apply.
@@ -1701,6 +1810,22 @@ mod tests {
         event.data["antwortcode"] = "ZE1".into();
         assert!(super::withdrawal_identity(&event).is_err());
         event.data["antwortcode"] = "E15".into();
+        // The Strom twin: 55023 from `S_0086`, on the Lieferant's Anfrage.
+        event.extensions.makopid = Some(55_023);
+        assert!(super::withdrawal_identity(&event).is_err());
+        event.data["pid"] = 55_023.into();
+        event.data["codeliste"] = "S_0086".into();
+        assert!(super::withdrawal_identity(&event).is_err());
+        event.extensions.makoworkflow = Some("gpke-lf-anmeldung".into());
+        assert!(super::withdrawal_identity(&event).is_ok());
+        event.data["codeliste"] = "G_0004".into();
+        assert!(super::withdrawal_identity(&event).is_err());
+        event.data["codeliste"] = "S_0086".into();
+        assert!(super::withdrawal_identity(&event).is_ok());
+        assert!(super::cancelled_registration(
+            55_023,
+            &serde_json::json!({"outcome":"cancelled","new_supplier":"9900555000003"})
+        ));
         event.subject = None;
         assert!(super::withdrawal_identity(&event).is_err());
     }

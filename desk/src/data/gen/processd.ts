@@ -895,11 +895,43 @@ export interface ProcessdTools {
        */
       enfg?: string | null;
       /**
-       * Complete Messlokation master data for a 55169/44169 assignment confirmation.
+       * Vorjahresverbrauch in kWh a held Bestätigung Kündigung owes.
+       */
+      vorjahresverbrauch_kwh?: number | null;
+      /**
+       * The sender's record of the Messlokation on the Bestätigung of a
+       * Kündigung, an Anmeldung or a Verpflichtungsanfrage MSB.
        */
       stammdaten?: {
         [k: string]: unknown | undefined;
       } | null;
+      /**
+       * The Messlokation an MSB-Wechsel answer is about, where the order named
+       * only the Gerät or an address and the entry lists `melo_id` among the
+       * facts it still needs.
+       */
+      melo_id?: string | null;
+      /**
+       * The end of supply an Ablehnung Kündigung says is already confirmed,
+       * `YYYY-MM-DD` (`SG4 DTM+Z05` / `DTM+Z06`).
+       */
+      bestaetigtes_ende?: string | null;
+      /**
+       * Whom that end was confirmed to: `kunde` or `lieferant`.
+       */
+      bestaetigt_gegenueber?: string | null;
+      /**
+       * The date an MSB-Wechsel answer under `Z01`, `Z12` or `Z14` names, or
+       * the date a refused Kündigung could still be given to, `YYYY-MM-DD`.
+       */
+      abweichender_termin?: string | null;
+      /**
+       * The contract's Kündigungsfrist a Kündigung refused for
+       * Vertragsbindung states: `ZZRB` (`03MQ`). On a Kündigung MSB a Frist
+       * ending in `T` adds the day it runs to (`03MT+0930`); on a supply
+       * contract that day is `abweichender_termin`.
+       */
+      kuendigungsfrist?: string | null;
     };
     output: {
       /**
@@ -1382,6 +1414,11 @@ export interface Fakt {
    * Allowed choices, empty for an operator-supplied value.
    */
   werte: FaktWert[];
+  /**
+   * The Antwortcodes the fact is stated with; absent for a fact every
+   * answer states. Beside any other code it is refused.
+   */
+  nur_codes?: string[];
 }
 /**
  * One admissible value of a [`Fakt`].
@@ -1711,4 +1748,4 @@ export interface EntscheidungsGrund {
 export const processdUntyped = ["approve_queue_entry","assign_klaerfall","dispatch_klaerfall","get_decision","get_parity_report","get_policy","get_sperr_order","get_sperr_stats","get_stp_breakdown_by_erc","list_affiliate_decisions","list_decisions","list_due_orders","list_sperr_orders","reject_queue_entry","resolve_klaerfall"] as const;
 
 /** Each typed tool's fingerprint (src/data/oberflaeche.ts): what the drift banner compares. */
-export const processdOberflaeche: Record<string, string> = {"count_open_processes":"92d1a719","get_counterparty_record":"22283eac","get_klaerfall":"198d9ea5","get_kpi_report":"cd7ae04a","get_process":"a0248690","get_process_stp_rate":"470b1163","get_queue_entry":"61c193f2","get_stp_rate":"86563b7b","get_switch_briefing":"1c082423","list_counterparties":"091d6f0a","list_klaerfaelle":"aeac18b0","list_open_processes":"3ea1eb3a","list_overdue_processes":"06081edd","list_pending_approvals":"e2172bf5","list_processes_by_family":"673cede1","list_webhook_deliveries":"83cc44d8","list_webhook_endpoints":"834d761c","rehearse_decision":"e1718475"};
+export const processdOberflaeche: Record<string, string> = {"count_open_processes":"92d1a719","get_counterparty_record":"22283eac","get_klaerfall":"198d9ea5","get_kpi_report":"cd7ae04a","get_process":"a0248690","get_process_stp_rate":"470b1163","get_queue_entry":"d4416ae1","get_stp_rate":"86563b7b","get_switch_briefing":"1c082423","list_counterparties":"091d6f0a","list_klaerfaelle":"aeac18b0","list_open_processes":"3ea1eb3a","list_overdue_processes":"06081edd","list_pending_approvals":"66ad554a","list_processes_by_family":"673cede1","list_webhook_deliveries":"83cc44d8","list_webhook_endpoints":"834d761c","rehearse_decision":"f1d053e1"};

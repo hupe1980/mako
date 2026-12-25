@@ -606,8 +606,9 @@ Dispatch runs five steps in one transaction:
    | `marktrolle` | `MSB` for PID 31009, `GNB` for 31011 and any gas invoice, `NB` otherwise — checked by `makod` against the licensed roles |
    | `invoice_ref` | the invoice number — what the inbound REMADV correlates on |
    | `sender_mp_id` / `recipient_mp_id` | as the settlement resolved them |
-   | `pid`, `sparte`, `rechnung` | the document — with the parties and the Marktlokation — and what identifies it |
-   | `zugehoeriges_dokument`, `preise_mp_id`, `rechnungstyp`, `original_rechnungsdatum` | `RFF+ACE`, `RFF+Z56`, `IMD` where BO4E has no code, `DTM+171` of a Storno |
+   | `rechnung` | the document, with the parties and the Marktlokation; `makod` reads the PID and the Sparte from it |
+   | `payer_role` | on 31009 alone — whom the MSB bills (NB, LF or ESA) |
+   | `zugehoeriges_dokument`, `preise_mp_id`, `rechnungstyp`, `ausfuehrungsdatum`, `original_rechnungsdatum` | `RFF+ACE`, `RFF+Z56`, `IMD` where BO4E has no code, `DTM+171` of a Storno |
 
 The commands are Sparte-neutral. Every PID has an issuer-side process in `makod`, 31011 included.
 

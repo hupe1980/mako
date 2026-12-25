@@ -60,7 +60,7 @@ For a sharing agreement, record the plant MeLo in the component’s `sharing_com
 | `POST /api/v1/bestellungen` (+ `/{id}/annehmen`, `/ablehnen`, `/nachweis`, `/widerruf`) | Online order with its Bestellnachweis (§ 312j Abs. 4 BGB), `angebot_ref` and `Idempotency-Key` |
 | `POST /api/v1/vertraege/{id}/widerruf` | Widerruf of an online contract |
 | `GET /api/v1/lieferbeginn/fruehestens` | The earliest Lieferbeginn an order placed today may name, with each bound |
-| `POST /api/v1/vertraege/{id}/komponenten/{komp}/kuendigung-vorversorger/freigeben` · `…/zurueckziehen` | Release or withdraw an Anmeldung a refused Kündigung beim Vorversorger is holding |
+| `POST /api/v1/vertraege/{id}/komponenten/{komp}/kuendigung-vorversorger/freigeben` · `…/zurueckziehen` | Release or withdraw an Anmeldung held by the answer to its Kündigung beim Vorversorger — refused, storniert, or confirmed for another date; a withdrawal lists a confirmed Kündigung under `marktprozesse_offen` |
 | `GET /api/v1/malo/{malo_id}/produkte`, `GET\|POST /malo/{malo_id}/sect14a` | Product and § 14a module slices `billingd` bills from |
 | `/api/v1/messstellenvertraege/{melo_id}/{msb_mp_id}`, `/aggregatorvertraege`, `/ggv/{ggv_id}/betreiber` | Other customer contracts |
 | `/api/v1/webhooks/endpoints` (+ `/{id}`, `/rotate-secret`, `/test`, `/deliveries`, `/replay`), `GET /api/v1/events` | Webhook subscriptions and the event feed |
@@ -69,7 +69,9 @@ For a sharing agreement, record the plant MeLo in the component’s `sharing_com
 A Kündigung or Tarifwechsel that misses its Frist is refused `422` with
 `fruehestens` and the `rechtsgrundlage`.
 
-One order accepts one frozen offer. Supply the original `items[].id` and Anmeldung details for each point. The `order@1` events report each item’s state. A returning customer supplies `kunde.customer_id`.
+One order accepts one frozen offer. Supply the original `items[].id` and Anmeldung details for each point; a returning customer supplies `kunde.customer_id`. The `order@1` events report each item’s state.
+
+`POST /api/v1/vertraege/{id}/stornieren` is the Lieferant's (LF, ADMIN). It ends each component still waiting on its Anmeldung, drops what has not left yet, and announces `de.mako.vertrag.lieferbeginn.storniert`. A market process already at its receiver is not withdrawn: it is listed under `marktprozesse_offen` and announced as `de.mako.vertrag.stornierung.marktprozess`. The [guide](https://hupe1980.github.io/mako/docs/services/vertragd/) holds the table of states.
 
 HTTP 422 `lieferbeginn_zu_frueh` returns the latest of the frozen offer minimum, the market Vorlauffrist and the applicable withdrawal restriction in `fruehestens`. The requested date may be changed and the order resubmitted.
 

@@ -171,7 +171,7 @@ async fn supplier_suspension_applies_only_the_addressed_reply_and_execution_repo
     const MALO: &str = "51238696012";
     let store = SlateDbStore::open_in_memory().await.unwrap();
     let mut state = super::erp_response_dispatch::state_over(store.clone(), &["LF"]);
-    seed_supplier_location(&mut state, NB, MALO).await;
+    seed_supplier_location(&mut state, (OWN_MP, "LF"), NB, MALO).await;
     let schedule = (time::OffsetDateTime::now_utc() + time::Duration::days(40))
         .replace_time(time::macros::time!(09:00))
         .format(&time::format_description::well_known::Rfc3339)
@@ -387,14 +387,15 @@ async fn supplier_suspension_applies_only_the_addressed_reply_and_execution_repo
 
 async fn seed_supplier_location(
     state: &mut makod::commands_api::CommandsApiState,
+    (lf, role): (&str, &str),
     nb: &str,
     malo: &str,
 ) {
     use serde_json::json;
     state.parties = Arc::new(
         makod::party_registry::MpIdRegistry::from_config(&[makod::config::PartyConfig {
-            mp_id: OWN_MP.to_owned(),
-            roles: vec!["LF".to_owned()],
+            mp_id: lf.to_owned(),
+            roles: vec![role.to_owned()],
             primary: true,
             agency: None,
             as4: None,
@@ -411,8 +412,54 @@ async fn seed_supplier_location(
     state.malo_cache.upsert(&record).await.unwrap();
 }
 
+/// What the Sperrprozess calls the same step in each Sparte: GPKE Teil 2
+/// Kap. 3.5 for Strom, BDEW-AWH Sperrprozesse Gas V1.0 Kap. 3.2–3.4 for Gas,
+/// and the Entscheidungsbäume of EBD 4.3 Kap. 6.12–6.14 and 18.2–18.4.
+struct Sektor {
+    gas: bool,
+    role: &'static str,
+    lf: &'static str,
+    workflow: &'static str,
+    beauftragen: &'static str,
+    entsperren: &'static str,
+    stornieren: &'static str,
+    /// Report trees of a Sperrung and an Entsperrung.
+    trees: [&'static str; 2],
+}
+
+const STROM: Sektor = Sektor {
+    gas: false,
+    role: "LF",
+    lf: OWN_MP,
+    workflow: "gpke-sperrung-lf",
+    beauftragen: "gpke.sperrung.beauftragen",
+    entsperren: "gpke.entsperrung.beauftragen",
+    stornieren: "gpke.sperrung.stornieren",
+    trees: ["E_0472", "E_0499"],
+};
+
+const GAS: Sektor = Sektor {
+    gas: true,
+    role: "LFG",
+    lf: "9870012345678",
+    workflow: "geli-gas-sperrung-lf",
+    beauftragen: "geli.sperrung.beauftragen",
+    entsperren: "geli.entsperrung.beauftragen",
+    stornieren: "geli.sperrung.stornieren",
+    trees: ["E_1003", "E_1005"],
+};
+
 #[tokio::test]
 async fn supplier_sperrung_writes_each_timing_and_requires_a_dated_success_report() {
+    order_and_report(&STROM, &GAS).await;
+}
+
+#[tokio::test]
+async fn a_gas_supplier_order_writes_each_timing_and_requires_a_dated_success_report() {
+    order_and_report(&GAS, &STROM).await;
+}
+
+async fn order_and_report(sektor: &Sektor, other: &Sektor) {
     use mako_engine::{envelope::Akteur, outbox::OutboxStore as _};
     use makod::commands_api::{DispatchError, DispatchOutcome, dispatch_command};
     use serde_json::json;
@@ -430,33 +477,33 @@ async fn supplier_sperrung_writes_each_timing_and_requires_a_dated_success_repor
         .unwrap();
     for (command_name, field, value, segment) in [
         (
-            "gpke.sperrung.beauftragen",
+            sektor.beauftragen,
             "earliest_start",
             instant.as_str(),
             "DTM+469:",
         ),
         (
-            "gpke.sperrung.beauftragen",
+            sektor.beauftragen,
             "court_appointment",
             instant.as_str(),
             "DTM+203:",
         ),
         (
-            "gpke.entsperrung.beauftragen",
+            sektor.entsperren,
             "restoration_hours",
             "working_hours",
             "IMD++Z53'",
         ),
         (
-            "gpke.entsperrung.beauftragen",
+            sektor.entsperren,
             "restoration_hours",
             "including_outside_working_hours",
             "IMD++Z54'",
         ),
     ] {
         let store = SlateDbStore::open_in_memory().await.unwrap();
-        let mut state = super::erp_response_dispatch::state_over(store.clone(), &["LF"]);
-        seed_supplier_location(&mut state, nb, malo).await;
+        let mut state = super::erp_response_dispatch::state_over(store.clone(), &[sektor.role]);
+        seed_supplier_location(&mut state, (sektor.lf, sektor.role), nb, malo).await;
         use makod::cedar_authz::{CedarAuthorizer, DefaultPolicy, NamedKey};
         state.cedar = Arc::new(
             CedarAuthorizer::new(
@@ -496,6 +543,7 @@ async fn supplier_sperrung_writes_each_timing_and_requires_a_dated_success_repor
             wire.contains(segment) && wire.contains("supply@example.org:EM"),
             "{wire}"
         );
+        super::support::assert_sendable(wire.as_bytes());
         let read = async |credential: &str| {
             use tower::ServiceExt as _;
             let router: axum::Router = makod::commands_api::routes(state.clone()).into();
@@ -535,7 +583,7 @@ async fn supplier_sperrung_writes_each_timing_and_requires_a_dated_success_repor
         );
         let success = edi_energy::builders::IftstaBuilder::new(edi_energy::Release::new("2.1"))
             .sender(nb)
-            .receiver(OWN_MP)
+            .receiver(sektor.lf)
             .document_code("Z33")
             .document_id("STATUS-42")
             .message_ref("202")
@@ -545,14 +593,14 @@ async fn supplier_sperrung_writes_each_timing_and_requires_a_dated_success_repor
             .status(if restore { "Z38" } else { "Z37" }, "Z14")
             .pruefschritt(
                 if restore { "A01" } else { "A07" },
-                if restore { "E_0499" } else { "E_0472" },
+                sektor.trees[usize::from(restore)],
             )
             .pruefidentifikator(21039);
         let invalid = success.clone().build().unwrap();
         let invalid = edi_energy::parse(&invalid.serialize().unwrap()).unwrap();
         assert!(!matches!(
             dispatcher
-                .dispatch(&invalid, "gpke-sperrung-lf", 21039, at)
+                .dispatch(&invalid, sektor.workflow, 21039, at)
                 .await,
             Ok(IngestOutcome::Dispatched { .. })
         ));
@@ -564,17 +612,36 @@ async fn supplier_sperrung_writes_each_timing_and_requires_a_dated_success_repor
         let stale = edi_energy::parse(&stale).unwrap();
         assert!(!matches!(
             dispatcher
-                .dispatch(&stale, "gpke-sperrung-lf", 21039, at)
+                .dispatch(&stale, sektor.workflow, 21039, at)
                 .await,
             Ok(IngestOutcome::Dispatched { .. })
         ));
+        let foreign_tree = success
+            .clone()
+            .fertigstellung(&wire_time)
+            .pruefschritt(
+                if restore { "A01" } else { "A07" },
+                other.trees[usize::from(restore)],
+            )
+            .serialize()
+            .unwrap();
+        let foreign_tree = edi_energy::parse(&foreign_tree).unwrap();
+        assert!(
+            !matches!(
+                dispatcher
+                    .dispatch(&foreign_tree, sektor.workflow, 21039, at)
+                    .await,
+                Ok(IngestOutcome::Dispatched { .. })
+            ),
+            "a report out of the other Sparte's tree decides nothing"
+        );
         let proof = success.fertigstellung(&wire_time).serialize().unwrap();
         let proof = edi_energy::parse(&proof).unwrap();
         assert!(
             dispatcher
                 .dispatch(
                     &proof,
-                    "gpke-sperrung-lf",
+                    sektor.workflow,
                     21039,
                     at - time::Duration::minutes(1)
                 )
@@ -582,7 +649,7 @@ async fn supplier_sperrung_writes_each_timing_and_requires_a_dated_success_repor
                 .is_err()
         );
         assert!(
-            matches!(dispatcher.dispatch(&proof,"gpke-sperrung-lf",21039,at).await.unwrap(),IngestOutcome::Dispatched{process_id:id,..} if id==process_id)
+            matches!(dispatcher.dispatch(&proof,sektor.workflow,21039,at).await.unwrap(),IngestOutcome::Dispatched{process_id:id,..} if id==process_id)
         );
         let (_, reported) = read("evidence-reader").await;
         assert_eq!(reported["order_id"], pending["order_id"]);
@@ -590,9 +657,9 @@ async fn supplier_sperrung_writes_each_timing_and_requires_a_dated_success_repor
         if restore {
             continue;
         }
-        let exact = json!({"malo_id":malo,"lf_mp_id":OWN_MP,"process_id":process_id});
+        let exact = json!({"malo_id":malo,"lf_mp_id":sektor.lf,"process_id":process_id});
         assert!(matches!(
-            dispatch_command(&state, Akteur::System, "gpke.sperrung.stornieren", &exact).await,
+            dispatch_command(&state, Akteur::System, sektor.stornieren, &exact).await,
             Err(DispatchError::SuspensionOutcome {
                 code: "suspension_executed",
                 ..
@@ -601,8 +668,100 @@ async fn supplier_sperrung_writes_each_timing_and_requires_a_dated_success_repor
     }
 }
 
+/// „jederzeit … solange der Sperrauftrag bzw. Entsperrauftrag vom NB beim
+/// Anschlussnutzer noch nicht durchgeführt wurde" (AWH Sperrprozesse Gas V1.0
+/// Kap. 3.4.1, S. 21): the NB's Bestätigung does not close the door on the LF.
+#[tokio::test]
+async fn a_confirmed_supplier_order_can_be_cancelled_in_both_sparten() {
+    use mako_engine::{envelope::Akteur, outbox::OutboxStore as _};
+    use makod::commands_api::{DispatchError, DispatchOutcome, dispatch_command};
+    use serde_json::json;
+    let nb = "4012345000023";
+    let malo = "51238696012";
+    let at = time::OffsetDateTime::now_utc();
+    let start = (at + time::Duration::days(40))
+        .replace_time(time::macros::time!(09:00))
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap();
+    for sektor in [&STROM, &GAS] {
+        let store = SlateDbStore::open_in_memory().await.unwrap();
+        let mut state = super::erp_response_dispatch::state_over(store.clone(), &[sektor.role]);
+        seed_supplier_location(&mut state, (sektor.lf, sektor.role), nb, malo).await;
+        let state = Arc::new(state);
+        let dispatcher = EdifactIngestDispatcher::new(
+            state.store.clone(),
+            store.as_snapshot_store(),
+            100,
+            state.tenant_id,
+        );
+        let sent = async |kind: &str| {
+            let queued = store.pending_now(30).await.unwrap();
+            let message = queued
+                .iter()
+                .find(|m| m.message_type.as_ref() == kind)
+                .unwrap_or_else(|| panic!("an {kind}"));
+            let wire = String::from_utf8(
+                makod::edifact_renderer::render_to_wire_bytes(message, &state.parties)
+                    .unwrap()
+                    .bytes,
+            )
+            .unwrap();
+            super::support::assert_sendable(wire.as_bytes());
+            wire
+        };
+        let document = |wire: &str| {
+            let bgm = wire.split("BGM+").nth(1).unwrap();
+            let id = bgm.split(['+', '\'']).nth(1).unwrap();
+            id.to_owned()
+        };
+        let reply = |pid: u32, qualifier: &str, document: &str| {
+            let wire = answer(pid, sektor.gas, qualifier, document).replace(OWN_MP, sektor.lf);
+            edi_energy::parse(wire.as_bytes()).unwrap()
+        };
+
+        let body = json!({"malo_id":malo,"earliest_start":start,"contact":{"name":"Supply desk","channels":[{"qualifier":"EM","address":"supply@example.org"}]}});
+        let DispatchOutcome::Spawned { process_id } =
+            dispatch_command(&state, Akteur::System, sektor.beauftragen, &body)
+                .await
+                .unwrap()
+        else {
+            panic!("supplier order")
+        };
+        let order = sent("ORDERS").await;
+        assert!(order.contains("RFF+Z13:17115'"), "{order}");
+        let confirmed = reply(19116, "ON", &document(&order));
+        assert!(matches!(
+            dispatcher.dispatch(&confirmed, sektor.workflow, 19116, at).await.unwrap(),
+            IngestOutcome::Dispatched { process_id: id, .. } if id == process_id
+        ));
+
+        let exact = json!({"malo_id":malo,"process_id":process_id});
+        dispatch_command(&state, Akteur::System, sektor.stornieren, &exact)
+            .await
+            .unwrap();
+        let storno = sent("ORDCHG").await;
+        assert!(storno.contains("RFF+Z13:39000'"), "{storno}");
+        let accepted = reply(19128, "ACW", &document(&storno));
+        assert!(matches!(
+            dispatcher.dispatch(&accepted, sektor.workflow, 19128, at).await.unwrap(),
+            IngestOutcome::Dispatched { process_id: id, .. } if id == process_id
+        ));
+        assert!(matches!(
+            dispatch_command(&state, Akteur::System, sektor.stornieren, &exact).await,
+            Err(DispatchError::SuspensionOutcome {
+                code: "suspension_not_executed",
+                ..
+            })
+        ));
+    }
+}
+
 fn reply_to(pid: u32, qualifier: &str, document: &str) -> String {
-    let wire = ordrsp(pid, false);
+    answer(pid, false, qualifier, document)
+}
+
+fn answer(pid: u32, gas: bool, qualifier: &str, document: &str) -> String {
+    let wire = ordrsp(pid, gas);
     let prefix = format!("RFF+{qualifier}:");
     let echo = wire
         .split(&prefix)

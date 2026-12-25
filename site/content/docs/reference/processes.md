@@ -95,8 +95,8 @@ per PID). Saturdays, Sundays and public holidays are not Werktage; 24.12. and
 | **GeLi Gas Lieferbeginn (LF-Sicht)** | 🔥 | `mako-geli-gas` `geli-gas-lf-anmeldung` | UTILMD G 44001 (out) · 44002/44003 (in) | Ablauf des **4. WT** (der GNB antwortet) | BK7-24-01-009 Kap. 3.2.3 |
 | **GeLi Gas Stornierung (GNB-Sicht)** | 🔥 | `mako-geli-gas` `geli-gas-stornierung` | UTILMD G 44022 (Nb-only inbound) | — **keine Festlegung quantifiziert sie**; Betreiberkonvention | GeLi Gas 2.0 Kap. 1.8 |
 | **GeLi Gas Stornierung (LF-Sicht)** | 🔥 | `mako-geli-gas` `geli-gas-lf-anmeldung` | UTILMD G 44022 (out), 44023/44024 (in) | Antwortfrist des ursprünglichen Vorgangs | UTILMD AHB Gas 1.2 Kap. 5.2, S. 25–28 |
-| **GeLi Gas Sperrung (LF-Sicht)** | 🔥 | `mako-geli-gas` `geli-gas-sperrung-lf` | ORDERS 17115/17117 · ORDCHG 39000 | **1 WT** (Sparte-neutrale 17115/17117-Zeile) | BK6-24-174 GPKE Teil 2 Kap. 3.5 |
-| **GeLi Gas Sperrung (GNB-Sicht)** | 🔥 | `mako-geli-gas` `geli-gas-sperrung-nb` | ORDERS 17115–17117 · ORDCHG 39000/39001 · ORDRSP 19118/19119 | **1 WT** (17115/17117/39000) · **3 WT** (17116) | BK6-24-174 GPKE Teil 2 Kap. 3.5 |
+| **GeLi Gas Sperrung (LF-Sicht)** | 🔥 | `mako-geli-gas` `geli-gas-sperrung-lf` | ORDERS 17115/17117 (out) · ORDCHG 39000 (out) · ORDRSP 19116/19117 · 19128/19129 · IFTSTA 21039 | Vorlauf 6 WT (nicht termingebunden) / 12 WT (termingebunden) · Antwort **1 WT** | BDEW-AWH Sperrprozesse Gas V1.0 Kap. 3.2–3.4 |
+| **GeLi Gas Sperrung (GNB-Sicht)** | 🔥 | `mako-geli-gas` `geli-gas-sperrung-nb` | ORDERS 17115–17117 · ORDCHG 39000/39001 · ORDRSP 19118/19119 | **1 WT** (17115/17117/39000) · **3 WT** (17116) | BDEW-AWH Sperrprozesse Gas V1.0 Kap. 3.2–3.4 |
 | **GeLi Gas AWH-Abrechnung** | 🔥 | `mako-geli-gas` `geli-gas-sperrprozesse-invoic` | INVOIC 31011 | das Zahlungsziel der Rechnung (`SG8 DTM+265`, Muss); ohne es wird die Rechnung abgewiesen | AWH Sperrprozesse Gas · INVOIC AHB 1.0b Kap. 3.1.5 |
 | **GeLi Gas Messdaten (MSCONS)** | 🔥 | `mako-geli-gas` `geli-gas-mscons` | MSCONS 13002/13007/13008/13009 | — | BK7-24-01-009 |
 | **GeLi Gas Datenabruf** | 🔥 | `mako-geli-gas` `geli-gas-datenabruf` | ORDERS 17103/17104 → ORDRSP 19103/19104 | 17103: Ablauf des **10. WT** nach Eingang, aber **nicht vor dem 10. WT des Folgemonats** des Zeitspannen-Endes (`SG29 DTM+164`) — beide Seiten registrieren den späteren Termin · 17104: **1 WT** (Geschäftsdatenanfrage) | BK7-24-01-009 GeLi Gas 3.0 Kap. 4.2 · GPKE Teil 4 Kap. 3.2 Nr. 2 |
@@ -1108,12 +1108,12 @@ sequenceDiagram
 
 The gas disconnection / reconnection process (LF-initiated) follows the same PID
 numbers as the Strom Sperrung, but runs between the LF and the GNB on a Gas MaLo
-and answers on the **same Sparte-neutral row** as Strom: 17115 / 17117 / 39000
-are one ORDERS Anwendungsfall in both Sparten, so the GNB's ORDRSP is due
-„spätester ÜT ist der 1. WT nach dem ÜT". The Gas process itself lives in the
-BDEW AWH „Unterbrechung / Wiederherstellung der Anschlussnutzung" — with the Gas
-Entscheidungsbäume `E_1000` / `E_1004` against Strom's `E_0470` / `E_0497` —
-**not** in GeLi Gas 3.0, which contains no Sperrprozess at all.
+and states the same windows: the order leaves 6 Werktage before the earliest
+Sperrtermin, 12 before a fixed one, the GNB answers within 1 Werktag, and the
+gMSB within 3 — its silence counts as consent. The source is the BDEW-AWH
+„Sperrprozesse Gas" V1.0 (22.09.2022), Kap. 3.2–3.4, with the Gas
+Entscheidungsbäume `E_1000`–`E_1006` against Strom's `E_0470`–`E_0499`.
+GeLi Gas 3.0 contains no Sperrprozess.
 
 **LF-Seite** — `geli-gas-sperrung-lf` (LF initiates, awaits GNB response)
 
@@ -1122,6 +1122,10 @@ Entscheidungsbäume `E_1000` / `E_1004` against Strom's `E_0470` / `E_0497` —
 | Gas-Sperrauftrag senden | LF → GNB | ORDERS **17115** | ORDRSP 19116 | ORDRSP 19117 | `mako-geli-gas` `geli-gas-sperrung-lf` ✅ |
 | Gas-Entsperrauftrag senden | LF → GNB | ORDERS **17117** | ORDRSP 19116 | ORDRSP 19117 | `mako-geli-gas` `geli-gas-sperrung-lf` ✅ |
 | Stornierung Sperrauftrag senden | LF → GNB | ORDCHG **39000** | ORDRSP 19128 | ORDRSP 19129 | `mako-geli-gas` `geli-gas-sperrung-lf` ✅ |
+
+The LF issues them with `geli.sperrung.beauftragen`, `geli.entsperrung.beauftragen`
+and `geli.sperrung.stornieren`; the GNB reports what happened on site with IFTSTA
+**21039** out of `E_1002`/`E_1003` (Sperrung) or `E_1005` (Entsperrung).
 
 **GNB-Seite** — `geli-gas-sperrung-nb` (GNB receives, forwards to gMSB, confirms to LF)
 
@@ -1154,7 +1158,7 @@ sequenceDiagram
         GNB-->>LF: ORDRSP 19117 (Ablehnung Gas-Sperrauftrag)
     end
 
-    opt Stornierung (vor GNB-Antwort)
+    opt Stornierung (solange nicht durchgeführt)
         LF->>GNB:  ORDCHG 39000 (Stornierung Gas-Sperrauftrag)
         GNB-->>LF: ORDRSP 19128 (Bestätigung) oder 19129 (Ablehnung)
     end
@@ -1266,7 +1270,7 @@ not every process has a twin.
 | **MSCONS Zählerstand** — 13005/13006 | MSCONS Gas Zählerstand — 13002/13008/13009 | ✅ Equivalent function; Gas uses separate PID range due to Gas-specific Brennwert/Zustandszahl fields |
 | Datenabruf — ORDERS 17004/17102 | Datenabruf Gas — ORDERS 17103/17104 | ✅ Direct equivalent (Gas-specific fields: Abrechnungsbrennwert, Zustandszahl) |
 | PARTIN Strom — 37000–37006 | PARTIN Gas — 37008–37014 | ✅ Direct equivalent — separate PID ranges for separate partner data schemas |
-| IFTSTA 21039 (Sperrung Vollzug) | IFTSTA 21039 (Gas Sperrung Vollzug) | ⚠️ Same PID; only `mako-gpke` `gpke-sperrung-lf` registers it, so a Gas-only deployment dead-letters it |
+| IFTSTA 21039 (Sperrung Vollzug) | IFTSTA 21039 (Gas Sperrung Vollzug) | ✅ **Same PID**, routed by Sparte to `gpke-sperrung-lf` or `geli-gas-sperrung-lf` |
 
 **Key Gas-only processes (no GPKE equivalent):**
 

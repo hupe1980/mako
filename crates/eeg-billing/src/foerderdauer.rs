@@ -7,6 +7,7 @@
 //! | Condition | Rule | Legal basis |
 //! |---|---|---|
 //! | Standard commissioning | 20 years + rest of the commissioning year | §25 Abs. 1 EEG 2023 |
+//! | Tendered onshore wind | the 20 years start at the latest 36 months after the award (§36i EEG 2027) — or, for an award from a Gebotstermin before 01.01.2027, the earlier edition's limit (30 months in §36i EEG 2023) where that had run out before 01.01.2027 | §36i with §100 Abs. 8 EEG 2027 |
 //! | Repowering (Vollrepowering) | a fresh Inbetriebnahme restarts §25 | §3 Nr. 30 i.V.m. §25 EEG 2023 |
 //! | §24 Zusammenlegung | parent's `foerderendedatum` unchanged | §24 EEG 2023 |
 //!
@@ -105,6 +106,57 @@ pub fn foerderendedatum_eeg(inbetriebnahme: Date) -> Result<Date, ComponentRange
 /// ```
 pub fn foerderendedatum_eeg_ausschreibung(inbetriebnahme: Date) -> Result<Date, ComponentRange> {
     jahrestag(inbetriebnahme, 20)
+}
+
+/// The `foerderendedatum` of a **tendered onshore wind turbine**: 20 years from
+/// commissioning, or from the latest start § 36i EEG allows when that is
+/// earlier.
+///
+/// The support period starts at the latest a fixed number of months after the
+/// award was announced (`zuschlag_am`), even where an extension of the § 36e
+/// Frist lets the turbine be commissioned later (§ 36i EEG 2027, BGBl. 2026 I
+/// Nr. 426, S. 21; for an award from an earlier Gebotstermin § 100 Abs. 8,
+/// S. 45). The months and the day they are measured against are the `eeg`
+/// crate's: this function states no figure of the law.
+///
+/// The date carries no reservation: einsd holds the payments of a claim founded
+/// after 31.12.2026 (§ 104 Abs. 1 EEG 2027) through [`crate::beihilfevorbehalt`].
+///
+/// # Errors
+/// [`eeg::Error`] when a date leaves the range `eeg` reads, or the plant's law
+/// has no support period for a tendered turbine (EEG 2014).
+///
+/// # Example
+/// ```rust
+/// use eeg_billing::foerderendedatum_wind_ausschreibung;
+/// use time::macros::date;
+/// // Awarded in August 2024 and built 38 months later: paid from the 36th month.
+/// assert_eq!(
+///     foerderendedatum_wind_ausschreibung(date!(2027-10-20), date!(2024-08-20), date!(2024-08-20))
+///         .unwrap(),
+///     date!(2047-08-20)
+/// );
+/// ```
+pub fn foerderendedatum_wind_ausschreibung(
+    inbetriebnahme: Date,
+    gebotstermin: Date,
+    zuschlag_am: Date,
+) -> Result<Date, eeg::Error> {
+    // The end turns on the three dates alone: the capacity and the award's
+    // value stated here decide nothing.
+    let ende = eeg::Plant::new(
+        eeg::Technology::WindOnshore,
+        eeg::Kilowatt::new(rust_decimal::Decimal::ONE)?,
+        eeg::Date::try_from(inbetriebnahme)?,
+    )
+    .with_tender(eeg::Tender::awarded(
+        eeg::Date::try_from(gebotstermin)?,
+        eeg::Date::try_from(zuschlag_am)?,
+        eeg::Price::ct_per_kwh(rust_decimal::Decimal::ZERO),
+    ))
+    .support_end()?
+    .into_value();
+    Ok(ende.into())
 }
 
 /// The date `jahre` years after `von`, with § 188 Abs. 3 BGB applied.
@@ -864,6 +916,62 @@ mod sect51a_solar_tests {
         // still short of 700; April (442) carries the last one → end of April.
         assert_eq!(summer, date!(2045 - 07 - 31));
         assert_eq!(winter, date!(2046 - 04 - 30));
+    }
+
+    /// § 36i with § 100 Abs. 8 EEG 2027: the months count from the award — the
+    /// 30 of § 36i EEG 2023 where that limit ran out before 2027, else the 36
+    /// of § 36i EEG 2027. Read from another function,
+    /// a turbine built late is paid from its commissioning — too long.
+    #[test]
+    fn a_wind_award_caps_the_start_of_support() {
+        for (ibn, zuschlag, ende) in [
+            // Built in time: the exact anniversary.
+            (
+                date!(2026 - 03 - 01),
+                date!(2024 - 03 - 01),
+                date!(2046 - 03 - 01),
+            ),
+            // 30 months ran out on 31.12.2026 and stay the limit.
+            (
+                date!(2027 - 03 - 01),
+                date!(2024 - 06 - 30),
+                date!(2046 - 12 - 30),
+            ),
+            // They run out on 01.01.2027 itself: 36 months.
+            (
+                date!(2027 - 09 - 01),
+                date!(2024 - 07 - 01),
+                date!(2047 - 07 - 01),
+            ),
+            // Late, but within the 36 months.
+            (
+                date!(2027 - 06 - 01),
+                date!(2024 - 09 - 01),
+                date!(2047 - 06 - 01),
+            ),
+            // An award under the EEG 2027 itself.
+            (
+                date!(2030 - 09 - 01),
+                date!(2027 - 06 - 15),
+                date!(2050 - 06 - 15),
+            ),
+        ] {
+            assert_eq!(
+                foerderendedatum_wind_ausschreibung(ibn, zuschlag, zuschlag).unwrap(),
+                ende,
+                "{ibn} {zuschlag}"
+            );
+        }
+        // The months count from the award, not from the Gebotstermin before it.
+        assert_eq!(
+            foerderendedatum_wind_ausschreibung(
+                date!(2027 - 10 - 20),
+                date!(2024 - 05 - 01),
+                date!(2024 - 08 - 20)
+            )
+            .unwrap(),
+            date!(2047 - 08 - 20)
+        );
     }
 
     /// The draw-down crosses the year boundary correctly.

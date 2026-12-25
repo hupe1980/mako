@@ -189,6 +189,7 @@ async fn the_code_the_workflow_states_is_the_code_the_read_model_keeps() {
         LfAnmeldungState::New,
         &LfAnmeldungEvent::Initiated {
             pruefidentifikator: Pruefidentifikator::new(55_001).unwrap(),
+            vorgangsnummer: "T-1".to_owned(),
             location_id: MaLo::new("51238696012"),
             sender: MarktpartnerCode::new("9900000000001"),
             receiver: MarktpartnerCode::new("9900000000002"),

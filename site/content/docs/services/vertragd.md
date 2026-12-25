@@ -105,8 +105,9 @@ does not (`LIEFERBEGINN:{komp}`).
 follow-up write (the component `ANGEMELDET` with processd's `process_id`, the
 edmd reading order on the component) runs in a savepoint of the transaction
 that marks the delivery done, and a failure there is recorded in the row's
-`last_error`. If processd omits the process ID, match the delivered command to its process before scheduling any further work. A Stornierung or a
-withdrawn Kündigung parks the commands not yet delivered.
+`last_error`. If processd omits the process ID, match the delivered command to its process before scheduling any further work. A Stornierung parks the
+Anmeldung and the Kündigung beim Vorversorger not yet delivered, a withdrawn
+Kündigung its Lieferende and Schlussablesung.
 
 The same table carries every `de.mako.vertrag.*` CloudEvent, statutory notices
 included. A crash costs a retry, never an obligation; what retries could not
@@ -177,9 +178,9 @@ policy reads only `context.*`. A denial is a `403`.
 | `export-kunde` | `GET /kunden/{id}/export` (DSGVO Art. 15/20) |
 | `anonymize-kunde` | `POST /kunden/{id}/anonymize` (DSGVO Art. 17) |
 | `read-vertrag` | every contract `GET` — `/malo/{id}/produkte`, `/malo/{id}/sect14a`, `billing-candidates`, `expiring`, `by-malo`, Kündigungsfrist, Preisgarantie |
-| `create-vertrag` | `POST /kunden/{id}/vertraege` |
+| `create-vertrag` | `POST /kunden/{id}/vertraege`, `…/kuendigung-vorversorger/freigeben` — LF and ADMIN only: it queues the Lieferant's Anmeldung and Kündigung beim Vorversorger |
 | `kuendigen-vertrag` | `POST /vertraege/{id}/kuendigen`, `/widerruf-kuendigung` |
-| `stornieren-vertrag` | `POST /vertraege/{id}/stornieren` |
+| `stornieren-vertrag` | `POST /vertraege/{id}/stornieren`, `…/kuendigung-vorversorger/zurueckziehen` — LF and ADMIN only: it ends a supply contract and the online order it came from |
 | `tarifwechsel-vertrag` | `POST /vertraege/{id}/tarifwechsel` |
 | `write-preisgarantie` | `PUT /vertraege/{id}/preisgarantie` |
 | `write-netzentgeltmodule` | `POST /malo/{id}/sect14a` |
@@ -290,7 +291,7 @@ stateDiagram-v2
     IN_BEARBEITUNG --> TEILERFUELLUNG: first commodity confirmed
     IN_BEARBEITUNG --> AKTIV: all confirmed
     TEILERFUELLUNG --> AKTIV
-    IN_BEARBEITUNG --> ABGELEHNT: every commodity refused
+    IN_BEARBEITUNG --> ABGELEHNT: nothing open, a commodity refused
     ANGELEGT --> STORNIERT: cancelled before supply
     IN_BEARBEITUNG --> STORNIERT
     AKTIV --> GEKÜNDIGT
@@ -301,7 +302,17 @@ stateDiagram-v2
 
 The status is derived from the component statuses and never leaves a terminal
 state. `ABGELEHNT` (the NB refused) and `STORNIERT` (cancelled) are different
-answers.
+answers, and with no open component left the order is: an ended supply
+(`BEENDET`) outranks a refusal, and a refusal outranks a Stornierung. Both
+routes that end a component before supply began — `/stornieren` and a
+confirmed Stornierung of its Anmeldung (55023/44023) — store that derived
+status through the same function:
+
+| The contract's other components | Stored status | Product stream |
+|---|---|---|
+| none, or `STORNIERT` only | `STORNIERT`, completed | `cancelled` from `created`, reason `withdrawn` |
+| one `ABGELEHNT`, none `BEENDET` | `ABGELEHNT` | not closed — the contract reports through its order (`failed` items) and `de.mako.vertrag.lieferbeginn.abgelehnt`, because `product-lifecycle@1` as vertragd emits it has no state for a refused product |
+| one `BEENDET` | unchanged; the closing worker ends it `ABGELAUFEN` with `de.mako.vertrag.belieferung.beendet` | not `cancelled` — a product that was supplied was never only `created` |
 
 ### "In supply" and "billable" are different questions
 
@@ -369,7 +380,9 @@ curl -s http://vertragd:9780/api/v1/vertraege/{id}/kuendigungsfrist
 ```
 
 `processd` asks through `GET /api/v1/vertraege/by-malo/{malo_id}`, which returns
-the contract with `naechstmoeglicher_kuendigungstermin`. `?stichtag=` is the
+the contract with `naechstmoeglicher_kuendigungstermin` and, in
+`kuendigungsfrist.zzrb`, the Frist as `SG4 DTM+Z01` states it: `01MR` is one
+month to any day, `01MT` one month to the end of the agreed term. `?stichtag=` is the
 date the 55016 arrived, because `E_0614` Prüfschritt 70 measures „unter
 Berücksichtigung des **Eingangsdatums der Kündigung**".
 
@@ -388,6 +401,10 @@ curl -X POST http://vertragd:9780/api/v1/vertraege/{id}/kuendigen \
 # → 202 { "status": "GEKÜNDIGT", "frist": "6 Wochen",
 #         "rechtsgrundlage": "§ 41b Abs. 5 EnWG", "mako_dispatched": 1 }
 ```
+
+`lieferende` is the **last supplied day**. The Abmeldung and the
+Schlussablesung name the day after it, when the supply ends at its
+Tagesbeginn (`DTM+93`).
 
 A `lieferende` earlier than the rule allows is a **422 quoting the rule**.
 Otherwise one transaction records the end date on each live component, enqueues
@@ -531,15 +548,31 @@ The old supplier's Antwortcode decides what follows:
 | Vertragsbindung | A05, A06, A14, A15; Z12 | `[policy] nach_kuendigungsablehnung` |
 | Zustimmung mit Terminänderung | Z01 | held — mako does not read the new date from the answer |
 | Everything else | A01, A08, A10, A16, A99; E14, Z34, A03, A04 | held |
-| No answer within the Frist (1 WT Strom, 3 WT Gas) | — | sent; the Netzbetreiber's 55010 settles it |
+| No answer within the Frist (1 WT Strom, 3 WT Gas) | — | sent; the Netzbetreiber's 55010 settles it. `kuendigung_status` is `FRIST_ABGELAUFEN` until the old supplier answers after all |
+| The Stornierung of the Kündigung is confirmed (55023 / 44023) | E15 | held — no Kündigung is in force, `kuendigung_status` is `STORNIERT` |
 
 A held Anmeldung waits for a person:
 `POST /api/v1/vertraege/{id}/komponenten/{komp}/kuendigung-vorversorger/freigeben`
 sends it (Cedar `create-vertrag`), `…/zurueckziehen` withdraws the component
 (`stornieren-vertrag`); both record who and when, and answer `409
-kuendigung_nicht_gehalten` when nothing is held. Each answer is announced as
+kuendigung_nicht_gehalten` when nothing is held or the component is no longer
+`ANGELEGT`. Each answer is announced as
 `de.mako.vertrag.kuendigung-vorversorger.bestaetigt` or `…abgelehnt`, with the
-code's `klasse` and the `reaktion` taken.
+code's `klasse` and the `reaktion` taken, and a confirmed Stornierung as
+`…storniert`. `reaktion` is `gehalten` while the Anmeldung waits for a
+person, and `angemeldet` when it goes out with the answer or already did.
+
+The Kündigung stays with the old supplier after its Frist lapsed, so an
+answer that arrives then is recorded as well — `kuendigung_status` moves to
+`BESTAETIGT`, `ABGELEHNT` or `STORNIERT`, announced with `reaktion:
+angemeldet`. A confirmed Kündigung can still be storniert: the 55023 / 44023
+sets `STORNIERT`, and the confirmation stands no longer. Any other answer to
+an answered Kündigung is a repeat and records nothing.
+
+Only a component still `ANGELEGT` releases an Anmeldung. Once the component
+is `STORNIERT` — the contract storniert or widerrufen — an answer to its
+Kündigung and the lapse of the Frist are recorded on the component and send
+nothing; the answer is announced with `reaktion: entfallen` (see [Widerruf and Stornierung](#widerruf-and-stornierung)).
 
 #### `[policy] nach_kuendigungsablehnung` {#policy-nach-kuendigungsablehnung}
 
@@ -604,8 +637,79 @@ Schlussablesung in the same transaction; one already sent to `processd` is
 cancelled there and listed in `lieferende_bereits_versandt`. The Lieferende task
 is keyed by component **and date**, so a re-issued Kündigung supersedes the old
 one. `POST /api/v1/vertraege/{id}/stornieren` cancels a contract that never went
-into supply and withdraws a queued registration (or cancels one already at
-`processd`, saying which).
+into supply. It leaves nothing releasable: a queued Anmeldung and a queued
+Kündigung beim Vorversorger are parked, and an Anmeldung held for the
+Kündigung's answer is dropped. It is the Lieferant's route
+(Cedar `stornieren-vertrag`, LF and ADMIN), and the contract records the
+credential that made it (`storniert_von`, `storniert_am`); the subject stays in
+the table and is on no event. Any other contract status is `409
+vertrag_nicht_stornierbar`. In the same transaction each component it ends is
+announced as `de.mako.vertrag.lieferbeginn.storniert` with `anlass:
+vertragsstornierung` — the event does not claim a market confirmation. A
+component the market already answered keeps that answer, and the contract's
+status is the one its components derive (the table under
+[Contract status](#contract-status)); the response's `status` is the stored one. A
+consumer's Widerruf before supply takes the same path and then sets the
+contract `WIDERRUFEN` and completed, whatever its components derive.
+
+The Stornierung withdraws no market process that already left for `processd`,
+and a consumer's Widerruf before supply does not either. A component can have
+two with their receivers at once — its Anmeldung at the Netzbetreiber and its
+Kündigung beim Vorversorger at the old supplier — so each is recorded on its
+own: `storno_anmeldung` and `storno_kuendigung` on the component, one
+`de.mako.vertrag.stornierung.marktprozess` per process with its `vorgang`
+(`anmeldung`, `kuendigung_vorversorger`), and one entry under the response's
+`marktprozesse_offen` (`vorgang`, `process_id`, `stand`).
+
+What the Stornierung finds on a component it ends (`ANGELEGT` or
+`ANGEMELDET`), and what it records. The Anmeldung is *queued* while its call
+waits in the outbound queue, *sent* once `processd` named its process, and
+*held* while it waits for the Kündigung's answer; the Kündigung's column is
+empty for a component without one:
+
+| `kuendigung_status` | Kündigung | Anmeldung | Parked or dropped | `anmeldung` | `kuendigung_vorversorger` |
+|---|---|---|---|---|---|
+| — | — | queued | the Anmeldung | — | — |
+| — | — | sent | — | `offen` | — |
+| `AUSSTEHEND` | queued | held | both | — | — |
+| `AUSSTEHEND` | sent | held | the Anmeldung | — | `offen` |
+| `FRIST_ABGELAUFEN` | sent | queued | the Anmeldung | — | `offen` |
+| `FRIST_ABGELAUFEN` | sent | sent | — | `offen` | `offen` |
+| `BESTAETIGT` | sent | held (`Z01`) | the Anmeldung | — | `bestaetigt` |
+| `BESTAETIGT` | sent | queued | the Anmeldung | — | `bestaetigt` |
+| `BESTAETIGT` | sent | sent | — | `offen` | `bestaetigt` |
+| `ABGELEHNT` | sent | held or queued | the Anmeldung | — | — |
+| `ABGELEHNT` | sent | sent | — | `offen` | — |
+| `STORNIERT` | sent | held or queued | the Anmeldung | — | — |
+| `STORNIERT` | sent | sent | — | `offen` | — |
+| `FREIGEGEBEN` after a confirmation | sent | queued | the Anmeldung | — | `bestaetigt` |
+| `FREIGEGEBEN` after a confirmation | sent | sent | — | `offen` | `bestaetigt` |
+| `FREIGEGEBEN` after a refusal or a Stornierung | sent | queued | the Anmeldung | — | — |
+| `FREIGEGEBEN` after a refusal or a Stornierung | sent | sent | — | `offen` | — |
+
+`ZURUECKGEZOGEN` does not occur: the withdrawal already ended the component.
+Two other ends of a component follow the same `kuendigung_vorversorger` column:
+withdrawing a held Anmeldung (`…/kuendigung-vorversorger/zurueckziehen`, which
+also answers `marktprozesse_offen`), and the confirmed Stornierung of the
+Anmeldung (55023 / 44023).
+A call that reaches `processd` while the contract is being storniert is
+recorded `offen` when its delivery is acknowledged. A Kündigung recorded
+`bestaetigt` by the Stornierung carries the `antwortcode` and `codeliste` of
+the old supplier's confirmation.
+
+What each `stand` means, and what moves it:
+
+| `stand` | `anmeldung` | `kuendigung_vorversorger` | What a person does |
+|---|---|---|---|
+| `offen` | with the Netzbetreiber, unanswered | with the old supplier, unanswered; the lapse of its Frist is recorded as `kuendigung_status` `FRIST_ABGELAUFEN` and leaves it `offen` | storniert the process in `processd` |
+| `bestaetigt` | confirmed (55002/44002): the Marktlokation is zugeordnet with no contract | confirmed (55017/44017), before the Stornierung or after: the customer's old supply contract ends with no new one | storniert the process, or concludes a new contract |
+| `beendet` | refused, or its Stornierung confirmed (55023/44023) | refused (55018/44018), or its Stornierung confirmed (55023/44023) | nothing |
+
+`offen` moves to `bestaetigt` or `beendet`, `bestaetigt` only on to `beendet`.
+An answer moves the record of the process it answers and no other, once: one
+that does not move it is answered `200` and records nothing. The component
+stays `STORNIERT` throughout — a late confirmation begins no supply, orders no
+reading, opens no billing account and releases no Anmeldung.
 
 ## Online Vertragsschluss
 
@@ -1038,11 +1142,14 @@ Route by `dataschema` after verifying the signature. Deduplicate deliveries by `
 | `de.mako.contract.party-erased` | Party erasure commits | `erasure@1` with the customer UUID and any contract aliases |
 | `de.mako.vertrag.aktiv` | The contract enters active supply | `product-lifecycle@1` active from the confirmed supply start |
 | `de.mako.vertrag.lieferbeginn.bestaetigt` | The grid operator confirmed one component's Anmeldung | `product-lifecycle@1` in state `pendingActive`. For an ordered component, a separate `order@1` reports all item states. |
-| `de.mako.vertrag.lieferbeginn.abgelehnt` | The grid operator refused one component | `order@1` with reason `market.rejected` for an ordered component. An operator-created component uses the native event. |
+| `de.mako.vertrag.lieferbeginn.abgelehnt` | The grid operator refused one component | `order@1` with reason `market.rejected` for an ordered component. A component of a contract not created from an order uses the native event. |
+| `de.mako.vertrag.lieferbeginn.storniert` | One component's Lieferbeginn is storniert before supply began: the receiver confirmed the Stornierung of its Anmeldung (55023/44023), or the contract was storniert | `order@1` with the item `cancelled` for an ordered component, else the native event. `anlass` is `marktantwort`, with `antwortcode` and `codeliste`, or `vertragsstornierung`, which does not say that the market process ended. A contract left `STORNIERT` adds one `product-lifecycle@1` `cancelled` |
+| `de.mako.vertrag.stornierung.marktprozess` | The contract ended a component while its Anmeldung or its Kündigung beim Vorversorger was with the market — one event per process — or the market answered that process afterwards | the contract and component, `vorgang` (`anmeldung`, `kuendigung_vorversorger`), `process_id`, `stand` (`offen`, `bestaetigt`, `beendet`), and the `antwortcode` and `codeliste` of the answer `stand` rests on |
 | `de.mako.vertrag.ersatzversorgung.begonnen` | An Ersatzversorgung contract was written | `product-lifecycle@1` active from Lieferbeginn, reason `ersatzversorgung`; the component and source are under `extensions["de.mako"]` |
-| `de.mako.vertrag.zuordnung.beendet` | The Netzbetreiber ended this supplier's Zuordnung (55037/44037) | the component, `zuordnungsende`, `grund`, `wechsel`, `netzbetreiber` |
-| `de.mako.vertrag.kuendigung-vorversorger.bestaetigt` | The previous supplier confirmed the Kündigung | the component, `vorversorger_mp_id`, `kuendigung_zum`, `antwortcode`, `codeliste`, `reaktion` |
+| `de.mako.vertrag.zuordnung.beendet` | The Netzbetreiber ended this supplier's Zuordnung (55037/44037) | the component, `zuordnungsende` (the last supplied day, one before the 55037's `DTM+93`), `grund`, `wechsel`, `netzbetreiber` |
+| `de.mako.vertrag.kuendigung-vorversorger.bestaetigt` | The previous supplier confirmed the Kündigung | the component, `vorversorger_mp_id`, `kuendigung_zum`, `antwortcode`, `codeliste`, `reaktion` (`angemeldet`, `gehalten`, or `entfallen` on a component that ended `STORNIERT`) |
 | `de.mako.vertrag.kuendigung-vorversorger.abgelehnt` | It refused | the component, `vorversorger_mp_id`, `antwortcode`, `codeliste`, `reason`, `klasse`, `reaktion` |
+| `de.mako.vertrag.kuendigung-vorversorger.storniert` | It confirmed the Stornierung of the Kündigung (55023/44023); an Anmeldung still held waits for a person | the component, `vorversorger_mp_id`, `kuendigung_zum`, `antwortcode`, `codeliste`, `reaktion` |
 | `de.mako.vertrag.kuendigung-neulieferant.eingegangen` | A new supplier's Kündigung (55016/44016) arrived for a running component; nothing changes | the component, `neulieferant`, `kuendigung_zum`, `naechstmoeglicher_termin` |
 | `de.mako.vertrag.kuendigung` | A Kündigung is accepted and the Lieferende dispatched | `lieferende`, `grund`, `frist`, `rechtsgrundlage`, and, for a customer termination, the § 41 Abs. 8 Nr. 2 EnWG `kuendigungsbestaetigung` |
 | `de.mako.vertrag.gekuendigt` | A supply contract is terminated directly or through its Rahmenvertrag | `product-lifecycle@1` pending termination on the Lieferende, with `terminated-by-customer` or `terminated-by-supplier` |
@@ -1133,7 +1240,8 @@ existing `kuendigung_zum` opens the Kap. 2.2.3 table (`Z34`), `beendet_am` is
 The `GET` returns the contract plus `naechstmoeglich`, the date a Kündigung
 received on `?on=` could take effect. It is **derived** from
 `kuendigungsfrist_monate` by the same [`domain`](#the-rules-live-in-one-module)
-cap that governs a Versorgungsvertrag. `?haushaltskunde=false` opts out of the § 309 Nr. 9 lit. c BGB
+cap that governs a Versorgungsvertrag, and `wirksame_kuendigungsfrist_monate`
+is the notice period after that cap — the one a `Z12` states. `?haushaltskunde=false` opts out of the § 309 Nr. 9 lit. c BGB
 one-month cap for a business customer.
 
 `customer_id` is optional: a gMSB under its Grundzuständigkeit (§ 3 MsbG) has no

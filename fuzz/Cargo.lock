@@ -4,9 +4,9 @@ version = 4
 
 [[package]]
 name = "abgaben"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bc478853d36fc12a9fc850c20122aa39119bf0d44421034a37cd909840a27ecc"
+checksum = "a5cdea667e12c21bc1d6aee2352457d01cbe667b7d4d9a7c49bbbc0f9e9462a0"
 dependencies = [
  "rust_decimal",
 ]
@@ -552,7 +552,7 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "edi-energy"
-version = "0.59.0"
+version = "0.60.0"
 dependencies = [
  "edifact",
  "rubo4e",
@@ -622,7 +622,7 @@ dependencies = [
 
 [[package]]
 name = "energy-billing"
-version = "0.59.0"
+version = "0.60.0"
 dependencies = [
  "abgaben",
  "billing",
@@ -818,7 +818,7 @@ dependencies = [
 
 [[package]]
 name = "grid-billing"
-version = "0.59.0"
+version = "0.60.0"
 dependencies = [
  "abgaben",
  "bilarem",
@@ -1110,7 +1110,7 @@ dependencies = [
 
 [[package]]
 name = "mako-engine"
-version = "0.59.0"
+version = "0.60.0"
 dependencies = [
  "hex",
  "mako-fristen",
@@ -1129,7 +1129,7 @@ dependencies = [
 
 [[package]]
 name = "mako-fristen"
-version = "0.59.0"
+version = "0.60.0"
 dependencies = [
  "time",
  "time-tz",

@@ -44,8 +44,10 @@
   {%- if page is defined and page.description -%}{%- set page_desc = page.description -%}{%- elif section is defined and section.description -%}{%- set page_desc = section.description -%}{%- endif -%}
   {%- set page_url = config.base_url -%}
   {%- if page is defined and page.permalink -%}{%- set page_url = page.permalink -%}{%- elif section is defined and section.permalink -%}{%- set page_url = section.permalink -%}{%- endif -%}
-  {#- Keep metadata compact when a page supplies a long description. -#}
-  {%- set meta_desc = page_desc | striptags | truncate(length=180, end="…") -%}
+  {#- A search result and an answer engine show about this much; a longer
+      description fails the build instead of leaving cut off mid-sentence. -#}
+  {%- set meta_desc = page_desc | striptags -%}
+  {%- if meta_desc | length > 170 %}{{ throw(message="description over 170 characters: " ~ page_url) }}{% endif -%}
   {%- set og_image = get_url(path=config.extra.og_image) -%}
 
   <title>{{ page_title }}</title>

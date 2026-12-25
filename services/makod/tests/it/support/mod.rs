@@ -23,6 +23,26 @@ pub fn profile_wire(mt: edi_energy::MessageType, pid: u32, sender: &str, receive
     String::from_utf8(bytes).expect("ASCII skeleton")
 }
 
+/// Hold a rendered interchange to the pre-send gate's question in the release
+/// in force today: an AHB column applied and no finding that bars sending.
+#[track_caller]
+pub fn assert_sendable(wire: &[u8]) {
+    use edi_energy::EdiEnergyMessage as _;
+    let report = edi_energy::parse(wire)
+        .expect("the interchange parses back")
+        .validate_on_date(mako_fristen::heute())
+        .expect("a profile is registered");
+    assert!(
+        report.is_sendable(),
+        "the gate refuses: {:#?}\n{}",
+        report
+            .sending_refusals()
+            .map(|issue| &issue.message)
+            .collect::<Vec<_>>(),
+        String::from_utf8_lossy(wire).replace('\'', "'\n"),
+    );
+}
+
 /// A registry with one primary party in the NB role.
 pub fn registry(mp_id: &str) -> MpIdRegistry {
     let party = PartyConfig {
@@ -447,4 +467,19 @@ pub fn geli_eog_anmeldung(malo: &str, gv_mp_id: &str) -> serde_json::Value {
 /// [`registry`] as the commands API holds it.
 pub fn single_party(mp_id: &str) -> std::sync::Arc<MpIdRegistry> {
     std::sync::Arc::new(registry(mp_id))
+}
+
+/// A one-party registry whose party sends as `role`: the renderer refuses a
+/// PID that role may not send.
+pub fn single_party_as(mp_id: &str, role: &str) -> std::sync::Arc<MpIdRegistry> {
+    std::sync::Arc::new(
+        MpIdRegistry::from_config(&[PartyConfig {
+            mp_id: mp_id.to_owned(),
+            roles: vec![role.to_owned()],
+            primary: true,
+            agency: None,
+            as4: None,
+        }])
+        .expect("test registry"),
+    )
 }

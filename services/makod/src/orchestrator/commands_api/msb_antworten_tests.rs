@@ -62,6 +62,23 @@ async fn outbox(state: &CommandsApiState, message_type: &str) -> Vec<(String, se
         .collect()
 }
 
+/// Render every queued `message_type` entry as `state`'s deployment sends it
+/// and hold it to the pre-send gate.
+async fn assert_queued_sendable(state: &CommandsApiState, message_type: &str) {
+    let queued = state.store.pending_now(1_000).await.expect("read outbox");
+    for entry in queued
+        .iter()
+        .filter(|m| m.message_type.as_ref() == message_type)
+    {
+        let rendered =
+            crate::orchestrator::edifact_renderer::render_to_wire_bytes(entry, &state.parties)
+                .unwrap_or_else(|e| panic!("{message_type} renders: {e}"));
+        crate::orchestrator::edifact_renderer::assert_sendable(&String::from_utf8_lossy(
+            &rendered.bytes,
+        ));
+    }
+}
+
 async fn seed<W>(state: &CommandsApiState, name: &'static str, command: W::Command, key: &str)
 where
     W: mako_engine::workflow::Workflow,
@@ -1275,6 +1292,7 @@ async fn a_received_17122_is_answered_on_19123_with_its_utilts_reference() {
     let sent = outbox(&state, "ORDRSP").await;
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].1["pid"], 19_123);
+    assert_queued_sendable(&state, "ORDRSP").await;
     if overview {
         assert_eq!(
             sent[0].1["korrelation_ref"].as_str(),
@@ -1417,6 +1435,7 @@ async fn configuration_correction_requires_an_exact_planned_minute() {
     assert_eq!(replies.len(), 1);
     assert_eq!(replies[0].1["pid"], 19_130);
     assert_eq!(replies[0].1["behebungszeitpunkt"], "202612142315");
+    assert_queued_sendable(&state, "ORDRSP").await;
 }
 
 // ── The ORDERS columns the requesting doors send ─────────────────────────────
@@ -1426,12 +1445,15 @@ async fn configuration_correction_requires_an_exact_planned_minute() {
 #[tokio::test]
 async fn the_requesting_orders_render_their_columns() {
     use mako_engine::outbox::PendingOutbox;
-    let state = state_for(NB_MP_ID, &["NB", "MSB"]).await;
+    let state = state_for(NB_MP_ID, &["NB"]).await;
     let fv = latest_format_version();
-    let cases = [
+    // 17001 and 17009 run MSBN → MSBA (Anwendungsübersicht 4.0), so an MSB
+    // sends them; the NB's MP-ID stands in for the receiving MSBA.
+    let msbn = state_for(MSB_MP_ID, &["MSB"]).await;
+    let msbn_cases = [
         serde_json::json!({
             "pid": 17_001,
-            "sender": NB_MP_ID,
+            "sender": MSB_MP_ID,
             "document_id": "BEST-1",
             "angebotsnummer": "QUO-1",
             "ausfuehrungsdatum": "2026-12-01",
@@ -1444,7 +1466,7 @@ async fn the_requesting_orders_render_their_columns() {
         }),
         serde_json::json!({
             "pid": 17_009,
-            "sender": NB_MP_ID,
+            "sender": MSB_MP_ID,
             "document_id": "GWA-1",
             "location": MELO_ID,
             "ausfuehrungsdatum": "2026-12-01",
@@ -1452,21 +1474,27 @@ async fn the_requesting_orders_render_their_columns() {
             "umfang": "Z58",
             "geraete": [{ "geraeteart": "ZD4", "geraetenummern": ["1ESY1161234567"] }],
         }),
-        serde_json::json!({
-            "pid": 17_004,
-            "sender": NB_MP_ID,
-            "document_id": "DOK-1",
-            "location": MELO_ID,
-            "grund": "Z49",
-            "wertzeitpunkt": "2026-11-01",
-        }),
     ];
-    for payload in cases {
+    for payload in msbn_cases {
         let pid = payload["pid"].clone();
-        let pending = PendingOutbox::new("ORDERS", MSB_MP_ID, payload);
-        super::eog_stammdaten::gate_verdict(&state, &fv, &[pending])
+        let pending = PendingOutbox::new("ORDERS", NB_MP_ID, payload);
+        super::eog_stammdaten::gate_verdict(&msbn, &fv, &[pending])
             .unwrap_or_else(|e| panic!("{pid}: {e:?}"));
     }
+    let werte = serde_json::json!({
+        "pid": 17_004,
+        "sender": NB_MP_ID,
+        "document_id": "DOK-1",
+        "location": MELO_ID,
+        "grund": "Z49",
+        "wertzeitpunkt": "2026-11-01",
+    });
+    super::eog_stammdaten::gate_verdict(
+        &state,
+        &fv,
+        &[PendingOutbox::new("ORDERS", MSB_MP_ID, werte)],
+    )
+    .unwrap_or_else(|e| panic!("17004: {e:?}"));
 }
 
 /// A command-sent 17004 leaves an ORDERS whose `BGM` DE 1004 is the
@@ -2439,6 +2467,39 @@ async fn reading_complaint_matches_the_delivered_meter_register_and_its_rejectio
     issue(&order)
         .await
         .unwrap_or_else(|e| panic!("{e:?}: {order}"));
+    // The Reklamation leaves as its 17113 column admits it.
+    let sent_17113 = async |number: &str| {
+        use edi_energy::EdiEnergyMessage as _;
+        let sent: Vec<_> = outbox(&state, "ORDERS")
+            .await
+            .into_iter()
+            .filter(|(to, payload)| {
+                to == MSB_MP_ID
+                    && payload["nachricht"].as_str().is_some_and(|n| {
+                        n.split('\'').any(|segment| {
+                            segment.starts_with("BGM+") && segment.ends_with(&format!("+{number}"))
+                        })
+                    })
+            })
+            .collect();
+        let [(to, payload)] = sent.as_slice() else {
+            panic!("{number}: {sent:?}");
+        };
+        let text = sendable_wire("ORDERS", to, payload.clone());
+        assert_eq!(
+            edi_energy::parse(text.as_bytes())
+                .expect("the sent Reklamation parses")
+                .detect_pruefidentifikator()
+                .ok()
+                .map(|p| p.as_u32()),
+            Some(17113),
+            "{text}"
+        );
+        text
+    };
+    let text = sent_17113("DOK17113").await;
+    assert!(text.contains("RFF+ACW:DOK13017'"), "{text}");
+    assert!(text.contains("FTX+Z04'"), "{text}");
     let reply = skeleton_answering(19114, MSB_MP_ID, NB_MP_ID, "DOK17113")
         .replace("IMD++Z11", "IMD++Z12")
         .replace("AJT+X+", "AJT+Z54+");
@@ -2479,6 +2540,9 @@ async fn reading_complaint_matches_the_delivered_meter_register_and_its_rejectio
     issue(&missing)
         .await
         .unwrap_or_else(|e| panic!("{e:?}: {missing}"));
+    let text = sent_17113("MISSING").await;
+    assert!(!text.contains("RFF+ACW"), "{text}");
+    assert!(text.contains("FTX+Z06'"), "{text}");
     let corrected = delivered
         .replace("DOK13017", "CORRECTED")
         .replace("RFF+Z13:13017'", "RFF+AGI:MISSING'RFF+Z13:13017'")
@@ -2769,7 +2833,8 @@ async fn control_answers_require_one_addressed_process_and_positive_execution_ev
                 positive
             )
             .await,
-            Err(DispatchError::AmbiguousProcess { count: 2, .. })
+            Err(DispatchError::AmbiguousProcess { ref candidates, .. })
+                if candidates.len() == 2 && candidates.contains(&id)
         ));
         assert!(matches!(
             dispatch_steuerungsauftrag_endantwort(
@@ -2960,6 +3025,14 @@ async fn the_msba_records_the_nachlauf_of_its_confirmed_17009_over_the_wire() {
         "{eigen:?}"
     );
     assert_eq!(nachlauf().await.uebernahme.as_deref(), Some("UEB-1"));
+
+    // A reading of another Messlokation is no step of this chain either.
+    let fremd = skeleton_wire(13017, NB_MP_ID, MSB_MP_ID)
+        .replace("DOK13017", "ZST-FREMD")
+        .replace(MELO_ID, "DE00056266802AO6G56M11SN51G21M25T");
+    assert!(fremd.contains("LOC+172+DE00056266802AO6G56M11SN51G21M25T"));
+    deliver(13017, fremd, "gpke-messwerte", "2026-12-02T08:00:00Z").await;
+    assert!(nachlauf().await.zaehlerstand.is_none());
 
     // The Zählerstand before the 21036 has no anchor yet.
     deliver(

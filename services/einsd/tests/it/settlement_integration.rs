@@ -149,6 +149,55 @@ fn anlage_json(tr_id: &str) -> serde_json::Value {
     })
 }
 
+/// § 36i with § 100 Abs. 8 EEG 2027: support of a tendered turbine built late
+/// ends 20 years after the 36th month from its award, not after commissioning.
+#[tokio::test]
+#[ignore = "requires Docker"]
+async fn a_late_tendered_turbine_is_supported_from_the_36th_month_after_its_award() {
+    let (pool, _db) = test_pool().await;
+    let app = test_router(pool.clone());
+    let mut plant = anlage_json("TR-WIND-36I");
+    for (key, value) in [
+        ("erzeugungsart", "WIND_ONSHORE"),
+        ("settlement_model", "AUSSCHREIBUNG"),
+        ("ausschreibungs_zuschlag_id", "WIN-2024-001234"),
+        ("zuschlagswert_ct", "7.35"),
+        ("gebotstermin", "2024-05-01"),
+        ("inbetriebnahme", "2027-10-20"),
+    ] {
+        plant[key] = value.into();
+    }
+    let (status, body) = post_json(&app, "/api/v1/anlagen", plant.clone()).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("zuschlag_datum"), "{body}");
+    plant["zuschlag_datum"] = "2024-08-20".into();
+    let mut ohne_gebotstermin = plant.clone();
+    ohne_gebotstermin
+        .as_object_mut()
+        .unwrap()
+        .remove("gebotstermin");
+    let (status, body) = post_json(&app, "/api/v1/anlagen", ohne_gebotstermin).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("gebotstermin"), "{body}");
+    // An award follows the Gebotstermin of its round.
+    let mut vertauscht = plant.clone();
+    vertauscht["gebotstermin"] = "2024-08-21".into();
+    let (status, body) = post_json(&app, "/api/v1/anlagen", vertauscht).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(
+        body.contains("gebotstermin 2024-08-21") && body.contains("zuschlag_datum 2024-08-20"),
+        "{body}"
+    );
+    let (status, body) = post_json(&app, "/api/v1/anlagen", plant).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let ende: time::Date =
+        sqlx::query_scalar("SELECT foerderendedatum FROM eeg_anlagen WHERE tr_id = 'TR-WIND-36I'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(ende, time::macros::date!(2047 - 08 - 20));
+}
+
 #[tokio::test]
 #[ignore = "requires Docker"]
 async fn onshore_pilot_status_requires_wind_on_registration_and_direct_writes() {
@@ -182,6 +231,77 @@ async fn onshore_pilot_status_requires_wind_on_registration_and_direct_writes() 
     assert_eq!(
         error.as_database_error().and_then(|e| e.constraint()),
         Some("pilot_wind_technology")
+    );
+}
+
+/// A tendered onshore wind row carries its `zuschlag_datum` and `gebotstermin`
+/// whoever writes it: the Förderende is derived from both, and a writer that
+/// bypasses `validate::check` would leave a row the derivation cannot read.
+#[tokio::test]
+#[ignore = "requires Docker"]
+async fn a_tendered_wind_row_without_its_award_dates_is_refused_by_the_schema() {
+    let (pool, _db) = test_pool().await;
+    let insert = |tr_id: &'static str,
+                  zuschlag_id: Option<&'static str>,
+                  zuschlag_datum: Option<time::Date>,
+                  gebotstermin: Option<time::Date>| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(
+                "INSERT INTO eeg_anlagen
+                   (tr_id, tenant, malo_id, eeg_gesetz, inbetriebnahme, leistung_kwp,
+                    erzeugungsart, verguetungssatz_ct, settlement_model, direktverm_aw_ct,
+                    ausschreibungs_zuschlag_id, zuschlag_datum, gebotstermin,
+                    foerderendedatum, einspeiser_id)
+                 VALUES
+                   ($1, $2, '51238696781', 2023, '2024-06-01', 80,
+                    'WIND_ONSHORE', 8.00, 'DIREKTVERMARKTUNG', 8.00,
+                    $3, $4, $5, '2044-12-31', 'EB-1')",
+            )
+            .bind(tr_id)
+            .bind(TENANT)
+            .bind(zuschlag_id)
+            .bind(zuschlag_datum)
+            .bind(gebotstermin)
+            .execute(&pool)
+            .await
+        }
+    };
+    let award = Some("WIN-2024-001234");
+    let zuschlag = Some(time::macros::date!(2024 - 08 - 20));
+    let termin = Some(time::macros::date!(2024 - 05 - 01));
+    for (tr_id, zuschlag_datum, gebotstermin) in [
+        ("TR-W-OHNE-TERMIN", zuschlag, None),
+        ("TR-W-OHNE-DATUM", None, termin),
+        ("TR-W-OHNE-BEIDE", None, None),
+        // The Gebotstermin after its own award: the dates are swapped.
+        ("TR-W-VERTAUSCHT", termin, zuschlag),
+    ] {
+        let error = insert(tr_id, award, zuschlag_datum, gebotstermin)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.as_database_error().and_then(|e| e.constraint()),
+            Some("wind_onshore_zuschlag_termine"),
+            "{tr_id}: {error}"
+        );
+    }
+    insert("TR-W-VOLL", award, zuschlag, termin)
+        .await
+        .expect("a row with both dates is admitted");
+    insert("TR-W-OHNE-ZUSCHLAG", None, None, None)
+        .await
+        .expect("a wind row without an award id is not bound");
+    let error = sqlx::query(
+        "UPDATE eeg_anlagen SET gebotstermin = NULL WHERE tenant = $1 AND tr_id = 'TR-W-VOLL'",
+    )
+    .bind(TENANT)
+    .execute(&pool)
+    .await
+    .unwrap_err();
+    assert_eq!(
+        error.as_database_error().and_then(|e| e.constraint()),
+        Some("wind_onshore_zuschlag_termine")
     );
 }
 
@@ -4841,7 +4961,7 @@ async fn payout_events(pool: &PgPool, tr_id: &str) -> i64 {
         .unwrap()
 }
 
-/// § 104 Abs. 1 EEG 2027 (BT-Drs. 21/9691 S. 135) holds only claims founded
+/// § 104 Abs. 1 EEG 2027 (BGBl. 2026 I Nr. 426 S. 46) holds only claims founded
 /// after 31.12.2026. A plant commissioned in 2024 must be paid for January 2027
 /// with no approval recorded: holding it would withhold a payment that is due.
 /// Its § 53c reduction is still read from the EEG 2023 (§ 100 Abs. 1).

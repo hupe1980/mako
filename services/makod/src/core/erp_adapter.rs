@@ -689,11 +689,10 @@ pub fn erp_event(
         }
         None if event_type == ErpEventType::ProcessInitiated
             && (modell_2
+                || mako_wim::DEVICE_CHANGE_PIDS.contains(&pid)
                 || matches!(
                     pid,
-                    55_168
-                        | 44_168
-                        | mako_wim::ersteinbau::VORABINFORMATION_PID
+                    mako_wim::ersteinbau::VORABINFORMATION_PID
                         | mako_gpke::sperrung_msb::ANFRAGE_PID
                 ))
             && msg.payload["answer_context"] == "owed" =>
@@ -713,7 +712,7 @@ pub fn erp_event(
         None => msg.created_at,
     };
     let mut payload = payload_with_antwort(msg, &event_type);
-    if matches!(pid, 55168 | 44168) && event_type == ErpEventType::ProcessInitiated {
+    if mako_wim::DEVICE_CHANGE_PIDS.contains(&pid) && event_type == ErpEventType::ProcessInitiated {
         let Some(reference) = crate::orchestrator::market_reference::device_change(
             pid,
             payload["partner_mp_id"].as_str().unwrap_or_default(),
@@ -722,7 +721,7 @@ pub fn erp_event(
             payload["vorgangsnummer"].as_str().unwrap_or_default(),
         ) else {
             return Some(Err(ErpAdapterError::payload(
-                "incomplete Verpflichtungsanfrage reference",
+                "incomplete MSB-Wechsel order reference",
             )));
         };
         let data = payload.as_object_mut().expect("addressed inquiry");

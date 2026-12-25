@@ -923,7 +923,170 @@ async fn a_widerruf_sent_on_the_last_day_before_lieferbeginn_withdraws_the_anmel
         events(&pool, "de.mako.vertrag.widerruf.eingegangen").await,
         2
     );
+    assert_eq!(
+        events(&pool, mako_events::vertrag::LIEFERBEGINN_STORNIERT).await,
+        0,
+        "the Widerruf announces the cancellation itself, once"
+    );
     super::capture_sales_events(&pool).await;
+}
+
+/// A Widerruf before Lieferbeginn withdraws no Anmeldung that already left
+/// for the market: the component it ends names the open market process
+/// (`storno_anmeldung`), announced for the person who has to stornieren it
+/// — otherwise the Netzbetreiber's answer meets a withdrawn contract and
+/// nobody is waiting on it. The contract records the credential that
+/// recorded the Widerruf.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn a_widerruf_keeps_an_anmeldung_already_sent_on_record() {
+    let (pool, _pg) = test_pool().await;
+    let productd = fake_productd(OffsetDateTime::now_utc() + time::Duration::days(14)).await;
+    let base = serve(
+        pool.clone(),
+        config(r#"vertragsschluss = "mit_bestellung""#, &productd),
+    )
+    .await;
+    let http = reqwest::Client::new();
+    let am = vor_tagen(40);
+    let vertrag = concluded(&http, &base, "k-sent", am).await;
+    let frist = zurueckdatieren(&pool, vertrag, am).await;
+    sqlx::query(
+        "UPDATE vertragskomponenten SET status = 'ANGEMELDET', mako_process_id = 'P-WIDERRUF'
+          WHERE vertrag_id = $1",
+    )
+    .bind(vertrag)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE versorgungsvertraege SET status = 'IN_BEARBEITUNG' WHERE id = $1")
+        .bind(vertrag)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let (status, r) = post_widerruf(
+        &http,
+        format!("{base}/api/v1/vertraege/{vertrag}/widerruf"),
+        &widerruf(mako_fristen::berlin_at(
+            frist.ende,
+            time::macros::time!(21:30),
+        )),
+    )
+    .await;
+    assert_eq!(status, 201, "{r}");
+    assert_eq!(r["wirkung"], "STORNIERT");
+
+    let mark: Option<String> = sqlx::query_scalar(
+        "SELECT storno_anmeldung FROM vertragskomponenten WHERE vertrag_id = $1",
+    )
+    .bind(vertrag)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(mark.as_deref(), Some("OFFEN"));
+    let announced: Vec<Value> =
+        sqlx::query_scalar("SELECT envelope FROM event_outbox WHERE ce_type = $1")
+            .bind(mako_events::vertrag::STORNIERUNG_MARKTPROZESS)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(announced.len(), 1, "{announced:?}");
+    assert_eq!(announced[0]["data"]["process_id"], "P-WIDERRUF");
+    assert_eq!(announced[0]["data"]["stand"], "offen");
+    let (status, von): (String, Option<String>) =
+        sqlx::query_as("SELECT status, storniert_von FROM versorgungsvertraege WHERE id = $1")
+            .bind(vertrag)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(status, "WIDERRUFEN");
+    assert!(von.is_some_and(|sub| !sub.is_empty()));
+}
+
+/// A Widerruf before Lieferbeginn on a contract the market already refused a
+/// component of ends the contract `WIDERRUFEN` and over: the refused
+/// component keeps the market's answer, the open one ends, and the contract
+/// is completed — the Stornierung path stores `ABGELEHNT` without a
+/// completion for such a contract, and a withdrawn contract left open is one
+/// the closing worker never reaches. The withdrawal is announced once, by the
+/// Widerruf.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn a_widerruf_on_a_contract_with_a_refused_component_completes_it() {
+    let (pool, _pg) = test_pool().await;
+    let productd = productd_for(OffsetDateTime::now_utc() + time::Duration::days(14), true).await;
+    let base = serve(
+        pool.clone(),
+        config(r#"vertragsschluss = "mit_bestellung""#, &productd),
+    )
+    .await;
+    let http = reqwest::Client::new();
+    let am = vor_tagen(40);
+    let mut body = order(Uuid::new_v4(), &rechtsdokumente(&http, &base).await);
+    body["bestellt_am"] = json!(
+        am.format(&time::format_description::well_known::Rfc3339)
+            .unwrap()
+    );
+    let mut second = body["items"][0].clone();
+    second["id"] = json!("supply-2");
+    second["malo_id"] = json!("51238696020");
+    body["items"].as_array_mut().unwrap().push(second);
+    let (status, receipt) = post_order(&http, &base, Some("k-mix"), &body).await;
+    assert_eq!(status, 201, "{receipt}");
+    let vertrag: Uuid = receipt["vertrag_id"].as_str().unwrap().parse().unwrap();
+    let frist = zurueckdatieren(&pool, vertrag, am).await;
+    sqlx::query(
+        "UPDATE vertragskomponenten SET status = 'ABGELEHNT'
+          WHERE vertrag_id = $1 AND order_item_id = 'supply-1'",
+    )
+    .bind(vertrag)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let (status, r) = post_widerruf(
+        &http,
+        format!("{base}/api/v1/vertraege/{vertrag}/widerruf"),
+        &widerruf(mako_fristen::berlin_at(
+            frist.ende,
+            time::macros::time!(21:30),
+        )),
+    )
+    .await;
+    assert_eq!(status, 201, "{r}");
+    assert_eq!(r["wirkung"], "STORNIERT");
+
+    let (status, completed): (String, bool) = sqlx::query_as(
+        "SELECT status, completed_at IS NOT NULL FROM versorgungsvertraege WHERE id = $1",
+    )
+    .bind(vertrag)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((status.as_str(), completed), ("WIDERRUFEN", true));
+    let komponenten: Vec<String> = sqlx::query_scalar(
+        "SELECT status FROM vertragskomponenten WHERE vertrag_id = $1 ORDER BY order_item_id",
+    )
+    .bind(vertrag)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(komponenten, ["ABGELEHNT", "STORNIERT"]);
+    assert_eq!(owed(&pool, "LIEFERBEGINN").await, 0);
+    assert_withdrawal_events(
+        &pool,
+        &[
+            ("order@1", "cancelled"),
+            ("product-lifecycle@1", "cancelled"),
+        ],
+    )
+    .await;
+    assert_eq!(
+        events(&pool, mako_events::vertrag::LIEFERBEGINN_STORNIERT).await,
+        0,
+        "the Widerruf announces the cancellation itself, once"
+    );
 }
 
 /// One day late is recorded, its receipt confirmed, and refused with
@@ -1232,6 +1395,382 @@ async fn a_second_order_for_the_same_kunde_makes_no_second_kunde() {
         count(&pool, "SELECT count(*) FROM bestellnachweise").await,
         2
     );
+}
+
+/// A market Stornierung of an item's Anmeldung (55023) reports that item
+/// `cancelled` to its order, once per decision. An order with no item left is
+/// `cancelled` with reason `withdrawn`; an item that is still answered keeps
+/// the order open, and a delivered sibling makes it `partial`. Without the
+/// event the partner's order stays `inProgress` for an Anmeldung that no
+/// longer exists.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn a_market_stornierung_reports_the_withdrawal_to_its_order() {
+    let (pool, _pg) = test_pool().await;
+    let productd = productd_for(OffsetDateTime::now_utc() + time::Duration::days(14), true).await;
+    let base = serve(
+        pool.clone(),
+        config(r#"vertragsschluss = "mit_bestellung""#, &productd),
+    )
+    .await;
+    let http = reqwest::Client::new();
+    let docs = rechtsdokumente(&http, &base).await;
+    // The second item's answer: a Stornierung too, or a confirmation.
+    for (n, second_storniert, settled) in [(0, true, "cancelled"), (1, false, "partial")] {
+        let mut body = order(Uuid::new_v4(), &docs);
+        let reference = format!("storno-{n}");
+        body["bestellreferenz"] = json!(reference);
+        body["gewuenschter_lieferbeginn"] = json!(format!("2027-0{}-01", n + 3));
+        let mut second = body["items"][0].clone();
+        second["id"] = json!("supply-2");
+        second["malo_id"] = json!("51238696020");
+        body["items"].as_array_mut().unwrap().push(second);
+        let (status, receipt) = post_order(&http, &base, Some(&reference), &body).await;
+        assert_eq!(status, 201, "{receipt}");
+        let id: Uuid = receipt["vertrag_id"].as_str().unwrap().parse().unwrap();
+        for (index, storniert) in [true, second_storniert].into_iter().enumerate() {
+            let item = format!("supply-{}", index + 1);
+            let process = format!("{reference}-{item}");
+            let row = sqlx::query(
+                "UPDATE vertragskomponenten SET mako_process_id=$1
+                  WHERE vertrag_id=$2 AND order_item_id=$3",
+            )
+            .bind(&process)
+            .bind(id)
+            .bind(&item)
+            .execute(&pool)
+            .await
+            .unwrap();
+            assert_eq!(row.rows_affected(), 1);
+            let cause = Uuid::new_v4().to_string();
+            let data = if storniert {
+                json!({"process_id":process,"pid":55023,"accepted":true,"outcome":"cancelled","antwortcode":"E15","codeliste":"S_0086"})
+            } else {
+                json!({"process_id":process,"accepted":true})
+            };
+            let ce = json!({"dataclassification":"confidential", "datacategory":"standard", "dataregulation":"GDPR",
+                "specversion":"1.0","source":mako_service::source("marktd", TENANT),"id":cause,
+                "type":mako_events::mako::PROCESS_COMPLETED,"data":data});
+            // The same delivery again, then the same decision under a new id.
+            let mut repeated = ce.clone();
+            repeated["id"] = json!(Uuid::new_v4());
+            for delivery in [&ce, &ce, &repeated] {
+                let res = super::inbound_marker::signed_event(
+                    http.post(format!("{base}/api/v1/events")),
+                    delivery,
+                )
+                .send()
+                .await
+                .unwrap();
+                assert_eq!(res.status().as_u16(), 200, "{}", res.text().await.unwrap());
+            }
+            let ce_type = if storniert {
+                mako_events::vertrag::LIEFERBEGINN_STORNIERT
+            } else {
+                mako_events::vertrag::LIEFERBEGINN_BESTAETIGT
+            };
+            let envelopes: Vec<Value> = sqlx::query_scalar(
+                "SELECT envelope FROM event_outbox
+                  WHERE ce_type=$1 AND envelope->>'correlationid'=$2
+                    AND envelope->'data'->>'profile'='order@1'
+                  ORDER BY created_at",
+            )
+            .bind(ce_type)
+            .bind(receipt["bestellung_id"].as_str().unwrap())
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            let expected = if storniert { index + 1 } else { 1 };
+            assert_eq!(envelopes.len(), expected, "{envelopes:?}");
+            let event = envelopes
+                .iter()
+                .find(|e| e["causationid"] == cause.as_str())
+                .expect("the decision's own order event");
+            assert_eq!(event["dataschema"], "urn:open-utility-stack:order:1");
+            assert_eq!(event["subject"], reference);
+            assert_eq!(event["data"]["client_reference"], reference);
+            let items = event["data"]["items"].as_array().unwrap();
+            if index == 0 {
+                assert_eq!(event["data"]["state"], "inProgress");
+                assert!(event["data"].get("reason").is_none(), "{event}");
+                assert_eq!(items[1]["state"], "inProgress");
+            } else {
+                assert_eq!(event["data"]["state"], settled);
+                assert_eq!(
+                    event["data"]["reason"]["code"],
+                    if second_storniert {
+                        "withdrawn"
+                    } else {
+                        "other"
+                    }
+                );
+                assert_eq!(
+                    items[1]["state"],
+                    if second_storniert {
+                        "cancelled"
+                    } else {
+                        "completed"
+                    }
+                );
+            }
+            assert_eq!(items[0]["id"], "supply-1");
+            assert_eq!(items[0]["state"], "cancelled");
+            assert!(items[0].get("effective").is_none());
+            if storniert {
+                let detail = &event["data"]["extensions"]["de.mako"];
+                assert_eq!(detail["vertrag_id"], receipt["vertrag_id"]);
+                assert!(detail["komp_id"].is_string(), "{detail}");
+                assert_eq!(detail["anlass"], "marktantwort");
+                assert_eq!(detail["antwortcode"], "E15");
+                assert_eq!(detail["codeliste"], "S_0086");
+            }
+            // The product ends `cancelled` only with the Stornierung that
+            // leaves the whole contract STORNIERT, and then once.
+            let products = product_cancellations(&pool, id).await;
+            if index == 1 && second_storniert {
+                assert_eq!(products.len(), 1, "{products:?}");
+                let product = &products[0];
+                assert_eq!(product["causationid"], cause.as_str());
+                assert_eq!(product["correlationid"], receipt["bestellung_id"]);
+                assert_eq!(product["data"]["previous_state"], "created");
+                assert_eq!(product["data"]["reason"]["code"], "withdrawn");
+                assert_eq!(
+                    product["data"]["extensions"]["de.mako"]["anlass"],
+                    "marktantwort"
+                );
+            } else {
+                assert!(products.is_empty(), "{products:?}");
+            }
+        }
+    }
+}
+
+/// The `product-lifecycle@1` `cancelled` transitions announced for a contract
+/// under `de.mako.vertrag.lieferbeginn.storniert`.
+async fn product_cancellations(pool: &PgPool, contract: Uuid) -> Vec<Value> {
+    sqlx::query_scalar(
+        "SELECT envelope FROM event_outbox
+          WHERE ce_type=$1 AND envelope->>'subject'=$2
+            AND envelope->>'dataschema'='urn:open-utility-stack:product-lifecycle:1'
+            AND envelope->'data'->>'state'='cancelled'",
+    )
+    .bind(mako_events::vertrag::LIEFERBEGINN_STORNIERT)
+    .bind(contract.to_string())
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// The `product-lifecycle@1` events that opened a contract's product stream.
+async fn product_creations(pool: &PgPool, contract: Uuid) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM event_outbox
+          WHERE envelope->>'subject'=$1
+            AND envelope->'data'->>'profile'='product-lifecycle@1'
+            AND envelope->'data'->>'state'='created'",
+    )
+    .bind(contract.to_string())
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn post_stornieren(http: &reqwest::Client, base: &str, contract: Uuid) -> (u16, Value) {
+    let res = http
+        .post(format!("{base}/api/v1/vertraege/{contract}/stornieren"))
+        .send()
+        .await
+        .unwrap();
+    let status = res.status().as_u16();
+    (status, res.json().await.unwrap_or(Value::Null))
+}
+
+/// The contract's own Stornierung reports every item it ends `cancelled` to
+/// the order, in the transaction that sets the status, and ends the product
+/// `cancelled`. Each event says `anlass` = `vertragsstornierung` and carries
+/// no Antwortcode: the market has confirmed nothing. Without the events the
+/// partner's order stays `inProgress` and the product `created` for a
+/// contract that no longer exists. A later market confirmation of the same
+/// Stornierung announces nothing further.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn a_contract_stornierung_reports_the_withdrawal_to_its_order() {
+    let (pool, _pg) = test_pool().await;
+    let productd = productd_for(OffsetDateTime::now_utc() + time::Duration::days(14), true).await;
+    let base = serve(
+        pool.clone(),
+        config(r#"vertragsschluss = "mit_bestellung""#, &productd),
+    )
+    .await;
+    let http = reqwest::Client::new();
+    let docs = rechtsdokumente(&http, &base).await;
+    let mut body = order(Uuid::new_v4(), &docs);
+    body["bestellreferenz"] = json!("vertrag-storno");
+    let mut second = body["items"][0].clone();
+    second["id"] = json!("supply-2");
+    second["malo_id"] = json!("51238696020");
+    body["items"].as_array_mut().unwrap().push(second);
+    let (status, receipt) = post_order(&http, &base, Some("vertrag-storno"), &body).await;
+    assert_eq!(status, 201, "{receipt}");
+    let id: Uuid = receipt["vertrag_id"].as_str().unwrap().parse().unwrap();
+    assert_eq!(
+        product_creations(&pool, id).await,
+        1,
+        "the product stream is open before it is cancelled"
+    );
+
+    let (status, answer) = post_stornieren(&http, &base, id).await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["status"], "STORNIERT");
+
+    let announced = || {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, Value>(
+                "SELECT envelope FROM event_outbox WHERE ce_type=$1 ORDER BY created_at",
+            )
+            .bind(mako_events::vertrag::LIEFERBEGINN_STORNIERT)
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    let events = announced().await;
+    let orders: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["data"]["profile"] == "order@1")
+        .collect();
+    assert_eq!(events.len(), 3, "{events:?}");
+    assert_eq!(orders.len(), 2, "one per component ended: {events:?}");
+    let mut components = Vec::new();
+    for event in &orders {
+        assert_eq!(event["dataschema"], "urn:open-utility-stack:order:1");
+        assert_eq!(event["subject"], "vertrag-storno");
+        assert_eq!(event["correlationid"], receipt["bestellung_id"]);
+        assert_eq!(
+            event["causationid"], receipt["bestellung_id"],
+            "no inbound event caused it"
+        );
+        let data = &event["data"];
+        assert_eq!(data["state"], "cancelled");
+        assert_eq!(data["reason"]["code"], "withdrawn");
+        let items = data["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert!(items.iter().all(|i| i["state"] == "cancelled"), "{items:?}");
+        let detail = &data["extensions"]["de.mako"];
+        assert_eq!(detail["vertrag_id"], receipt["vertrag_id"]);
+        assert_eq!(detail["anlass"], "vertragsstornierung");
+        assert!(detail["antwortcode"].is_null(), "{detail}");
+        assert!(detail["codeliste"].is_null(), "{detail}");
+        components.push(detail["komp_id"].as_str().unwrap().to_owned());
+    }
+    components.sort();
+    components.dedup();
+    assert_eq!(components.len(), 2, "each component is announced once");
+
+    let products = product_cancellations(&pool, id).await;
+    assert_eq!(products.len(), 1, "{products:?}");
+    let product = &products[0]["data"];
+    assert_eq!(product["profile"], "product-lifecycle@1");
+    assert_eq!(product["previous_state"], "created");
+    assert_eq!(product["reason"]["code"], "withdrawn");
+    assert_eq!(product["product"]["id"], receipt["vertrag_id"]);
+    // The Berlin date is read on both sides of midnight, not compared to one
+    // `heute()` taken after the request.
+    assert_eq!(product["effective"]["zone"], "Europe/Berlin");
+    let heute = mako_fristen::heute();
+    let gestern = heute.previous_day().expect("a day before today");
+    let effective = product["effective"]["date"].as_str().expect("a date");
+    assert!(
+        effective == heute.to_string() || effective == gestern.to_string(),
+        "{effective}"
+    );
+    assert_eq!(
+        product["extensions"]["de.mako"]["anlass"],
+        "vertragsstornierung"
+    );
+    assert_eq!(products[0]["correlationid"], receipt["bestellung_id"]);
+
+    // A second Stornierung is refused and announces nothing.
+    let (status, _) = post_stornieren(&http, &base, id).await;
+    assert_eq!(status, 409);
+    assert_eq!(announced().await.len(), 3);
+
+    // The receiver's confirmation for a component that already ended adds no
+    // second announcement.
+    sqlx::query(
+        "UPDATE vertragskomponenten SET mako_process_id='P-SPAET'
+          WHERE vertrag_id=$1 AND order_item_id='supply-1'",
+    )
+    .bind(id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let ce = json!({"dataclassification":"confidential", "datacategory":"standard", "dataregulation":"GDPR",
+        "specversion":"1.0","source":mako_service::source("marktd", TENANT),"id":"ce-spaet",
+        "type":mako_events::mako::PROCESS_COMPLETED,
+        "data":{"process_id":"P-SPAET","pid":55023,"accepted":true,"outcome":"cancelled"}});
+    let res = super::inbound_marker::signed_event(http.post(format!("{base}/api/v1/events")), &ce)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status().as_u16(), 200, "{}", res.text().await.unwrap());
+    assert_eq!(announced().await.len(), 3);
+}
+
+/// A contract that was not created from an order has no order to report to:
+/// its Stornierung is announced as the native payload, and its product —
+/// opened by `de.mako.vertrag.erstellt` — ends `cancelled`.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn a_contract_stornierung_without_an_order_is_announced_natively() {
+    use super::dispatch_integration::{make_kunde, vertrag_input};
+
+    let (pool, _pg) = test_pool().await;
+    let base = serve(pool.clone(), config("", "http://127.0.0.1:1")).await;
+    let customer = make_kunde(&pool, TENANT).await;
+    let contract = vertragd::pg::insert_versorgungsvertrag(
+        &pool,
+        customer,
+        TENANT,
+        TENANT,
+        &vertrag_input("C-OHNE-BESTELLUNG"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(product_creations(&pool, contract.id).await, 1);
+
+    let http = reqwest::Client::new();
+    let (status, answer) = post_stornieren(&http, &base, contract.id).await;
+    assert_eq!(status, 200, "{answer}");
+
+    let events: Vec<Value> = sqlx::query_scalar(
+        "SELECT envelope FROM event_outbox WHERE ce_type=$1
+          ORDER BY envelope->'data' ? 'profile'",
+    )
+    .bind(mako_events::vertrag::LIEFERBEGINN_STORNIERT)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(events.len(), 2, "{events:?}");
+    let native = &events[0];
+    assert!(native["data"].get("profile").is_none(), "{native}");
+    assert_eq!(native["subject"], contract.id.to_string());
+    assert_eq!(native["data"]["erp_contract_id"], "C-OHNE-BESTELLUNG");
+    assert_eq!(
+        native["data"]["komp_id"],
+        contract.komponenten[0].id.to_string()
+    );
+    assert_eq!(native["data"]["anlass"], "vertragsstornierung");
+    assert!(native["data"]["antwortcode"].is_null());
+    assert!(native.get("causationid").is_none(), "{native}");
+    let product = &events[1]["data"];
+    assert_eq!(product["profile"], "product-lifecycle@1");
+    assert_eq!(product["state"], "cancelled");
+    assert_eq!(product["previous_state"], "created");
+    assert_eq!(product["reason"]["code"], "withdrawn");
+    assert_eq!(product["product"]["id"], contract.id.to_string());
+    assert!(events[1].get("causationid").is_none());
 }
 
 #[tokio::test]

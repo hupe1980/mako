@@ -84,6 +84,18 @@ pub enum KuendigungEvent {
         pruefidentifikator: Pruefidentifikator,
         /// `SG4 IDE+24` DE 7402 — carried into the answer's `SG4 RFF+TN`.
         vorgangsnummer: Option<String>,
+        /// The Kündigung named its date in `DTM+471` „Ende zum
+        /// (nächstmöglichem Termin)" rather than `DTM+93`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        naechstmoeglich: bool,
+        /// `SG4 STS+7` Transaktionsgrund of the 55016, which both answers
+        /// restate.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        transaktionsgrund: Option<String>,
+        /// `SG4 STS+7` Transaktionsgrundergänzung of the 55016, which the
+        /// 55017 restates.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        transaktionsgrund_ergaenzung: Option<String>,
     },
     /// EDIFACT message passed profile validation.
     ValidationPassed {
@@ -165,6 +177,9 @@ impl EventPayload for KuendigungEvent {
     }
 }
 
+/// `SG4 STS+7` Transaktionsgrundergänzung `ZW4` „Verbrauchende Marktlokation".
+const VERBRAUCHENDE_MALO: &str = "ZW4";
+
 // ── Domain state ──────────────────────────────────────────────────────────────
 
 /// Business data captured at `KuendigungErhalten` time.
@@ -189,6 +204,18 @@ pub struct KuendigungData {
     /// („Referenz Vorgangsnummer (aus Anfragenachricht)", Muss on every
     /// Antwortnachricht). It is never reused as the answer's own `IDE+24`.
     pub vorgangsnummer: Option<String>,
+    /// The Kündigung named its date in `DTM+471` „Ende zum (nächstmöglichem
+    /// Termin)", so the 55017 restates it there and not in `DTM+93`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub naechstmoeglich: bool,
+    /// `SG4 STS+7` Transaktionsgrund of the 55016 (`E03` Wechsel), Muss on
+    /// both answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transaktionsgrund: Option<String>,
+    /// `SG4 STS+7` Transaktionsgrundergänzung of the 55016 (`ZW3`/`ZW4`/
+    /// `ZW5`), which the 55017 restates and the 55018 does not list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transaktionsgrund_ergaenzung: Option<String>,
 }
 
 /// State of a GPKE Kündigung process.
@@ -394,6 +421,9 @@ impl Workflow for GpkeKuendigungWorkflow {
                 process_date,
                 pruefidentifikator,
                 vorgangsnummer,
+                naechstmoeglich,
+                transaktionsgrund,
+                transaktionsgrund_ergaenzung,
                 ..
             } => KuendigungState::Eingegangen(KuendigungData {
                 location_id: location_id.clone(),
@@ -403,6 +433,9 @@ impl Workflow for GpkeKuendigungWorkflow {
                 process_date: process_date.clone(),
                 pruefidentifikator: *pruefidentifikator,
                 vorgangsnummer: vorgangsnummer.clone(),
+                naechstmoeglich: *naechstmoeglich,
+                transaktionsgrund: transaktionsgrund.clone(),
+                transaktionsgrund_ergaenzung: transaktionsgrund_ergaenzung.clone(),
             }),
             KuendigungEvent::ValidationPassed { .. } => match state {
                 KuendigungState::Eingegangen(data) => KuendigungState::ValidationPassed(data),
@@ -491,6 +524,9 @@ impl Workflow for GpkeKuendigungWorkflow {
                     message_ref: message_ref.clone(),
                     pruefidentifikator: pid,
                     vorgangsnummer: vorgang.vorgangsnummer.clone(),
+                    naechstmoeglich: vorgang.naechstmoeglicher_termin.is_some(),
+                    transaktionsgrund: vorgang.transaktionsgrund.clone(),
+                    transaktionsgrund_ergaenzung: vorgang.transaktionsgrund_ergaenzung.clone(),
                 }];
                 if validation_passed {
                     events.push(KuendigungEvent::ValidationPassed {
@@ -554,6 +590,51 @@ impl Workflow for GpkeKuendigungWorkflow {
                 // cannot pick one independently of the other — that is how an
                 // Ablehnungscode could otherwise ride a Bestätigung.
                 let accepted = antwort.zustimmung;
+                // `SG8` „Daten der Marktlokation" with the Vorjahresverbrauch is
+                // Muss on a 55017 under `ZW4` and listed nowhere else
+                // (Bedingung `[480]`, UTILMD AHB Strom 2.2 Kap. 8.1, S. 63).
+                // The renderer states `ZW4` where the 55016 named none, so the
+                // rule reads a missing Ergänzung the same way.
+                let verbrauchend = accepted
+                    && data
+                        .transaktionsgrund_ergaenzung
+                        .as_deref()
+                        .is_none_or(|e| e == VERBRAUCHENDE_MALO);
+                match (verbrauchend, antwort.vorjahresverbrauch_kwh.is_some()) {
+                    (true, false) => {
+                        return Err(WorkflowError::validation(
+                            "the Bestätigung Kündigung 55017 of a verbrauchende Marktlokation \
+                             (ZW4) states the Vorjahresverbrauch in SG9 QTY+Z09 (UTILMD AHB \
+                             Strom 2.2 Kap. 8.1, Bedingung [480])"
+                                .to_owned(),
+                        ));
+                    }
+                    (false, true) => {
+                        return Err(WorkflowError::validation(
+                            "the Vorjahresverbrauch rides only the Bestätigung Kündigung 55017 \
+                             of a verbrauchende Marktlokation (ZW4; UTILMD AHB Strom 2.2 \
+                             Kap. 8.1, Bedingung [480])"
+                                .to_owned(),
+                        ));
+                    }
+                    _ => {}
+                }
+                match (accepted, &antwort.kuendigungsangaben) {
+                    (true, None) => {}
+                    (true, Some(_)) => {
+                        return Err(WorkflowError::validation(
+                            "the Bestätigung Kündigung 55017 carries no contract facts of an \
+                             Ablehnung (UTILMD AHB Strom 2.2 Kap. 8.1)"
+                                .to_owned(),
+                        ));
+                    }
+                    (false, angaben) => angaben
+                        .as_deref()
+                        .cloned()
+                        .unwrap_or_default()
+                        .pruefe(data.pruefidentifikator.as_u32(), &antwort.antwort_code)
+                        .map_err(WorkflowError::validation)?,
+                }
                 let (confirmation, refusal) =
                     mako_fristen::antwort::SUPPLIER_TERMINATION_ANSWER_PIDS;
                 let response_code = if accepted { confirmation } else { refusal };
@@ -563,18 +644,39 @@ impl Workflow for GpkeKuendigungWorkflow {
                 // The outbox entry *is* the answer. Without it the event log
                 // recorded the process as answered while the counterparty saw
                 // nothing but its Frist expire.
-                let outbox = vec![
-                    crate::lf_antwort::antwort_outbox(
-                        response_code,
-                        &antwort,
-                        &data.location_id,
-                        &data.sender,
-                        &data.receiver,
-                        &data.process_date,
-                        data.vorgangsnummer.as_deref(),
-                    )
-                    .caused_by(0),
-                ];
+                let mut answer = crate::lf_antwort::antwort_outbox(
+                    response_code,
+                    &antwort,
+                    &data.location_id,
+                    &data.sender,
+                    &data.receiver,
+                    &data.process_date,
+                    data.vorgangsnummer.as_deref(),
+                );
+                // Neither answer column lists an `SG5` (UTILMD AHB Strom 2.2
+                // Kap. 8.1, S. 62): `SG6 RFF+TN` ties the answer to the 55016.
+                // Both restate its `SG4 STS+7` Transaktionsgrund, Muss; only
+                // the 55017 lists the Ergänzung (S. 61).
+                if let Some(p) = answer.payload.as_object_mut() {
+                    p.remove("malo");
+                }
+                if let Some(grund) = &data.transaktionsgrund {
+                    answer.payload["transaktionsgrund"] = serde_json::Value::String(grund.clone());
+                }
+                if accepted && let Some(ergaenzung) = &data.transaktionsgrund_ergaenzung {
+                    answer.payload["transaktionsgrund_ergaenzung"] =
+                        serde_json::Value::String(ergaenzung.clone());
+                }
+                // A 55017 restates the date in the qualifier the 55016 used:
+                // `DTM+93` and `DTM+471` are each „zu verwenden, wenn es in
+                // Anfrage vorhanden war" (`[704]`), and `DTM+471` is Muss when
+                // `DTM+93` is absent (`[18]`) — UTILMD AHB Strom 2.2 Kap. 8.1,
+                // S. 60. The 55018 lists neither; its dates are the
+                // `Kuendigungsangaben`.
+                if accepted && data.naechstmoeglich {
+                    answer.payload["dtm_qualifier"] = serde_json::Value::String("471".to_owned());
+                }
+                let outbox = vec![answer.caused_by(0)];
                 Ok(WorkflowOutput::with_outbox(
                     vec![KuendigungEvent::AntwortGesendet {
                         response_pid,
@@ -691,7 +793,8 @@ mod tests {
         let out = GpkeKuendigungWorkflow::handle(
             &state,
             KuendigungCommand::SendAntwort {
-                antwort: crate::lf_antwort::LfAntwort::zustimmung("A36", "E_0624"),
+                antwort: crate::lf_antwort::LfAntwort::zustimmung("A36", "E_0624")
+                    .with_vorjahresverbrauch(3_250),
             },
         )
         .unwrap();
@@ -709,6 +812,82 @@ mod tests {
         assert_eq!(KuendigungEvent::Beendet.verlauf(), None);
     }
 
+    /// A 55017 restates the Kündigungstermin in the qualifier the 55016 used:
+    /// `DTM+471` answers a Kündigung „zum nächstmöglichen Termin" (UTILMD AHB
+    /// Strom 2.2 Kap. 8.1, S. 60, Bedingungen `[18]`, `[704]`), and the
+    /// 55018 lists neither date.
+    #[test]
+    fn a_55017_restates_a_naechstmoeglich_kuendigung_in_dtm_471() {
+        let answer = |naechstmoeglich: bool, antwort: crate::lf_antwort::LfAntwort| {
+            let mut cmd = anfrage_cmd(true);
+            if let KuendigungCommand::ReceiveKuendigung { vorgang, .. } = &mut cmd {
+                vorgang.naechstmoeglicher_termin = naechstmoeglich.then(|| "20260101".to_owned());
+            }
+            let out = GpkeKuendigungWorkflow::handle(&KuendigungState::New, cmd).unwrap();
+            let state = apply_all(KuendigungState::New, &out.events);
+            GpkeKuendigungWorkflow::handle(&state, KuendigungCommand::SendAntwort { antwort })
+                .unwrap()
+                .outbox
+                .remove(0)
+                .payload
+        };
+        let zustimmung = crate::lf_antwort::LfAntwort::zustimmung("A17", "E_0614")
+            .with_termin("20260331")
+            .with_vorjahresverbrauch(3_250);
+        let p = answer(true, zustimmung.clone());
+        assert_eq!(p["pid"], 55017);
+        assert_eq!(p["dtm_qualifier"], "471");
+        assert_eq!(p["process_date"], "20260331");
+
+        let p = answer(false, zustimmung);
+        assert!(
+            p.get("dtm_qualifier").is_none(),
+            "a fixed-date Kündigung keeps DTM+93"
+        );
+
+        let p = answer(
+            true,
+            crate::lf_antwort::LfAntwort::ablehnung("A16", "E_0614"),
+        );
+        assert_eq!(p["pid"], 55018);
+        assert!(p.get("dtm_qualifier").is_none());
+    }
+
+    /// The Vorjahresverbrauch is Muss on the 55017 of a verbrauchende
+    /// Marktlokation and listed under no other Ergänzung (UTILMD AHB Strom 2.2
+    /// Kap. 8.1, Bedingung `[480]`, S. 63).
+    #[test]
+    fn the_vorjahresverbrauch_rides_a_verbrauchende_bestaetigung_alone() {
+        let answer = |ergaenzung: &str, antwort: crate::lf_antwort::LfAntwort| {
+            let mut cmd = anfrage_cmd(true);
+            if let KuendigungCommand::ReceiveKuendigung { vorgang, .. } = &mut cmd {
+                vorgang.transaktionsgrund_ergaenzung = Some(ergaenzung.to_owned());
+            }
+            let out = GpkeKuendigungWorkflow::handle(&KuendigungState::New, cmd).unwrap();
+            let state = apply_all(KuendigungState::New, &out.events);
+            GpkeKuendigungWorkflow::handle(&state, KuendigungCommand::SendAntwort { antwort })
+        };
+        let zustimmung = crate::lf_antwort::LfAntwort::zustimmung("A09", "E_0614");
+        assert!(
+            answer("ZW4", zustimmung.clone()).is_err(),
+            "ZW4 without the figure"
+        );
+        let out = answer("ZW4", zustimmung.clone().with_vorjahresverbrauch(3_250)).unwrap();
+        let p = &out.outbox[0].payload;
+        assert_eq!(p["transaktionsgrund_ergaenzung"], "ZW4");
+        assert_eq!(p["stammdaten"]["bloecke"][0]["seq"], "Z01");
+        assert_eq!(
+            p["stammdaten"]["bloecke"][0]["segmente"][0]["elemente"][0],
+            serde_json::json!(["Z09", "3250", "KWH"])
+        );
+        assert!(p.get("malo").is_none(), "the 55017 names no SG5");
+        assert!(answer("ZW3", zustimmung.clone()).is_ok());
+        assert!(
+            answer("ZW3", zustimmung.with_vorjahresverbrauch(3_250)).is_err(),
+            "ZW3 lists no SG8"
+        );
+    }
+
     #[test]
     fn happy_path_bestaetigung() {
         let out = GpkeKuendigungWorkflow::handle(&KuendigungState::New, anfrage_cmd(true)).unwrap();
@@ -719,8 +898,8 @@ mod tests {
         assert_eq!(out.events.len(), 2);
         assert_eq!(out.outbox.len(), 2);
         assert_eq!(out.outbox[0].message_type.as_ref(), "ProcessInitiated");
-        // Anwendungsfall 29002 — `BGM+312` follows from it and is derived by
-        // the renderer, so the payload names the PID, not the code.
+        // An APERAK Anerkennungsmeldung: the payload carries no error code,
+        // and the renderer derives `BGM+312` from its absence.
         assert!(out.outbox[1].payload.get("error_code").is_none());
         assert!(
             out.outbox[1].payload["orig_message_ref"].is_string(),
@@ -733,7 +912,8 @@ mod tests {
         let out = GpkeKuendigungWorkflow::handle(
             &state,
             KuendigungCommand::SendAntwort {
-                antwort: crate::lf_antwort::LfAntwort::zustimmung("A36", "E_0624"),
+                antwort: crate::lf_antwort::LfAntwort::zustimmung("A36", "E_0624")
+                    .with_vorjahresverbrauch(3_250),
             },
         )
         .unwrap();

@@ -287,14 +287,25 @@ fn scan_file(path: &Path, findings: &mut Vec<(std::path::PathBuf, usize, String)
         // shape keeps SQL casts (`::text`), URLs (`https://`) and format
         // strings out of the result.
         for literal in string_literals(line) {
-            if !literal.starts_with('/') {
-                continue;
-            }
-            if literal.contains("/:") || literal.contains("/*") {
+            if is_axum_07_route(&literal) {
                 findings.push((path.to_path_buf(), index + 1, literal));
             }
         }
     }
+}
+
+/// Whether `literal` is a path with an axum 0.7 capture: `/:name` or `/*rest`.
+///
+/// The capture needs a name and a path holds no whitespace, which keeps the
+/// comment marker `/*` and a quoted `/* … */` out of the result.
+fn is_axum_07_route(literal: &str) -> bool {
+    literal.starts_with('/')
+        && !literal.contains(char::is_whitespace)
+        && literal.split('/').any(|segment| {
+            segment
+                .strip_prefix([':', '*'])
+                .is_some_and(|name| name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_'))
+        })
 }
 
 /// The double-quoted literals on one line, unescaped only enough to end them.
@@ -335,5 +346,22 @@ mod tests {
         assert!(!super::run(std::path::Path::new(
             "/nonexistent/mako/workspace/root"
         )));
+    }
+
+    #[test]
+    fn a_capture_is_refused_and_a_comment_marker_is_not() {
+        for route in ["/:id", "/api/v1/malo/:malo_id/x", "/*rest", "/files/*_rest"] {
+            assert!(super::is_axum_07_route(route), "accepted: {route}");
+        }
+        for other in [
+            "/*",
+            "/* a = 'B' */",
+            "/api/{id}",
+            "/{*rest}",
+            "::text",
+            "a/:b",
+        ] {
+            assert!(!super::is_axum_07_route(other), "refused: {other}");
+        }
     }
 }

@@ -391,6 +391,7 @@ async fn each_electricity_reading_product_matches_its_order_point_period_and_par
 
 async fn verify_reading_orders(gas: bool) {
     use crate::ingest_dispatcher::{EdifactIngestDispatcher, IngestOutcome};
+    use edi_energy::EdiEnergyMessage as _;
     use mako_engine::outbox::OutboxStore as _;
     let mut state = lfg_state().await;
     let (lf, operator, command) = if gas {
@@ -494,11 +495,24 @@ async fn verify_reading_orders(gas: bool) {
             .find(|m| m.process_id == process_id && m.message_type.as_ref() == "ORDERS")
             .unwrap();
         let sent = crate::edifact_renderer::render_to_wire_bytes(issued, &state.parties).unwrap();
-        assert!(
-            String::from_utf8(sent.bytes)
-                .unwrap()
-                .contains(&format!("BGM+{code}+{number}'"))
+        let text = String::from_utf8(sent.bytes).unwrap();
+        // The order leaves as its 17102 column admits it: an Anforderung the
+        // pre-send gate refuses never reaches the MSB or NB.
+        let parsed = edi_energy::parse(text.as_bytes()).expect("the sent order parses");
+        assert_eq!(
+            parsed.detect_pruefidentifikator().ok().map(|p| p.as_u32()),
+            Some(17102),
+            "{text}"
         );
+        let report = parsed
+            .validate_on_date(mako_fristen::heute())
+            .expect("validation runs");
+        assert!(
+            report.is_sendable(),
+            "{product}/{reply}: the pre-send gate refuses it: {:?}\n{text}",
+            report.sending_refusals().collect::<Vec<_>>()
+        );
+        assert!(text.contains(&format!("BGM+{code}+{number}'")), "{text}");
         let mut wire = sample(reply, operator, lf);
         if reply == 19102 {
             let at = wire.find("RFF+ON:").unwrap() + 7;

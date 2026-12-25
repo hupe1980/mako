@@ -12,11 +12,13 @@
         "sender": "4012345000023",
         "receiver": "9807317000007",
         "melo_id": "",
-        "device_id": "",
+        "device_id": "1",
         "document_date": "202610010000+00",
         "message_ref": "00001",
         "vorgangsnummer": "VORGANG0001",
         "process_date": "20261001",
+        "naechstmoeglich": false,
+        "beauftragung": false,
         "transaktionsgrund": "E03",
         "validation_passed": true,
         "validation_errors": [],
@@ -25,22 +27,22 @@
     },
     "events": [
       {
-        "event_id": "d778eae5-aa42-43ee-b12f-63a26ae46fb7",
-        "stream_id": "process/923c1b51-d64d-550a-a2db-df6c93d6908d/83a53b26-ff5a-4cec-97ff-9c2165c05808",
+        "event_id": "6b668c81-df49-4d28-90d5-decd90c49c8c",
+        "stream_id": "process/923c1b51-d64d-550a-a2db-df6c93d6908d/deb7ba9b-14a4-4284-8bbf-95a05081f1e8",
         "sequence_number": 1,
-        "timestamp": "2026-12-15T05:23:48.107709Z",
+        "timestamp": "2026-12-24T10:50:50.064355Z",
         "deadlines": [
           {
-            "id": "29b12a83-4903-4383-9f4b-51bc46d98fcc",
+            "id": "9ca3f637-cd14-424c-bcc9-8ec027ea5763",
             "label": "wim-device-change-antwort-frist",
             "due_at": "2026-04-20T23:59:59.999999999+02:00",
             "fired": false
           }
         ],
-        "correlation_id": "408a020d-cb63-4306-a18c-7724f0dce269",
+        "correlation_id": "78cb38f9-cdb9-4be4-b986-75ccaf9dc004",
         "causation_id": null,
-        "conversation_id": "6d926917-7442-420d-9aca-b732c116c209",
-        "process_id": "83a53b26-ff5a-4cec-97ff-9c2165c05808",
+        "conversation_id": "69138821-dba5-4d0a-bbbb-287dc1cc2edd",
+        "process_id": "deb7ba9b-14a4-4284-8bbf-95a05081f1e8",
         "tenant_id": "923c1b51-d64d-550a-a2db-df6c93d6908d",
         "workflow_id": {
           "name": "wim-device-change",
@@ -55,7 +57,7 @@
             "melo_id": "",
             "incoming_msb": "4012345000023",
             "grid_operator": "9807317000007",
-            "device_id": "",
+            "device_id": "1",
             "document_date": "202610010000+00",
             "message_ref": "00001",
             "pruefidentifikator": 44039,
@@ -75,14 +77,14 @@
         }
       },
       {
-        "event_id": "4601b278-0222-4ffc-afdb-f266e31b0584",
-        "stream_id": "process/923c1b51-d64d-550a-a2db-df6c93d6908d/83a53b26-ff5a-4cec-97ff-9c2165c05808",
+        "event_id": "b5650e71-1437-49dc-979c-2214f017e0f5",
+        "stream_id": "process/923c1b51-d64d-550a-a2db-df6c93d6908d/deb7ba9b-14a4-4284-8bbf-95a05081f1e8",
         "sequence_number": 2,
-        "timestamp": "2026-12-15T05:23:48.107709Z",
-        "correlation_id": "408a020d-cb63-4306-a18c-7724f0dce269",
+        "timestamp": "2026-12-24T10:50:50.064355Z",
+        "correlation_id": "78cb38f9-cdb9-4be4-b986-75ccaf9dc004",
         "causation_id": null,
-        "conversation_id": "6d926917-7442-420d-9aca-b732c116c209",
-        "process_id": "83a53b26-ff5a-4cec-97ff-9c2165c05808",
+        "conversation_id": "69138821-dba5-4d0a-bbbb-287dc1cc2edd",
+        "process_id": "deb7ba9b-14a4-4284-8bbf-95a05081f1e8",
         "tenant_id": "923c1b51-d64d-550a-a2db-df6c93d6908d",
         "workflow_id": {
           "name": "wim-device-change",
@@ -101,7 +103,33 @@
         }
       }
     ],
-    "outbox": [],
+    "outbox": [
+      {
+        "message_type": "ProcessInitiated",
+        "recipient": "",
+        "payload": {
+          "pid": 44039,
+          "melo_id": "",
+          "vorgangsnummer": "VORGANG0001",
+          "document_number": "00044039",
+          "process_date": "20261001",
+          "own_mp_id": "9807317000007",
+          "own_role": "MSB",
+          "partner_mp_id": "4012345000023",
+          "answer_context": "owed",
+          "sparte": "GAS",
+          "transaktionsgrund": "E03",
+          "naechstmoeglicher_termin": false,
+          "beauftragung": false,
+          "geraetenummer": "1"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
     "deadlines": [
       {
         "label": "wim-device-change-antwort-frist",
@@ -115,7 +143,7 @@
         "melo_id": "",
         "incoming_msb": "4012345000023",
         "grid_operator": "9807317000007",
-        "device_id": "",
+        "device_id": "1",
         "document_date": "202610010000+00",
         "pruefidentifikator": 44039,
         "message_ref": "00001",

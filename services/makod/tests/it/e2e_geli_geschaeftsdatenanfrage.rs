@@ -277,7 +277,11 @@ async fn an_outbound_17101_is_resumed_by_the_44035() {
     let report = edi_energy::Platform::with_all_profiles()
         .validate(&parse(&text))
         .expect("validate");
-    assert!(report.errors().is_empty(), "{text}\n{:?}", report.errors());
+    assert!(
+        report.is_sendable(),
+        "{text}\n{:?}",
+        report.sending_refusals().collect::<Vec<_>>()
+    );
 
     let wire = set_element(&skeleton(44_035, GNB_MP, LF_MP), "RFF+AAV:", "GDAGAS1");
     let outcome = dispatcher
@@ -419,6 +423,92 @@ async fn the_original_gas_order_selects_the_workflow_for_a_strom_msbs_refusal() 
 }
 
 // ── NB side ───────────────────────────────────────────────────────────────────
+
+/// **The Gasnetzbetreiber answers a Lieferant's 17101 from marktd's record**:
+/// `geli.geschaeftsdatenanfrage.beantworten` needs no Stammdaten from the
+/// caller, and the 44035 it queues passes its profile (UTILMD AHB Gas 1.2
+/// Kap. 5.13) — the check the pre-send gate runs.
+#[tokio::test]
+async fn the_44035_is_built_from_marktds_record_and_passes_its_profile() {
+    let (mut nb, dispatcher) = party(GNB_MP, "NB").await;
+    nb.marktd_client = Some(Arc::new(
+        crate::support::stub_marktd(Some(crate::support::gas_stammdaten(MALO, GNB_MP))).await,
+    ));
+    let msg = parse(&skeleton(17_101, LF_MP, GNB_MP));
+    let nummer = makod::adapters::gda_anfrage_nummer(&msg);
+    dispatcher
+        .dispatch(
+            &msg,
+            WORKFLOW_NAME,
+            17_101,
+            time::macros::datetime!(2026-12-01 09:00 UTC),
+        )
+        .await
+        .expect("dispatch");
+    dispatch_command(
+        &nb,
+        mako_engine::envelope::Akteur::System,
+        "geli.geschaeftsdatenanfrage.beantworten",
+        &serde_json::json!({
+            "anfragender_mp_id": LF_MP,
+            "anfrage_nummer": nummer,
+            "stichtag": "2026-12-01",
+        }),
+    )
+    .await
+    .expect("beantworten");
+    let pending = nb.store.pending_now(10).await.expect("outbox");
+    let om = pending
+        .iter()
+        .find(|p| p.message_type.as_ref() == "UTILMD")
+        .expect("the 44035 is queued");
+    assert_eq!(om.payload["pid"], 44_035);
+    let wire = makod::edifact_renderer::render_to_wire_bytes(om, &nb.parties).expect("renders");
+    let report = parse(&String::from_utf8_lossy(&wire.bytes))
+        .validate_on_date(time::macros::date!(2026 - 12 - 01))
+        .expect("the AHB validation runs");
+    assert!(
+        report.is_sendable(),
+        "{:#?}",
+        report.sending_refusals().collect::<Vec<_>>()
+    );
+}
+
+/// **Without marktd's record no 44035 is written**: the command is refused,
+/// the process stays open and its 10-WT window keeps running.
+#[tokio::test]
+async fn a_44035_without_marktds_record_is_refused_and_nothing_is_written() {
+    let (nb, dispatcher) = party(GNB_MP, "NB").await;
+    let msg = parse(&skeleton(17_101, LF_MP, GNB_MP));
+    let nummer = makod::adapters::gda_anfrage_nummer(&msg);
+    dispatcher
+        .dispatch(
+            &msg,
+            WORKFLOW_NAME,
+            17_101,
+            time::macros::datetime!(2026-12-01 09:00 UTC),
+        )
+        .await
+        .expect("dispatch");
+    let refused = dispatch_command(
+        &nb,
+        mako_engine::envelope::Akteur::System,
+        "geli.geschaeftsdatenanfrage.beantworten",
+        &serde_json::json!({ "anfragender_mp_id": LF_MP, "anfrage_nummer": nummer }),
+    )
+    .await;
+    assert!(
+        matches!(
+            refused,
+            Err(makod::commands_api::DispatchError::MarktdUnavailable(_))
+        ),
+        "{refused:?}"
+    );
+    let pending = nb.store.pending_now(10).await.expect("outbox");
+    assert!(pending.iter().all(|p| p.message_type.as_ref() != "UTILMD"));
+    let key = netzbetreiber_key(LF_MP, GNB_MP, &nummer);
+    assert!(matches!(state_on(&nb, &key).await, GdaGasState::Offen(_)));
+}
 
 /// An inbound 17101 opens the Gas NB's process with the 10-WT window of
 /// Kap. 4.4, and the NB's Ablehnung is drawn from `G_0049`.

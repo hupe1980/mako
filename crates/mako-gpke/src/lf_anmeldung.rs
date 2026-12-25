@@ -44,6 +44,7 @@
 //!   Teil-2 Zuordnungsprozesse, and no 24-hour window anywhere.
 //! - **UTILMD S2.1/S2.2** — EDI@Energy message format
 
+use crate::lf_stornierung::{Stornierung, StornoAntwort};
 use mako_engine::envelope::{Antwortcode, Richtung, Verlauf};
 use mako_engine::payload::Stammdaten;
 use mako_engine::types::Pruefidentifikator;
@@ -272,6 +273,9 @@ pub enum LfAnmeldungEvent {
     Initiated {
         /// PID of the outbound Anfrage (55001, 55004, 55016, or 55077).
         pruefidentifikator: Pruefidentifikator,
+        /// `SG4 IDE+24` of the Anfrage — what a Stornierung names in
+        /// `SG6 RFF+ACW`.
+        vorgangsnummer: String,
         /// MaLo / supply point identifier.
         location_id: MaLo,
         /// Our own market-partner ID (the Lieferant).
@@ -306,6 +310,21 @@ pub enum LfAnmeldungEvent {
     },
     /// Accepted Lieferbeginn Anmeldung activated (supply now live).
     Activated,
+    /// The Lieferant asked to withdraw the unanswered Anfrage — UTILMD 55022
+    /// queued.
+    StornierungAngefragt {
+        /// `BGM` DE 1004 of the 55022.
+        dokument: String,
+        /// `SG4 IDE+24` of the 55022.
+        vorgangsnummer: String,
+    },
+    /// The receiver answered the 55022 with 55023 or 55024.
+    StornierungBeantwortet {
+        /// The decision and the 55022 it names.
+        antwort: StornoAntwort,
+        /// Message reference of the inbound answer.
+        response_ref: MessageRef,
+    },
     /// A registered deadline expired before the NB responded.
     DeadlineExpired {
         /// Unique ID of the expired deadline.
@@ -322,6 +341,8 @@ impl EventPayload for LfAnmeldungEvent {
             Self::AntwortReceived { .. } => "LfAnmeldungAntwortReceived",
             Self::MarktlokationBenannt { .. } => "LfAnmeldungMarktlokationBenannt",
             Self::Activated => "LfAnmeldungActivated",
+            Self::StornierungAngefragt { .. } => "LfAnmeldungStornierungAngefragt",
+            Self::StornierungBeantwortet { .. } => "LfAnmeldungStornierungBeantwortet",
             Self::DeadlineExpired { .. } => "LfAnmeldungDeadlineExpired",
         }
     }
@@ -344,6 +365,19 @@ impl EventPayload for LfAnmeldungEvent {
                 pid: Some(response_pid.as_u32()),
                 message_ref: Some(response_ref.as_str().to_owned()),
             }),
+            Self::StornierungAngefragt { .. } => Some(Verlauf {
+                richtung: Richtung::Ausgang,
+                pid: Some(crate::lf_stornierung::ANFRAGE_PID),
+                message_ref: None,
+            }),
+            Self::StornierungBeantwortet {
+                antwort,
+                response_ref,
+            } => Some(Verlauf {
+                richtung: Richtung::Eingang,
+                pid: Some(antwort.pid.as_u32()),
+                message_ref: Some(response_ref.as_str().to_owned()),
+            }),
             Self::MarktlokationBenannt { .. } | Self::Activated | Self::DeadlineExpired { .. } => {
                 None
             }
@@ -353,6 +387,10 @@ impl EventPayload for LfAnmeldungEvent {
     fn antwort(&self) -> Option<Antwortcode> {
         match self {
             Self::AntwortReceived { antwort, .. } => antwort.clone(),
+            Self::StornierungBeantwortet { antwort, .. } => Some(Antwortcode::new(
+                antwort.code.clone(),
+                crate::lf_stornierung::codeliste(antwort.pid.as_u32()).map(str::to_owned),
+            )),
             _ => None,
         }
     }
@@ -365,6 +403,11 @@ impl EventPayload for LfAnmeldungEvent {
 pub struct LfAnmeldungData {
     /// PID of the outbound Anfrage (55001, 55004, 55016, or 55077).
     pub pruefidentifikator: Pruefidentifikator,
+    /// `SG4 IDE+24` of the Anfrage.
+    pub vorgangsnummer: String,
+    /// The Stornierung of this Anfrage, once requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stornierung: Option<Stornierung>,
     /// MaLo / supply point identifier.
     pub location_id: MaLo,
     /// Our own market-partner ID (the Lieferant).
@@ -389,7 +432,14 @@ pub enum LfAnmeldungState {
     Rejected {
         /// Human-readable rejection reason.
         reason: String,
+        /// A Stornierung the Lieferant sent before the Ablehnung arrived —
+        /// kept so its 55024 `ZE1` still finds the 55022 it answers.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stornierung: Option<Stornierung>,
     },
+    /// The receiver confirmed the Stornierung with 55023: the Anfrage is
+    /// withdrawn and owes no answer.
+    Storniert(LfAnmeldungData),
     /// A window lapsed while the process still waited in `offen`, and no
     /// Festlegung gives that lapse an outcome.
     ///
@@ -417,7 +467,8 @@ impl mako_engine::workflow::OccupiesBusinessKey for LfAnmeldungState {
             // `New` never started. `Rejected` is terminal: the NB refused, and
             // the LF's corrected Anmeldung is a normal GPKE flow that must be
             // allowed rather than answered with `duplicate_process`.
-            Self::New | Self::Rejected { .. } => false,
+            // `Storniert` is terminal too: the Anfrage is withdrawn.
+            Self::New | Self::Rejected { .. } | Self::Storniert(_) => false,
         }
     }
 }
@@ -429,6 +480,7 @@ impl LfAnmeldungState {
             Self::Pending(_) => "Pending",
             Self::Active(_) => "Active",
             Self::Rejected { .. } => "Rejected",
+            Self::Storniert(_) => "Storniert",
             Self::FristAbgelaufen { .. } => "FristAbgelaufen",
         }
     }
@@ -439,6 +491,18 @@ impl LfAnmeldungState {
         match self {
             Self::FristAbgelaufen { offen, .. } => offen.offen(),
             other => other,
+        }
+    }
+
+    /// The Stornierung this Anfrage carries, in whichever state it is.
+    #[must_use]
+    pub fn stornierung(&self) -> Option<&Stornierung> {
+        match self.offen() {
+            Self::Pending(data) | Self::Active(data) | Self::Storniert(data) => {
+                data.stornierung.as_ref()
+            }
+            Self::Rejected { stornierung, .. } => stornierung.as_ref(),
+            Self::New | Self::FristAbgelaufen { .. } => None,
         }
     }
 }
@@ -586,6 +650,21 @@ pub enum LfAnmeldungCommand {
         /// `SG4 STS+E01` DE 9013 and DE 1131 of the response.
         antwort: Option<Antwortcode>,
     },
+    /// Withdraw the unanswered Anfrage with UTILMD 55022 (GPKE Teil 4
+    /// Kap. 5).
+    Stornieren {
+        /// `BGM` DE 1004 of the 55022.
+        dokument: String,
+        /// `SG4 IDE+24` of the 55022.
+        vorgangsnummer: String,
+    },
+    /// The receiver's 55023 / 55024 arrived.
+    HandleStornoAntwort {
+        /// The decision and the 55022 it names.
+        antwort: StornoAntwort,
+        /// Message reference of the inbound answer.
+        response_ref: MessageRef,
+    },
     /// Mark the accepted Lieferbeginn supply relationship as active.
     ///
     /// Typically dispatched after the ERP confirms supply activation downstream.
@@ -627,6 +706,108 @@ fn window_open(label: &str, state: &LfAnmeldungState) -> bool {
     label == NB_RESPONSE_WINDOW_LABEL && matches!(state, LfAnmeldungState::Pending(_))
 }
 
+/// Applies `event` to a state that is not a lapsed window.
+fn apply_offen(state: LfAnmeldungState, event: &LfAnmeldungEvent) -> LfAnmeldungState {
+    match event {
+        LfAnmeldungEvent::Initiated {
+            pruefidentifikator,
+            vorgangsnummer,
+            location_id,
+            sender,
+            receiver,
+            process_date,
+        } => LfAnmeldungState::Pending(LfAnmeldungData {
+            pruefidentifikator: *pruefidentifikator,
+            vorgangsnummer: vorgangsnummer.clone(),
+            stornierung: None,
+            location_id: location_id.clone(),
+            sender: sender.clone(),
+            receiver: receiver.clone(),
+            process_date: process_date.clone(),
+        }),
+        LfAnmeldungEvent::AntwortReceived {
+            accepted, reason, ..
+        } => {
+            if *accepted {
+                match state {
+                    LfAnmeldungState::Pending(data) => LfAnmeldungState::Active(data),
+                    other => other,
+                }
+            } else {
+                LfAnmeldungState::Rejected {
+                    reason: reason.clone().unwrap_or_else(|| "Ablehnung".to_owned()),
+                    stornierung: state.stornierung().cloned(),
+                }
+            }
+        }
+        LfAnmeldungEvent::MarktlokationBenannt { marktlokation } => match state {
+            LfAnmeldungState::Pending(mut data) => {
+                data.location_id = marktlokation.clone();
+                LfAnmeldungState::Pending(data)
+            }
+            other => other,
+        },
+        LfAnmeldungEvent::Activated => match state {
+            LfAnmeldungState::Active(data) => LfAnmeldungState::Active(data),
+            other => other,
+        },
+        LfAnmeldungEvent::StornierungAngefragt {
+            dokument,
+            vorgangsnummer,
+        } => match state {
+            LfAnmeldungState::Pending(mut data) => {
+                data.stornierung = Some(Stornierung {
+                    dokument: dokument.clone(),
+                    vorgangsnummer: vorgangsnummer.clone(),
+                    antwort: None,
+                });
+                LfAnmeldungState::Pending(data)
+            }
+            other => other,
+        },
+        LfAnmeldungEvent::StornierungBeantwortet { antwort, .. } => {
+            let bestaetigt = antwort.pid.as_u32() == crate::lf_stornierung::BESTAETIGUNG_PID;
+            let beantwortet = |s: &mut Option<Stornierung>| {
+                if let Some(s) = s {
+                    s.antwort = Some(antwort.clone());
+                }
+            };
+            match state {
+                LfAnmeldungState::Pending(mut data) => {
+                    beantwortet(&mut data.stornierung);
+                    if bestaetigt {
+                        LfAnmeldungState::Storniert(data)
+                    } else {
+                        LfAnmeldungState::Pending(data)
+                    }
+                }
+                LfAnmeldungState::Active(mut data) => {
+                    beantwortet(&mut data.stornierung);
+                    LfAnmeldungState::Active(data)
+                }
+                LfAnmeldungState::Rejected {
+                    reason,
+                    mut stornierung,
+                } => {
+                    beantwortet(&mut stornierung);
+                    LfAnmeldungState::Rejected {
+                        reason,
+                        stornierung,
+                    }
+                }
+                other => other,
+            }
+        }
+        LfAnmeldungEvent::DeadlineExpired { label, .. } => match state {
+            LfAnmeldungState::Pending(_) => LfAnmeldungState::FristAbgelaufen {
+                label: label.to_string(),
+                offen: Box::new(state),
+            },
+            other => other,
+        },
+    }
+}
+
 impl Workflow for GpkeLfAnmeldungWorkflow {
     type State = LfAnmeldungState;
     type Event = LfAnmeldungEvent;
@@ -661,56 +842,24 @@ impl Workflow for GpkeLfAnmeldungWorkflow {
     fn apply(state: Self::State, event: &Self::Event) -> Self::State {
         // A lapsed window leaves the process waiting where it was; the next
         // event moves it on from there.
-        let state = match state {
-            LfAnmeldungState::FristAbgelaufen { offen, .. } => *offen,
-            other => other,
+        let (abgelaufen, state) = match state {
+            LfAnmeldungState::FristAbgelaufen { label, offen } => (Some(label), *offen),
+            other => (None, other),
         };
-        match event {
-            LfAnmeldungEvent::Initiated {
-                pruefidentifikator,
-                location_id,
-                sender,
-                receiver,
-                process_date,
-            } => LfAnmeldungState::Pending(LfAnmeldungData {
-                pruefidentifikator: *pruefidentifikator,
-                location_id: location_id.clone(),
-                sender: sender.clone(),
-                receiver: receiver.clone(),
-                process_date: process_date.clone(),
-            }),
-            LfAnmeldungEvent::AntwortReceived {
-                accepted, reason, ..
-            } => {
-                if *accepted {
-                    match state {
-                        LfAnmeldungState::Pending(data) => LfAnmeldungState::Active(data),
-                        other => other,
-                    }
-                } else {
-                    LfAnmeldungState::Rejected {
-                        reason: reason.clone().unwrap_or_else(|| "Ablehnung".to_owned()),
-                    }
-                }
-            }
-            LfAnmeldungEvent::MarktlokationBenannt { marktlokation } => match state {
-                LfAnmeldungState::Pending(mut data) => {
-                    data.location_id = marktlokation.clone();
-                    LfAnmeldungState::Pending(data)
-                }
-                other => other,
+        let next = apply_offen(state, event);
+        // A Stornierung and its Ablehnung leave the Anfrage unanswered: the
+        // receiver still owes its answer, so a lapsed window stays lapsed.
+        match (abgelaufen, event, &next) {
+            (
+                Some(label),
+                LfAnmeldungEvent::StornierungAngefragt { .. }
+                | LfAnmeldungEvent::StornierungBeantwortet { .. },
+                LfAnmeldungState::Pending(_),
+            ) => LfAnmeldungState::FristAbgelaufen {
+                label,
+                offen: Box::new(next),
             },
-            LfAnmeldungEvent::Activated => match state {
-                LfAnmeldungState::Active(data) => LfAnmeldungState::Active(data),
-                other => other,
-            },
-            LfAnmeldungEvent::DeadlineExpired { label, .. } => match state {
-                LfAnmeldungState::Pending(_) => LfAnmeldungState::FristAbgelaufen {
-                    label: label.to_string(),
-                    offen: Box::new(state),
-                },
-                other => other,
-            },
+            _ => next,
         }
     }
 
@@ -841,6 +990,7 @@ impl Workflow for GpkeLfAnmeldungWorkflow {
 
                 let event = LfAnmeldungEvent::Initiated {
                     pruefidentifikator: pid,
+                    vorgangsnummer: vorgangsnummer.clone(),
                     location_id: location_id.clone(),
                     sender: sender.clone(),
                     receiver: receiver.clone(),
@@ -994,6 +1144,16 @@ impl Workflow for GpkeLfAnmeldungWorkflow {
                 Ok(WorkflowOutput::with_outbox(events, vec![completed]))
             }
 
+            LfAnmeldungCommand::Stornieren {
+                dokument,
+                vorgangsnummer,
+            } => crate::lf_stornierung::anfragen(state, dokument, vorgangsnummer),
+
+            LfAnmeldungCommand::HandleStornoAntwort {
+                antwort,
+                response_ref,
+            } => crate::lf_stornierung::beantworten(state, antwort, response_ref),
+
             LfAnmeldungCommand::Activate => {
                 if !matches!(state, LfAnmeldungState::Active(_)) {
                     return Err(WorkflowError::invalid_state("Active", state.label()));
@@ -1069,6 +1229,7 @@ fn initiate_neuanlage(
     let location_id = a.marktlokation.clone().unwrap_or_else(|| MaLo::new(""));
     let event = LfAnmeldungEvent::Initiated {
         pruefidentifikator: a.pid,
+        vorgangsnummer: a.vorgangsnummer.clone(),
         location_id,
         sender: a.sender.clone(),
         receiver: a.receiver.clone(),
@@ -1292,6 +1453,248 @@ mod tests {
         assert_eq!(payload["produktpaket"]["eigenschaften"][0], "9991000002107");
     }
 
+    fn storno_antwort(pid: u32, code: &str, bemerkung: Option<&str>) -> LfAnmeldungCommand {
+        LfAnmeldungCommand::HandleStornoAntwort {
+            antwort: StornoAntwort {
+                pid: Pruefidentifikator::new(pid).unwrap(),
+                referenz: "STORNO-TX".to_owned(),
+                code: code.to_owned(),
+                bemerkung: bemerkung.map(str::to_owned),
+            },
+            response_ref: MessageRef::new("STORNO-ANTWORT"),
+        }
+    }
+
+    fn make_antwort(pid: u32, accepted: bool) -> LfAnmeldungCommand {
+        LfAnmeldungCommand::HandleAntwort {
+            response_pid: Pruefidentifikator::new(pid).unwrap(),
+            accepted,
+            reason: None,
+            response_ref: MessageRef::new("NB-RESP-001"),
+            antwort: None,
+        }
+    }
+
+    fn step(state: LfAnmeldungState, command: LfAnmeldungCommand) -> LfAnmeldungState {
+        let out = GpkeLfAnmeldungWorkflow::handle(&state, command).expect("accepted");
+        out.events
+            .iter()
+            .fold(state, GpkeLfAnmeldungWorkflow::apply)
+    }
+
+    fn storniert_angefragt(pid: u32) -> LfAnmeldungState {
+        let pending = step(LfAnmeldungState::New, make_initiate(pid));
+        step(
+            pending,
+            LfAnmeldungCommand::Stornieren {
+                dokument: "STORNO-DOK".to_owned(),
+                vorgangsnummer: "STORNO-TX".to_owned(),
+            },
+        )
+    }
+
+    /// The 55022 names the Anfrage's `IDE+24` in `RFF+ACW` and takes its
+    /// `BGM` from the Anfrage's category (UTILMD AHB Strom 2.2 Kap. 9.6,
+    /// Bedingung `[500]`): a 55022 that named another Vorgang, or carried
+    /// `E01` for an Abmeldung, cancels nothing the receiver holds.
+    #[test]
+    fn a_stornierung_names_the_anfrage_and_its_category() {
+        for (pid, kategorie) in [
+            (ANMELDUNG_PID, "E01"),
+            (ABMELDUNG_PID, "E02"),
+            (KUENDIGUNG_PID, "E35"),
+        ] {
+            let pending = step(LfAnmeldungState::New, make_initiate(pid));
+            let out = GpkeLfAnmeldungWorkflow::handle(
+                &pending,
+                LfAnmeldungCommand::Stornieren {
+                    dokument: "STORNO-DOK".to_owned(),
+                    vorgangsnummer: "STORNO-TX".to_owned(),
+                },
+            )
+            .expect("an unanswered Anfrage is storniert");
+            let payload = &out.outbox[0].payload;
+            assert_eq!(payload["pid"], 55_022, "{pid}");
+            assert_eq!(payload["document_code"], kategorie, "{pid}");
+            assert_eq!(payload["cancelled_transaction"], "SUPPLIER-TX", "{pid}");
+            assert_eq!(payload["transaktionsgrund"], "E05", "{pid}");
+            assert_eq!(payload["vorgangsnummer"], "STORNO-TX", "{pid}");
+            assert_eq!(out.outbox[0].recipient.as_ref(), "9900123456789", "{pid}");
+        }
+    }
+
+    /// GPKE Teil 4 Kap. 5 admits the Stornierung while „auslösende Meldung
+    /// wurde noch nicht beantwortet": an answered Anfrage sends no 55022, and
+    /// neither does one whose first 55022 is still unanswered.
+    #[test]
+    fn only_an_unanswered_anfrage_is_storniert_and_only_once_at_a_time() {
+        let stornieren = || LfAnmeldungCommand::Stornieren {
+            dokument: "STORNO-DOK-2".to_owned(),
+            vorgangsnummer: "STORNO-TX-2".to_owned(),
+        };
+        let pending = step(LfAnmeldungState::New, make_initiate(ANMELDUNG_PID));
+        let active = step(pending.clone(), make_antwort(55002, true));
+        let rejected = step(pending, make_antwort(55003, false));
+        for answered in [LfAnmeldungState::New, active, rejected] {
+            assert!(
+                GpkeLfAnmeldungWorkflow::handle(&answered, stornieren()).is_err(),
+                "{}",
+                answered.label()
+            );
+        }
+        assert!(
+            GpkeLfAnmeldungWorkflow::handle(&storniert_angefragt(ANMELDUNG_PID), stornieren())
+                .is_err()
+        );
+    }
+
+    /// A 55023 withdraws the Anfrage: the process is `Storniert`, frees the
+    /// Marktlokation for a new Anmeldung, closes the NB's answer window and
+    /// tells marktd which Lieferant's Anmeldung is gone.
+    #[test]
+    fn a_bestaetigung_withdraws_the_anfrage() {
+        use mako_engine::workflow::OccupiesBusinessKey as _;
+        let angefragt = storniert_angefragt(ANMELDUNG_PID);
+        let out = GpkeLfAnmeldungWorkflow::handle(&angefragt, storno_antwort(55_023, "E15", None))
+            .expect("the 55023 is recorded");
+        let completed = &out.outbox[0];
+        assert_eq!(&*completed.message_type, "ProcessCompleted");
+        assert_eq!(completed.payload["outcome"], "cancelled");
+        assert_eq!(completed.payload["pid"], 55_023);
+        assert_eq!(completed.payload["codeliste"], "S_0086");
+        assert_eq!(completed.payload["new_supplier"], "4012345000009");
+        let state = out
+            .events
+            .iter()
+            .fold(angefragt, GpkeLfAnmeldungWorkflow::apply);
+        assert!(matches!(state, LfAnmeldungState::Storniert(_)));
+        assert!(!state.occupies_business_key());
+        assert!(!window_open(NB_RESPONSE_WINDOW_LABEL, &state));
+        // A redelivered 55023 changes nothing; a different answer is refused.
+        let again = GpkeLfAnmeldungWorkflow::handle(&state, storno_antwort(55_023, "E15", None))
+            .expect("the same answer again");
+        assert!(again.events.is_empty() && again.outbox.is_empty());
+        assert!(
+            GpkeLfAnmeldungWorkflow::handle(&state, storno_antwort(55_024, "Z14", None)).is_err()
+        );
+    }
+
+    /// A 55024 leaves the Anfrage waiting for the answer it still owes, and
+    /// admits the three codes of `S_0087` — `E14` only with its `FTX+ACB`
+    /// (Bedingung `[49]`). A code from another list, or an answer naming a
+    /// 55022 this Anfrage never sent, is refused.
+    #[test]
+    fn an_ablehnung_leaves_the_anfrage_open() {
+        let angefragt = storniert_angefragt(ABMELDUNG_PID);
+        for (code, bemerkung) in [("Z14", None), ("ZE1", None), ("E14", Some("Sonstiges"))] {
+            let out = GpkeLfAnmeldungWorkflow::handle(
+                &angefragt,
+                storno_antwort(55_024, code, bemerkung),
+            )
+            .unwrap_or_else(|e| panic!("{code}: {e}"));
+            assert!(out.outbox.is_empty(), "{code}: nothing ends");
+            let state = out
+                .events
+                .iter()
+                .fold(angefragt.clone(), GpkeLfAnmeldungWorkflow::apply);
+            assert!(matches!(state, LfAnmeldungState::Pending(_)), "{code}");
+            // The refused Stornierung is answered, so another may follow.
+            assert!(
+                GpkeLfAnmeldungWorkflow::handle(
+                    &state,
+                    LfAnmeldungCommand::Stornieren {
+                        dokument: "STORNO-DOK-2".to_owned(),
+                        vorgangsnummer: "STORNO-TX-2".to_owned(),
+                    }
+                )
+                .is_ok(),
+                "{code}"
+            );
+        }
+        for refused in [
+            storno_antwort(55_024, "E14", None),
+            storno_antwort(55_024, "E15", None),
+            storno_antwort(55_023, "Z14", None),
+        ] {
+            assert!(GpkeLfAnmeldungWorkflow::handle(&angefragt, refused).is_err());
+        }
+        let LfAnmeldungCommand::HandleStornoAntwort {
+            mut antwort,
+            response_ref,
+        } = storno_antwort(55_024, "Z14", None)
+        else {
+            unreachable!()
+        };
+        antwort.referenz = "ANOTHER-TX".to_owned();
+        assert!(
+            GpkeLfAnmeldungWorkflow::handle(
+                &angefragt,
+                LfAnmeldungCommand::HandleStornoAntwort {
+                    antwort,
+                    response_ref
+                }
+            )
+            .is_err()
+        );
+    }
+
+    /// The receiver answers a 55022 that crossed its Ablehnung with 55024
+    /// `ZE1`: the refused Anfrage keeps its Stornierung, so that answer is
+    /// recorded, and a 55023 for an answered Anfrage is not.
+    #[test]
+    fn a_stornierung_that_crossed_the_answer_keeps_its_ablehnung() {
+        let angefragt = storniert_angefragt(ANMELDUNG_PID);
+        let rejected = step(angefragt, make_antwort(55003, false));
+        assert!(
+            GpkeLfAnmeldungWorkflow::handle(&rejected, storno_antwort(55_023, "E15", None))
+                .is_err()
+        );
+        let state = step(rejected, storno_antwort(55_024, "ZE1", None));
+        assert!(matches!(state, LfAnmeldungState::Rejected { .. }));
+        assert_eq!(
+            state
+                .stornierung()
+                .and_then(|s| s.antwort.as_ref())
+                .map(|a| a.code.as_str()),
+            Some("ZE1")
+        );
+    }
+
+    /// A Stornierung and its Ablehnung leave the Anfrage unanswered, so a
+    /// lapsed answer window stays lapsed: read as `Pending`, the breach of the
+    /// receiver's Frist disappears from the state while its answer is still owed.
+    #[test]
+    fn a_stornierung_keeps_a_lapsed_window_lapsed() {
+        let pending = step(LfAnmeldungState::New, make_initiate(ANMELDUNG_PID));
+        let lapsed = GpkeLfAnmeldungWorkflow::apply(
+            pending,
+            &LfAnmeldungEvent::DeadlineExpired {
+                deadline_id: DeadlineId::new(),
+                label: "nb-antwort".into(),
+            },
+        );
+        assert!(matches!(lapsed, LfAnmeldungState::FristAbgelaufen { .. }));
+        let angefragt = step(
+            lapsed,
+            LfAnmeldungCommand::Stornieren {
+                dokument: "STORNO-DOK".to_owned(),
+                vorgangsnummer: "STORNO-TX".to_owned(),
+            },
+        );
+        assert!(matches!(
+            angefragt,
+            LfAnmeldungState::FristAbgelaufen { .. }
+        ));
+        let abgelehnt = step(angefragt.clone(), storno_antwort(55_024, "Z14", None));
+        assert!(matches!(
+            abgelehnt,
+            LfAnmeldungState::FristAbgelaufen { .. }
+        ));
+        assert!(abgelehnt.stornierung().is_some_and(|s| s.antwort.is_some()));
+        let storniert = step(angefragt, storno_antwort(55_023, "E15", None));
+        assert!(matches!(storniert, LfAnmeldungState::Storniert(_)));
+    }
+
     /// `SG4 STS+7` is Muss on the 55004 and the 55016, Grund and Ergänzung
     /// each from its column; anything else is refused before the wire.
     #[test]
@@ -1482,6 +1885,7 @@ mod tests {
     fn nb_acceptance_transitions_to_active() {
         let initiated_event = LfAnmeldungEvent::Initiated {
             pruefidentifikator: Pruefidentifikator::new(55001).unwrap(),
+            vorgangsnummer: "SUPPLIER-TX".to_owned(),
             location_id: MaLo::new("10001234558"),
             sender: MarktpartnerCode::new("4012345000009"),
             receiver: MarktpartnerCode::new("9900123456789"),
@@ -1515,6 +1919,7 @@ mod tests {
     fn handle_antwort_emits_process_completed_for_marktd() {
         let initiated_event = LfAnmeldungEvent::Initiated {
             pruefidentifikator: Pruefidentifikator::new(55001).unwrap(),
+            vorgangsnummer: "SUPPLIER-TX".to_owned(),
             location_id: MaLo::new("10001234558"),
             sender: MarktpartnerCode::new("4012345000009"),
             receiver: MarktpartnerCode::new("9900123456789"),
@@ -1557,6 +1962,7 @@ mod tests {
     fn nb_rejection_transitions_to_rejected() {
         let initiated_event = LfAnmeldungEvent::Initiated {
             pruefidentifikator: Pruefidentifikator::new(55001).unwrap(),
+            vorgangsnummer: "SUPPLIER-TX".to_owned(),
             location_id: MaLo::new("10001234558"),
             sender: MarktpartnerCode::new("4012345000009"),
             receiver: MarktpartnerCode::new("9900123456789"),
@@ -1591,6 +1997,7 @@ mod tests {
         use mako_engine::ids::DeadlineId;
         let initiated_event = LfAnmeldungEvent::Initiated {
             pruefidentifikator: Pruefidentifikator::new(55001).unwrap(),
+            vorgangsnummer: "SUPPLIER-TX".to_owned(),
             location_id: MaLo::new("10001234558"),
             sender: MarktpartnerCode::new("4012345000009"),
             receiver: MarktpartnerCode::new("9900123456789"),
@@ -1619,6 +2026,7 @@ mod tests {
         use mako_engine::ids::DeadlineId;
         let initiated_event = LfAnmeldungEvent::Initiated {
             pruefidentifikator: Pruefidentifikator::new(55001).unwrap(),
+            vorgangsnummer: "SUPPLIER-TX".to_owned(),
             location_id: MaLo::new("10001234558"),
             sender: MarktpartnerCode::new("4012345000009"),
             receiver: MarktpartnerCode::new("9900123456789"),

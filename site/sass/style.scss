@@ -170,6 +170,9 @@ a:focus-visible, button:focus-visible, summary:focus-visible, input:focus-visibl
 
 .why-grid > * { min-width: 0; }
 .why-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2.5rem; align-items: start; }
+.faq { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); gap: 1.5rem 2.5rem; margin: 1.5rem 0 0; }
+.faq dt { font-weight: 700; color: var(--text); }
+.faq dd { margin: .35rem 0 0; color: var(--text-soft); }
 .why ul.check { list-style: none; padding: 0; }
 .why ul.check li { padding-left: 1.6rem; position: relative; margin: .5rem 0; color: var(--text-soft); }
 .why ul.check li::before { content: "✓"; position: absolute; left: 0; color: var(--primary); font-weight: 800; }

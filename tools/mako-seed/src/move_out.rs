@@ -1,5 +1,6 @@
 //! A household's confirmed Ersatzversorgung, move-out and final meter reading.
 use anyhow::{Context as _, ensure};
+use mako_fristen::ende::LetzterTag;
 use mako_service::{CloudEvent, oidc::demo};
 use serde_json::{Value, json};
 use time::{Date, format_description::well_known::Rfc3339};
@@ -25,6 +26,14 @@ impl Household {
             from: last.replace_day(1)?,
             through: last.replace_day(7)?,
         })
+    }
+
+    /// The date the 55037 states: the day after the last supplied one.
+    fn ende_zum(&self) -> anyhow::Result<Date> {
+        Ok(LetzterTag::new(self.through)
+            .ende_zum()
+            .context("the day after the last supplied one")?
+            .tag())
     }
 
     fn meter_number(&self) -> String {
@@ -158,7 +167,7 @@ pub async fn seed(estate: &Estate, household: &Household) -> anyhow::Result<()> 
                 "pid": 55037,
                 "malo_id": household.malo,
                 "grid_operator": world::STADTWERK,
-                "process_date": household.through,
+                "process_date": household.ende_zum()?,
                 "transaktionsgrund": "ZC8"
             }),
         )
@@ -336,4 +345,20 @@ pub async fn verify(estate: &Estate) -> anyhow::Result<()> {
         household.malo, household.from, household.through
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use time::macros::date;
+
+    use super::Household;
+
+    /// The 55037 states the day after the last supplied one. The last supplied
+    /// day itself ends the contract a day short of the Schlussrechnung.
+    #[test]
+    fn the_zuordnung_ends_zum_the_day_after_the_last_supplied_one() {
+        let household = Household::previous_month(date!(2026 - 12 - 25)).unwrap();
+        assert_eq!(household.through, date!(2026 - 11 - 07));
+        assert_eq!(household.ende_zum().unwrap(), date!(2026 - 11 - 08));
+    }
 }

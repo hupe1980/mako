@@ -53,8 +53,6 @@ const UNWIRED: &[(&str, &str)] = &[
     ("AnkuendigungZuordnungLfCommand", "ZuordnungBestaetigen"),
     ("BeendigungZuordnungCommand", "BeendenBestaetigen"),
     ("DeviceChangeCommand", "Complete"),
-    ("GasSperrungLfCommand", "InitiateSperrung"),
-    ("GasSperrungLfCommand", "SendStornierung"),
     ("GasSperrungNbCommand", "BestaetigueSperrung"),
     ("GasSupplierChangeCommand", "Activate"),
     ("GeliGasLfAnmeldungCommand", "Activate"),

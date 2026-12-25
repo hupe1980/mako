@@ -1178,7 +1178,8 @@ pub const WIM: &[VorlaufObligation] = &[
         shape: VorlaufShape::LatestWerktageBefore(SPERRAUFTRAG_VORLAUF_WT),
         source: "BK6-24-174 GPKE Teil 2 Kap. 3.5.1.2 SD Unterbrechung der Anschlussnutzung \
                  Nr. 1 — „Auftrag ist nicht termingebunden: Unverzüglich, jedoch spätester \
-                 ÜT ist der 6. WT vor dem frühestmöglichen Sperrtermin\"",
+                 ÜT ist der 6. WT vor dem frühestmöglichen Sperrtermin\"; Gas: BDEW-AWH \
+                 Sperrprozesse Gas V1.0 Kap. 3.2.2 Nr. 1 (S. 8)",
     },
     VorlaufObligation {
         key: "gpke.sperrauftrag.termingebunden",
@@ -1189,7 +1190,8 @@ pub const WIM: &[VorlaufObligation] = &[
         shape: VorlaufShape::LatestWerktageBefore(SPERRAUFTRAG_TERMINGEBUNDEN_VORLAUF_WT),
         source: "BK6-24-174 GPKE Teil 2 Kap. 3.5.1.2 Nr. 1 — „Auftrag ist termingebunden \
                  (z.B. der Gerichtsvollzieher gibt den Sperrtermin (Datum, Uhrzeit, Ort) \
-                 vor): … spätester ÜT ist der 12. WT vor dem Sperrtermin\"",
+                 vor): … spätester ÜT ist der 12. WT vor dem Sperrtermin\"; Gas: BDEW-AWH \
+                 Sperrprozesse Gas V1.0 Kap. 3.2.2 Nr. 1 (S. 8)",
     },
     VorlaufObligation {
         key: "gpke.sperrung.anfrage-msb",
@@ -1201,7 +1203,8 @@ pub const WIM: &[VorlaufObligation] = &[
         source: "BK6-24-174 GPKE Teil 2 Kap. 3.5.1.2 Nr. 3 — „Unverzüglich, jedoch spätester \
                  ÜT ist der 3. WT vor dem Sperrtermin\"; owed nur „sofern keine generelle \
                  Zustimmung des MSB … erteilt wurde\". Nr. 2 obliges the NB to set the \
-                 Sperrtermin so that this and the MSB\u{2019}s 3-WT answer still fit.",
+                 Sperrtermin so that this and the MSB\u{2019}s 3-WT answer still fit. Gas: BDEW-AWH \
+                 Sperrprozesse Gas V1.0 Kap. 3.2.2 Nr. 2 and 3 (S. 9–10)",
     },
 ];
 
@@ -1277,8 +1280,28 @@ pub fn eog_ankuendigung_fristgerecht(
     if local.date() >= zuordnungsbeginn {
         return None;
     }
+    let spaetestens = eog_ankuendigung_spaetestens(zuordnungsbeginn, cal)?;
+    let letzter_wt = crate::checked_in_berlin(spaetestens)?.date();
+    Some(local.date() == letzter_wt && uez <= spaetestens)
+}
+
+/// The spätester ÜZ of the NB's Ankündigung der Zuordnung des E/G zur
+/// Marktlokation (UTILMD 55013) for a Zuordnungsbeginn that lies in the
+/// future, in UTC: „spätester 13:00 Uhr des letzten WT vor dem
+/// Zuordnungsbeginn des E/G" (GPKE Teil 2 Kap. 2.3.2.2 Nr. 1 Frist I., S. 35).
+///
+/// It answers for Frist I. alone. Whether the Zuordnungsbeginn still lies in
+/// the future is the caller's comparison against its own clock; where it does
+/// not, Frist II. („Unverzüglich", S. 36) applies and names no instant.
+///
+/// Returns `None` if the preceding Werktag is outside the calendar.
+#[must_use]
+pub fn eog_ankuendigung_spaetestens(
+    zuordnungsbeginn: Date,
+    cal: HolidayCalendar,
+) -> Option<time::OffsetDateTime> {
     let letzter_wt = crate::checked_sub_werktage(zuordnungsbeginn, 1, cal)?;
-    Some(local.date() == letzter_wt && local.time() <= EOG_ANKUENDIGUNG_SPAETESTENS)
+    Some(crate::berlin_at(letzter_wt, EOG_ANKUENDIGUNG_SPAETESTENS).to_offset(time::UtcOffset::UTC))
 }
 
 // ── Widerrufsfrist (§§ 355, 356 BGB) ─────────────────────────────────────────
@@ -1649,6 +1672,76 @@ mod tests {
             "Zuordnungsbeginn reached"
         );
         assert_eq!(ok(datetime!(2026-11-20 09:00 UTC)), None);
+    }
+
+    /// GPKE Teil 2 Kap. 2.3.2.2 Nr. 1 Frist I. (S. 35): 13:00 Uhr gesetzlicher
+    /// deutscher Zeit on the letzter WT before the Zuordnungsbeginn. Each row
+    /// is counted by hand; a Saturday, a Sunday, a Feiertag, the 24.12. and the
+    /// 31.12. are no Werktag, and the UTC hour follows the offset of the
+    /// Werktag the Frist falls on, not of the Zuordnungsbeginn.
+    #[test]
+    fn the_latest_eog_ankuendigung_is_13_uhr_on_the_last_werktag_before() {
+        use time::macros::datetime;
+        for (zuordnungsbeginn, spaetestens, why) in [
+            (
+                d(2026, Month::November, 2),
+                datetime!(2026-10-30 12:00 UTC),
+                "Mon after Reformationstag (Sat) and Allerheiligen (Sun) → Fri, MEZ",
+            ),
+            (
+                d(2026, Month::October, 26),
+                datetime!(2026-10-23 11:00 UTC),
+                "Mon after the change to MEZ on 25.10. → Fri, still MESZ",
+            ),
+            (
+                d(2026, Month::March, 30),
+                datetime!(2026-03-27 12:00 UTC),
+                "Mon after the change to MESZ on 29.03. → Fri, still MEZ",
+            ),
+            (
+                d(2026, Month::May, 26),
+                datetime!(2026-05-22 11:00 UTC),
+                "Tue after Pfingstmontag 25.05. → Fri, MESZ",
+            ),
+            (
+                d(2026, Month::November, 12),
+                datetime!(2026-11-11 12:00 UTC),
+                "Thu → the Wed before it",
+            ),
+            (
+                d(2026, Month::December, 28),
+                datetime!(2026-12-23 12:00 UTC),
+                "Mon after 24.12., both Weihnachtstage and the weekend → Wed 23.12.",
+            ),
+            (
+                d(2027, Month::January, 1),
+                datetime!(2026-12-30 12:00 UTC),
+                "Fri 01.01. after the 31.12. → Wed 30.12.",
+            ),
+        ] {
+            assert_eq!(
+                eog_ankuendigung_spaetestens(zuordnungsbeginn, CAL),
+                Some(spaetestens),
+                "{why}"
+            );
+            // The predicate and the instant are one rule: the instant itself is
+            // in time, the next nanosecond is not.
+            assert_eq!(
+                eog_ankuendigung_fristgerecht(spaetestens, zuordnungsbeginn, CAL),
+                Some(true),
+                "{why}"
+            );
+            assert_eq!(
+                eog_ankuendigung_fristgerecht(
+                    spaetestens + time::Duration::nanoseconds(1),
+                    zuordnungsbeginn,
+                    CAL
+                ),
+                Some(false),
+                "{why}"
+            );
+        }
+        assert_eq!(eog_ankuendigung_spaetestens(Date::MIN, CAL), None);
     }
 
     /// A recovery is the first *calendar* date satisfying the original predicate.

@@ -20,23 +20,16 @@
 //!
 //! # Regulatory basis
 //!
-//! - **BDEW AWH „Unterbrechung der Anschlussnutzung" / „Wiederherstellung der
-//!   Anschlussnutzung"** — the Gas Sperrprozesse live in an Anwendungshilfe,
-//!   which the Anwendungsübersicht Prüfidentifikatoren 4.0 names as the
-//!   Festlegungs­spalte for 17115 / 17117 / 19116, with the Gas
-//!   Entscheidungsbäume `E_1000` (Sperrauftrag) and `E_1004` (Entsperrauftrag)
-//!   against Strom's `E_0470` / `E_0497`.
+//! - **BDEW-AWH Sperrprozesse Gas V1.0** (22.09.2022) Kap. 3.2 (Sperren), 3.3
+//!   (Entsperren) and 3.4 (Stornierung), with the Gas Entscheidungsbäume
+//!   `E_1000` (Sperrauftrag) and `E_1004` (Entsperrauftrag) against Strom's
+//!   `E_0470` / `E_0497`. GeLi Gas 3.0 (BK7-24-01-009) contains no
+//!   Sperrprozess.
 //!
-//!   **GeLi Gas 3.0 (BK7-24-01-009) contains no Sperrprozess at all** — its
-//!   chapters are Kündigung, Lieferende, Lieferbeginn, Ersatz-/Grundversorgung
-//!   and the Annexprozesse.
-//!
-//! - **Frist**: 17115 / 17117 / 39000 and 17116 are Sparte-neutral ORDERS
-//!   Prüfidentifikatoren, so [`mako_fristen::antwort`] resolves them from one
-//!   row each — 1 Werktag for the Auftrag, 3 for the Anfrage Sperrung — sourced
-//!   from BK6-24-174 GPKE Teil 2 Kap. 3.5, the only text on hand that quantifies
-//!   them. Should the Gas AWH publish different numbers, the row is split by
-//!   Sparte rather than this module inventing one.
+//! - **Frist**: 1 Werktag for the answer to 17115 / 17117 (Kap. 3.2.2 Nr. 2,
+//!   S. 9; Kap. 3.3.2 Nr. 2, S. 17) and to 39000 (Kap. 3.4.2 Nr. 2, S. 23),
+//!   3 for the gMSB's answer to 17116 (Kap. 3.2.2 Nr. 4, S. 11) — the numbers
+//!   Strom states, so [`mako_fristen::antwort`] holds one row for both Sparten.
 //!
 //! - **APERAK**: Gas knows only the Verarbeitbarkeitsfehlermeldung — nächster
 //!   Werktag 12:00 Uhr for a Folgeprozess, 3 Werktage for an Initialprozess
@@ -84,8 +77,7 @@ pub const MSB_ANTWORT_PIDS: &[u32] = &[19118, 19119];
 ///
 /// Sized from the Prüfidentifikator, not from a flat number: 1 Werktag for the
 /// Sperr-/Entsperrauftrag and its Stornierung, 3 for the Anfrage Sperrung the
-/// GNB puts to the gMSB. See the module header for why these come out of the
-/// Sparte-neutral rows in [`mako_fristen::antwort`].
+/// GNB puts to the gMSB, read from [`mako_fristen::antwort`].
 ///
 /// ```rust,ignore
 /// let due = mako_fristen::antwort::antwort_deadline(pid, received_at)

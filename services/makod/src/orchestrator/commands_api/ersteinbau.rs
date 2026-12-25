@@ -379,6 +379,7 @@ pub(super) async fn dispatch_wim_ersteinbau_information(
     dispatch_to_identity_in_version::<WimErsteinbauWorkflow, _>(
         state,
         identity,
+        &[],
         move |current, fv| {
             use mako_engine::workflow::Workflow as _;
             let latest_send = match &body.continuation {

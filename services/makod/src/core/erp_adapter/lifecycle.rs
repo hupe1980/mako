@@ -131,6 +131,17 @@ pub(super) struct IncomingDeviceOrder {
     partner_mp_id: String,
     answer_context: String,
     sparte: String,
+    /// `SG4 STS+7` DE 9013.
+    transaktionsgrund: Option<String>,
+    /// The Kündigung asks for the next possible date (`DTM+471`), which
+    /// `process_date` then carries.
+    naechstmoeglicher_termin: bool,
+    /// An Anmeldung states the MSBN's Beauftragung (`SG4 AGR+9:Z04`).
+    beauftragung: bool,
+    /// The meter the order names. A Gas Kündigung or Anmeldung may name it in
+    /// place of the Messlokation; `melo_id` is then empty.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    geraetenummer: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -308,6 +319,8 @@ pub(super) struct MasterDataOutcome {
     pid: u32,
     malo_id: String,
     objekt: String,
+    /// The Verantwortlicher who sent the Änderung (UNB DE0004).
+    sender: String,
     aenderungsdatum: String,
     stammdaten_patch: Option<MarketPatch>,
     #[serde(skip_serializing_if = "Option::is_none")]

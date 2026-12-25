@@ -134,10 +134,22 @@
       "description": "What an answer to the Kündigung means for the Anmeldung."
     },
     "Reaktion": {
-      "type": "string",
-      "enum": [
-        "angemeldet",
-        "gehalten"
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "angemeldet",
+          "description": "The Anmeldung goes out with this answer, or already did — on the\nlapse of the Antwortfrist or a person's release."
+        },
+        {
+          "type": "string",
+          "const": "gehalten",
+          "description": "The Anmeldung stays held for a person."
+        },
+        {
+          "type": "string",
+          "const": "entfallen",
+          "description": "The component ended `STORNIERT` before the answer: no Anmeldung is\nleft to send or to hold."
+        }
       ],
       "description": "Whether the Anmeldung goes out after the answer."
     }

@@ -235,8 +235,8 @@ use mako_gabi_gas::{
     NominationCommand, NomresAcceptance,
 };
 use mako_geli_gas::{
-    GasKommunikationsdatenCommand, GasMsconsDatenCommand, GasSperrungLfCommand,
-    GasSperrungNbCommand, GasSupplierChangeCommand, GeliGasMsconsWorkflow, GeliGasPartinWorkflow,
+    GasKommunikationsdatenCommand, GasMsconsDatenCommand, GasSperrungNbCommand,
+    GasSupplierChangeCommand, GeliGasMsconsWorkflow, GeliGasPartinWorkflow,
     GeliGasSperrprozesseInvoicWorkflow, GeliGasSperrungLfWorkflow, GeliGasSperrungNbWorkflow,
     GeliGasStornierungCommand, GeliGasStornierungWorkflow, GeliGasSupplierChangeWorkflow,
 };
@@ -253,8 +253,8 @@ use mako_gpke::{
     GpkeSperrungWorkflow, GpkeStornierungCommand, GpkeStornierungWorkflow,
     GpkeSupplierChangeWorkflow, GpkeUtiltsWorkflow, KommunikationsdatenCommand,
     KonfigurationAenderungCommand, LfAbmeldungCommand, LfAnmeldungCommand,
-    MesswerteLieferungCommand, NeuanlageCommand, SperrungCommand, SperrungLfCommand,
-    SperrungMsbCommand, SupplierChangeCommand, UtiltsKonfigCommand, WerteAnfrage,
+    MesswerteLieferungCommand, NeuanlageCommand, SperrungCommand, SperrungMsbCommand,
+    SupplierChangeCommand, UtiltsKonfigCommand, WerteAnfrage,
 };
 use mako_mabis::{
     ClearinglisteCommand, Datenstatus, IFTSTA_ABWEISUNG_PID, IFTSTA_DATENSTATUS_PIDS,
@@ -280,6 +280,7 @@ mod geli_gas;
 mod gpke;
 mod mabis;
 mod msb_eingang;
+mod sperrung_lf;
 mod wim;
 
 pub use emob::*;
@@ -288,6 +289,7 @@ pub use geli_gas::*;
 pub use gpke::*;
 pub use mabis::*;
 pub use msb_eingang::*;
+pub use sperrung_lf::*;
 pub use wim::*;
 // ── Known format versions ─────────────────────────────────────────────────────
 
@@ -845,6 +847,26 @@ pub(crate) fn invoice_address(msg: &AnyMessage) -> Option<(&str, &str, &str)> {
     Some((issuer, payer, document_number(msg)?))
 }
 
+/// Every `AJT` of a message in message order: the Code des Prüfschritts and
+/// the EBD or Codeliste that publishes it, as they arrived.
+///
+/// `AJT` is `4465` then `1082` in the UN/EDIFACT directory, so the code is the
+/// first data element and the list the second (REMADV MIG 2.9e S. 20 and
+/// S. 28, COMDIS MIG 1.0g S. 16). The MIGs' examples read „AJT+A02+E_0406'"
+/// (REMADV MIG 2.9e S. 29) and „AJT+Z58+S_0109'" (COMDIS MIG 1.0g S. 17). An
+/// `AJT` without a code states no answer and is left out.
+fn antwortcodes(msg: &AnyMessage) -> Vec<mako_engine::envelope::Antwortcode> {
+    msg.segments()
+        .iter()
+        .filter(|s| s.tag == "AJT")
+        .filter_map(|s| {
+            let code = s.component_str(0, 0).filter(|c| !c.trim().is_empty())?;
+            let liste = s.component_str(1, 0).filter(|l| !l.trim().is_empty());
+            Some(mako_engine::envelope::Antwortcode::new(code, liste))
+        })
+        .collect()
+}
+
 fn invoice_payment_command(raw: &dyn Any, _: &FormatVersion) -> Result<InvoicCommand, EngineError> {
     let msg = raw
         .downcast_ref::<AnyMessage>()
@@ -870,6 +892,7 @@ fn invoice_payment_command(raw: &dyn Any, _: &FormatVersion) -> Result<InvoicCom
         sender: MarktpartnerCode::new(payer),
         invoice_ref: MessageRef::new(invoice),
         remadv_ref: MessageRef::new(number),
+        antworten: antwortcodes(msg),
     })
 }
 
@@ -900,6 +923,9 @@ fn invoice_correctness_command(
             invoice_ref: MessageRef::new(invoice),
         },
         comdis_ref: MessageRef::new(number),
+        // `SG3` holds one `AJT` per `SG2 DOC` (COMDIS MIG 1.0g S. 16) and the
+        // command names one invoice.
+        antwort: antwortcodes(msg).into_iter().next(),
     })
 }
 
@@ -1084,6 +1110,7 @@ coverage_table! {
     gpke_lf_abmeldung_registry,
     gpke_lf_anmeldung_registry,
     gpke_lf_neuanlage_antwort_registry,
+    gpke_lf_storno_antwort_registry,
     gpke_messwerte_registry,
     gpke_nb_lieferende_antwort_registry(time::OffsetDateTime::UNIX_EPOCH),
     gpke_neuanlage_registry,
@@ -3130,6 +3157,94 @@ mod mscons_interval_tests {
         let (reads, _) = mscons_intervals(&energiemenge(""));
         assert!(reads[0].plausibilisierung.is_empty());
         assert_eq!(reads[0].herkunft(), None);
+    }
+}
+
+#[cfg(test)]
+mod invoice_answer_tests {
+    use super::*;
+    use mako_engine::envelope::Antwortcode;
+
+    fn fv() -> FormatVersion {
+        FormatVersion::new("FV2026-04-01")
+    }
+
+    /// A Nicht-Zahlungsavis 33002 states its objection in `SG7 AJT` — DE 4465
+    /// the code, DE 1082 the EBD (REMADV MIG 2.9e S. 20). The command carries
+    /// both as they arrived; a code without its tree names no meaning.
+    #[test]
+    fn a_nicht_zahlungsavis_hands_its_ajt_to_the_command() {
+        let remadv = |ajt: &str| {
+            format!(
+                "UNB+UNOC:3+4012345000023:14+9900357000004:500+261001:0700+1'\
+UNH+1+REMADV:D:05A:UN:2.9e'\
+BGM+239+NZA-2026-0815'\
+DTM+137:202609302200?+00:303'\
+RFF+Z13:33002'\
+NAD+MS+4012345000023::9'\
+NAD+MR+9900357000004::293'\
+CUX+2:EUR:11'\
+DOC+380+REF001'\
+MOA+9:1000'\
+DTM+137:202609302200?+00:303'\
+{ajt}\
+UNS+S'\
+MOA+12:0'\
+UNT+14+1'\
+UNZ+1+1'"
+            )
+        };
+        let read = |wire: String| {
+            let msg = edi_energy::parse(wire.as_bytes()).expect("the REMADV parses");
+            match invoice_payment_command(&msg as &dyn Any, &fv()).expect("a REMADV command") {
+                InvoicCommand::ReceiveRemadv { pid, antworten, .. } => (pid.as_u32(), antworten),
+                _ => panic!("expected ReceiveRemadv"),
+            }
+        };
+        assert_eq!(
+            read(remadv("AJT+A02+E_0406'")),
+            (33002, vec![Antwortcode::new("A02", Some("E_0406"))])
+        );
+        assert_eq!(
+            read(remadv("AJT+A02+E_0406'AJT+A70+E_0406'")).1,
+            vec![
+                Antwortcode::new("A02", Some("E_0406")),
+                Antwortcode::new("A70", Some("E_0406")),
+            ],
+            "every AJT, in message order"
+        );
+        assert_eq!(
+            read(remadv("AJT+A02'")).1,
+            vec![Antwortcode::new("A02", None::<String>)],
+            "a code that names no list stays a code without one"
+        );
+    }
+
+    /// The issuer's COMDIS 29001 states why its invoice stands in `SG3 AJT`
+    /// (COMDIS MIG 1.0g S. 16–17).
+    #[test]
+    fn a_comdis_hands_its_ajt_to_the_command() {
+        let wire = "UNB+UNOC:3+4012345000023:14+9900357000004:500+261001:0700+1'\
+UNH+1+COMDIS:D:17A:UN:1.0g'\
+BGM+739+ABL-2026-0815'\
+RFF+Z13:29001'\
+DTM+137:202610010000?+00:303'\
+NAD+MS+4012345000023::9'\
+CTA+IC+:Mustermann'\
+COM+info@example.de:EM'\
+NAD+MR+9900357000004::293'\
+DOC+380+REF001'\
+AJT+Z58+S_0109'\
+FTX+ACB+++Text'\
+UNT+12+1'\
+UNZ+1+1'";
+        let msg = edi_energy::parse(wire.as_bytes()).expect("the COMDIS parses");
+        let InvoicCommand::ReceiveComdis { antwort, .. } =
+            invoice_correctness_command(&msg as &dyn Any, &fv()).expect("a COMDIS command")
+        else {
+            panic!("expected ReceiveComdis");
+        };
+        assert_eq!(antwort, Some(Antwortcode::new("Z58", Some("S_0109"))));
     }
 }
 

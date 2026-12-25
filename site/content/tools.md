@@ -1,6 +1,6 @@
 +++
 title = "Tools — EDIFACT validator and energy calculators"
-description = "Free tools for the German energy market, running in your browser: check an EDIFACT message, look up an Antwortcode or a Frist, verify an ID, and calculate smart-meter caps, EEG rates, 2027 levies and § 14a modules."
+description = "Free tools for the German energy market, in your browser: EDIFACT validator, Antwortcodes, Fristen, ID check, smart-meter caps, EEG rates, 2027 levies and § 14a."
 template = "tools.html"
 path = "tools"
 

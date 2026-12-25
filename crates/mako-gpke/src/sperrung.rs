@@ -94,7 +94,14 @@ impl FieldOutcome {
             Self::Failed { code, reason } if !reason.trim().is_empty() => ("Z13", code),
             Self::Failed { .. } => return false,
         };
-        crate::sperrung_lf::ExecutionStatus::from_sts(operation, status, code, table).is_some()
+        crate::sperrung_lf::ExecutionStatus::from_sts(
+            mako_engine::types::Sparte::Strom,
+            operation,
+            status,
+            code,
+            table,
+        )
+        .is_some()
     }
 }
 

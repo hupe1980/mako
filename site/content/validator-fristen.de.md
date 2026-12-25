@@ -1,6 +1,6 @@
 +++
 title = "Fristenrechner — bis wann ist die Antwort fällig?"
-description = "Prüfidentifikator wählen und Eingang angeben: die Frist der Antwort im BDEW-Werktagskalender, in Berliner Zeit, mit der Festlegung, auf der sie beruht. GPKE, GeLi Gas, WiM."
+description = "Prüfidentifikator und Eingang wählen: die Antwortfrist im BDEW-Werktagskalender, in Berliner Zeit, mit ihrer Festlegung. Für GPKE, GeLi Gas und WiM."
 template = "validator-tool.html"
 path = "de/validator/fristen"
 

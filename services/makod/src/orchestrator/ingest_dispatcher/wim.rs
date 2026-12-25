@@ -456,12 +456,18 @@ impl EdifactIngestDispatcher {
                         document_number,
                         vorgangsnummer.as_deref().unwrap_or_default(),
                     );
-                    let Some(reference) = reference.filter(|_| !melo.is_empty()) else {
+                    // A Gas Kündigung or Anmeldung may name the Gerät or, for a
+                    // Neuanlage, only the address (UTILMD AHB Gas 1.2 Kap.
+                    // 6.1–6.2, `[77]`/`[78]`): its reference alone finds it.
+                    let ohne_melo = matches!(pid, 44_039 | 44_042);
+                    let Some(reference) = reference.filter(|_| ohne_melo || !melo.is_empty())
+                    else {
                         return Ok(IngestOutcome::Skipped {
                             workflow_name: mako_wim::WORKFLOW_NAME,
                             reason: "no_correlation_key",
                         });
                     };
+                    let location = [melo.as_str()];
                     // A location is a lookup index. Only the addressed original owns the stream.
                     self.spawn_or_resume_keyed::<WimDeviceChangeWorkflow>(
                         inbound,
@@ -470,7 +476,7 @@ impl EdifactIngestDispatcher {
                         cmd,
                         &fv,
                         &[],
-                        &[&melo],
+                        if melo.is_empty() { &[] } else { &location },
                         Some(occupied_by_own_reference),
                     )
                     .await

@@ -37,6 +37,12 @@
 //! (`E_0408`) are separate obligations — see [`codes::E_0406_CODES`] for what
 //! of `E_0406` is resolved here.
 //!
+//! The Netzbetreiber's answer to a refused invoice, COMDIS 29001, is
+//! catalogued without a walk: [`codes::E_0452_CODES`] (`S_0109`),
+//! [`codes::E_3035_CODES`] (`G_0089`), [`codes::E_0504_CODES`] and
+//! [`codes::E_1008_CODES`], with
+//! [`codes::korrektheit_vorbedingung`] for the refusal each code answers.
+//!
 //! # MaBiS widens the Cluster axis
 //!
 //! A GPKE answer is a Zustimmung or an Ablehnung, and the cluster picks

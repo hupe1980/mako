@@ -312,6 +312,206 @@ async fn suspension_invoice_correctness_notice_selects_the_disputed_original() {
     );
 }
 
+/// A Strom COMDIS 29001 reaches the family of the invoice it answers: both
+/// Strom billing families register the PID, so the router's name is not the owner.
+#[tokio::test]
+async fn a_strom_correctness_notice_reaches_the_family_of_the_invoice_it_answers() {
+    use mako_engine::process::{Process, RunOptions};
+    use mako_engine::registry::ProcessRegistry as _;
+    use mako_engine::types::MessageRef;
+    use mako_gpke::GpkeAbrechnungWorkflow;
+    use mako_invoic::InvoicCommand;
+    use mako_wim::WimInvoicWorkflow;
+    use makod::ingest_dispatcher::rechnungsempfaenger_key;
+
+    const ISSUER: &str = "9900357000004";
+    const PAYER: &str = "9907317000007";
+    let dispute = || InvoicCommand::DisputeInvoice {
+        message_ref: MessageRef::new("REM-1"),
+        reason: "Invoice amount disputed".into(),
+        antwort: None,
+    };
+    for (pid, owner, router_name) in [
+        (31_009, "wim-invoic", "gpke-abrechnung"),
+        (31_001, "gpke-abrechnung", "wim-invoic"),
+        (31_002, "gpke-abrechnung", "wim-invoic"),
+    ] {
+        let (store, dispatcher) = dispatcher(PAYER).await;
+        let registry =
+            makod::party_registry::MpIdRegistry::from_config(&[makod::config::PartyConfig {
+                mp_id: PAYER.into(),
+                roles: vec!["LF".into()],
+                agency: None,
+                as4: None,
+                primary: true,
+            }])
+            .expect("configured payer");
+        let dispatcher = dispatcher.with_mp_id_registry(Arc::new(registry));
+        let number = format!("INV-{pid}");
+        let notice_for = |number: &str| {
+            let wire = addressed_skeleton(edi_energy::MessageType::Comdis, 29001, ISSUER, PAYER);
+            parse(&replace_segment(
+                &wire,
+                "DOC+",
+                &format!("DOC+380+{number}'"),
+            ))
+        };
+        let invoice = addressed_skeleton(edi_energy::MessageType::Invoic, pid, ISSUER, PAYER)
+            .replacen(&format!("DOK{pid}"), &number, 1);
+        let outcome = dispatcher
+            .dispatch(&parse(&invoice), owner, pid, RECEIVED_AT)
+            .await
+            .unwrap();
+        let IngestOutcome::Spawned { process_id, .. } = outcome else {
+            panic!("{pid}: {outcome:?}");
+        };
+        let originals = store
+            .as_process_registry()
+            .lookup_correlated(
+                TenantId::from_tenant(PAYER),
+                &rechnungsempfaenger_key(&number),
+            )
+            .await
+            .unwrap();
+        let [original] = originals.as_slice() else {
+            panic!("{pid}: {originals:?}");
+        };
+        assert_eq!(original.workflow_id.name.as_ref(), owner, "{pid}");
+        let store_arc = Arc::new(store.clone());
+        if owner == "wim-invoic" {
+            Process::<WimInvoicWorkflow, _>::from_identity(store_arc, original.clone())
+                .run(dispute(), RunOptions::system())
+                .await
+                .unwrap();
+        } else {
+            Process::<GpkeAbrechnungWorkflow, _>::from_identity(store_arc, original.clone())
+                .run(dispute(), RunOptions::system())
+                .await
+                .unwrap();
+        }
+        let outcome = dispatcher
+            .dispatch(&notice_for(&number), router_name, 29001, RECEIVED_AT)
+            .await
+            .unwrap();
+        assert!(
+            matches!(
+                outcome,
+                IngestOutcome::Dispatched { process_id: reached, workflow_name }
+                    if reached == process_id && workflow_name == owner
+            ),
+            "{pid}: {outcome:?}"
+        );
+        // A notice answering an invoice no process holds joins no family.
+        let outcome = dispatcher
+            .dispatch(&notice_for("INV-ABSENT"), router_name, 29001, RECEIVED_AT)
+            .await
+            .unwrap();
+        assert!(
+            matches!(
+                outcome,
+                IngestOutcome::Skipped {
+                    workflow_name: "invoice",
+                    reason: "process_not_found",
+                }
+            ),
+            "{pid}: {outcome:?}"
+        );
+    }
+}
+
+/// The dead letter of a held orphan names what the `Skipped` outcome names.
+/// A 29001 answering an invoice no process holds belongs to no billing
+/// family, so recording it under the PID router's claimant would tell the
+/// person reviewing it that a family owns the notice. The registered router
+/// name stays on the APERAK deadline, whose labels are per workflow.
+#[tokio::test]
+async fn a_held_orphan_notice_is_recorded_under_the_label_its_outcome_carries() {
+    use mako_engine::outbox::OutboxStore as _;
+    use makod::config::UnbekannterVorgang;
+
+    const ISSUER: &str = "9900357000004";
+    const PAYER: &str = "9907317000007";
+    let registry = || {
+        Arc::new(
+            makod::party_registry::MpIdRegistry::from_config(&[makod::config::PartyConfig {
+                mp_id: PAYER.into(),
+                roles: vec!["LF".into()],
+                agency: None,
+                as4: None,
+                primary: true,
+            }])
+            .expect("configured payer"),
+        )
+    };
+    let notice = parse(&addressed_skeleton(
+        edi_energy::MessageType::Comdis,
+        29001,
+        ISSUER,
+        PAYER,
+    ));
+    for router_name in ["gpke-abrechnung", "wim-invoic"] {
+        let (store, d) = dispatcher(PAYER).await;
+        let held = d
+            .with_mp_id_registry(registry())
+            .with_unbekannter_vorgang(UnbekannterVorgang::ZurPruefung);
+        let outcome = held
+            .dispatch(&notice, router_name, 29001, RECEIVED_AT)
+            .await
+            .unwrap();
+        let IngestOutcome::Skipped {
+            workflow_name: label,
+            reason: "process_not_found",
+        } = outcome
+        else {
+            panic!("{router_name}: {outcome:?}");
+        };
+        assert_eq!(label, "invoice");
+        let letters = store.list_dead_letters(10).await.expect("dead letters");
+        let [letter] = letters.as_slice() else {
+            panic!("{router_name}: {letters:?}");
+        };
+        assert!(
+            letter
+                .reason_detail
+                .contains(&format!("routed to workflow {label} ")),
+            "{router_name}: {}",
+            letter.reason_detail
+        );
+        assert!(
+            !letter.reason_detail.contains(router_name),
+            "{router_name}: {}",
+            letter.reason_detail
+        );
+
+        // Answered with Z33 instead, the APERAK deadline is filed under the
+        // registered workflow.
+        let (store, d) = dispatcher(PAYER).await;
+        let answering = d.with_mp_id_registry(registry());
+        answering
+            .dispatch(&notice, router_name, 29001, RECEIVED_AT)
+            .await
+            .unwrap();
+        let pending = store.pending_now(100).await.unwrap();
+        let [aperak] = pending
+            .iter()
+            .filter(|m| m.message_type.as_ref() == "APERAK")
+            .collect::<Vec<_>>()[..]
+        else {
+            panic!("{router_name}: {pending:?}");
+        };
+        let deadlines = store
+            .as_deadline_store()
+            .for_stream(&aperak.stream_id)
+            .await
+            .expect("read deadlines");
+        let [deadline] = deadlines.as_slice() else {
+            panic!("{router_name}: {deadlines:?}");
+        };
+        assert_eq!(deadline.workflow_id().name.as_ref(), router_name);
+        assert!(store.list_dead_letters(10).await.unwrap().is_empty());
+    }
+}
+
 #[tokio::test]
 async fn gabi_invoices_do_not_open_a_comdis_round() {
     use mako_engine::outbox::OutboxStore as _;

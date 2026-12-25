@@ -652,7 +652,7 @@ async fn a_combined_deployment_runs_the_strom_eog_to_its_ablehnung() {
         &c.state,
         mako_engine::envelope::Akteur::System,
         "gpke.eog.ablehnen",
-        &serde_json::json!({ "malo_id": MALO, "reason": "A05" }),
+        &serde_json::json!({ "malo_id": MALO, "antwort_code": "A05" }),
     )
     .await
     .expect("the LF refuses");

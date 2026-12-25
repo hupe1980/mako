@@ -199,6 +199,8 @@ impl<S: ScenarioStore> MockNb<S> {
                 );
                 // Override validation_passed to bypass AHB profile check.
                 DeviceChangeCommand::ReceiveUtilmd {
+                    naechstmoeglich: false,
+                    beauftragung: false,
                     document_number,
                     transaktionsgrund,
                     pid,
@@ -258,11 +260,14 @@ impl<S: ScenarioStore> MockNb<S> {
             .process
             .run(
                 DeviceChangeCommand::DispatchAntwort {
+                    messlokation: None,
                     bestaetigt,
                     antwort_code: code.to_owned(),
                     bemerkung: None,
                     closure_includes_malo: None,
                     abweichender_termin: None,
+                    vertragsbindung: None,
+                    stammdaten: None,
                 },
                 RunOptions::system(),
             )
@@ -487,6 +492,9 @@ async fn e2e_wim_geraetewechsel_ahb_validation_failure<S: ScenarioStore>() {
     nb.process
         .run(
             DeviceChangeCommand::ReceiveUtilmd {
+                naechstmoeglich: false,
+                beauftragung: false,
+
                 document_number: "BGM-TEST-1".to_owned(),
                 transaktionsgrund: Some("E03".to_owned()),
                 pid: Pruefidentifikator::new(55042).unwrap(),

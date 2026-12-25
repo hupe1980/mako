@@ -119,6 +119,7 @@ impl std::str::FromStr for Sparte {
 /// deliberately separate: one names a position in mako's graph, the other names
 /// a code on the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Lokationstyp {
     /// Marktlokation.

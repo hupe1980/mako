@@ -12,7 +12,7 @@ import tempfile
 
 TOOLS = Path(__file__).resolve().parent
 ROOT = TOOLS.parents[2]
-ESALES = "7688bc2d9f55b195127efcafa6661d016145013a"
+ESALES = "aa26c332313ae6e02c233c8c54ed5e4ca11b0e5c"
 SCENARIOS = [
     "public_sites_bind_the_exact_account", "a_widerruf_sent_on_the_last_day",
     "one_frozen_offer", "erasure_waits", "a_second_order_for_the_same_kunde", "notice_dates_distinguish",

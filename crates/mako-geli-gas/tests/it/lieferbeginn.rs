@@ -98,6 +98,9 @@ async fn happy_path_full_lifecycle() {
             obligations: vec![],
             displacements: None,
             stammdaten: mako_engine::payload::Stammdaten::default(),
+            termin: None,
+            kuendigungsangaben: mako_engine::lf_vorgang::Kuendigungsangaben::default(),
+            ablehnung: mako_geli_gas::lieferbeginn::AnmeldungAblehnung::default(),
         },
         RunOptions::system(),
     )
@@ -162,6 +165,9 @@ async fn negative_antwort_rejects_process() {
             obligations: vec![],
             displacements: None,
             stammdaten: mako_engine::payload::Stammdaten::default(),
+            termin: None,
+            kuendigungsangaben: mako_engine::lf_vorgang::Kuendigungsangaben::default(),
+            ablehnung: mako_geli_gas::lieferbeginn::AnmeldungAblehnung::default(),
         },
         RunOptions::system(),
     )
@@ -301,6 +307,9 @@ async fn deadline_on_active_is_absorbed() {
             obligations: vec![],
             displacements: None,
             stammdaten: mako_engine::payload::Stammdaten::default(),
+            termin: None,
+            kuendigungsangaben: mako_engine::lf_vorgang::Kuendigungsangaben::default(),
+            ablehnung: mako_geli_gas::lieferbeginn::AnmeldungAblehnung::default(),
         },
         RunOptions::system(),
     )
@@ -350,6 +359,9 @@ async fn send_antwort_from_new_is_rejected() {
                 obligations: vec![],
                 displacements: None,
                 stammdaten: mako_engine::payload::Stammdaten::default(),
+                termin: None,
+                kuendigungsangaben: mako_engine::lf_vorgang::Kuendigungsangaben::default(),
+                ablehnung: mako_geli_gas::lieferbeginn::AnmeldungAblehnung::default(),
             },
             RunOptions::system(),
         )
@@ -384,6 +396,9 @@ async fn projection_tracks_full_lifecycle() {
             obligations: vec![],
             displacements: None,
             stammdaten: mako_engine::payload::Stammdaten::default(),
+            termin: None,
+            kuendigungsangaben: mako_engine::lf_vorgang::Kuendigungsangaben::default(),
+            ablehnung: mako_geli_gas::lieferbeginn::AnmeldungAblehnung::default(),
         },
         RunOptions::system(),
     )

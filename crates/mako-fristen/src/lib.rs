@@ -89,6 +89,7 @@ pub mod antwort;
 pub mod aufbewahrung;
 pub mod e_rechnung;
 pub mod empfaengerland;
+pub mod ende;
 pub mod meldung;
 mod tagesbeginn;
 pub mod vorlauf;

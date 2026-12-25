@@ -317,6 +317,26 @@ pub struct Kuendigungsfrist {
     pub rechtsgrundlage: &'static str,
     /// Human-readable period ("2 Wochen", "1 Monat", "fristlos").
     pub frist: String,
+    /// The period as `SG4 DTM+Z01` states it (`ZZRB`, UTILMD MIG Strom S2.2
+    /// segment 00028, S. 52): `01MR` is one month to any day. `None` where the
+    /// format has no value for it.
+    pub zzrb: Option<String>,
+}
+
+impl Kuendigungsfrist {
+    /// The same notice, given to the end of the agreed term.
+    #[must_use]
+    pub fn zum_laufzeitende(mut self, ende: Date) -> Self {
+        self.fruehestens = ende;
+        self.frist = format!("{} (Ende der vereinbarten Laufzeit)", self.frist);
+        self.zzrb = self.zzrb.map(|z| z.replace('R', "T"));
+        self
+    }
+}
+
+/// `ZZRB` of a notice of `monate` months to any day; `None` past two digits.
+fn zzrb_monate(monate: i32) -> Option<String> {
+    (0..=99).contains(&monate).then(|| format!("{monate:02}MR"))
 }
 
 /// The earliest effective date for a termination received on `eingang`.
@@ -344,6 +364,7 @@ pub fn kuendigungsfrist(
             fruehestens: add_months(eingang, vertragliche_frist_monate.max(0)),
             rechtsgrundlage: "vertragliche Kündigungsfrist des Lieferanten",
             frist: format!("{} Monat(e)", vertragliche_frist_monate.max(0)),
+            zzrb: zzrb_monate(vertragliche_frist_monate.max(0)),
         },
         Kuendigungsgrund::Preisanpassung => Kuendigungsfrist {
             fruehestens: preisanpassung_wirksam_zum.unwrap_or(eingang),
@@ -353,6 +374,7 @@ pub fn kuendigungsfrist(
                 "§ 41 Abs. 5 Satz 4 EnWG"
             },
             frist: "fristlos zum Wirksamwerden der Änderung".to_owned(),
+            zzrb: None,
         },
         // § 41b Abs. 5 EnWG grants the six-week Umzugskündigung to
         // Haushaltskunden. A non-household customer keeps the ordinary period,
@@ -362,11 +384,13 @@ pub fn kuendigungsfrist(
             fruehestens: eingang + time::Duration::weeks(6),
             rechtsgrundlage: "§ 41b Abs. 5 EnWG",
             frist: "6 Wochen".to_owned(),
+            zzrb: Some("06WR".to_owned()),
         },
         _ if vertragsart.ist_grundversorgung() => Kuendigungsfrist {
             fruehestens: eingang + time::Duration::weeks(2),
             rechtsgrundlage: "§ 20 Abs. 1 StromGVV / GasGVV",
             frist: "2 Wochen".to_owned(),
+            zzrb: Some("02WR".to_owned()),
         },
         _ => {
             let monate =
@@ -379,6 +403,7 @@ pub fn kuendigungsfrist(
                     "vertragliche Kündigungsfrist"
                 },
                 frist: format!("{monate} Monat(e)"),
+                zzrb: zzrb_monate(monate),
             }
         }
     }
@@ -1131,6 +1156,35 @@ mod tests {
         );
         assert_eq!(f.fruehestens, date!(2026 - 04 - 01));
         assert_eq!(f.rechtsgrundlage, "§ 41 Abs. 5 Satz 4 EnWG");
+        assert_eq!(f.zzrb, None);
+    }
+
+    /// `ZZRB` is what an Ablehnung Kündigung states in `SG4 DTM+Z01`: makod
+    /// refuses any other form, so a contract that yields one is never answered
+    /// automatically.
+    #[test]
+    fn every_frist_states_its_wire_form() {
+        let frist = |art, haushalt, monate| {
+            kuendigungsfrist(
+                date!(2026 - 03 - 10),
+                art,
+                haushalt,
+                Kuendigungsgrund::Ordentlich,
+                monate,
+                None,
+            )
+        };
+        for (f, zzrb) in [
+            (frist(Vertragsart::Sondervertrag, true, 3), "01MR"),
+            (frist(Vertragsart::Sondervertrag, false, 12), "12MR"),
+            (frist(Vertragsart::Grundversorgung, true, 0), "02WR"),
+        ] {
+            assert_eq!(f.zzrb.as_deref(), Some(zzrb));
+            let am_ende = f.zum_laufzeitende(date!(2027 - 12 - 31));
+            assert_eq!(am_ende.fruehestens, date!(2027 - 12 - 31));
+            assert_eq!(am_ende.zzrb.unwrap(), zzrb.replace('R', "T"));
+        }
+        assert_eq!(zzrb_monate(100), None);
     }
 
     #[test]

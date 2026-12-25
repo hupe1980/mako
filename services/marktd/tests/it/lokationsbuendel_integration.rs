@@ -281,3 +281,295 @@ async fn the_angaben_of_the_stichtag_are_one_row() {
         Err(MdmError::Unprocessable { .. })
     ));
 }
+
+/// A received Änderung der Lokationsbündelstruktur (UTILMD 55173) over two
+/// Zeiträume moves the bündel onto „Erzeugung mit einer Messlokation" from
+/// 01.01.2027 and back onto „Verbrauch mit einer Messlokation (Standard)" from
+/// 01.07.2027 (Codeliste der Lokationsbündelstrukturen 1.0, Kap. 4.2 and
+/// 4.3): each day's read carries its own structure, the day before the first
+/// still the old one, and another tenant's graph over the same Marktlokation
+/// is untouched. The undated Objektcodes are the last Zeitraum's.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn each_zeitraum_applies_from_its_own_begin() {
+    use mako_markt::lokationsbuendel::{BuendelAenderung, BuendelObjekt, BuendelZeitraum};
+    let (pool, _pg) = crate::test_pool().await;
+    seed(&pool).await;
+    let repo = PgLokationsbuendelRepository::new(pool.clone());
+    let zeitraum = |ab, struktur: &str, codes: [&str; 2]| BuendelZeitraum {
+        ab,
+        struktur: Some(struktur.to_owned()),
+        objekte: [
+            (Lokationstyp::Malo, MALO, codes[0]),
+            (Lokationstyp::Melo, MELO, codes[1]),
+            (Lokationstyp::Nelo, NELO, NELO_CODE),
+        ]
+        .into_iter()
+        .map(|(typ, id, code)| BuendelObjekt {
+            typ,
+            id: id.to_owned(),
+            objektcode: Some(code.to_owned()),
+        })
+        .collect(),
+    };
+    let januar = date!(2027 - 01 - 01);
+    let juli = date!(2027 - 07 - 01);
+    // Out of order on purpose: the apply orders the Zeiträume by their begin.
+    let aenderung = BuendelAenderung {
+        zeitraeume: vec![
+            zeitraum(juli, "9992000000026", ["9992000001016", "9992000001032"]),
+            zeitraum(januar, "9992000000034", ["9992000001066", "9992000001214"]),
+        ],
+    };
+    let mut tx = pool.begin().await.expect("begin");
+    let held = PgLokationsbuendelRepository::apply_aenderung_tx(&mut tx, TENANT, &aenderung)
+        .await
+        .expect("apply");
+    tx.commit().await.expect("commit");
+    assert!(held);
+
+    for (tag, struktur) in [
+        (date!(2026 - 12 - 31), STRUKTUR),
+        (januar, "9992000000034"),
+        (date!(2027 - 06 - 30), "9992000000034"),
+        (juli, "9992000000026"),
+    ] {
+        let gelesen = repo
+            .find_at(TENANT, MALO, tag)
+            .await
+            .expect("read")
+            .expect("held");
+        assert_eq!(
+            gelesen.lokationsbuendelcodes,
+            vec![struktur.to_owned()],
+            "{tag}"
+        );
+    }
+    let nachher = repo
+        .find_at(TENANT, MALO, juli)
+        .await
+        .expect("read")
+        .expect("held");
+    let codes: Vec<_> = nachher
+        .objekte
+        .iter()
+        .map(|o| (o.id.as_str(), o.objektcode.as_deref()))
+        .collect();
+    for (id, code) in [
+        (MALO, "9992000001016"),
+        (MELO, "9992000001032"),
+        (NELO, NELO_CODE),
+    ] {
+        assert!(codes.contains(&(id, Some(code))), "{id}: {codes:?}");
+    }
+    let other: Option<String> = sqlx::query_scalar(
+        "SELECT lokationsbuendelcode FROM lokationszuordnungen WHERE tenant = $1",
+    )
+    .bind(OTHER_TENANT)
+    .fetch_one(&pool)
+    .await
+    .expect("other tenant's edge");
+    assert_eq!(
+        other.as_deref(),
+        Some("9992000000034"),
+        "seeded so, untouched"
+    );
+
+    // Applying it again changes nothing: the edges already carry the code.
+    let edges = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM lokationszuordnungen WHERE tenant = $1")
+            .bind(TENANT)
+            .fetch_one(&pool)
+            .await
+            .expect("count")
+    };
+    let before = edges().await;
+    let mut tx = pool.begin().await.expect("begin");
+    PgLokationsbuendelRepository::apply_aenderung_tx(&mut tx, TENANT, &aenderung)
+        .await
+        .expect("reapply");
+    tx.commit().await.expect("commit");
+    assert_eq!(edges().await, before);
+}
+
+/// The sender of a received Stammdatenänderung must hold the PID's sending
+/// role for the object on the Änderungsdatum, as marktd records it: the NB in
+/// a contract valid that day or the grid record, the LF in a running
+/// Zuordnung, the MSB in the Messlokation's dated Zuordnung. A Messlokation
+/// reaches its Marktlokation over the graph, a Netzlokation also names its
+/// own NB; another party, another day or another tenant holds nothing.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn a_sender_holds_its_role_where_marktd_records_it() {
+    use marktd::pg::zustaendigkeit::ist_zustaendig_tx;
+    const NB: &str = "9900555000005";
+    const NB_GRID: &str = "9900666000006";
+    const LF: &str = "9900888000008";
+    const MSB: &str = "9900999000009";
+    const FREMD: &str = "9900777000007";
+    let (pool, _pg) = crate::test_pool().await;
+    seed(&pool).await;
+    for (stmt, binds) in [
+        (
+            r"INSERT INTO nb_contracts (contract_id, malo_id, nb_mp_id, sparte, netzebene,
+                  bilanzierungsmethode, billing_schedule, netznutzer_mp_id, valid_from, valid_to,
+                  tenant)
+              VALUES ('NNV-1', $1, $2, 'STROM', 'NSP', 'SLP', 'MONTHLY', $3,
+                      '2026-01-01', '2027-01-01', $4)",
+            vec![MALO, NB, LF, TENANT],
+        ),
+        (
+            "INSERT INTO malo_grid (malo_id, tenant, nb_mp_id, sparte) VALUES ($1, $2, $3, 'STROM')",
+            vec![MALO, TENANT, NB_GRID],
+        ),
+        (
+            r"INSERT INTO melo_msb_zuordnungen (tenant, melo_id, msb_mp_id, valid_from)
+              VALUES ($1, $2, $3, '2026-07-01')",
+            vec![TENANT, MELO, MSB],
+        ),
+    ] {
+        binds
+            .iter()
+            .fold(sqlx::query(stmt), |q, b| q.bind(*b))
+            .execute(&pool)
+            .await
+            .expect("seed");
+    }
+    let mut conn = pool.acquire().await.expect("connection");
+    for (tenant, objekt, id, rolle, sender, day, expected) in [
+        (
+            TENANT,
+            "MARKTLOKATION",
+            MALO,
+            "NB",
+            NB,
+            date!(2026 - 06 - 01),
+            true,
+        ),
+        (
+            TENANT,
+            "MARKTLOKATION",
+            MALO,
+            "NB",
+            NB,
+            date!(2027 - 01 - 01),
+            false,
+        ),
+        (
+            TENANT,
+            "LOKATIONSBUENDEL",
+            MALO,
+            "NB",
+            NB_GRID,
+            date!(2027 - 06 - 01),
+            true,
+        ),
+        (
+            TENANT,
+            "MARKTLOKATION",
+            MALO,
+            "NB",
+            FREMD,
+            date!(2026 - 06 - 01),
+            false,
+        ),
+        (
+            TENANT,
+            "MARKTLOKATION",
+            MALO,
+            "LF",
+            LF,
+            date!(2026 - 06 - 01),
+            true,
+        ),
+        (
+            TENANT,
+            "MARKTLOKATION",
+            MALO,
+            "LF",
+            NB,
+            date!(2026 - 06 - 01),
+            false,
+        ),
+        (
+            TENANT,
+            "MESSLOKATION",
+            MELO,
+            "MSB",
+            MSB,
+            date!(2026 - 07 - 01),
+            true,
+        ),
+        (
+            TENANT,
+            "MESSLOKATION",
+            MELO,
+            "MSB",
+            MSB,
+            date!(2026 - 06 - 30),
+            false,
+        ),
+        (
+            TENANT,
+            "MESSLOKATION",
+            MELO,
+            "NB",
+            NB,
+            date!(2026 - 06 - 01),
+            true,
+        ),
+        (
+            TENANT,
+            "MARKTLOKATION",
+            MALO,
+            "MSB",
+            MSB,
+            date!(2026 - 07 - 01),
+            true,
+        ),
+        (
+            TENANT,
+            "NETZLOKATION",
+            NELO,
+            "NB",
+            TENANT,
+            date!(2026 - 06 - 01),
+            true,
+        ),
+        (
+            TENANT,
+            "NETZLOKATION",
+            NELO,
+            "NB",
+            FREMD,
+            date!(2026 - 06 - 01),
+            false,
+        ),
+        (
+            TENANT,
+            "MARKTLOKATION",
+            MALO,
+            "ÜNB",
+            NB,
+            date!(2026 - 06 - 01),
+            false,
+        ),
+        (
+            OTHER_TENANT,
+            "MARKTLOKATION",
+            MALO,
+            "NB",
+            NB,
+            date!(2026 - 06 - 01),
+            false,
+        ),
+    ] {
+        assert_eq!(
+            ist_zustaendig_tx(&mut conn, tenant, objekt, id, rolle, sender, day)
+                .await
+                .expect("query"),
+            expected,
+            "{tenant} {objekt} {id} {rolle} {sender} {day}"
+        );
+    }
+}

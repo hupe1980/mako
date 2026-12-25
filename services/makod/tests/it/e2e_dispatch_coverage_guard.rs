@@ -514,7 +514,13 @@ const KNOWN_REFUSALS: &[(u32, &str, &str)] = &[
 async fn every_conformant_skeleton_is_accepted_or_its_refusal_named() {
     let mut refused: Vec<(u32, String, String)> = Vec::new();
     for (pid, wf) in registered_pairs() {
-        let Some(edi) = fixture(pid) else { continue };
+        let Some(mut edi) = fixture(pid) else {
+            continue;
+        };
+        // EBD 4.3 ch. 18.2.4: the Gas 21039 names its own tree.
+        if (pid, wf.as_str()) == (21039, "geli-gas-sperrung-lf") {
+            edi = edi.replace("E_0472", "E_1003");
+        }
         let Ok(msg) = edi_energy::parse(edi.as_bytes()) else {
             continue;
         };
@@ -582,6 +588,12 @@ async fn every_conformant_skeleton_is_accepted_or_its_refusal_named() {
         else {
             continue;
         };
+        if grund.starts_with("places no object") {
+            assert!(
+                e.contains(grund),
+                "{pid} → {wf} is refused for another reason: {e}"
+            );
+        }
         if grund.starts_with("no recorded Aktivierung") {
             assert!(
                 e.contains("Aktivierung"),

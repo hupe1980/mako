@@ -234,6 +234,9 @@ fn geli_gas_lieferbeginn_survives_every_interleaving() {
                 obligations: vec![],
                 displacements: None,
                 stammdaten: mako_engine::payload::Stammdaten::default(),
+                termin: None,
+                kuendigungsangaben: mako_engine::lf_vorgang::Kuendigungsangaben::default(),
+                ablehnung: mako_geli_gas::lieferbeginn::AnmeldungAblehnung::default(),
             },
             C::Activate,
         ],
@@ -281,6 +284,9 @@ fn geli_gas_lieferbeginn_survives_every_interleaving() {
 
 fn msb_anmeldung(code: u32) -> mako_wim::DeviceChangeCommand {
     mako_wim::DeviceChangeCommand::ReceiveUtilmd {
+        naechstmoeglich: false,
+        beauftragung: false,
+
         document_number: "BGM-TEST-1".to_owned(),
         pid: pid(code),
         sender: mp("4012345000030"),
@@ -302,11 +308,14 @@ fn wim_rest_of_beginn() -> Vec<mako_wim::DeviceChangeCommand> {
     use mako_wim::DeviceChangeCommand as C;
     vec![
         C::DispatchAntwort {
+            messlokation: None,
             closure_includes_malo: None,
             bestaetigt: true,
             antwort_code: "E15".to_owned(),
             bemerkung: None,
             abweichender_termin: None,
+            vertragsbindung: None,
+            stammdaten: None,
         },
         C::ReceiveGesamtvorgang {
             pid: pid(mako_wim::geraetewechsel::GESAMTVORGANG_ERFOLG_PID),
@@ -365,6 +374,7 @@ fn wim_beginn_msb_survives_every_interleaving() {
                 melo_id: MeLo::new("DE0001000001234567890000000000001"),
                 process_date: "20260316".to_owned(),
                 message_ref: MessageRef::new("WIM-OUT-1"),
+                angaben: Default::default(),
             },
             C::ReceiveAntwort {
                 pid: pid(mako_wim::geraetewechsel::antwort_pid_for(55_042, true)

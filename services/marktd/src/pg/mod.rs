@@ -134,6 +134,7 @@ pub mod utilmd_stammdaten;
 pub mod versorgung;
 pub mod zaehler_register;
 pub mod zuordnungsermaechtigung;
+pub mod zustaendigkeit;
 
 pub use bilanzierung::PgBilanzierungRepository;
 pub use correlation::PgCorrelationIndex;

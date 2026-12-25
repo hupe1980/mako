@@ -836,7 +836,8 @@ pub(crate) mod rest {
     pub struct EndSupplyRequest {
         /// 11-digit Strom Marktlokations-ID.
         pub malo_id: String,
-        /// Lieferende, ISO-8601 date (`YYYY-MM-DD`).
+        /// `SG4 DTM+93`, ISO-8601 date: the day the supply ends at its
+        /// Tagesbeginn, one after the last supplied day.
         pub lieferende_datum: String,
         /// `SG4 STS+7` DE 9013 — Muss on the Abmeldung 55004 (UTILMD AHB Strom
         /// 2.2 Kap. 5.4); makod holds it against the column's codes. The
@@ -854,7 +855,8 @@ pub(crate) mod rest {
     pub struct EndSupplyGasRequest {
         /// Gas-MaLo-ID — `SG5 LOC+172`.
         pub malo_id: String,
-        /// Lieferende, `YYYYMMDD` (gesetzliche deutsche Zeit).
+        /// `SG4 DTM+93`, `YYYYMMDD`: the day the supply ends at its
+        /// Tagesbeginn (06:00), one after the last supplied Gastag.
         pub process_date: String,
         /// `SG4 STS+7` DE 9013 — makod holds it against the column's codes.
         pub transaktionsgrund: String,
@@ -869,7 +871,8 @@ pub(crate) mod rest {
         pub malo_id: String,
         /// The previous supplier's MP-ID — `NAD+MR`.
         pub lfa_mp_id: String,
-        /// „Ende zum", ISO-8601 date — `SG4 DTM+93`.
+        /// „Ende zum", ISO-8601 date — `SG4 DTM+93`: the day the contract ends
+        /// at its Tagesbeginn, one after its last day.
         pub kuendigung_datum: String,
     }
 
@@ -882,7 +885,8 @@ pub(crate) mod rest {
         pub malo_id: String,
         /// The previous supplier's MP-ID — `NAD+MR`.
         pub lfa_mp_id: String,
-        /// „Ende zum", `YYYYMMDD` — `SG4 DTM+93`.
+        /// „Ende zum", `YYYYMMDD` — `SG4 DTM+93`: the day the contract ends at
+        /// its Tagesbeginn, one after its last day.
         pub process_date: String,
     }
 

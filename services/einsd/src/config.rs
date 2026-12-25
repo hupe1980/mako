@@ -136,7 +136,7 @@ pub struct EinsdConfig {
 
 /// `[beihilfevorbehalt]` — the state-aid approvals of the EEG 2027.
 ///
-/// § 104 Abs. 1 EEG 2027 (BT-Drs. 21/9691 S. 135) allows no payment on a claim
+/// § 104 Abs. 1 EEG 2027 (BGBl. 2026 I Nr. 426 S. 46) allows no payment on a claim
 /// founded after 31.12.2026 before the Commission has approved it. einsd holds
 /// such a payment until the approval is recorded here. A claim founded earlier
 /// needs none.

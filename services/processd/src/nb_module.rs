@@ -504,6 +504,7 @@ pub async fn evaluate_and_decide(
         pid,
         process_id,
         malo_id: malo_id.clone(),
+        lf_mp_id: lf_mp_id.clone(),
         received_at,
         // Set once the walk has run: the tree it stopped in.
         baum: None,
@@ -952,6 +953,8 @@ pub struct DritterMarktbeteiligter {
     pub referenz_lokation: Option<String>,
     /// `ZW3` Erzeugende Marktlokation or `ZW5` Tranche, beside the reference.
     pub objekt: Option<String>,
+    /// The LFA that refused — `SG12 NAD+VY` on a Gas 44003 beside `Z35`.
+    pub lfa_mp_id: String,
 }
 
 // ── Anfrage zur Beendigung der Zuordnung (SD Lieferbeginn Nr. 3) ─────────────
@@ -1312,7 +1315,9 @@ pub async fn resume_after_lfa_antwort(
                 antwort: Some(mako_pruefung::LfaAntwort::Widerspruch { code, .. }),
             },
             Some(own),
-        ) if mako_pruefung::CODES_REQUIRING_DRITTER.contains(&own) => {
+        ) if mako_pruefung::CODES_REQUIRING_DRITTER.contains(&own)
+            || (anfrage.sparte == Sparte::Gas && own == "Z35") =>
+        {
             // The erzeugende form names which object the restated answer is
             // about — Geschäftsvorfall 3 has several LFA, so „the LFA said no"
             // is not enough on its own.
@@ -1328,6 +1333,7 @@ pub async fn resume_after_lfa_antwort(
                     }
                     .to_owned()
                 }),
+                lfa_mp_id: lfa_mp_id.clone(),
             })
         }
         _ => None,
@@ -1369,6 +1375,7 @@ pub async fn resume_after_lfa_antwort(
         pid,
         process_id: anmeldung_process_id,
         malo_id: malo_id.clone(),
+        lf_mp_id: waiting.lfn_mp_id.clone(),
         // The Anmeldung's own 11:00 window, which runs from *its* arrival — not
         // from the LFA's answer, which lands two hours before it closes.
         received_at: waiting.received_at,
@@ -1744,6 +1751,8 @@ struct AnmeldungMeta {
     pid: u32,
     process_id: Uuid,
     malo_id: String,
+    /// The Lieferant whose Anmeldung or Abmeldung is answered.
+    lf_mp_id: String,
     received_at: OffsetDateTime,
     /// The Entscheidungsbaum the walk decided in — recorded on the queue entry
     /// as the tree an operator's Antwortcode must come from.
@@ -2068,6 +2077,7 @@ async fn decide_abmeldung(
         pid,
         process_id,
         malo_id: malo_id.clone(),
+        lf_mp_id: lf_mp_id.clone(),
         received_at,
         baum: Some(baum),
     };
@@ -2406,6 +2416,77 @@ async fn dispatch(
     Ok(())
 }
 
+/// The facts a Gas Ablehnung Anmeldung 44003 states beside `code` (UTILMD AHB
+/// Gas 1.2 Kap. 5.6, S. 45–47, 65): the nachfolgende Netzbetreiber beside
+/// `A04`, the LFA and its own code beside `Z35`, and beside `ZC5` the
+/// Lieferbeginn of the Anmeldung in Bearbeitung with the day Anmeldungen are
+/// taken again.
+///
+/// That day is the one after the Antwortfrist of the Anmeldung in Bearbeitung
+/// ends — „ab
+/// welchem Zeitpunkt der NB nach den vorgegebenen Fristläufen des Use-Cases
+/// „Lieferbeginn" spätestens wieder Anmeldungen für diese MaLo entgegennimmt"
+/// (AWH GeLi Gas 1.2 Kap. 2.2.1 Nr. 1.3, S. 26). Where its receipt is not on
+/// record the Frist counts from the receipt of the refused Anmeldung, which
+/// arrived no earlier, so the day stated is never too early.
+///
+/// A fact the records do not hold is an error: the refusal is not dispatched
+/// short of it.
+fn gas_ablehnungsangaben(
+    code: &str,
+    meta: &AnmeldungMeta,
+    nachfolgender_nb: Option<&str>,
+    versorgung: Option<&mako_markt::repository::VersorgungsStatusRecord>,
+    dritter: Option<&DritterMarktbeteiligter>,
+) -> Result<mako_geli_gas::lieferbeginn::AnmeldungAblehnung, String> {
+    use mako_engine::types::MarktpartnerCode;
+    use mako_geli_gas::lieferbeginn::AnmeldungAblehnung;
+    let malo_id = &meta.malo_id;
+    Ok(match code {
+        "A04" => AnmeldungAblehnung {
+            beteiligter: Some(MarktpartnerCode::new(nachfolgender_nb.ok_or_else(|| {
+                format!("A04 names the nachfolgende Netzbetreiber, and MaLo {malo_id} has no grid record")
+            })?)),
+            ..AnmeldungAblehnung::default()
+        },
+        "Z35" => {
+            let d = dritter.ok_or_else(|| {
+                format!("Z35 restates the LFA's refusal, and none is on record for MaLo {malo_id}")
+            })?;
+            AnmeldungAblehnung {
+                lfa_antwortcode: Some(d.antwortcode.clone()),
+                beteiligter: Some(MarktpartnerCode::new(d.lfa_mp_id.as_str())),
+                ..AnmeldungAblehnung::default()
+            }
+        }
+        "ZC5" => {
+            let andere = versorgung
+                .and_then(|vs| vs.andere_anmeldung_in_bearbeitung(&meta.lf_mp_id))
+                .ok_or_else(|| {
+                    format!("ZC5 names the Anmeldung in Bearbeitung, and MaLo {malo_id} has none")
+                })?;
+            let lieferbeginn = andere.zuordnungsbeginn.ok_or_else(|| {
+                format!("the Anmeldung in Bearbeitung for MaLo {malo_id} names no Lieferbeginn")
+            })?;
+            let frist = mako_fristen::antwort::antwort_deadline(
+                44_001,
+                andere.received_at.unwrap_or(meta.received_at),
+            )
+            .ok_or("the Anmeldung 44001 has an Antwortfrist")?;
+            AnmeldungAblehnung {
+                lieferbeginn_in_bearbeitung: Some(lieferbeginn),
+                naechste_bearbeitung: Some(
+                    mako_fristen::berlin_date(frist)
+                        .next_day()
+                        .ok_or("the Antwortfrist ends on a representable day")?,
+                ),
+                ..AnmeldungAblehnung::default()
+            }
+        }
+        _ => AnmeldungAblehnung::default(),
+    })
+}
+
 /// The `makod` command a decided answer is dispatched as — the automatic
 /// path's, and the one a held Accept is frozen with on the approval queue.
 async fn answer_command(
@@ -2444,15 +2525,35 @@ async fn answer_command(
     }
     if let Some(detail) = detail {
         // `FTX+ACB` — required alongside the catch-all codes, useful on all of
-        // them. `reason` is what makod forwards onto an APERAK.
+        // them.
         payload["bemerkung"] = serde_json::json!(detail);
-        payload["reason"] = serde_json::json!(format!("{}: {detail}", antwort.antwortcode));
-        payload["detail"] = serde_json::json!(detail);
     }
     // `SG4 STS+Z35` — Muss alongside `A50` / `A57` (UTILMD AHB Strom Bedingungen
     // `[356]` / `[84]`). `makod` refuses to render the Ablehnung without it, so
     // omitting it here is a dispatch failure and not a silently thinner message.
-    if let Some(d) = dritter {
+    if pid == 44_001 && !accept {
+        let code = antwort.antwortcode.as_str();
+        let nachfolger = match code {
+            "A04" => marktd.get_malo_grid(malo_id).await?.map(|g| g.nb_mp_id),
+            _ => None,
+        };
+        let versorgung = match code {
+            "ZC5" => marktd.get_versorgung(malo_id).await?,
+            _ => None,
+        };
+        let angaben = gas_ablehnungsangaben(
+            code,
+            meta,
+            nachfolger.as_deref(),
+            versorgung.as_ref(),
+            dritter,
+        )?;
+        if let serde_json::Value::Object(angaben) = serde_json::to_value(angaben)? {
+            for (key, value) in angaben {
+                payload[key] = value;
+            }
+        }
+    } else if let Some(d) = dritter {
         payload["dritter_antwortcode"] = serde_json::json!(d.antwortcode);
         if let Some(referenz) = &d.referenz_lokation {
             payload["dritter_referenz_lokation"] = serde_json::json!(referenz);
@@ -3696,6 +3797,84 @@ mod tests {
         }
     }
 
+    fn gas_meta() -> AnmeldungMeta {
+        AnmeldungMeta {
+            tranche_review: None,
+            stammdaten_malo: "51238696012".into(),
+            date: time::macros::date!(2026 - 11 - 01),
+            pid: 44_001,
+            process_id: Uuid::new_v4(),
+            malo_id: "51238696012".into(),
+            lf_mp_id: "9800555000005".into(),
+            // A Wednesday.
+            received_at: time::macros::datetime!(2026-09-30 10:00 UTC),
+            baum: None,
+        }
+    }
+
+    /// A Gas 44003 states what its code asks for (UTILMD AHB Gas 1.2 Kap. 5.6,
+    /// S. 45–47, 65), and each set of facts is one the workflow admits: a
+    /// refusal short of them is stopped at makod's pre-send gate.
+    #[test]
+    fn a_gas_ablehnung_states_the_facts_of_its_code() {
+        use mako_markt::repository::{LfZuordnung, ZuordnungsStatus};
+        let meta = gas_meta();
+        let dritter = DritterMarktbeteiligter {
+            antwortcode: "Z12".into(),
+            referenz_lokation: None,
+            objekt: None,
+            lfa_mp_id: "9800777000003".into(),
+        };
+        let mut vs = unbeliefert();
+        vs.zuordnungen = vec![LfZuordnung {
+            zuordnungsbeginn: Some(time::macros::date!(2026 - 11 - 15)),
+            // A Monday: the 4. Werktag after it is Friday 02.10.
+            received_at: Some(time::macros::datetime!(2026-09-28 10:00 UTC)),
+            ..LfZuordnung::ganz("9800666000004", ZuordnungsStatus::Angekuendigt)
+        }];
+
+        let a04 = gas_ablehnungsangaben("A04", &meta, Some("9800888000002"), None, None).unwrap();
+        assert_eq!(
+            a04.beteiligter.as_ref().map(|m| m.as_str()),
+            Some("9800888000002")
+        );
+        let z35 = gas_ablehnungsangaben("Z35", &meta, None, None, Some(&dritter)).unwrap();
+        assert_eq!(z35.lfa_antwortcode.as_deref(), Some("Z12"));
+        assert_eq!(
+            z35.beteiligter.as_ref().map(|m| m.as_str()),
+            Some("9800777000003")
+        );
+        let zc5 = gas_ablehnungsangaben("ZC5", &meta, None, Some(&vs), None).unwrap();
+        assert_eq!(
+            zc5.lieferbeginn_in_bearbeitung,
+            Some(time::macros::date!(2026 - 11 - 15))
+        );
+        assert_eq!(
+            zc5.naechste_bearbeitung,
+            Some(time::macros::date!(2026 - 10 - 03)),
+            "the day after the 4. Werktag the Anmeldung in Bearbeitung is answered by"
+        );
+        for (code, angaben) in [("A04", &a04), ("Z35", &z35), ("ZC5", &zc5)] {
+            angaben.pruefe(44_003, code).unwrap();
+        }
+        let e17 = gas_ablehnungsangaben("E17", &meta, None, None, None).unwrap();
+        e17.pruefe(44_003, "E17").unwrap();
+
+        // Without the receipt of the Anmeldung in Bearbeitung the Frist counts
+        // from the refused one's, which arrived no earlier.
+        vs.zuordnungen[0].received_at = None;
+        let zc5 = gas_ablehnungsangaben("ZC5", &meta, None, Some(&vs), None).unwrap();
+        assert_eq!(
+            zc5.naechste_bearbeitung,
+            Some(time::macros::date!(2026 - 10 - 07))
+        );
+
+        // A fact the records do not hold refuses the dispatch.
+        gas_ablehnungsangaben("A04", &meta, None, None, None).unwrap_err();
+        gas_ablehnungsangaben("Z35", &meta, None, None, None).unwrap_err();
+        gas_ablehnungsangaben("ZC5", &meta, None, Some(&unbeliefert()), None).unwrap_err();
+    }
+
     #[test]
     fn a_held_gas_application_dispatches_as_the_network_operator() {
         let meta = AnmeldungMeta {
@@ -3705,6 +3884,7 @@ mod tests {
             pid: 44_001,
             process_id: Uuid::new_v4(),
             malo_id: "51238696012".into(),
+            lf_mp_id: "9900555000005".into(),
             received_at: time::macros::datetime!(2026-09-30 10:00 UTC),
             baum: None,
         };
@@ -3733,6 +3913,7 @@ mod tests {
             pid: 55_001,
             process_id: Uuid::nil(),
             malo_id: a.malo_id.clone(),
+            lf_mp_id: "9900555000005".into(),
             received_at,
             baum: Some(baum),
         };

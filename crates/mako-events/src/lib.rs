@@ -434,6 +434,15 @@ pub mod vertrag {
     /// The grid operator refused one component's Anmeldung, with the
     /// Antwortcode and the Codeliste it is defined in.
     pub const LIEFERBEGINN_ABGELEHNT: &str = "de.mako.vertrag.lieferbeginn.abgelehnt";
+    /// One component's Lieferbeginn is storniert before supply began —
+    /// confirmed by the receiver (55023/44023) or made on the contract;
+    /// the payload's `anlass` says which.
+    pub const LIEFERBEGINN_STORNIERT: &str = "de.mako.vertrag.lieferbeginn.storniert";
+    /// The contract ended a component while its Anmeldung or its Kündigung
+    /// beim Vorversorger was with the market — one event per process: the
+    /// payload's `vorgang` says which, and its `stand` whether that market
+    /// process is still to be storniert, is confirmed, or is over.
+    pub const STORNIERUNG_MARKTPROZESS: &str = "de.mako.vertrag.stornierung.marktprozess";
     /// An Ersatzversorgung contract was written (§ 38 EnWG) — from the
     /// Netzbetreiber's 55013/44013 or through the API.
     pub const ERSATZVERSORGUNG_BEGONNEN: &str = "de.mako.vertrag.ersatzversorgung.begonnen";
@@ -452,6 +461,10 @@ pub mod vertrag {
     /// the reaction taken.
     pub const KUENDIGUNG_VORVERSORGER_ABGELEHNT: &str =
         "de.mako.vertrag.kuendigung-vorversorger.abgelehnt";
+    /// The previous supplier confirmed the Stornierung of that Kündigung
+    /// (55023/44023): none is in force and the Anmeldung waits for a person.
+    pub const KUENDIGUNG_VORVERSORGER_STORNIERT: &str =
+        "de.mako.vertrag.kuendigung-vorversorger.storniert";
     /// Lieferende dispatched (Rahmenvertrag cascade, per child).
     pub const GEKUENDIGT: &str = "de.mako.vertrag.gekuendigt";
     /// Kündigung accepted; the Lieferende and the Schlussablesung are
@@ -812,10 +825,13 @@ catalog! {
     vertrag::AKTIV => Personal,
     vertrag::LIEFERBEGINN_BESTAETIGT => Personal,
     vertrag::LIEFERBEGINN_ABGELEHNT => Personal,
+    vertrag::LIEFERBEGINN_STORNIERT => Personal,
+    vertrag::STORNIERUNG_MARKTPROZESS => Personal,
     vertrag::ERSATZVERSORGUNG_BEGONNEN => Personal,
     vertrag::ZUORDNUNG_BEENDET => Personal,
     vertrag::KUENDIGUNG_VORVERSORGER_BESTAETIGT => Personal,
     vertrag::KUENDIGUNG_VORVERSORGER_ABGELEHNT => Personal,
+    vertrag::KUENDIGUNG_VORVERSORGER_STORNIERT => Personal,
     vertrag::KUENDIGUNG_NEULIEFERANT_EINGEGANGEN => Personal,
     vertrag::GEKUENDIGT => Personal,
     vertrag::KUENDIGUNG => Personal,
