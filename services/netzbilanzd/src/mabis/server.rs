@@ -11,6 +11,8 @@
 //! | POST | `/api/v1/mabis/datenstatus` | `record-biko-response` |
 //! | POST | `/api/v1/mabis/pruefmitteilung` | `record-biko-response` |
 //! | GET  | `/api/v1/mabis/korrekturbedarf` | `read-mabis-run` |
+//! | GET  | `/api/v1/mabis/profile` | `read-mabis-run` |
+//! | PUT  | `/api/v1/mabis/profile/{bezeichnung}` | `write-mabis-profil` |
 //!
 //! A MaBiS submission is a binding filing to the BIKO, so every route is
 //! authorised — including the read routes, whose run history discloses each
@@ -70,7 +72,7 @@ pub struct ServerState {
 }
 
 /// A query failure, logged with what failed and answered as a 500.
-fn internal(what: &'static str, e: impl std::fmt::Display) -> ApiError {
+pub(super) fn internal(what: &'static str, e: impl std::fmt::Display) -> ApiError {
     warn!(error = %e, "netzbilanzd mabis: {what} failed");
     ApiError::Internal(anyhow::anyhow!("{what} failed: {e}"))
 }
@@ -332,7 +334,11 @@ pub async fn get_run(
     let series = pg::list_series(&state.pool, r.id)
         .await
         .map_err(|e| internal("list_series", e))?;
-    Ok(Json(run_with_series_json(&r, &series)))
+    let mut run = run_with_series_json(&r, &series);
+    run["malos_mit_nullwerten"] = malos_mit_nullwerten_json(&state.pool, r.id)
+        .await
+        .map_err(|e| internal("the read of the zero-filled MaLos", e))?;
+    Ok(Json(run))
 }
 
 /// A run as the REST and MCP surfaces serve it.
@@ -352,6 +358,8 @@ pub(crate) fn run_json(r: &pg::SubmissionRunRow) -> serde_json::Value {
         "malo_count": r.malo_count,
         "uenb_malo_count": r.uenb_malo_count,
         "ruhend_malo_count": r.ruhend_malo_count,
+        "fremdnetz_malo_count": r.fremdnetz_malo_count,
+        "nullwert_count": r.nullwert_count,
         "nicht_enthalten": NICHT_ENTHALTEN,
         "interval_count": r.interval_count,
         "total_kwh": r.total_kwh,
@@ -396,6 +404,19 @@ pub(crate) fn run_with_series_json(
         })
         .collect();
     run
+}
+
+/// The MaLos with quarter-hours filed as zero, the 100 with the most: whose
+/// readings to chase while a corrected version still settles.
+pub(crate) async fn malos_mit_nullwerten_json(
+    pool: &sqlx::PgPool,
+    run_id: Uuid,
+) -> Result<serde_json::Value, sqlx::Error> {
+    Ok(pg::malos_mit_nullwerten(pool, run_id, 100)
+        .await?
+        .into_iter()
+        .map(|(malo_id, n)| serde_json::json!({ "malo_id": malo_id, "nullwert_count": n }))
+        .collect())
 }
 
 /// `PUT /api/v1/mabis/runs/{id}/retry` — retry a failed run.

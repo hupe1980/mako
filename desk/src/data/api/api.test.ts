@@ -90,7 +90,7 @@ describe("a REST read", () => {
   const lesen = () =>
     rest(
       "marktd",
-      (api.GET as unknown as (p: string) => ReturnType<typeof api.GET>)(
+      (api.GET as unknown as (p: string) => Promise<{ data?: unknown; response: Response }>)(
         "/svc/marktd/api/v1/malo/x",
       ),
     );

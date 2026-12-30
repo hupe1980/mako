@@ -195,11 +195,14 @@ async fn the_bilanzierungen_of_a_month_are_listed_with_their_changes() {
         (gas, von, None, BK),
     ] {
         sqlx::query(
-            "INSERT INTO bilanzierungen
+            r#"INSERT INTO bilanzierungen
                  (tenant, malo_id, bilanzierungsbeginn, bilanzierungsende, bilanzkreis,
                   aggregationszustaendigkeit, data)
              VALUES ($1, $2, $3, $4, $5, 'VERTEILNETZBETREIBER',
-                     jsonb_build_object('zeitreihentyp', 'LGS'))",
+                     '{"zeitreihentyp": "LGS",
+                       "lastprofil": [{"bezeichnung": "H25"}],
+                       "jahresverbrauchsprognose": {"wert": 3500, "einheit": "KWH"},
+                       "temperaturArbeit": {"wert": "3.123", "einheit": "KWHK"}}'::jsonb)"#,
         )
         .bind(TENANT)
         .bind(malo)
@@ -210,6 +213,15 @@ async fn the_bilanzierungen_of_a_month_are_listed_with_their_changes() {
         .await
         .expect("bilanzierung");
     }
+    sqlx::query(
+        "INSERT INTO malo_grid (malo_id, tenant, nb_mp_id, sparte)
+         VALUES ($1, $2, '9900000000001', 'STROM')",
+    )
+    .bind(strom)
+    .bind(TENANT)
+    .execute(&pool)
+    .await
+    .expect("grid");
     let repo = marktd::pg::PgBilanzierungRepository::new(pool);
     let rows = repo
         .zuordnungen(TENANT, von, bis, None, 1)
@@ -222,6 +234,20 @@ async fn the_bilanzierungen_of_a_month_are_listed_with_their_changes() {
     assert_eq!(seen, [(strom, Some(BK)), (strom, Some(OTHER_BK))]);
     assert_eq!(rows[0].zeitreihentyp.as_deref(), Some("LGS"));
     assert_eq!(rows[0].bilanzierungsgebiet.as_deref(), Some(EIC));
+    // What netzbilanzd balances a profile Marktlokation on, and whose it is.
+    assert_eq!(rows[0].nb_mp_id.as_deref(), Some("9900000000001"));
+    assert_eq!(rows[0].profile, ["H25"]);
+    let menge = |m: &Option<mako_markt::repository::Bezugsmenge>| {
+        m.as_ref().map(|m| (m.wert.to_string(), m.einheit.clone()))
+    };
+    assert_eq!(
+        menge(&rows[0].jahresverbrauchsprognose),
+        Some(("3500".to_owned(), "KWH".to_owned()))
+    );
+    assert_eq!(
+        menge(&rows[0].temperatur_arbeit),
+        Some(("3.123".to_owned(), "KWHK".to_owned()))
+    );
     assert!(
         repo.zuordnungen(TENANT, von, bis, Some(strom), 1)
             .await

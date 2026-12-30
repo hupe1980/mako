@@ -57,6 +57,7 @@ mod reading_orders;
 mod session;
 mod sharing;
 mod substitute;
+mod tagesgewichte;
 mod virtual_meter;
 mod zsg;
 
@@ -79,6 +80,7 @@ pub(crate) use reading_orders::*;
 pub use sharing::community_participations;
 pub(crate) use sharing::*;
 pub use substitute::*;
+pub(crate) use tagesgewichte::*;
 pub(crate) use virtual_meter::*;
 pub use zsg::*;
 
@@ -115,6 +117,7 @@ pub(crate) fn api_routes() -> OpenApiRouter<HandlerState> {
         .routes(routes!(get_deliveries))
         .routes(routes!(get_imbalance))
         .routes(routes!(get_billing_period))
+        .routes(routes!(put_tagesgewichte, get_tagesgewichte))
         // Collection endpoint for netzbilanzd MaLo discovery.
         // netzbilanzd calls: GET /api/v1/billing-periods?from=YYYY-MM-DD&to=YYYY-MM-DD&tenant=...
         .routes(routes!(list_billing_periods))

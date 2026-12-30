@@ -969,6 +969,64 @@ async fn an_mscons_delivery_without_a_sparte_is_refused() {
     );
 }
 
+/// A day keeps the weight it was stored with: the bill before a price change
+/// and the one after it divide the same reading, and under two weights their
+/// parts no longer sum to it.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn a_tagesgewicht_is_written_once() {
+    let Some((app, _pool, _pg)) = app().await else {
+        return;
+    };
+    let put = |ab: &str, werte: serde_json::Value| {
+        let body = serde_json::json!({ "ab": ab, "werte": werte }).to_string();
+        call(
+            app.clone(),
+            axum::http::Request::put("/api/v1/tagesgewichte/strom")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(body))
+                .expect("request"),
+        )
+    };
+    let (status, body) = put("2026-12-31", serde_json::json!(["1.5", "2"])).await;
+    assert_eq!(status, 200, "{body}");
+    // The same values again, and further days behind a gap.
+    let (status, _) = put("2027-01-01", serde_json::json!(["2"])).await;
+    assert_eq!(status, 200);
+    let (status, body) = put("2027-01-03", serde_json::json!(["3"])).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        body["zeiten"],
+        serde_json::json!([
+            { "von": "2026-12-31", "bis": "2027-01-01" },
+            { "von": "2027-01-03", "bis": "2027-01-03" },
+        ])
+    );
+    let (status, body) = put("2027-01-01", serde_json::json!(["9", "9"])).await;
+    assert_eq!(
+        (status.as_u16(), &body["code"]),
+        (409, &"weight_fixed".into())
+    );
+    let (status, nachher) = call(
+        app.clone(),
+        axum::http::Request::get("/api/v1/tagesgewichte/STROM")
+            .body(axum::body::Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        nachher["zeiten"][0]["bis"], "2027-01-01",
+        "02.01. was not stored"
+    );
+    for (ab, werte) in [
+        ("2027-02-01", serde_json::json!([])),
+        ("2027-02-01", serde_json::json!(["-1"])),
+    ] {
+        assert_eq!(put(ab, werte).await.0, 422);
+    }
+}
+
 /// The billing period of a MaLo, as `billingd` reads it.
 async fn billing_day(app: axum::Router, malo: &str) -> (axum::http::StatusCode, serde_json::Value) {
     call(

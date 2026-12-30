@@ -12,8 +12,10 @@
 //! - [`vee`] — one register's readings as a `metering` series, validated over
 //!   the window a caller asked about.
 //! - [`virtual_meter`] — what a virtual Marktlokation is computed from.
+//! - [`abgrenzung`] — dividing an interval at a date without a reading.
 //! - [`error`] — `EdmError`.
 
+pub mod abgrenzung;
 pub mod error;
 pub mod model;
 pub mod register;

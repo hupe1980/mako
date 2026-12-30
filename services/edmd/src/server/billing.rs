@@ -284,7 +284,7 @@ pub(crate) struct BillingPeriodParams {
         (status = 401, description = "No or unverifiable token", body = mako_service::ApiError),
         (status = 403, description = "Cedar refused the action", body = mako_service::ApiError),
         (status = 404, description = "No billable reading in the period", body = mako_service::ApiError),
-        (status = 422, description = "`interval_crosses_period`: an interval runs across the period's edge and no reading divides it; or no Sparte is stored", body = mako_service::ApiError),
+        (status = 422, description = "`interval_crosses_period`: an interval runs across the period's edge, no reading divides it and a day of it has no weight (`PUT /api/v1/tagesgewichte/{sparte}`); or no Sparte is stored", body = mako_service::ApiError),
         (status = 500, description = "Internal error, with an `error_id` the log carries", body = mako_service::ApiError),
     )
 )]

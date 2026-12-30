@@ -10,7 +10,10 @@
 //! 2. Assigns every day of every MaLo to its series ([`zuordnung`]); a MaLo
 //!    the ÜNB aggregates is left out and counted
 //! 3. Sums each MaLo's quarter-hours (`GET /api/v1/energy/{malo_id}`) with
-//!    `mako-mabis::SummenzeitreiheBuilder`
+//!    `mako-mabis::SummenzeitreiheBuilder`; one on a normiertes Profil
+//!    contributes its agreed quantity times the profile ([`normprofil`],
+//!    Kap. 6.1.1) and is not read. A quarter-hour without a true value or
+//!    Ersatzwert is a zero (Kap. 3.8.1), counted and listed with the run
 //! 4. Files each series under the MaBiS-Zählpunkt activated for it, via
 //!    makod's `mabis.summenzeitreihe.uebermitteln`
 //! 5. Tracks the outcome in PostgreSQL (`submission_runs`, `submission_series`)
@@ -55,6 +58,7 @@
 //! ```
 
 pub mod config;
+pub mod normprofil;
 pub mod pg;
 pub mod server;
 pub mod sync_engine;
@@ -101,6 +105,80 @@ fn naechster_versuch(stand: &pg::Monatsstand) -> Option<time::OffsetDateTime> {
             .letzter_versuch
             .map_or(time::OffsetDateTime::UNIX_EPOCH, |t| t + VERSUCHSABSTAND)
     })
+}
+
+/// A month whose Erstaufschlag closed without a filing. The scheduler leaves
+/// it: a version filed now starts as Prüfdaten and needs a positive
+/// Prüfmitteilung, which is an operator's to pursue.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct UeberfaelligerMonat {
+    /// First day of the Bilanzierungsmonat.
+    pub period_from: time::Date,
+    /// Its last day.
+    pub period_to: time::Date,
+    /// Unsuccessful runs of the month.
+    pub versuche: i64,
+}
+
+/// The months a filing is overdue for at `heute` and still settles: the last
+/// one, whether or not a run was ever started, and any earlier one a run failed.
+///
+/// # Errors
+///
+/// Propagates database errors.
+pub async fn ueberfaellige_monate(
+    pool: &sqlx::PgPool,
+    tenant: &str,
+    heute: time::Date,
+) -> Result<Vec<UeberfaelligerMonat>, sqlx::Error> {
+    let mut monate = pg::monate_ohne_einreichung(pool, tenant).await?;
+    let letzter = sync_engine::previous_month_period(heute);
+    if !monate.contains(&letzter) {
+        monate.push(letzter);
+    }
+    let mut out = Vec::new();
+    for (period_from, period_to) in monate {
+        if !matches!(
+            sync_engine::einreichfenster(period_from, period_to, heute),
+            Ok((_, pg::SubmissionPhase::Clearing))
+        ) {
+            continue;
+        }
+        let stand = pg::monatsstand(pool, tenant, period_from, period_to).await?;
+        if !stand.eingereicht {
+            out.push(UeberfaelligerMonat {
+                period_from,
+                period_to,
+                versuche: stand.versuche,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// `GET /netzbilanzd/metrics` on the operations listener: the overdue months.
+///
+/// A failed read answers 500, so a scrape shows the gap instead of a zero that
+/// reads as „nothing is overdue“.
+pub fn operations(pool: sqlx::PgPool, tenant: String) -> axum::Router {
+    axum::Router::new().route(
+        "/netzbilanzd/metrics",
+        axum::routing::get(move || {
+            let (pool, tenant) = (pool.clone(), tenant.clone());
+            async move {
+                let monate = ueberfaellige_monate(&pool, &tenant, mako_fristen::heute())
+                    .await
+                    .map_err(|e| mako_service::ApiError::Internal(e.into()))?;
+                Ok::<_, mako_service::ApiError>(format!(
+                    "# HELP netzbilanzd_mabis_months_overdue Bilanzierungsmonate past their \
+                     Erstaufschlag without a filing\n\
+                     # TYPE netzbilanzd_mabis_months_overdue gauge\n\
+                     netzbilanzd_mabis_months_overdue {}\n",
+                    monate.len()
+                ))
+            }
+        }),
+    )
 }
 
 /// Start the scheduler — one scheduled submission per Bilanzierungsmonat.

@@ -443,6 +443,11 @@ CREATE TABLE submission_runs (
     -- V1.3 Kap. 1.6.2). Whole or part of the month.
     uenb_malo_count         INTEGER     NOT NULL DEFAULT 0,
     ruhend_malo_count       INTEGER     NOT NULL DEFAULT 0,
+    -- MaLos left out because they lie in another Netzbetreiber's grid.
+    fremdnetz_malo_count    INTEGER     NOT NULL DEFAULT 0,
+    -- Quarter-hours filed as zero because the MaLo has no true value or
+    -- Ersatzwert for them (Kap. 3.8.1); which MaLos is in submission_malo_log.
+    nullwert_count          INTEGER     NOT NULL DEFAULT 0,
     interval_count          INTEGER     NOT NULL DEFAULT 0,
     -- NUMERIC(18,5) serialized as TEXT for lossless audit trail
     total_kwh               TEXT,
@@ -572,6 +577,9 @@ CREATE TABLE submission_malo_log (
     interval_count          INTEGER     NOT NULL DEFAULT 0,
     total_kwh               TEXT,
     substituted_count       INTEGER     NOT NULL DEFAULT 0,
+    nullwert_count          INTEGER     NOT NULL DEFAULT 0,
+    -- The normiertes Profil the energy was formed from; NULL for a Lastgang.
+    profil                  TEXT,
     fetched_at              TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -581,6 +589,42 @@ COMMENT ON TABLE submission_malo_log IS
 
 CREATE INDEX sml_run_id ON submission_malo_log (run_id);
 CREATE INDEX sml_malo   ON submission_malo_log (malo_id);
+
+-- ── Normierte Profile (Kap. 6.1) ──────────────────────────────────────────────
+--
+-- What a Marktlokation without a Lastgang is balanced on. The Bezeichnung fixes
+-- the Zeitreihentyp and the Normierung: a change of either takes a new one
+-- (S. 58). A month is resent under a higher version and the highest one counts.
+
+CREATE TABLE normprofile (
+    tenant         TEXT NOT NULL,
+    bezeichnung    TEXT NOT NULL CHECK (bezeichnung ~ '^[A-Za-z0-9]{1,35}$'),
+    zeitreihentyp  TEXT NOT NULL CHECK (zeitreihentyp IN ('SLS','TLS','SES','TES')),
+    normierung     TEXT NOT NULL CHECK (normierung IN
+                   ('SYNTHETISCH','ANALYTISCH','PROFILSCHAR','ANHANG_D',
+                    'REFERENZ_LEISTUNG','REFERENZ_ARBEIT')),
+    PRIMARY KEY (tenant, bezeichnung)
+);
+
+CREATE TABLE normprofil_monate (
+    tenant       TEXT        NOT NULL,
+    bezeichnung  TEXT        NOT NULL,
+    monat        DATE        NOT NULL CHECK (extract(day FROM monat) = 1),
+    version      TIMESTAMPTZ NOT NULL,
+    -- One value per quarter-hour of the month, on the German calendar.
+    werte        NUMERIC[]   NOT NULL CHECK (
+        cardinality(werte) = extract(epoch FROM
+            ((monat + interval '1 month')::timestamp AT TIME ZONE 'Europe/Berlin')
+            - (monat::timestamp AT TIME ZONE 'Europe/Berlin')) / 900
+        AND array_position(werte, NULL) IS NULL AND 0 <= ALL (werte)),
+    PRIMARY KEY (tenant, bezeichnung, monat, version),
+    FOREIGN KEY (tenant, bezeichnung) REFERENCES normprofile
+);
+
+COMMENT ON TABLE normprofil_monate IS
+    'Normierte Profile per month and version (BK6-24-174 Anlage 3 Kap. 6.1): the energy '
+    'of a profile Marktlokation is its agreed quantity times these values over the '
+    'divisor of the Normierung (Kap. 6.1.1).';
 
 -- ── Inbound Prüfmitteilung (IFTSTA 21003) ─────────────────────────────────────
 --

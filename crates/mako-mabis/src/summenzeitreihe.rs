@@ -19,11 +19,12 @@
 //! any other length: a coarser bucket has the right total and the wrong shape,
 //! which the BIKO cannot see.
 //!
-//! ## A gap is refused, an unassigned slot is zero
+//! ## A gap is zero, and counted
 //!
-//! A quarter-hour a Marktlokation belongs to the series and has no value for is
-//! refused ([`MaloSeriesError::Missing`]). A quarter-hour in which no
-//! Marktlokation belongs to it is a true zero: a series covers its whole month,
+//! A quarter-hour without a wahrer Wert or an Ersatzwert is filed as zero
+//! (Kap. 3.8.1, S. 18), and [`SummenzeitreiheBuilder::add_malo`] answers how
+//! many it filled. A quarter-hour in which no Marktlokation belongs to the
+//! series is zero as well: a series covers its whole month,
 //! „ggf. auch mit Nullwerten aufgefüllte" (Kap. 3.8.1, S. 19).
 
 use metering::prelude::Timestamp;
@@ -302,16 +303,12 @@ pub enum MaloSeriesError {
         /// The offending value.
         kwh: Decimal,
     },
-    /// Slots of the span without a value.
-    #[error("{missing} of {expected} quarter-hours from {from} to {to} carry no value")]
-    Missing {
-        /// Start of the span.
-        from: OffsetDateTime,
-        /// End of the span, exclusive.
-        to: OffsetDateTime,
-        /// Slots without a value.
-        missing: usize,
-        /// Slots the span holds.
+    /// A profile whose values do not fill the period's slots.
+    #[error("the profile carries {actual} values for the {expected} quarter-hours of the period")]
+    ProfileLength {
+        /// Values given.
+        actual: usize,
+        /// Slots of the period.
         expected: usize,
     },
 }
@@ -351,24 +348,28 @@ impl SummenzeitreiheBuilder {
     /// combination.
     ///
     /// Intervals outside the span are ignored, so the caller passes the whole
-    /// month and names the days. `Substituted`, `Estimated`, `Preliminary` and
-    /// `Faulty` values count toward `substituted_count`.
+    /// month and names the days. A `Substituted` or `Corrected` value counts
+    /// toward `substituted_count`.
+    ///
+    /// Returns how many quarter-hours of the span enter as zero because they
+    /// carry no value, or one that is neither „wahrer Wert“ nor „Ersatzwert“:
+    /// they „sind … mit Nullwerten zu füllen“ (BK6-24-174 Anlage 3 Kap. 3.8.1,
+    /// S. 18). The caller reports the count; the message does not show it.
     ///
     /// # Errors
     ///
-    /// [`MaloSeriesError`] when the span is not covered by exactly one
-    /// non-negative value per slot. The builder is then unchanged.
+    /// [`MaloSeriesError`] when a value is negative, doubled or off the grid.
+    /// The builder is then unchanged.
     pub fn add_malo(
         &mut self,
         intervals: &[metering::MeterInterval],
         from: OffsetDateTime,
         to: OffsetDateTime,
-    ) -> Result<(), MaloSeriesError> {
+    ) -> Result<usize, MaloSeriesError> {
         let from = from.max(self.period_from);
         let to = to.min(self.period_to);
         let expected = slot_count(from, to, self.slot_length);
-        let mut own: Vec<Option<(Decimal, bool)>> = vec![None; self.slots.len()];
-        let mut filled = 0;
+        let mut own: Vec<Option<(&metering::MeterInterval, bool)>> = vec![None; self.slots.len()];
         for iv in intervals {
             let (start, end) = (as_time(iv.from()), as_time(iv.to()));
             if start >= to || end <= from {
@@ -403,27 +404,69 @@ impl SummenzeitreiheBuilder {
                 iv.quality(),
                 metering::QualityFlag::Measured | metering::QualityFlag::Calculated
             );
-            if own[index].replace((iv.value(), !measured)).is_some() {
+            if own[index].replace((iv, !measured)).is_some() {
                 return Err(MaloSeriesError::Duplicate(start));
             }
-            filled += 1;
         }
-        if filled != expected {
-            return Err(MaloSeriesError::Missing {
-                from,
-                to,
-                missing: expected - filled,
-                expected,
-            });
-        }
+        let mut filled = 0;
         for (slot, value) in self.slots.iter_mut().zip(own) {
-            if let Some((kwh, substituted)) = value {
+            if let Some((iv, substituted)) = value.filter(|(iv, _)| summierbar(iv.quality())) {
+                let kwh = iv.value();
+                filled += 1;
                 slot.0 += kwh;
                 slot.1 += 1;
                 slot.2 += u32::from(substituted);
             }
         }
-        Ok(())
+        Ok(expected - filled)
+    }
+
+    /// Add the energy of `malo_count` profile Marktlokationen for the span
+    /// `[from, to)`: `faktor` times the profile's value in each slot.
+    ///
+    /// `profil` holds one value per slot of the period, `faktor` the sum of the
+    /// Marktlokationen's quantities over the profile's divisor
+    /// ([`Normierung::divisor`](crate::Normierung::divisor)). Returns the energy
+    /// one unit of `faktor` contributes, for a caller that states each share.
+    ///
+    /// # Errors
+    ///
+    /// The profile has another length than the period, or the product is
+    /// negative. The builder is then unchanged.
+    pub fn add_profile(
+        &mut self,
+        profil: &[Decimal],
+        faktor: Decimal,
+        malo_count: u32,
+        from: OffsetDateTime,
+        to: OffsetDateTime,
+    ) -> Result<Decimal, MaloSeriesError> {
+        if profil.len() != self.slots.len() {
+            return Err(MaloSeriesError::ProfileLength {
+                actual: profil.len(),
+                expected: self.slots.len(),
+            });
+        }
+        let first = slot_count(self.period_from, from, self.slot_length);
+        let last = slot_count(self.period_from, to, self.slot_length).min(self.slots.len());
+        let span = first.min(last)..last;
+        if let Some(i) = span.clone().find(|&i| {
+            let kwh = faktor * profil[i];
+            kwh.is_sign_negative() && !kwh.is_zero()
+        }) {
+            return Err(MaloSeriesError::Negative {
+                at: self.period_from + self.slot_length * i32::try_from(i).unwrap_or(i32::MAX),
+                kwh: faktor * profil[i],
+            });
+        }
+        for (slot, wert) in self.slots[span.clone()]
+            .iter_mut()
+            .zip(&profil[span.clone()])
+        {
+            slot.0 += faktor * wert;
+            slot.1 += malo_count;
+        }
+        Ok(profil[span].iter().sum())
     }
 
     /// The [`Summenzeitreihe`] over every slot of the period.
@@ -465,6 +508,20 @@ impl SummenzeitreiheBuilder {
             slot_length_minutes: self.slot_length.whole_minutes(),
         }
     }
+}
+
+/// „Für die Bildung einer Summenzeitreihe dürfen nur Werte auf Ebene der
+/// Marktlokation mit dem Wertestatus „wahrer Wert“ oder „Ersatzwert“
+/// herangezogen werden“ (BK6-24-174 Anlage 3 Kap. 3.8.1, S. 18). A calculated
+/// value is the Marktlokation's own where a formula forms it from true ones, and
+/// a corrected one replaces a true one.
+#[must_use]
+pub fn summierbar(q: metering::QualityFlag) -> bool {
+    use metering::QualityFlag as Q;
+    matches!(
+        q,
+        Q::Measured | Q::Calculated | Q::Corrected | Q::Substituted
+    )
 }
 
 /// Whole slots of `slot_length` between two instants; `0` for an empty span.
@@ -530,7 +587,7 @@ mod tests {
             .add_malo(&[iv(a, dec!(2.5), QualityFlag::Measured)], a, b)
             .unwrap();
         builder
-            .add_malo(&[iv(a, dec!(3.0), QualityFlag::Estimated)], a, b)
+            .add_malo(&[iv(a, dec!(3.0), QualityFlag::Substituted)], a, b)
             .unwrap();
         let series = builder.build();
         assert_eq!(series.intervals[0].quantity_kwh, dec!(5.5));
@@ -554,26 +611,63 @@ mod tests {
         assert_eq!(first_after.quantity_kwh, Decimal::ZERO);
     }
 
-    /// A gap in one MaLo is refused although another MaLo has a value there:
-    /// the sum looks complete and is short.
+    /// Only a true value or an Ersatzwert is summed; every other quarter-hour is
+    /// zero and counted, so the run can name the Marktlokation although another
+    /// one's value covers the slot.
     #[test]
-    fn one_malos_gap_is_not_hidden_by_another() {
+    fn a_quarter_hour_without_a_usable_value_is_a_counted_zero() {
         let mut builder = builder();
-        builder
-            .add_malo(&flat(FROM, TO, dec!(1)), FROM, TO)
-            .unwrap();
+        assert_eq!(builder.add_malo(&flat(FROM, TO, dec!(1)), FROM, TO), Ok(0));
         let mut gappy = flat(FROM, TO, dec!(1));
         gappy.remove(100);
-        let err = builder.add_malo(&gappy, FROM, TO).unwrap_err();
-        assert!(
-            matches!(err, MaloSeriesError::Missing { missing: 1, .. }),
-            "{err}"
-        );
-        assert_eq!(
-            builder.build().total_kwh(),
-            Decimal::from(30 * 96),
-            "a refused MaLo contributes nothing"
-        );
+        for (i, q) in [
+            QualityFlag::Estimated,
+            QualityFlag::Preliminary,
+            QualityFlag::Faulty,
+            QualityFlag::Unknown,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            gappy[i] = iv(as_time(gappy[i].from()), dec!(9), q);
+        }
+        assert_eq!(builder.add_malo(&gappy, FROM, TO), Ok(5));
+        assert_eq!(builder.add_malo(&[], FROM, TO), Ok(30 * 96));
+        assert_eq!(builder.build().total_kwh(), Decimal::from(2 * 30 * 96 - 5));
+    }
+
+    /// A profile's values belong to the slots of the month, so a Marktlokation
+    /// that joins on the 15th takes them from the 15th on.
+    #[test]
+    fn a_profile_is_scaled_and_enters_its_span_only() {
+        let profil: Vec<Decimal> = (0..30 * 96).map(Decimal::from).collect();
+        let change = datetime!(2026-06-14 22:00 UTC);
+        let mut builder = builder();
+        let je_einheit = builder
+            .add_profile(&profil, dec!(0.5), 3, change, TO)
+            .unwrap();
+        assert_eq!(je_einheit, profil[14 * 96..].iter().sum::<Decimal>());
+        let series = builder.build();
+        assert_eq!(series.intervals[14 * 96 - 1].quantity_kwh, Decimal::ZERO);
+        assert_eq!(series.intervals[14 * 96].quantity_kwh, dec!(672));
+        assert_eq!(series.intervals[14 * 96].malo_count, 3);
+        assert_eq!(series.total_kwh(), je_einheit * dec!(0.5));
+    }
+
+    #[test]
+    fn a_profile_of_another_length_or_sign_is_refused() {
+        let mut b = builder();
+        assert!(matches!(
+            b.add_profile(&[Decimal::ONE], Decimal::ONE, 1, FROM, TO),
+            Err(MaloSeriesError::ProfileLength { actual: 1, .. })
+        ));
+        let mut profil = vec![Decimal::ONE; 30 * 96];
+        profil[7] = dec!(-1);
+        assert!(matches!(
+            b.add_profile(&profil, Decimal::ONE, 1, FROM, TO),
+            Err(MaloSeriesError::Negative { at, .. }) if at == FROM + MABIS_SLOT * 7
+        ));
+        assert_eq!(b.build().total_kwh(), Decimal::ZERO);
     }
 
     #[test]

@@ -3305,6 +3305,87 @@ async fn a_billing_period_reports_its_opening_and_closing_zaehlerstand() {
     );
 }
 
+/// A half-year read on 01.10. and 31.03. is billed in two parts, because levies
+/// and prices change on 1 January. The Zählerstand between them is computed with
+/// the same share as the energy, so each part's kWh are the difference of the
+/// readings its bill states (§ 40 Abs. 2 Nr. 6 EnWG).
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL + filesystem Iceberg warehouse)"]
+async fn a_winter_read_at_its_ends_is_billed_in_two_parts() {
+    use time::macros::{date, datetime};
+    let (repo, pool, _pg, _wh) = setup().await;
+    let (tenant, malo) = ("9910000000010", "51238696129");
+    let (von, bis) = (
+        datetime!(2026-09-30 22:00 UTC),
+        datetime!(2027-03-31 22:00 UTC),
+    );
+    let mut halbjahr = read(malo, von, "3000", Sparte::Strom, "1-0:1.8.0");
+    halbjahr.dtm_to = bis;
+    repo.store_reads(validated(vec![halbjahr]))
+        .await
+        .expect("store the interval");
+    let stand = |read_at, value: &str| edmd::domain::MeterReading {
+        malo_id: malo.to_owned(),
+        read_at,
+        zaehlerstand: kwh(value),
+        quality: QualityFlag::Measured,
+        sparte: Sparte::Strom,
+        obis_code: Some("1-0:1.8.0".to_owned()),
+        melo_id: Some(TEST_MELO.to_owned()),
+        tenant: tenant.to_owned(),
+        source: IngestionSource::DirectPush,
+        sender_mp_id: None,
+        mscons_pid: None,
+        push_session: None,
+        ablesung_herkunft: None,
+    };
+    repo.store_readings(&[stand(von, "10000"), stand(bis, "13000")])
+        .await
+        .expect("store the readings");
+    let teil = async |period_from, period_to| {
+        repo.billing_period(&BillingPeriodQuery {
+            malo_id: malo.to_owned(),
+            period_from,
+            period_to,
+            tenant: tenant.to_owned(),
+            sparte: Sparte::Strom,
+        })
+        .await
+    };
+    let gewichte = |bis_tag: &'static str| {
+        sqlx::query(
+            "INSERT INTO tagesgewichte (tenant, sparte, tag, gewicht)
+             SELECT $1, 'STROM', d::date, CASE WHEN d >= '2027-01-01' THEN 1.2 ELSE 1 END
+               FROM generate_series('2026-10-01'::date, $2::date, interval '1 day') AS d
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(tenant)
+        .bind(bis_tag)
+        .execute(&pool)
+    };
+
+    // One day short of the interval is no basis for a share.
+    gewichte("2027-03-30").await.expect("store the weights");
+    let alt = teil(date!(2026 - 10 - 01), date!(2026 - 12 - 31)).await;
+    assert!(alt.is_err(), "{alt:?}");
+
+    gewichte("2027-03-31").await.expect("store the last day");
+    let alt = teil(date!(2026 - 10 - 01), date!(2026 - 12 - 31)).await;
+    let neu = teil(date!(2027 - 01 - 01), date!(2027 - 03 - 31)).await;
+    let (alt, neu) = (alt.unwrap().unwrap(), neu.unwrap().unwrap());
+    // 92 days at 1 and 90 at 1.2: 92 / 200 of 3 000 kWh.
+    assert_eq!(alt.arbeitsmenge_kwh, kwh("1380"));
+    assert_eq!(neu.arbeitsmenge_kwh, kwh("1620"));
+    assert_eq!(alt.zaehlerstand_anfang, Some(kwh("10000")));
+    assert_eq!(alt.zaehlerstand_ende, Some(kwh("11380")));
+    assert_eq!(neu.zaehlerstand_anfang, alt.zaehlerstand_ende);
+    assert_eq!(neu.zaehlerstand_ende, Some(kwh("13000")));
+    for t in [alt, neu] {
+        assert!(t.abgegrenzt);
+        assert_eq!(t.coverage_pct, kwh("100"));
+    }
+}
+
 /// Article 17 erasure reaches the Zählerstandsgang.
 ///
 /// The ZSG is the *primary* measurement — every derived interval and the
@@ -4561,10 +4642,11 @@ async fn the_parts_of_a_period_sum_to_its_readings_or_are_refused() {
     use edmd::domain::error::EdmError;
     use time::macros::{date, datetime};
 
-    let (repo, _pool, _pg, _wh) = setup().await;
-    for (malo, sparte, obis, edge) in [
+    let (repo, pool, _pg, _wh) = setup().await;
+    for (malo, jahreswert, sparte, obis, edge) in [
         (
             "51238696012",
+            "51238697317",
             Sparte::Strom,
             "1-0:1.8.0",
             datetime!(2026-12-31 23:00 UTC),
@@ -4572,23 +4654,26 @@ async fn the_parts_of_a_period_sum_to_its_readings_or_are_refused() {
         // The Gastag begins at 06:00 CET.
         (
             "51238696129",
+            "51238697325",
             Sparte::Gas,
             "7-20:99.33.17",
             datetime!(2027-01-01 05:00 UTC),
         ),
     ] {
-        let query = |from, to| BillingPeriodQuery {
+        let query = |malo: &str, from, to| BillingPeriodQuery {
             sparte,
             malo_id: malo.to_owned(),
             period_from: from,
             period_to: to,
             tenant: "9910000000010".to_owned(),
         };
-        let (dezember, januar) = (
-            query(date!(2026 - 12 - 01), date!(2026 - 12 - 31)),
-            query(date!(2027 - 01 - 01), date!(2027 - 01 - 31)),
-        );
-        let ganz = query(date!(2026 - 12 - 01), date!(2027 - 01 - 31));
+        let monate = |malo| {
+            [
+                query(malo, date!(2026 - 12 - 01), date!(2026 - 12 - 31)),
+                query(malo, date!(2027 - 01 - 01), date!(2027 - 01 - 31)),
+            ]
+        };
+        let ganz = |malo| query(malo, date!(2026 - 12 - 01), date!(2027 - 01 - 31));
 
         // Readings at the edge divide the energy exactly.
         let quarter = Duration::minutes(15);
@@ -4599,26 +4684,25 @@ async fn the_parts_of_a_period_sum_to_its_readings_or_are_refused() {
         .await
         .expect("store the edge quarters");
         let mut sum = Decimal::ZERO;
-        for teil in [&dezember, &januar] {
+        for teil in &monate(malo) {
             let period = repo.billing_period(teil).await.expect("divisible");
             sum += period.expect("has readings").arbeitsmenge_kwh;
         }
-        let whole = repo.billing_period(&ganz).await.expect("whole").unwrap();
+        let whole = repo
+            .billing_period(&ganz(malo))
+            .await
+            .expect("whole")
+            .unwrap();
         assert_eq!(sum, whole.arbeitsmenge_kwh);
         assert_eq!(sum, kwh("8"));
 
         // One interval over the edge belongs to neither part.
-        let andere = if sparte == Sparte::Gas {
-            "7-10:99.33.17"
-        } else {
-            "1-0:1.8.1"
-        };
-        let mut lang = read(malo, edge - Duration::days(10), "100", sparte, andere);
+        let mut lang = read(jahreswert, edge - Duration::days(10), "100", sparte, obis);
         lang.dtm_to = edge + Duration::days(10);
         repo.store_reads(validated(vec![lang]))
             .await
             .expect("store the crossing interval");
-        for teil in [&dezember, &januar] {
+        for teil in &monate(jahreswert) {
             let refused = repo.billing_period(teil).await;
             assert!(
                 matches!(refused, Err(EdmError::IntervalCrossesPeriod { .. })),
@@ -4626,8 +4710,28 @@ async fn the_parts_of_a_period_sum_to_its_readings_or_are_refused() {
                 teil.period_from
             );
         }
-        repo.billing_period(&ganz)
-            .await
-            .expect("a period containing the interval is not refused");
+        let whole = repo.billing_period(&ganz(jahreswert)).await;
+        let whole = whole.expect("a period containing the interval is not refused");
+        assert!(!whole.as_ref().unwrap().abgegrenzt);
+
+        // With a weight for every day the interval is divided by them, and the
+        // parts sum to it: January weighs three times as much as December.
+        sqlx::query(
+            "INSERT INTO tagesgewichte (tenant, sparte, tag, gewicht)
+             SELECT '9910000000010', $1, d::date, CASE WHEN d >= '2027-01-01' THEN 3 ELSE 1 END
+               FROM generate_series('2026-12-01'::date, '2027-01-31', interval '1 day') AS d",
+        )
+        .bind(sparte.as_str())
+        .execute(&pool)
+        .await
+        .expect("store the weights");
+        let mut teile = Vec::new();
+        for teil in &monate(jahreswert) {
+            let period = repo.billing_period(teil).await.expect("divided").unwrap();
+            assert!(period.abgegrenzt, "{sparte:?} {}", teil.period_from);
+            teile.push(period.arbeitsmenge_kwh);
+        }
+        assert_eq!(teile, [kwh("25"), kwh("75")]);
+        assert_eq!(whole.unwrap().arbeitsmenge_kwh, kwh("100"));
     }
 }

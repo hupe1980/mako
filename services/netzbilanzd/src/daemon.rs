@@ -86,6 +86,14 @@ impl Daemon for Netzbilanzd {
         out
     }
 
+    fn operations(cfg: &Arc<NetzbilanzConfig>, ctx: &ServiceContext) -> Router {
+        if cfg.mabis.is_some() {
+            mabis::operations(ctx.pool().clone(), cfg.tenant.clone())
+        } else {
+            Router::new()
+        }
+    }
+
     async fn build(cfg: Arc<NetzbilanzConfig>, ctx: ServiceContext) -> anyhow::Result<Router> {
         let pool = ctx.pool().clone();
         let shutdown = ctx.shutdown.clone();
@@ -153,6 +161,7 @@ impl Daemon for Netzbilanzd {
                 &cfg.tenant,
             ),
             policy: ctx.einrichtung.policy.clone(),
+            mabis: cfg.mabis.is_some(),
         });
 
         spawn_workers(&pool, &cfg, &shutdown);
@@ -295,6 +304,8 @@ pub fn mabis_api() -> OpenApiRouter<mabis::server::ServerState> {
         .routes(routes!(mabis::server::post_datenstatus))
         .routes(routes!(mabis::server::post_pruefmitteilung))
         .routes(routes!(mabis::server::list_korrekturbedarf))
+        .routes(routes!(mabis::normprofil::list_normprofile))
+        .routes(routes!(mabis::normprofil::put_normprofil))
 }
 
 /// The document netzbilanzd serves: `doc` (from [`api`]) with the MaBiS

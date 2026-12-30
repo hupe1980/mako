@@ -2,6 +2,29 @@
 
 Versioned changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.62.0] — 2026-12-31
+
+### Breaking
+
+- netzbilanzd files a quarter-hour without a wahrer Wert or an Ersatzwert as zero, as BK6-24-174 Anlage 3 Kap. 3.8.1 (S. 18) orders, instead of refusing the month. The run counts them in `nullwert_count` and names the Marktlokationen in `malos_mit_nullwerten`.
+- `mako-mabis`: `SummenzeitreiheBuilder::add_malo` answers how many quarter-hours it filled with zero, and `MaloSeriesError::Missing` is gone.
+- `mako-markt`: `BilanzierungszuordnungRecord` carries the Netzbetreiber, the Lastprofil and the agreed quantities.
+- `energy-billing`: `MeterInput` and `GasMeterInput` have the field `abgegrenzt`.
+
+### Added
+
+- **A bill over 1 January without a reading.** edmd divides a reading interval at the edge of a billing period by days and season, as § 12 Abs. 2 StromGVV and GasGVV order, from daily weights stored through `PUT /api/v1/tagesgewichte/{sparte}`. The parts sum to the reading, the Zählerstand between them is computed with the same share, and the invoice states the method. Without a weight for every day the period is still refused.
+- **Profile Marktlokationen in the MaBiS filing.** A Marktlokation balanced as SLS, TLS, SES or TES is filed at its agreed quantity times the normiertes Profil (Kap. 6.1.1), which the Netzbetreiber stores through `PUT /api/v1/mabis/profile/{bezeichnung}`.
+- A month whose Erstaufschlag closed without a filing is reported by the gauge `netzbilanzd_mabis_months_overdue` and in the MCP tool `get_submission_status`.
+
+### Fixed
+
+- A tenant that is Netzbetreiber and Lieferant can file its month: Marktlokationen in another grid are left out and counted in `fremdnetz_malo_count`.
+
+### Changed
+
+- edmd runs on meterstore 0.28.
+
 ## [0.61.0] — 2026-12-30
 
 ### Breaking

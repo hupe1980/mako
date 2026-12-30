@@ -28,7 +28,7 @@ const POLICY: &str = include_str!("../../policies/netzbilanzd.cedar");
 
 /// The modules the router mounts handlers from, as the path `daemon.rs` names
 /// them and the file under `src/` that defines them.
-const HANDLER_MODULES: [(&str, &str); 7] = [
+const HANDLER_MODULES: [(&str, &str); 8] = [
     ("handlers", "handlers.rs"),
     ("hydrogen", "hydrogen.rs"),
     ("autorun", "autorun.rs"),
@@ -36,6 +36,7 @@ const HANDLER_MODULES: [(&str, &str); 7] = [
     ("ausfallarbeit_api", "ausfallarbeit_api.rs"),
     ("bilanzausgleich_api", "bilanzausgleich_api.rs"),
     ("mabis::server", "mabis/server.rs"),
+    ("mabis::normprofil", "mabis/normprofil.rs"),
 ];
 
 /// `POST /api/v1/webhooks/remadv` carries no bearer token: it is authenticated

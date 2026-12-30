@@ -1,6 +1,6 @@
 +++
 title = "netzbilanzd Operator Guide"
-description = "Use netzbilanzd to settle network charges and Redispatch Ausfallarbeit, reconcile quarter-hour values and file MaBiS Summenzeitreihen with the BIKO."
+description = "Settle network charges and Redispatch Ausfallarbeit with netzbilanzd, and file MaBiS Summenzeitreihen, profile Marktlokationen included, with the BIKO."
 weight = 25
 +++
 `netzbilanzd` settles, checks and dispatches every invoice a network operator owes its
@@ -857,9 +857,9 @@ Up to 20 % of the year's own Ausfallarbeit may be announced late at no cost. Abo
 
 **MaBiS** settles electricity Bilanzkreise after the fact. The Netzbetreiber owes the BIKO
 (Bilanzkoordinator) one **BK-SZR (Kategorie A)** per Bilanzierungsgebiet, Bilanzkreis and
-Zeitreihentyp and month: a ¼-h series summed from each
-[MaLo](@/docs/architecture/domain-model.md#malo-vs-melo-the-critical-distinction)'s
-Lastgang (BK6-24-174 Anlage 3 Tabelle 1, S. 8). The BIKO forwards it to the BKV
+Zeitreihentyp and month: a ¼-h series summed over its
+[MaLos](@/docs/architecture/domain-model.md#malo-vs-melo-the-critical-distinction),
+from the Lastgang or a normiertes Profil (BK6-24-174 Anlage 3 Tabelle 1, S. 8). The BIKO forwards it to the BKV
 (Kap. 10.9.2 Nr. 3), so nothing goes to the BKV from here. The BG-SZR exists only as
 Kategorie B and C and is the ÜNB's. The `mabis` module of `netzbilanzd` files the BK-SZR
 when the configuration carries a `[mabis]` section; without one the
@@ -889,7 +889,7 @@ flowchart LR
     biko["BIKO<br/>(Bilanzkoordinator)"]
 
     subgraph pg["PostgreSQL"]
-        runs["submission_runs · submission_series<br/>submission_malo_log · pruefmitteilung"]
+        runs["submission_runs · submission_series<br/>submission_malo_log · pruefmitteilung<br/>normprofile"]
     end
 
     edmd -->|"GET /api/v1/energy/{malo_id}"| nd
@@ -915,13 +915,18 @@ to the old one and the rest to the new one.
 | ruhend, in Modell 2 (BDEW AWH Modell 2 V1.3 Kap. 1.6.2) | leaves it out and counts it in `ruhend_malo_count` |
 | not stated | fails the run and names the MaLo |
 
+A MaLo in another Netzbetreiber's grid, which a tenant that also supplies holds readings of, is
+left out and counted in `fremdnetz_malo_count`: the `nb_mp_id` of its grid record in `marktd` is
+not `[mabis] sender_mp_id`.
+
 A run files nothing and names what is in the way when:
 
 - a MaLo has no Bilanzkreis, Bilanzierungsgebiet or Zeitreihentyp, or its Bilanzierung changes inside a day
 - `edmd` has readings for a MaLo or a day `marktd` has no Bilanzierung for
-- a MaLo the Netzbetreiber aggregates lacks a quarter-hour
 - a combination has no active MaBiS-Zählpunkt
-- a MaLo is balanced on a profile (`SLS`, `TLS`, `SES`, `TES`). Its energy is the profile times the Jahresverbrauchsprognose (Kap. 6.1.1), not its readings, and mako has no source for it
+- a profile MaLo names no Lastprofil or more than one, lacks the quantity its profile is multiplied with, or states it in another unit
+- a profile holds no values for the month, or a synthetic one not all twelve months of the year
+- a MaLo is balanced as `SLS_TLS` or `SES_TES` (gemeinsam gemessen), which mako does not form
 
 The MSCONS names the series by its **MaBiS-Zählpunkt** alone (`SG6 LOC+172`), so a wrong
 one bills another Bilanzkreis. Every combination has its own (Kap. 3.6). Record in `marktd`
@@ -935,6 +940,34 @@ GET /api/v1/mabis-zp?stichtag=2026-05-01          → the Zählpunkte active on 
 ```
 
 An active Zählpunkt no MaLo sums into gets a series of zeros (Kap. 3.8.1).
+
+#### Profile Marktlokationen
+
+A MaLo without a Lastgang (`SLS`, `TLS`, `SES`, `TES`) is filed at its agreed quantity times the
+normiertes Profil over the divisor of the procedure (Kap. 6.1.1, S. 60–65). Its `Bilanzierung` in
+`marktd` names the `lastprofil` and the quantity; the profile's values are yours to form and store,
+as you sent them to the Lieferanten:
+
+| `normierung` | For | Quantity in `marktd` | Divisor |
+|---|---|---|---|
+| `SYNTHETISCH` | SLS, SES | `jahresverbrauchsprognose`, `KWH` | the profile's sum over the calendar year |
+| `ANALYTISCH` | SLS, SES | `jahresverbrauchsprognose`, `KWH` | 1 000 000 |
+| `PROFILSCHAR` | TLS, TES | `temperaturArbeit`, `KWHK` | 300 |
+| `ANHANG_D` | TLS, TES | `temperaturArbeit`, `KWH` | 1 000 000 |
+| `REFERENZ_LEISTUNG` | TES | `temperaturArbeit`, `KW` | 1 000 000 |
+| `REFERENZ_ARBEIT` | TES | `temperaturArbeit`, `KWH` | 1 000 000 |
+
+```
+PUT /api/v1/mabis/profile/{bezeichnung}   (NB role, Cedar `write-mabis-profil`)
+    { "zeitreihentyp": "SLS", "normierung": "SYNTHETISCH",
+      "version": "2025-11-01T00:00:00Z", "ab": "2026-01-01",
+      "werte": ["28.5", …] }              ← one per quarter-hour, whole months on end
+GET /api/v1/mabis/profile                 → each profile, its months and the sum of each year
+```
+
+A month is read in its highest version. Another procedure or Zeitreihentyp needs a new
+Bezeichnung (`409 profile_redefined`), new values a higher version (`409 version_not_higher`),
+and a synthetic year sums to 1 000 000 kWh ± 1 % (`422 year_not_normalised`) (Kap. 6.1, S. 58–59).
 
 #### Not filed: DBA and VZR
 
@@ -950,8 +983,12 @@ MaBiS settles on a **¼-h grid**, so each Lastgang is read from
 `GET /api/v1/energy/{malo_id}` — `edmd`'s register projection in the direction of the
 Zeitreihentyp, one entry per slot. The BO4E `/api/v1/lastgang` export is not used: on a
 dual-tariff MaLo `1-0:1.8.0` and its `1.8.1`/`1.8.2` decomposition would all be
-summed. An interval that is not 15 minutes long, a second value for one slot, a negative
-value (Kap. 3.8.1) and a slot without a value each fail the run.
+summed. An interval that is not 15 minutes long, a second value for one slot and a negative
+value (Kap. 3.8.1) each fail the run.
+
+A slot without a wahrer Wert or an Ersatzwert is filed as zero, as Kap. 3.8.1 (S. 18) orders. The
+run counts them in `nullwert_count` and lists the MaLos with the most in `malos_mit_nullwerten`: a
+meter that stopped sending reads there, before the BKV objects.
 
 Discovery reads `edmd`'s billing periods for `sparte=STROM` — every MaLo with
 readings in the period, 5 000 a page until `weiter` is `null`, so a grid area of
@@ -1024,7 +1061,9 @@ the Netzbetreiber's series stay addressed to the BIKO
 | Route | Cedar action | Purpose |
 |---|---|---|
 | `POST /api/v1/mabis/sync` | `trigger-mabis-run` | file a Bilanzierungsmonat, or correct series of a run; refuses a second first filing |
-| `GET /api/v1/mabis/runs` · `/runs/{id}` | `read-mabis-run` | recent runs; one run with its `series`, each with its Bilanzkreis, Zeitreihentyp and Datenstatus |
+| `GET /api/v1/mabis/runs` · `/runs/{id}` | `read-mabis-run` | recent runs; one run with its `series`, each with its Bilanzkreis, Zeitreihentyp and Datenstatus, and the MaLos with zero-filled slots |
+| `PUT /api/v1/mabis/profile/{bezeichnung}` | `write-mabis-profil` | store a version of a normiertes Profil |
+| `GET /api/v1/mabis/profile` | `read-mabis-run` | the profiles and the months each holds |
 | `PUT /api/v1/mabis/runs/{id}/retry` | `trigger-mabis-run` | retry a failed run |
 | `POST /api/v1/mabis/datenstatus` | `record-biko-response` | record the BIKO's Datenstatus for one series (IFTSTA 21003) |
 | `POST /api/v1/mabis/pruefmitteilung` | `record-biko-response` | record a Prüfmitteilung to one series, forwarded by the BIKO (IFTSTA 21003) |
@@ -1096,7 +1135,8 @@ curl -X POST http://netzbilanzd:8680/api/v1/mabis/sync \
 |---|---|
 | `submission_runs.status = failed` older than 24 h | Immediate escalation — regulatory deadline at risk |
 | `submission_series.status <> 'acked'` on an otherwise finished run | A Bilanzkreis was not filed; the month is settled short |
-| No acked submission by the 12. Werktag | Erstaufschlag window closed — a later version starts as `Prüfdaten` (Kap. 3.10) |
+| `netzbilanzd_mabis_months_overdue` above 0 | The Erstaufschlag of a month closed without a filing. The scheduler leaves it: file it with `POST /api/v1/mabis/sync`, and it starts as `Prüfdaten` (Kap. 3.10). `get_submission_status` names the months |
+| `nullwert_count` of a run | Read `malos_mit_nullwerten` before the BKV does |
 | Open Korrekturbedarf after the 30. Werktag | Clearingphase for the ordinary BKA closing (Kap. 3.10) |
 | `uenb_malo_count` changes without a known switch of the Aggregationsverantwortung | Check the Bilanzierungen in `marktd` |
 
@@ -1290,7 +1330,7 @@ tools:
 | `get_billing_summary` | monthly totals by PID, Sparte, status, Rechnungsart |
 | `list_pending_kostenblatt` | cost sheets awaiting the 15th |
 | `list_kostenblatt_gaps` | activations registered but never quantified |
-| `get_submission_status` | MaBiS: recent runs + failed / retry-exhausted / open-Korrekturbedarf counts |
+| `get_submission_status` | MaBiS: recent runs, the months overdue for filing, and failed / retry-exhausted / open-Korrekturbedarf counts |
 | `list_failed_submissions` | MaBiS: failed runs, newest first, with `attempt_count` and `error_msg` |
 | `get_submission_run` | MaBiS: one run by UUID with its series per Bilanzkreis and Zeitreihentyp |
 | `list_korrekturbedarf` | MaBiS: open negative Prüfmitteilungen (Kap. 10.10), typed (`Korrekturbedarf`) |
@@ -1328,6 +1368,7 @@ Seven prompts walk the common workflows: `nb-invoic-overview`, `run-nne-billing`
 | MaBiS — reading run state | `read-mabis-run` | a matching tenant — run history discloses each Bilanzkreis's energy |
 | MaBiS — recording what the BIKO said | `record-biko-response` | a matching tenant — it states what arrived and files nothing, so the relaying ingest identity holds no filing power |
 | MaBiS — filing a Summenzeitreihe | `trigger-mabis-run` | `NB` — the BK-SZR of Kategorie A is its own; an acked filing cannot be withdrawn |
+| MaBiS — storing a normiertes Profil | `write-mabis-profil` | `NB` — it forms the profiles its filing is computed from |
 | Webhook subscriptions | `manage-subscription`, `read-events` | `ADMIN` — an endpoint exports every matching invoice event, and its test delivery probes the target |
 | Hydrogen balances | `review-hydrogen-balance` | `BKV` |
 | MCP | `use-mcp` | a matching tenant; the tools are read-only by construction |

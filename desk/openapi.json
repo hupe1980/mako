@@ -8762,7 +8762,7 @@
             }
           },
           "422": {
-            "description": "`interval_crosses_period`: an interval runs across the period's edge and no reading divides it; or no Sparte is stored",
+            "description": "`interval_crosses_period`: an interval runs across the period's edge, no reading divides it and a day of it has no weight (`PUT /api/v1/tagesgewichte/{sparte}`); or no Sparte is stored",
             "content": {
               "application/json": {
                 "schema": {
@@ -13118,6 +13118,159 @@
           },
           "403": {
             "description": "Cedar refused the action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/edmd.ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error, with an `error_id` the log carries",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/edmd.ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "edmd.bearer": []
+          }
+        ]
+      }
+    },
+    "/svc/edmd/api/v1/tagesgewichte/{sparte}": {
+      "get": {
+        "tags": [
+          "billing"
+        ],
+        "summary": "`GET /api/v1/tagesgewichte/{sparte}` — the days that have a weight.",
+        "operationId": "edmd.get_tagesgewichte",
+        "parameters": [
+          {
+            "name": "sparte",
+            "in": "path",
+            "description": "`STROM` or `GAS`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The days that have a weight",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/edmd.Tagesgewichtsbestand"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cedar refused the action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/edmd.ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Another Sparte",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/edmd.ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error, with an `error_id` the log carries",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/edmd.ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "edmd.bearer": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "billing"
+        ],
+        "summary": "`PUT /api/v1/tagesgewichte/{sparte}` — store the daily Erfahrungswerte for\nHaushaltskunden (§ 12 Abs. 2 StromGVV / GasGVV).",
+        "description": "A stored day keeps its weight: two bills share the interval it divides, and\nunder two weights their parts no longer sum to the reading.",
+        "operationId": "edmd.put_tagesgewichte",
+        "parameters": [
+          {
+            "name": "sparte",
+            "in": "path",
+            "description": "`STROM` or `GAS`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/edmd.TagesgewichteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Stored; the days held afterwards",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/edmd.Tagesgewichtsbestand"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cedar refused the action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/edmd.ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`weight_fixed`: a day already has another weight",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/edmd.ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "No values, too many, or a negative one",
             "content": {
               "application/json": {
                 "schema": {
@@ -30740,6 +30893,120 @@
           "tool": "list_korrekturbedarf",
           "level": "read",
           "manual": true
+        },
+        "security": [
+          {
+            "netzbilanzd.bearer": []
+          }
+        ]
+      }
+    },
+    "/svc/netzbilanzd/api/v1/mabis/profile": {
+      "get": {
+        "tags": [
+          "mabis"
+        ],
+        "summary": "`GET /api/v1/mabis/profile` — the normierte Profile and the months of each\ncalendar year they hold values for.",
+        "operationId": "netzbilanzd.list_normprofile",
+        "responses": {
+          "200": {
+            "description": "Every profile with its years",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/netzbilanzd.Normprofile"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cedar refused the action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/netzbilanzd.ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "netzbilanzd.bearer": []
+          }
+        ]
+      }
+    },
+    "/svc/netzbilanzd/api/v1/mabis/profile/{bezeichnung}": {
+      "put": {
+        "tags": [
+          "mabis"
+        ],
+        "summary": "`PUT /api/v1/mabis/profile/{bezeichnung}` — store a version of a normiertes\nProfil for one or more calendar months.",
+        "description": "Zeitreihentyp and Normierung belong to the Bezeichnung: „Ändert sich das\nBilanzierungsverfahren …, der Zeitreihentyp … oder das Lastprofilverfahren …\neines normierten Profils ist ein neuer Bezeichner zu verwenden“ (Kap. 6.1,\nS. 58).",
+        "operationId": "netzbilanzd.put_normprofil",
+        "parameters": [
+          {
+            "name": "bezeichnung",
+            "in": "path",
+            "description": "The Code des normierten Profils, as the Marktlokationen's Lastprofil names it",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/netzbilanzd.NormprofilRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Stored; the months, and what the year sums to",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/netzbilanzd.NormprofilGespeichert"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cedar refused the action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/netzbilanzd.ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`profile_redefined`, or `version_not_higher` than a stored one",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/netzbilanzd.ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The values are no whole months, or `year_not_normalised`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/netzbilanzd.ApiError"
+                }
+              }
+            }
+          }
         },
         "security": [
           {
@@ -50606,6 +50873,24 @@
         },
         "additionalProperties": false
       },
+      "edmd.Gewichtszeit": {
+        "type": "object",
+        "description": "An unbroken span of days, both ends included.",
+        "required": [
+          "von",
+          "bis"
+        ],
+        "properties": {
+          "bis": {
+            "type": "string",
+            "format": "date"
+          },
+          "von": {
+            "type": "string",
+            "format": "date"
+          }
+        }
+      },
       "edmd.Korrektur": {
         "type": "object",
         "description": "One retroactive correction of a stored interval (§ 147 Abs. 1 AO /\n§ 146 Abs. 4 AO, GoBD).",
@@ -51423,6 +51708,50 @@
           },
           "zustand": {
             "$ref": "#/components/schemas/edmd.Tageszustand"
+          }
+        }
+      },
+      "edmd.TagesgewichteRequest": {
+        "type": "object",
+        "description": "`PUT /api/v1/tagesgewichte/{sparte}` body.",
+        "required": [
+          "ab",
+          "werte"
+        ],
+        "properties": {
+          "ab": {
+            "type": "string",
+            "format": "date",
+            "description": "The day the first weight belongs to."
+          },
+          "werte": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "One weight per day on end. Only their ratio counts."
+          }
+        },
+        "additionalProperties": false
+      },
+      "edmd.Tagesgewichtsbestand": {
+        "type": "object",
+        "description": "The days of a Sparte that have a weight.",
+        "required": [
+          "sparte",
+          "zeiten"
+        ],
+        "properties": {
+          "sparte": {
+            "type": "string",
+            "description": "`STROM` or `GAS`."
+          },
+          "zeiten": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/edmd.Gewichtszeit"
+            },
+            "description": "Unbroken spans of days, oldest first."
           }
         }
       },
@@ -59137,6 +59466,121 @@
         },
         "additionalProperties": false
       },
+      "netzbilanzd.NormprofilBestand": {
+        "type": "object",
+        "description": "A normiertes Profil and the months it holds values for.",
+        "required": [
+          "bezeichnung",
+          "zeitreihentyp",
+          "normierung",
+          "jahre"
+        ],
+        "properties": {
+          "bezeichnung": {
+            "type": "string"
+          },
+          "jahre": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/netzbilanzd.Profiljahr"
+            }
+          },
+          "normierung": {
+            "type": "string"
+          },
+          "zeitreihentyp": {
+            "type": "string"
+          }
+        }
+      },
+      "netzbilanzd.NormprofilGespeichert": {
+        "type": "object",
+        "description": "A stored version of a normiertes Profil.",
+        "required": [
+          "bezeichnung",
+          "version",
+          "monate",
+          "jahre"
+        ],
+        "properties": {
+          "bezeichnung": {
+            "type": "string"
+          },
+          "jahre": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/netzbilanzd.Profiljahr"
+            },
+            "description": "The calendar years these months belong to."
+          },
+          "monate": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "date"
+            },
+            "description": "The first day of each month stored."
+          },
+          "version": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "netzbilanzd.NormprofilRequest": {
+        "type": "object",
+        "description": "`PUT /api/v1/mabis/profile/{bezeichnung}` body.",
+        "required": [
+          "zeitreihentyp",
+          "normierung",
+          "version",
+          "ab",
+          "werte"
+        ],
+        "properties": {
+          "ab": {
+            "type": "string",
+            "format": "date",
+            "description": "First day of the first month `werte` covers."
+          },
+          "normierung": {
+            "type": "string",
+            "description": "How the profile is normalised: `SYNTHETISCH`, `ANALYTISCH`,\n`PROFILSCHAR`, `ANHANG_D`, `REFERENZ_LEISTUNG` or `REFERENZ_ARBEIT`."
+          },
+          "version": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The version it was sent to the Lieferanten under (RFC 3339)."
+          },
+          "werte": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "One value per quarter-hour, whole calendar months on end."
+          },
+          "zeitreihentyp": {
+            "type": "string",
+            "description": "`SLS`, `TLS`, `SES` or `TES`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "netzbilanzd.Normprofile": {
+        "type": "object",
+        "description": "Every normiertes Profil of the tenant.",
+        "required": [
+          "profile"
+        ],
+        "properties": {
+          "profile": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/netzbilanzd.NormprofilBestand"
+            }
+          }
+        }
+      },
       "netzbilanzd.Owner": {
         "type": "string",
         "description": "Who owns an endpoint.",
@@ -59499,6 +59943,33 @@
           }
         },
         "additionalProperties": false
+      },
+      "netzbilanzd.Profiljahr": {
+        "type": "object",
+        "description": "What a calendar year of a profile holds, in the highest version of each month.",
+        "required": [
+          "jahr",
+          "monate"
+        ],
+        "properties": {
+          "jahr": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "monate": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many of its months have values."
+          },
+          "summe": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "decimal",
+            "description": "The sum of those values."
+          }
+        }
       },
       "netzbilanzd.QuartalNachweis": {
         "allOf": [

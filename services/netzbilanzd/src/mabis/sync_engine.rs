@@ -4,7 +4,8 @@
 //! 1. Read the MaLos (`edmd`), their Bilanzierungen and the activated
 //!    MaBiS-Zählpunkte (`marktd`)
 //! 2. Assign every day of every MaLo to its series ([`super::zuordnung`])
-//! 3. Sum the quarter-hours with `mako-mabis::SummenzeitreiheBuilder`
+//! 3. Sum the quarter-hours, or the normiertes Profil times the agreed quantity,
+//!    with `mako-mabis::SummenzeitreiheBuilder`
 //! 4. Submit each series as MSCONS 13003 via the makod command API
 //! 5. Persist run and series status to PostgreSQL
 
@@ -18,12 +19,13 @@ use mako_mabis::{
     SzrKombination, Zeitreihe,
 };
 use mako_markt::repository::BilanzierungszuordnungRecord;
-use rust_decimal::Decimal;
+use rust_decimal::{Decimal, RoundingStrategy};
 use time::{Date, Duration, OffsetDateTime};
 use tracing::{error, info, warn};
 use uuid::Uuid;
 
 use super::config::Settings;
+use super::normprofil::{self, Normprofil};
 use super::pg;
 use super::pg::{Abrechnungslauf, SubmissionPhase};
 use super::zuordnung::{MaloZuordnung, zuordnen};
@@ -220,6 +222,17 @@ struct Aggregat {
     malo_count: usize,
     uenb_malo_count: usize,
     ruhend_malo_count: usize,
+    fremdnetz_malo_count: usize,
+    nullwert_count: usize,
+}
+
+/// The Marktlokationen balanced on one profile in one series for one span.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Profilgruppe {
+    kombination: SzrKombination,
+    profil: String,
+    von: OffsetDateTime,
+    bis: OffsetDateTime,
 }
 
 impl Aggregat {
@@ -229,6 +242,8 @@ impl Aggregat {
             malo_count: count(self.malo_count),
             uenb_malo_count: count(self.uenb_malo_count),
             ruhend_malo_count: count(self.ruhend_malo_count),
+            fremdnetz_malo_count: count(self.fremdnetz_malo_count),
+            nullwert_count: count(self.nullwert_count),
             interval_count: count(self.series.iter().map(|s| s.series.interval_count()).sum()),
             total_kwh: self.series.iter().map(|s| s.series.total_kwh()).sum(),
             has_substituted: self
@@ -289,6 +304,38 @@ fn im_span(
     intervals
         .iter()
         .filter(move |iv| (von..bis).contains(&instant(iv.from())))
+}
+
+/// What a metered MaLo contributed: which quarter-hours were summed, which
+/// carried an Ersatzwert and which were filed as zero.
+fn messwert_beitrag(
+    malo_id: &str,
+    anteil: &super::zuordnung::Anteil,
+    intervals: &[metering::MeterInterval],
+    nullwerte: usize,
+) -> pg::MaloBeitrag {
+    let (mut interval_count, mut substituted_count, mut total_kwh) = (0, 0, Decimal::ZERO);
+    for iv in
+        im_span(intervals, anteil.von, anteil.bis).filter(|iv| mako_mabis::summierbar(iv.quality()))
+    {
+        interval_count += 1;
+        total_kwh += iv.value();
+        substituted_count += i32::from(matches!(
+            iv.quality(),
+            metering::QualityFlag::Substituted | metering::QualityFlag::Corrected
+        ));
+    }
+    pg::MaloBeitrag {
+        malo_id: malo_id.to_owned(),
+        kombination: anteil.kombination.clone(),
+        von: anteil.von,
+        bis: anteil.bis,
+        interval_count,
+        total_kwh,
+        substituted_count,
+        nullwert_count: i32::try_from(nullwerte).unwrap_or(i32::MAX),
+        profil: None,
+    }
 }
 
 // ── SyncEngine ────────────────────────────────────────────────────────────────
@@ -504,6 +551,8 @@ impl SyncEngine {
             malo_count = figures.malo_count,
             uenb_malo_count = figures.uenb_malo_count,
             ruhend_malo_count = figures.ruhend_malo_count,
+            fremdnetz_malo_count = figures.fremdnetz_malo_count,
+            nullwert_count = figures.nullwert_count,
             "netzbilanzd mabis: Bilanzierungsmonat filed, without the Differenz- and \
              Verlustzeitreihe, which mako has no source for"
         );
@@ -513,9 +562,11 @@ impl SyncEngine {
     /// Form the month's series, **one per Bilanzierungsgebiet, Bilanzkreis and
     /// Zeitreihentyp**; for a correction only the ones it files.
     ///
-    /// A MaLo whose series is not known, or whose readings do not cover its
-    /// days, fails the run by name: a Summenzeitreihe missing a MaLo's energy
-    /// is indistinguishable from a correct one once the BIKO has acked it.
+    /// A MaLo whose series is not known, whose profile is missing or whose
+    /// readings are defective fails the run by name: a Summenzeitreihe missing a
+    /// MaLo's energy is indistinguishable from a correct one once the BIKO has
+    /// acked it. Quarter-hours without a usable value are filed as zero, as
+    /// Kap. 3.8.1 orders, and counted per MaLo.
     async fn aggregate(
         &self,
         run_id: Uuid,
@@ -541,7 +592,18 @@ impl SyncEngine {
 
         let mut defekte: Vec<String> = Vec::new();
         let mut zugeordnet: Vec<(String, MaloZuordnung)> = Vec::with_capacity(malos);
+        let mut fremdnetz_malo_count = 0;
         for (malo_id, rows) in bilanzierungen {
+            let nb = match rows.first() {
+                Some(row) => row.nb_mp_id.clone(),
+                None => self.netzbetreiber(&malo_id).await?,
+            };
+            // A tenant that also supplies holds readings of other grids, whose
+            // Netzbetreiber files them.
+            if nb.is_some_and(|nb| nb != self.cfg.mabis.sender_mp_id) {
+                fremdnetz_malo_count += 1;
+                continue;
+            }
             if rows.is_empty() {
                 defekte.push(format!("{malo_id}: marktd holds no Bilanzierung for it"));
                 continue;
@@ -608,6 +670,15 @@ impl SyncEngine {
         zugeordnet.retain(|(_, z)| {
             !z.ohne_bilanzierung.is_empty() || z.anteile.iter().any(|a| gefragt(&a.kombination))
         });
+        let mut beitraege: Vec<pg::MaloBeitrag> = Vec::new();
+        self.profile_einrechnen(
+            &zugeordnet,
+            period_from,
+            &mut reihen,
+            &mut beitraege,
+            &mut defekte,
+        )
+        .await?;
         for chunk in zugeordnet.chunks(EDMD_CONCURRENCY) {
             let gelesen = futures::future::join_all(
                 chunk
@@ -636,18 +707,19 @@ impl SyncEngine {
                         ));
                     }
                 }
-                for anteil in &z.anteile {
+                for anteil in z.anteile.iter().filter(|a| a.profil.is_none()) {
                     let Some((builder, beitragende)) = reihen.get_mut(&anteil.kombination) else {
                         continue;
                     };
                     let intervals =
                         werte.richtung(anteil.kombination.zeitreihentyp.energierichtung());
-                    if let Err(e) = builder.add_malo(intervals, anteil.von, anteil.bis) {
-                        defekte.push(format!("{malo_id}: {e}"));
-                        continue;
+                    match builder.add_malo(intervals, anteil.von, anteil.bis) {
+                        Ok(nullwerte) => {
+                            beitragende.insert(malo_id.clone());
+                            beitraege.push(messwert_beitrag(malo_id, anteil, intervals, nullwerte));
+                        }
+                        Err(e) => defekte.push(format!("{malo_id}: {e}")),
                     }
-                    beitragende.insert(malo_id.clone());
-                    self.log_beitrag(run_id, malo_id, anteil, intervals).await;
                 }
             }
         }
@@ -660,6 +732,20 @@ impl SyncEngine {
                 defekte.join("; ")
             );
         }
+
+        // Non-fatal — the MaLos are in the series — but not silent: this is the
+        // audit trail behind a binding filing.
+        if let Err(e) = pg::insert_malo_log(&self.pool, run_id, &beitraege).await {
+            error!(
+                run_id = %run_id, error = %e,
+                "netzbilanzd mabis: MaLo contributions not logged — they are summed into the \
+                 series but missing from the run's audit trail"
+            );
+        }
+        let nullwert_count = beitraege
+            .iter()
+            .map(|b| usize::try_from(b.nullwert_count).unwrap_or(0))
+            .sum();
 
         let malo_count = reihen
             .values()
@@ -677,48 +763,141 @@ impl SyncEngine {
             malo_count,
             uenb_malo_count,
             ruhend_malo_count,
+            fremdnetz_malo_count,
+            nullwert_count,
         })
     }
 
-    /// Record what a MaLo contributed to a series.
+    /// Add the energy of every MaLo balanced on a normiertes Profil.
     ///
-    /// Non-fatal — the MaLo is already in the Summenzeitreihe — but not silent:
-    /// this table is the audit trail behind a binding filing (which MaLos were
-    /// summed, for which days, which carried Ersatzwerte).
-    async fn log_beitrag(
+    /// The MaLos of one profile, series and span share their curve, so their
+    /// quantities are summed first and the curve is scaled once: a grid area of
+    /// a hundred thousand Haushalte costs as much as one.
+    async fn profile_einrechnen(
         &self,
-        run_id: Uuid,
-        malo_id: &str,
-        anteil: &super::zuordnung::Anteil,
-        intervals: &[metering::MeterInterval],
-    ) {
-        let (mut interval_count, mut substituted_count, mut total_kwh) = (0, 0, Decimal::ZERO);
-        for iv in im_span(intervals, anteil.von, anteil.bis) {
-            interval_count += 1;
-            total_kwh += iv.value();
-            substituted_count += i32::from(matches!(
-                iv.quality(),
-                metering::QualityFlag::Substituted
-                    | metering::QualityFlag::Estimated
-                    | metering::QualityFlag::Preliminary
-            ));
-        }
-        let beitrag = pg::MaloBeitrag {
-            malo_id,
-            kombination: &anteil.kombination,
-            von: anteil.von,
-            bis: anteil.bis,
-            interval_count,
-            total_kwh,
-            substituted_count,
+        zugeordnet: &[(String, MaloZuordnung)],
+        erster: Date,
+        reihen: &mut BTreeMap<SzrKombination, (SummenzeitreiheBuilder, BTreeSet<String>)>,
+        beitraege: &mut Vec<pg::MaloBeitrag>,
+        defekte: &mut Vec<String>,
+    ) -> Result<()> {
+        let anteile = || {
+            zugeordnet.iter().flat_map(|(malo_id, z)| {
+                z.anteile
+                    .iter()
+                    .filter_map(move |a| Some((malo_id, a, a.profil.as_ref()?)))
+            })
         };
-        if let Err(e) = pg::insert_malo_log(&self.pool, run_id, &beitrag).await {
-            error!(
-                run_id = %run_id, malo_id, error = %e,
-                "netzbilanzd mabis: MaLo contribution not logged — it is summed into the \
-                 Summenzeitreihe but missing from the run's audit trail"
-            );
+        let mut nutzer: BTreeMap<String, BTreeSet<&String>> = BTreeMap::new();
+        for (malo_id, _, p) in anteile().filter(|(_, a, _)| reihen.contains_key(&a.kombination)) {
+            nutzer
+                .entry(p.bezeichnung.clone())
+                .or_default()
+                .insert(malo_id);
         }
+        let profile = normprofil::laden(
+            &self.pool,
+            &self.cfg.tenant,
+            &nutzer.keys().cloned().collect::<Vec<_>>(),
+            erster,
+        )
+        .await
+        .context("read the normierte Profile of the month")?;
+        // A missing profile concerns every MaLo on it and is named once.
+        for (name, malos) in &nutzer {
+            match profile.get(name) {
+                None => defekte.push(format!(
+                    "profile {name}: no values for the month of {erster}, and {} MaLo(s) are \
+                     balanced on it, {} among them — store them via PUT \
+                     /api/v1/mabis/profile/{name}",
+                    malos.len(),
+                    malos.first().map_or("", |m| m.as_str()),
+                )),
+                Some(Normprofil {
+                    divisor: Err(e), ..
+                }) => defekte.push(format!("profile {name}: {e}")),
+                Some(_) => {}
+            }
+        }
+
+        let mut gruppen: BTreeMap<Profilgruppe, Vec<(String, Decimal)>> = BTreeMap::new();
+        for (malo_id, a, bezug) in anteile() {
+            let Some(profil) = profile
+                .get(&bezug.bezeichnung)
+                .filter(|_| reihen.contains_key(&a.kombination))
+            else {
+                continue;
+            };
+            let zrt = a.kombination.zeitreihentyp;
+            if profil.zeitreihentyp != zrt {
+                defekte.push(format!(
+                    "{malo_id}: balanced as {zrt}, but profile {} is one of Zeitreihentyp {}",
+                    bezug.bezeichnung, profil.zeitreihentyp
+                ));
+                continue;
+            }
+            match bezug.menge(profil.normierung) {
+                Ok(menge) => gruppen
+                    .entry(Profilgruppe {
+                        kombination: a.kombination.clone(),
+                        profil: bezug.bezeichnung.clone(),
+                        von: a.von,
+                        bis: a.bis,
+                    })
+                    .or_default()
+                    .push((malo_id.clone(), menge)),
+                Err(e) => defekte.push(format!("{malo_id}: {e}")),
+            }
+        }
+
+        for (g, malos) in gruppen {
+            let (Some(profil), Some((builder, beitragende))) =
+                (profile.get(&g.profil), reihen.get_mut(&g.kombination))
+            else {
+                continue;
+            };
+            let Ok(divisor) = profil.divisor else {
+                continue;
+            };
+            let summe: Decimal = malos.iter().map(|(_, menge)| menge).sum();
+            let count = u32::try_from(malos.len()).unwrap_or(u32::MAX);
+            let kurve =
+                match builder.add_profile(&profil.werte, summe / divisor, count, g.von, g.bis) {
+                    Ok(kurve) => kurve,
+                    Err(e) => {
+                        defekte.push(format!("profile {}: {e}", g.profil));
+                        continue;
+                    }
+                };
+            let slots = (g.bis - g.von).whole_minutes() / 15;
+            for (malo_id, menge) in malos {
+                beitragende.insert(malo_id.clone());
+                beitraege.push(pg::MaloBeitrag {
+                    malo_id,
+                    kombination: g.kombination.clone(),
+                    von: g.von,
+                    bis: g.bis,
+                    interval_count: i32::try_from(slots).unwrap_or(i32::MAX),
+                    total_kwh: (menge * kurve / divisor)
+                        .round_dp_with_strategy(3, RoundingStrategy::MidpointAwayFromZero),
+                    substituted_count: 0,
+                    nullwert_count: 0,
+                    profil: Some(g.profil.clone()),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// The Netzbetreiber marktd's grid record names for a MaLo that has
+    /// readings and no Bilanzierung.
+    async fn netzbetreiber(&self, malo_id: &str) -> Result<Option<String>> {
+        let grid: Option<serde_json::Value> = self
+            .marktd
+            .json(self.marktd.get(&format!("/api/v1/malos/{malo_id}/grid")))
+            .await
+            .with_context(|| format!("marktd grid record of {malo_id}"))?;
+        Ok(grid.and_then(|g| g["nb_mp_id"].as_str().map(str::to_owned)))
     }
 
     /// Every Strom Bilanzierung in force during the period, by MaLo, read from
@@ -914,9 +1093,9 @@ impl SyncEngine {
     ) -> Result<Messwerte> {
         let lesen = |r: Energierichtung| async move {
             if z.ohne_bilanzierung.is_empty()
-                && z.anteile
-                    .iter()
-                    .all(|a| a.kombination.zeitreihentyp.energierichtung() != r)
+                && z.anteile.iter().all(|a| {
+                    a.profil.is_some() || a.kombination.zeitreihentyp.energierichtung() != r
+                })
             {
                 return Ok(Vec::new());
             }
@@ -947,8 +1126,8 @@ impl SyncEngine {
     /// BIKO cannot withdraw — plus `1-0:1.6.0`, a Jahreshöchstleistung in kW,
     /// and the Fehlerregister `…63`.
     ///
-    /// Empty when the MaLo has no reading in the direction; whether that is a
-    /// gap is the builder's to say, which knows the days the MaLo owes.
+    /// Empty when the MaLo has no reading in the direction; the builder counts
+    /// the gap, because it knows the days the MaLo owes.
     async fn fetch_energy(
         &self,
         malo_id: &str,

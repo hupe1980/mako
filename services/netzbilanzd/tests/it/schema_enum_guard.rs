@@ -84,6 +84,20 @@ fn the_zeitreihentyp_list_is_the_mabis_enum() {
     assert_agrees_in(SCHEMA, "submission_series", "zeitreihentyp", &codes);
 }
 
+/// The procedures of Kap. 6.1.1, and the Zeitreihentypen one of them forms.
+#[test]
+fn the_profile_lists_are_the_normierung_enum() {
+    use mako_mabis::{MaloZeitreihentyp, Normierung};
+    let namen = Normierung::ALL.map(Normierung::as_str);
+    assert_agrees_in(SCHEMA, "normprofile", "normierung", &namen);
+    let typen: Vec<&str> = MaloZeitreihentyp::ALL
+        .into_iter()
+        .filter(|z| Normierung::ALL.iter().any(|n| n.gilt_fuer(*z)))
+        .map(MaloZeitreihentyp::as_str)
+        .collect();
+    assert_agrees_in(SCHEMA, "normprofile", "zeitreihentyp", &typen);
+}
+
 /// The Datenstatus the BIKO assigns, per filed series.
 #[test]
 fn the_datenstatus_list_is_the_enum() {

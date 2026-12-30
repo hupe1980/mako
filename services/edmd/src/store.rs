@@ -39,6 +39,7 @@ use meterstore::{
 /// by name for this one struct.
 pub use meterstore::WarehouseAuth;
 
+use crate::domain::abgrenzung::{Tagesgewichte, bis_kante};
 use crate::domain::validation::ValidatedReads;
 use crate::domain::{
     BillingPeriodQuery, CorrectionRecord, EnergyDirection, ImbalanceReport, Messtyp,
@@ -242,16 +243,31 @@ fn period_window(
 /// not found; the period then reports the days as uncovered (`coverage_pct`).
 const CROSSING_LOOKBACK: time::Duration = time::Duration::days(3 * 366);
 
-/// The first Bezug interval that overlaps `[from, to)` without lying inside it.
+/// The refusal of a period whose edge divides `span`.
+fn crosses(
+    malo_id: &str,
+    (interval_from, interval_to): (OffsetDateTime, OffsetDateTime),
+    (period_from, period_to): (Date, Date),
+) -> EdmError {
+    EdmError::IntervalCrossesPeriod {
+        malo_id: malo_id.to_owned(),
+        interval_from,
+        interval_to,
+        period_from,
+        period_to,
+    }
+}
+
+/// The Bezug intervals that overlap `[from, to)` without lying inside it.
 ///
 /// A store range selects by interval **start**, so an interval that crosses an
 /// edge is either returned whole or not at all: the energy of an annual reading
 /// lands in the period it starts in, and the next period holds nothing.
-fn crossing_interval(
+fn crossing_intervals(
     spans: impl IntoIterator<Item = (OffsetDateTime, OffsetDateTime, Option<ObisCode>)>,
     from: OffsetDateTime,
     to: OffsetDateTime,
-) -> Option<(OffsetDateTime, OffsetDateTime)> {
+) -> Vec<(OffsetDateTime, OffsetDateTime)> {
     spans
         .into_iter()
         .filter(|(_, _, code)| {
@@ -259,7 +275,8 @@ fn crossing_interval(
                 && code.is_none_or(crate::domain::register::is_energy_register)
         })
         .map(|(start, end, _)| (start, end))
-        .find(|(start, end)| *start < to && *end > from && (*start < from || *end > to))
+        .filter(|(start, end)| *start < to && *end > from && (*start < from || *end > to))
+        .collect()
 }
 
 /// The deployment's subject registry, or the configuration fault that left it
@@ -488,7 +505,6 @@ pub async fn build_stores(
         .build()
         .await?;
     catalog.create_tables().await?; // hot + registry (cold already provisioned)
-    admit_every_unit(database_url).await?;
 
     anyhow::ensure!(
         registry.orphaned_suppressions().await?.is_empty(),
@@ -496,60 +512,6 @@ pub async fn build_stores(
     );
 
     Ok((catalog.scoped(TENANT_COL, tenant).await?, cold_tier))
-}
-
-/// The hot tables, each with the statement that lets it hold every unit an
-/// OBIS-Kennzahl can name.
-const UNIT_CHECKS: [(&str, &str); 3] = [
-    (
-        READS_TABLE,
-        "ALTER TABLE meter_reads_versions DROP CONSTRAINT IF EXISTS unit_known, \
-         ADD CONSTRAINT unit_known CHECK \
-         (unit IN ('KWH', 'KVARH', 'KW', 'KVAR', 'M3', 'KWH_PER_M3', 'ONE'))",
-    ),
-    (
-        TYP2_TABLE,
-        "ALTER TABLE esa_typ2_reads_versions DROP CONSTRAINT IF EXISTS unit_known, \
-         ADD CONSTRAINT unit_known CHECK \
-         (unit IN ('KWH', 'KVARH', 'KW', 'KVAR', 'M3', 'KWH_PER_M3', 'ONE'))",
-    ),
-    (
-        ZSG_TABLE,
-        "ALTER TABLE meter_readings_versions DROP CONSTRAINT IF EXISTS unit_known, \
-         ADD CONSTRAINT unit_known CHECK \
-         (unit IN ('KWH', 'KVARH', 'KW', 'KVAR', 'M3', 'KWH_PER_M3', 'ONE'))",
-    ),
-];
-
-/// Widen meterstore's `unit_known` check on every hot table.
-///
-/// meterstore's encoder requires a reactive register in `KVARH`, while the
-/// check it renders lists only the units a Sparte is measured or billed in, so
-/// every kvarh write is refused. The encoder still holds each unit against its
-/// code.
-async fn admit_every_unit(database_url: &str) -> anyhow::Result<()> {
-    use sqlx::Connection as _;
-    let mut conn = sqlx::PgConnection::connect(database_url).await?;
-    let mut tx = conn.begin().await?;
-    // Two replicas starting together take turns.
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('edmd:unit_known'))")
-        .execute(&mut *tx)
-        .await?;
-    for (table, widen) in UNIT_CHECKS {
-        let admits: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM pg_constraint \
-              WHERE conrelid = to_regclass($1) AND conname = 'unit_known' \
-                AND pg_get_constraintdef(oid) LIKE '%KVARH%')",
-        )
-        .bind(table)
-        .fetch_one(&mut *tx)
-        .await?;
-        if !admits {
-            sqlx::query(widen).execute(&mut *tx).await?;
-        }
-    }
-    tx.commit().await?;
-    Ok(())
 }
 
 /// The subject registry, with the suppression key ring when one is configured.
@@ -835,18 +797,17 @@ impl MeterStoreTimeSeriesRepository {
         })
     }
 
-    /// Refuse a period one of whose billable Bezug intervals crosses its edge.
+    /// The billable Bezug intervals that cross an edge of the period.
     ///
     /// `reads` are the intervals starting inside `window`; those starting before
     /// it are looked up here, because a range read never returns them.
-    async fn refuse_crossing_interval(
+    async fn crossing_intervals(
         &self,
         malo_id: &str,
         tenant: &str,
         reads: &[MeterRead],
-        (period_from, period_to): (Date, Date),
         (from, to): (OffsetDateTime, OffsetDateTime),
-    ) -> Result<(), EdmError> {
+    ) -> Result<Vec<(OffsetDateTime, OffsetDateTime)>, EdmError> {
         let billable = billable_qualities()
             .iter()
             .map(|q| format!("'{}'", quality_to_str(*q)))
@@ -889,16 +850,166 @@ impl MeterStoreTimeSeriesRepository {
             let obis = r.obis_code.as_deref().and_then(|s| s.parse().ok());
             (r.dtm_from, r.dtm_to, obis)
         }));
-        match crossing_interval(spans, from, to) {
-            None => Ok(()),
-            Some((interval_from, interval_to)) => Err(EdmError::IntervalCrossesPeriod {
-                malo_id: malo_id.to_owned(),
-                interval_from,
-                interval_to,
-                period_from,
-                period_to,
-            }),
+        Ok(crossing_intervals(spans, from, to))
+    }
+
+    /// The weights of the days `spans` cover.
+    async fn tagesgewichte(
+        &self,
+        tenant: &str,
+        sparte: Sparte,
+        spans: &[(OffsetDateTime, OffsetDateTime)],
+    ) -> Result<Tagesgewichte, EdmError> {
+        let tag = |at: Option<OffsetDateTime>| at.map(mako_fristen::berlin_date);
+        let rows: Vec<(Date, Decimal)> = sqlx::query_as(
+            "SELECT tag, gewicht FROM tagesgewichte
+              WHERE tenant = $1 AND sparte = $2 AND tag BETWEEN $3 - 1 AND $4",
+        )
+        .bind(tenant)
+        .bind(sparte.as_str())
+        .bind(tag(spans.iter().map(|s| s.0).min()))
+        .bind(tag(spans.iter().map(|s| s.1).max()))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(pg_err)?;
+        Ok(Tagesgewichte(rows.into_iter().collect()))
+    }
+
+    /// The register at `kante`, computed between the readings around it with the
+    /// share the energy is divided by, so the bill's Zählerstände and its kWh
+    /// agree. The last reading before it where no later one is stored; `None`
+    /// across a Zählerwechsel, where the register runs backwards.
+    async fn zaehlerstand_am(
+        &self,
+        q: &BillingPeriodQuery,
+        (melo, register): (&str, &str),
+        kante: OffsetDateTime,
+        gewichte: &Tagesgewichte,
+    ) -> Result<Option<Decimal>, EdmError> {
+        let nachbar = async |bedingung: &str| -> Result<Option<_>, EdmError> {
+            let sql = format!(
+                r#"SELECT "from" AS am, CAST("value" AS VARCHAR) AS stand
+                     FROM "{table}"
+                    WHERE "tenant" = $1 AND "malo_id" = $2 AND "melo_id" = $3
+                      AND "obis_code" = $4 AND {bedingung}
+                    LIMIT 1"#,
+                table = self.zsg.resolved_table(),
+            );
+            let text = |s: &str| ScalarValue::Utf8(Some(s.to_owned()));
+            let rows = self
+                .zsg
+                .query_with_params(
+                    &sql,
+                    vec![
+                        text(&q.tenant),
+                        text(&q.malo_id),
+                        text(melo),
+                        text(register),
+                        crate::server::ts_param(kante),
+                    ],
+                )
+                .await
+                .and_then(|r| r.to_json())
+                .map_err(store_err)?;
+            Ok(rows.first().and_then(|r| {
+                Some((
+                    crate::surveillance::json_timestamp(&r["am"])?,
+                    r["stand"].as_str()?.parse::<Decimal>().ok()?,
+                ))
+            }))
+        };
+        let Some((von, vorher)) = nachbar(r#""from" <= $5 ORDER BY "from" DESC"#).await? else {
+            return Ok(None);
+        };
+        if von == kante {
+            return Ok(Some(vorher));
         }
+        let Some((bis, nachher)) = nachbar(r#""from" > $5 ORDER BY "from" ASC"#).await? else {
+            return Ok(Some(vorher));
+        };
+        Ok(gewichte
+            .anteil_vor(kante, (von, bis), |d| period_window(q.sparte, d, d).ok())
+            .filter(|_| nachher >= vorher)
+            .map(|anteil| vorher + bis_kante(nachher - vorher, anteil)))
+    }
+
+    /// The Zählerstände at the edges of a period an interval was divided for.
+    async fn abgegrenzte_zaehlerstaende(
+        &self,
+        q: &BillingPeriodQuery,
+        (from, to): (OffsetDateTime, OffsetDateTime),
+        gewichte: &Tagesgewichte,
+    ) -> Result<crate::domain::PeriodZaehlerstaende, EdmError> {
+        let Some((melo, register)) = self.dominant_register(&q.malo_id, &q.tenant).await? else {
+            return Ok(crate::domain::PeriodZaehlerstaende::default());
+        };
+        let register = (melo.as_str(), register.as_str());
+        Ok(crate::domain::PeriodZaehlerstaende {
+            anfang: self.zaehlerstand_am(q, register, from, gewichte).await?,
+            ende: self.zaehlerstand_am(q, register, to, gewichte).await?,
+            herkunft: None,
+        })
+    }
+
+    /// The period's readings with every crossing interval cut at the edges, and
+    /// `true` when one was.
+    ///
+    /// # Errors
+    ///
+    /// [`EdmError::IntervalCrossesPeriod`] when a day of a crossing interval has
+    /// no weight.
+    async fn abgegrenzte_reads(
+        &self,
+        q: &BillingPeriodQuery,
+        reads: Vec<MeterRead>,
+        window: (OffsetDateTime, OffsetDateTime),
+    ) -> Result<(Vec<MeterRead>, Tagesgewichte, bool), EdmError> {
+        let spans = self
+            .crossing_intervals(&q.malo_id, &q.tenant, &reads, window)
+            .await?;
+        let Some(erster) = spans.iter().map(|s| s.0).min() else {
+            return Ok((reads, Tagesgewichte::default(), false));
+        };
+        let gewichte = self.tagesgewichte(&q.tenant, q.sparte, &spans).await?;
+        let (from, to) = window;
+        // The scan selects by interval start, so the one reaching into the
+        // period is read from its own beginning.
+        let reads = if erster < from {
+            read_all_channels(
+                &self.store,
+                &q.malo_id,
+                &q.tenant,
+                erster,
+                to,
+                Some(q.sparte),
+                true,
+            )
+            .await?
+        } else {
+            reads
+        };
+        let mut out = Vec::with_capacity(reads.len());
+        for mut read in reads {
+            let span = (read.dtm_from, read.dtm_to);
+            if span.1 <= from || span.0 >= to {
+                continue;
+            }
+            if span.0 < from || span.1 > to {
+                let bis = |kante| {
+                    gewichte
+                        .anteil_vor(kante, span, |d| period_window(q.sparte, d, d).ok())
+                        .map(|anteil| bis_kante(read.quantity_kwh, anteil))
+                };
+                let (Some(vor), Some(ende)) = (bis(from), bis(to)) else {
+                    return Err(crosses(&q.malo_id, span, (q.period_from, q.period_to)));
+                };
+                read.quantity_kwh = ende - vor;
+                read.dtm_from = span.0.max(from);
+                read.dtm_to = span.1.min(to);
+            }
+            out.push(read);
+        }
+        Ok((out, gewichte, true))
     }
 
     /// Aggregate a billing period from the resolved series and re-cache it.
@@ -926,14 +1037,8 @@ impl MeterStoreTimeSeriesRepository {
             true,
         )
         .await?;
-        self.refuse_crossing_interval(
-            &q.malo_id,
-            &q.tenant,
-            &reads,
-            (q.period_from, q.period_to),
-            (from_ts, to_ts),
-        )
-        .await?;
+        let (reads, gewichte, abgegrenzt) =
+            self.abgegrenzte_reads(q, reads, (from_ts, to_ts)).await?;
         if reads.is_empty() {
             return Ok(None);
         }
@@ -1031,18 +1136,22 @@ impl MeterStoreTimeSeriesRepository {
         // closing register reading. They come from the Zählerstandsgang, which
         // is why edmd stores it (BK6-24-174) — an aggregate that cannot fill
         // them builds an invoice missing a statutory line item.
-        let zaehlerstaende = self
-            .period_zaehlerstaende(&q.malo_id, from_ts, to_ts, &q.tenant)
-            .await
-            .unwrap_or_else(|e| {
-                // A missing pair is a gap on the invoice, not a wrong
-                // Arbeitsmenge — so the aggregate still answers, and says so.
-                tracing::warn!(
-                    malo_id = %q.malo_id, error = %e,
-                    "edmd: could not read the period's Zählerstände (§ 40 Abs. 2 Nr. 6 EnWG)"
-                );
-                crate::domain::PeriodZaehlerstaende::default()
-            });
+        let zaehlerstaende = if abgegrenzt {
+            self.abgegrenzte_zaehlerstaende(q, (from_ts, to_ts), &gewichte)
+                .await
+        } else {
+            self.period_zaehlerstaende(&q.malo_id, from_ts, to_ts, &q.tenant)
+                .await
+        }
+        .unwrap_or_else(|e| {
+            // A missing pair is a gap on the invoice, not a wrong
+            // Arbeitsmenge — so the aggregate still answers, and says so.
+            tracing::warn!(
+                malo_id = %q.malo_id, error = %e,
+                "edmd: could not read the period's Zählerstände (§ 40 Abs. 2 Nr. 6 EnWG)"
+            );
+            crate::domain::PeriodZaehlerstaende::default()
+        });
         let (zaehlerstand_anfang, zaehlerstand_ende) = (zaehlerstaende.anfang, zaehlerstaende.ende);
         // The Ablesungsart is that of the Zählerstände the invoice states when
         // it states both; otherwise that of the period's values.
@@ -1068,10 +1177,17 @@ impl MeterStoreTimeSeriesRepository {
             zaehlerstand_anfang,
             zaehlerstand_ende,
             quality: worst_quality,
+            abgegrenzt,
             ablesung_herkunft,
             lastprofil: None,
             profil_typ: None,
         };
+
+        // A divided interval is not cached: it rests on the weights beside the
+        // readings, and only a reading evicts a cached window.
+        if abgegrenzt {
+            return Ok(Some(result));
+        }
 
         // Cache the computed aggregate.
         //
@@ -1954,8 +2070,15 @@ impl TimeSeriesRepository for MeterStoreTimeSeriesRepository {
             true,
         )
         .await?;
-        self.refuse_crossing_interval(malo_id, tenant, &reads, (from, to), (from_ts, to_ts))
-            .await?;
+        // The saldo settles what was metered in the period against what was
+        // booked for it, so a divided interval has no place in it.
+        if let Some(span) = self
+            .crossing_intervals(malo_id, tenant, &reads, (from_ts, to_ts))
+            .await?
+            .first()
+        {
+            return Err(crosses(malo_id, *span, (from, to)));
+        }
         if reads.is_empty() {
             return Err(EdmError::NoData {
                 malo_id: malo_id.to_owned(),
@@ -2104,6 +2227,7 @@ impl TimeSeriesRepository for MeterStoreTimeSeriesRepository {
                 zaehlerstand_anfang: dec("zaehlerstand_anfang"),
                 zaehlerstand_ende: dec("zaehlerstand_ende"),
                 quality,
+                abgegrenzt: false,
                 ablesung_herkunft,
                 lastprofil: None,
                 profil_typ: None,
@@ -3043,17 +3167,17 @@ mod tests {
         );
         let neujahr = datetime!(2026-12-31 23:00 UTC);
         let bezug = || vec![(von, bis, "1-0:1.8.0".parse::<ObisCode>().ok())];
-        assert_eq!(crossing_interval(bezug(), von, neujahr), Some((von, bis)));
-        assert_eq!(crossing_interval(bezug(), neujahr, bis), Some((von, bis)));
-        assert_eq!(crossing_interval(bezug(), von, bis), None);
+        assert_eq!(crossing_intervals(bezug(), von, neujahr), [(von, bis)]);
+        assert_eq!(crossing_intervals(bezug(), neujahr, bis), [(von, bis)]);
+        assert_eq!(crossing_intervals(bezug(), von, bis), []);
         // Touching an edge is not crossing it.
         assert_eq!(
-            crossing_interval(bezug(), bis, bis + time::Duration::days(1)),
-            None
+            crossing_intervals(bezug(), bis, bis + time::Duration::days(1)),
+            []
         );
         let einspeisung = vec![(von, bis, "1-0:2.8.0".parse::<ObisCode>().ok())];
-        assert_eq!(crossing_interval(einspeisung, von, neujahr), None);
-        assert!(crossing_interval(vec![(von, bis, None)], von, neujahr).is_some());
+        assert_eq!(crossing_intervals(einspeisung, von, neujahr), []);
+        assert!(!crossing_intervals(vec![(von, bis, None)], von, neujahr).is_empty());
     }
 
     /// The wire version, when there is one, is what resolution orders by — so a
@@ -3115,20 +3239,6 @@ mod tests {
         let smallest_stated =
             version_of(Some(10_000_000_000_000), datetime!(2020-01-01 0:00 UTC)).expect("version");
         assert!(smallest_stated.get() > fallback.get());
-    }
-
-    /// A unit missing from a table's check refuses every reading in it.
-    #[test]
-    fn each_hot_table_admits_every_unit_metering_names() {
-        for (table, widen) in UNIT_CHECKS {
-            assert!(
-                widen.starts_with(&format!("ALTER TABLE {table} ")),
-                "{widen}"
-            );
-            for code in metering::Unit::CODES {
-                assert!(widen.contains(&format!("'{code}'")), "{table}: {code}");
-            }
-        }
     }
 
     /// Gas balances on the Gastag, electricity on the calendar day.

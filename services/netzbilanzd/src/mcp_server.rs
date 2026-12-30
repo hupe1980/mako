@@ -70,6 +70,8 @@ pub struct NetzbilanzMcpState {
     pub auth: mako_service::mcp_auth::McpAuth,
     /// The operator policy and posture the runner built at boot.
     pub policy: mako_service::policy::PolicyReport,
+    /// Whether `[mabis]` is configured, so this instance owes the BIKO a filing.
+    pub mabis: bool,
 }
 
 /// Filters for `list_drafts`.
@@ -420,7 +422,7 @@ impl NetzbilanzMcpHandler {
     }
 
     #[tool(
-        description = "MaBiS submission health snapshot: the most recent Summenzeitreihe runs (with status, attempt_count and the MaLos left to the ÜNB), plus failed-run and open-Korrekturbedarf counts. BK6-24-174 Anlage 3 Kap. 3.10: the Erstaufschlag of a BK-SZR closes 12 Werktage after month end, Clearing 30.",
+        description = "MaBiS submission health snapshot: the most recent Summenzeitreihe runs (with status, attempt_count and the MaLos left to the ÜNB), the months whose Erstaufschlag closed without a filing (ueberfaellige_monate), plus failed-run and open-Korrekturbedarf counts. BK6-24-174 Anlage 3 Kap. 3.10: the Erstaufschlag of a BK-SZR closes 12 Werktage after month end, Clearing 30.",
         meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
@@ -457,6 +459,18 @@ impl NetzbilanzMcpHandler {
                 .await
                 .map_err(|e| McpError::internal_error(e.to_string(), None))?
                 .len();
+        // Without `[mabis]` this instance owes no filing.
+        let ueberfaellig = if self.state.mabis {
+            crate::mabis::ueberfaellige_monate(
+                &self.state.pool,
+                &self.state.tenant,
+                mako_fristen::heute(),
+            )
+            .await
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?
+        } else {
+            Vec::new()
+        };
 
         ContentBlock::json(serde_json::json!({
             "runs": runs.iter().map(run_json).collect::<Vec<_>>(),
@@ -464,7 +478,10 @@ impl NetzbilanzMcpHandler {
             // The scheduler has given these up, or never retries them.
             "retry_exhausted_count": exhausted,
             "open_korrekturbedarf": korrekturbedarf,
-            "note": if exhausted > 0 || korrekturbedarf > 0 {
+            "ueberfaellige_monate": ueberfaellig,
+            "note": if !ueberfaellig.is_empty() {
+                "ACTION REQUIRED: a month's Erstaufschlag closed without a filing; the scheduler does not file it. A version filed now is Prüfdaten and settles only after a positive Prüfmitteilung"
+            } else if exhausted > 0 || korrekturbedarf > 0 {
                 "ACTION REQUIRED: retry-exhausted runs or open Korrekturbedarf need an operator"
             } else if failed > 0 {
                 "A month failed; the scheduler tries it again within the hour while the Erstaufschlag is open"
@@ -502,7 +519,7 @@ impl NetzbilanzMcpHandler {
     }
 
     #[tool(
-        description = "Get a single submission run by UUID, including version (RFC 3339), phase, error_msg and its series: one per Bilanzierungsgebiet, Bilanzkreis and Zeitreihentyp, each with status, Datenstatus and MSCONS message_ref.",
+        description = "Get a single submission run by UUID, including version (RFC 3339), phase, error_msg and its series: one per Bilanzierungsgebiet, Bilanzkreis and Zeitreihentyp, each with status, Datenstatus and MSCONS message_ref. malos_mit_nullwerten lists the MaLos whose quarter-hours went out as zero for want of a true value or Ersatzwert (BK6-24-174 Anlage 3 Kap. 3.8.1): their readings are to be chased, then the series corrected.",
         meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
@@ -521,7 +538,12 @@ impl NetzbilanzMcpHandler {
         let series = crate::mabis::pg::list_series(&self.state.pool, id)
             .await
             .map_err(internal)?;
-        ContentBlock::json(run_with_series_json(&run, &series))
+        let mut run = run_with_series_json(&run, &series);
+        run["malos_mit_nullwerten"] =
+            crate::mabis::server::malos_mit_nullwerten_json(&self.state.pool, id)
+                .await
+                .map_err(internal)?;
+        ContentBlock::json(run)
             .map(|b| CallToolResult::success(vec![b]))
             .map_err(|e| McpError::internal_error(e.message, None))
     }
@@ -866,12 +888,16 @@ impl NetzbilanzMcpHandler {
                  Call `get_submission_status`.\n\
                  - `retry_exhausted_count > 0`: the scheduler has used its three attempts, or the run is a correction it never retries — go to Step 2.\n\
                  - `open_korrekturbedarf > 0`: the BIKO objected — go to Step 3.\n\
-                 - only `failed_count > 0`: the scheduler tries again within the hour while the Erstaufschlag is open; after it, go to Step 2.\n\n\
+                 - only `failed_count > 0`: the scheduler tries again within the hour while the Erstaufschlag is open; after it, go to Step 2.\n\
+                 - a month in `ueberfaellige_monate`: nothing was filed for it, and the \
+                 scheduler leaves it. A person files it.\n\n\
                  **Step 2 — Failed runs**\n\
                  Call `list_failed_submissions` and read `error_msg` per run:\n\
-                 - Named MaLos: a missing quarter-hour is edmd's, a missing Bilanzkreis, \
-                 Zeitreihentyp or Aggregationsverantwortung is marktd's Bilanzierung. Complete it \
-                 before any retry.\n\
+                 - Named MaLos: a missing Bilanzkreis, Zeitreihentyp, Lastprofil or \
+                 Aggregationsverantwortung is marktd's Bilanzierung. Complete it before any \
+                 retry.\n\
+                 - A named profile without values for the month: the Netzbetreiber stores it \
+                 with `PUT /api/v1/mabis/profile/{bezeichnung}`.\n\
                  - A named combination without a MaBiS-Zählpunkt: its activation is not recorded \
                  in marktd.\n\
                  - BIKO submission errors (makod dispatch): a transport problem — the MSCONS \

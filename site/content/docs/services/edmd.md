@@ -1,6 +1,6 @@
 +++
 title = "edmd Operator Guide"
-description = "Ingest MSCONS and iMSys readings in edmd, configure Kafka authentication, assess data quality and calculate Ersatzwerte."
+description = "Ingest MSCONS and iMSys readings in edmd, assess data quality, form Ersatzwerte and divide a meter reading at a price change (rechnerische Abgrenzung)."
 weight = 27
 +++
 `edmd` is the **Energy Data Management daemon**: it stores meter readings and
@@ -123,6 +123,7 @@ graph TB
 │  GET  /api/v1/summenzeitreihe/{malo_id}                    ← MaBiS monthly aggregate          │
 │  GET  /api/v1/billing-period/{malo_id}                     ← MeterBillingPeriod               │
 │  GET  /api/v1/billing-periods                              ← collection (netzbilanzd)         │
+│  PUT  /api/v1/tagesgewichte/{sparte}                       ← weights between two readings     │
 │  GET  /api/v1/imbalance/{malo_id}/{y}/{m}?bilanziert_kwh=  ← MMM saldo                        │
 │  GET  /api/v1/forecast/{malo_id}                           ← § 40a Abs. 2 EnWG Schätzung      │
 │  GET  /api/v1/gas-quality/{malo_id}                        ← Brennwert + Zustandszahl         │
@@ -333,6 +334,7 @@ market role (`mako_roles` claim; a token without one is refused with
 | Reads | `read-timeseries`, `read-imbalance`, `read-billing-period`, `read-corrections`, `read-archive-olap`, `read-archive-status`, `read-reading-order`, `use-mcp`, `read-policy`, `read-config` | any role |
 | Reading ingest | `write-meter-reads` (direct push, gas, IoT, ZSG, SMGW registry, virtual-meter configs) | `MSB`, `ADMIN` |
 | Series mutation | `write-timeseries` (bulk import, corrections, § 60 Abs. 1 Ersatzwerte), `write-quality-rescore` (rescore) | `MSB`, `NB`, `ADMIN` |
+| Dividing a reading | `write-tagesgewichte` | `LF`, `NB`, `ADMIN` |
 | Field dispatch | `write-reading-order` (orders, §40b campaign) | `NB`, `MSB`, `ADMIN` |
 | ESA Typ-2 filing | `write-esa-typ2` (`POST /api/v1/esa/typ2/{malo_id}`) | `ESA`, `MSB`, `ADMIN` |
 | Erasure | `write-gdpr-erasure`, `read-gdpr-erasures` | `NB`, `MSB`, `ADMIN` |
@@ -975,11 +977,36 @@ Bounds resolve through `metering::DayBoundary` (`Strom`, `Gas`), so DST days are
 23 or 25 hours; the long or short Gastag is the one named after the Saturday. A
 date outside the calendar's years (1900–9998) is refused.
 
-A billing or imbalance period needs a reading at both edges. When a billable
-Bezug interval runs across one, the endpoint answers `422
-interval_crosses_period` with `interval_from` and `interval_to`: an annual
-reading over 1 January belongs to neither year as a whole, and edmd holds no
-load profile to divide it by. Store a reading at the edge, then ask again.
+### Between two readings
+
+An annual reading over 1 January belongs to neither year as a whole, but levies
+and prices change that day. Where no reading was taken at the edge of a billing
+period, edmd divides the interval as § 12 Abs. 2 StromGVV and GasGVV order: by
+days, weighted with the season.
+
+The weights are the „für Haushaltskunden maßgeblichen Erfahrungswerte", one per
+day and Sparte. Store yours; only their ratio counts:
+
+```
+PUT /api/v1/tagesgewichte/strom      (LF, NB or ADMIN, Cedar `write-tagesgewichte`)
+    { "ab": "2026-01-01", "werte": ["10.9", "10.8", …] }
+GET /api/v1/tagesgewichte/strom      → the spans of days that have one
+```
+
+- **Strom**: the daily sums of the household profile your Netzbetreiber balances with.
+- **Gas**: daily values that follow the temperature, such as the h-values of the
+  household profile.
+
+A stored day keeps its weight (`409 weight_fixed`): the bill before the price
+change and the one after it divide the same reading, and under two weights their
+parts no longer sum to it.
+
+A divided period carries `abgegrenzt: true`, and its Zählerstand at that edge is
+computed with the same share. `billingd` states the method on the invoice.
+
+A day of the interval without a weight answers `422 interval_crosses_period` with
+`interval_from` and `interval_to`. The Mehr-/Mindermengensaldo divides nothing and
+always needs a reading at both edges.
 
 ### `MeterBillingPeriod`
 
@@ -997,6 +1024,7 @@ load profile to divide it by. Store a reading at the edge, then ask again.
 | `zaehlerstand_anfang` / `_ende` | `Option<Decimal>` | § 40 Abs. 2 Nr. 6 EnWG register readings |
 | `coverage_pct` | `Decimal` | Billable coverage, by duration |
 | `quality` | `QualityFlag` | Worst contributing flag |
+| `abgegrenzt` | `bool` | An interval was divided at an edge of the period ([between two readings](#between-two-readings)) |
 | `ablesung_herkunft` | `Option<AblesungHerkunft>` | `KUNDENSELBSTABLESUNG` when every billable reading states it; `null` otherwise |
 
 ### Reading origin

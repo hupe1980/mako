@@ -10,7 +10,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.61.0"
+    "version": "0.62.0"
   },
   "paths": {
     "/api/v1/archive/olap/{malo_id}": {
@@ -383,7 +383,7 @@
             }
           },
           "422": {
-            "description": "`interval_crosses_period`: an interval runs across the period's edge and no reading divides it; or no Sparte is stored",
+            "description": "`interval_crosses_period`: an interval runs across the period's edge, no reading divides it and a day of it has no weight (`PUT /api/v1/tagesgewichte/{sparte}`); or no Sparte is stored",
             "content": {
               "application/json": {
                 "schema": {
@@ -4520,6 +4520,149 @@
         }
       }
     },
+    "/api/v1/tagesgewichte/{sparte}": {
+      "get": {
+        "tags": [
+          "billing"
+        ],
+        "summary": "`GET /api/v1/tagesgewichte/{sparte}` — the days that have a weight.",
+        "operationId": "get_tagesgewichte",
+        "parameters": [
+          {
+            "name": "sparte",
+            "in": "path",
+            "description": "`STROM` or `GAS`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The days that have a weight",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Tagesgewichtsbestand"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cedar refused the action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Another Sparte",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error, with an `error_id` the log carries",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "billing"
+        ],
+        "summary": "`PUT /api/v1/tagesgewichte/{sparte}` — store the daily Erfahrungswerte for\nHaushaltskunden (§ 12 Abs. 2 StromGVV / GasGVV).",
+        "description": "A stored day keeps its weight: two bills share the interval it divides, and\nunder two weights their parts no longer sum to the reading.",
+        "operationId": "put_tagesgewichte",
+        "parameters": [
+          {
+            "name": "sparte",
+            "in": "path",
+            "description": "`STROM` or `GAS`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TagesgewichteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Stored; the days held afterwards",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Tagesgewichtsbestand"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cedar refused the action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`weight_fixed`: a day already has another weight",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "No values, too many, or a negative one",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error, with an `error_id` the log carries",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/timeseries/{malo_id}": {
       "get": {
         "tags": [
@@ -6473,6 +6616,24 @@
         },
         "additionalProperties": false
       },
+      "Gewichtszeit": {
+        "type": "object",
+        "description": "An unbroken span of days, both ends included.",
+        "required": [
+          "von",
+          "bis"
+        ],
+        "properties": {
+          "bis": {
+            "type": "string",
+            "format": "date"
+          },
+          "von": {
+            "type": "string",
+            "format": "date"
+          }
+        }
+      },
       "Korrektur": {
         "type": "object",
         "description": "One retroactive correction of a stored interval (§ 147 Abs. 1 AO /\n§ 146 Abs. 4 AO, GoBD).",
@@ -7290,6 +7451,50 @@
           },
           "zustand": {
             "$ref": "#/components/schemas/Tageszustand"
+          }
+        }
+      },
+      "TagesgewichteRequest": {
+        "type": "object",
+        "description": "`PUT /api/v1/tagesgewichte/{sparte}` body.",
+        "required": [
+          "ab",
+          "werte"
+        ],
+        "properties": {
+          "ab": {
+            "type": "string",
+            "format": "date",
+            "description": "The day the first weight belongs to."
+          },
+          "werte": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "One weight per day on end. Only their ratio counts."
+          }
+        },
+        "additionalProperties": false
+      },
+      "Tagesgewichtsbestand": {
+        "type": "object",
+        "description": "The days of a Sparte that have a weight.",
+        "required": [
+          "sparte",
+          "zeiten"
+        ],
+        "properties": {
+          "sparte": {
+            "type": "string",
+            "description": "`STROM` or `GAS`."
+          },
+          "zeiten": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Gewichtszeit"
+            },
+            "description": "Unbroken spans of days, oldest first."
           }
         }
       },

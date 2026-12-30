@@ -32,15 +32,16 @@ pub enum EdmError {
 
     /// A billable interval runs across an edge of the requested period.
     ///
-    /// Its energy belongs to both sides in a proportion no reading states, and
-    /// edmd holds no Standardlastprofil values to delimit it with. § 118 Abs. 55
-    /// Satz 5 EnWG rules out a split by days: „dabei sind jahreszeitliche
+    /// Its energy belongs to both sides in a proportion no reading states, and a
+    /// day of it has no Tagesgewicht to divide it by. § 118 Abs. 55 Satz 5 EnWG
+    /// rules out a split by days alone: „dabei sind jahreszeitliche
     /// Verbrauchsschwankungen auf der Grundlage der maßgeblichen Erfahrungswerte
     /// angemessen zu berücksichtigen" (BGBl. 2026 I Nr. 393, Art. 17). Answering
     /// with the whole value bills one side for the other's energy.
     #[error(
         "MaLo {malo_id}: the interval {interval_from} – {interval_to} crosses an edge of the \
-         period {period_from}..{period_to}, and no reading divides it"
+         period {period_from}..{period_to}; no reading divides it, and not every day of it has a \
+         weight (PUT /api/v1/tagesgewichte/{{sparte}})"
     )]
     IntervalCrossesPeriod {
         malo_id: String,

@@ -1521,7 +1521,7 @@ export const en: Katalog = {
       NO_METER_DATA:
         "Meter readings for the period are missing — request them from the Messstellenbetreiber.",
       METER_INTERVAL_CROSSES_PERIOD:
-        "A meter reading runs across the edge of the period. Add a meter reading or a substitute value for that day.",
+        "A meter reading runs across the edge of the period. Add a meter reading or a substitute value for that day, or store daily weights: the consumption is then divided by calculation.",
       INCOMPLETE_METER_DATA: "The meter readings have gaps — check the missing days.",
       AMBIGUOUS_SUPPLY_PERIOD:
         "Two contract components of the same Lieferant cover the period. Reconcile the contracts and retry the run.",
@@ -1566,7 +1566,7 @@ export const en: Katalog = {
     begruendung_required: "Sending another command than proposed needs a reason.",
     command_not_allowed: "This command is not allowed for the Klärfall.",
     interval_crosses_period:
-      "A meter reading runs across the edge of the period. Add a meter reading or a substitute value for that day.",
+      "A meter reading runs across the edge of the period. Add a meter reading or a substitute value for that day, or store daily weights: the consumption is then divided by calculation.",
     makod_refused:
       "Market communication does not accept this information. The reason is under “Details”.",
     no_correction: "The Prozessüberwachung proposes no correction for this Klärfall.",

@@ -13,8 +13,12 @@
 
 use std::collections::BTreeSet;
 
-use mako_mabis::{BilanzierungsgebietId, BilanzkreisId, MaloZeitreihentyp, SzrKombination};
-use mako_markt::repository::BilanzierungszuordnungRecord;
+use mako_mabis::{
+    Bezugseinheit, BilanzierungsgebietId, BilanzkreisId, MaloZeitreihentyp, Normierung,
+    SzrKombination,
+};
+use mako_markt::repository::{Bezugsmenge, BilanzierungszuordnungRecord};
+use rust_decimal::Decimal;
 use time::OffsetDateTime;
 
 /// A span one Marktlokation contributes to one series, `[von, bis)`.
@@ -26,6 +30,62 @@ pub struct Anteil {
     pub von: OffsetDateTime,
     /// End of the span, exclusive.
     pub bis: OffsetDateTime,
+    /// What the energy is formed from where the series is balanced on profiles;
+    /// `None` for one summed from the Lastgang.
+    pub profil: Option<Profilbezug>,
+}
+
+/// What a profile Marktlokation is balanced on (BK6-24-174 Anlage 3
+/// Kap. 6.1.1): a normiertes Profil and the quantity agreed for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Profilbezug {
+    /// The Code des normierten Profils.
+    pub bezeichnung: String,
+    jahresverbrauchsprognose: Option<Bezugsmenge>,
+    temperatur_arbeit: Option<Bezugsmenge>,
+}
+
+impl Profilbezug {
+    fn aus(row: &BilanzierungszuordnungRecord) -> Result<Self, String> {
+        let [bezeichnung] = row.profile.as_slice() else {
+            return Err(format!(
+                "marktd's Bilanzierung names {} Lastprofile, not one",
+                row.profile.len()
+            ));
+        };
+        Ok(Self {
+            bezeichnung: bezeichnung.clone(),
+            jahresverbrauchsprognose: row.jahresverbrauchsprognose.clone(),
+            temperatur_arbeit: row.temperatur_arbeit.clone(),
+        })
+    }
+
+    /// The quantity a profile normalised as `normierung` is multiplied with.
+    ///
+    /// # Errors
+    ///
+    /// marktd holds none, a negative one, or one in another unit: kWh and kWh/K
+    /// differ by more than a hundredfold and look alike as numbers.
+    pub fn menge(&self, normierung: Normierung) -> Result<Decimal, String> {
+        let (name, menge) = match normierung {
+            Normierung::Synthetisch | Normierung::Analytisch => {
+                ("jahresverbrauchsprognose", &self.jahresverbrauchsprognose)
+            }
+            _ => ("temperaturArbeit", &self.temperatur_arbeit),
+        };
+        let einheit: Bezugseinheit = normierung.einheit();
+        match menge {
+            None => Err(format!("marktd's Bilanzierung states no {name}")),
+            Some(m) if m.einheit != einheit.as_str() => Err(format!(
+                "{name} is stated in {}, and profile {} is multiplied with {}",
+                m.einheit,
+                self.bezeichnung,
+                einheit.as_str()
+            )),
+            Some(m) if m.wert < Decimal::ZERO => Err(format!("{name} is negative: {}", m.wert)),
+            Some(m) => Ok(m.wert),
+        }
+    }
 }
 
 /// Where a Marktlokation's month goes.
@@ -44,7 +104,7 @@ pub struct MaloZuordnung {
 
 /// What one Bilanzierung says about the series.
 enum Stand {
-    Netzbetreiber(SzrKombination),
+    Netzbetreiber(SzrKombination, Option<Profilbezug>),
     Uenb,
     Ruhend,
 }
@@ -75,22 +135,21 @@ fn stand(row: &BilanzierungszuordnungRecord) -> Result<Stand, String> {
         .ok_or("marktd names no Zeitreihentyp")?;
     let zeitreihentyp = MaloZeitreihentyp::from_code(zrt)
         .ok_or_else(|| format!("Zeitreihentyp {zrt} does not name one type of BK-SZR"))?;
-    // The normalised profile times the Jahresverbrauchsprognose, not the
-    // readings: summed from the meter, the Bilanzkreis settles on energy the
+    // The normalised profile times the agreed quantity, not the readings: summed
+    // from the meter, the Bilanzkreis settles on energy the
     // Mehr-/Mindermengenabrechnung settles a second time.
-    if zeitreihentyp.ist_profilbasiert() {
-        return Err(format!(
-            "Zeitreihentyp {zeitreihentyp} is balanced on its profile, not on readings \
-             (BK6-24-174 Anlage 3 Kap. 6.1.1), and mako holds no profile energy to file"
-        ));
-    }
-    Ok(Stand::Netzbetreiber(SzrKombination {
+    let profil = zeitreihentyp
+        .ist_profilbasiert()
+        .then(|| Profilbezug::aus(row))
+        .transpose()?;
+    let kombination = SzrKombination {
         bilanzierungsgebiet_id: BilanzierungsgebietId::new(gebiet)
             .map_err(|e| format!("Bilanzierungsgebiet {gebiet}: {e}"))?,
         bilanzkreis_id: BilanzkreisId::new(kreis)
             .map_err(|e| format!("Bilanzkreis {kreis}: {e}"))?,
         zeitreihentyp,
-    }))
+    };
+    Ok(Stand::Netzbetreiber(kombination, profil))
 }
 
 /// Split `[von, bis)` over the Bilanzierungen `rows` of one Marktlokation.
@@ -140,12 +199,15 @@ pub fn zuordnen(
         match stand(row)? {
             Stand::Uenb => out.uenb = true,
             Stand::Ruhend => out.ruhend = true,
-            Stand::Netzbetreiber(kombination) => match out.anteile.last_mut() {
-                Some(a) if a.bis == ab && a.kombination == kombination => a.bis = ende,
+            Stand::Netzbetreiber(kombination, profil) => match out.anteile.last_mut() {
+                Some(a) if a.bis == ab && a.kombination == kombination && a.profil == profil => {
+                    a.bis = ende;
+                }
                 _ => out.anteile.push(Anteil {
                     kombination,
                     von: ab,
                     bis: ende,
+                    profil,
                 }),
             },
         }
@@ -178,7 +240,73 @@ mod tests {
             bilanzkreis: Some(bk.to_owned()),
             zeitreihentyp: Some(zrt.to_owned()),
             aggregationszustaendigkeit: Some(zustaendig.to_owned()),
+            nb_mp_id: None,
+            profile: Vec::new(),
+            jahresverbrauchsprognose: None,
+            temperatur_arbeit: None,
         }
+    }
+
+    fn menge(wert: i64, einheit: &str) -> Option<Bezugsmenge> {
+        Some(Bezugsmenge {
+            wert: Decimal::from(wert),
+            einheit: einheit.to_owned(),
+        })
+    }
+
+    /// The Jahresverbrauchsprognose changes „nur zum ersten eines Monats“, but a
+    /// new customer brings another one on any day: each quantity counts for its
+    /// own days.
+    #[test]
+    fn another_prognose_in_the_same_series_is_another_span() {
+        let (von, bis) = monat();
+        let mitte = mako_fristen::berlin_midnight(date!(2026 - 03 - 15));
+        let mut alt = row(BK_A, "SLS", NB);
+        alt.profile = vec!["H25".to_owned()];
+        alt.jahresverbrauchsprognose = menge(3_500, "KWH");
+        let mut neu = alt.clone();
+        alt.bilanzierungsende = Some(mitte);
+        neu.bilanzierungsbeginn = mitte;
+        neu.jahresverbrauchsprognose = menge(2_000, "KWH");
+        let z = zuordnen(&[alt, neu], von, bis).expect("assigned");
+        let mengen: Vec<_> = z
+            .anteile
+            .iter()
+            .map(|a| {
+                let p = a.profil.as_ref().expect("on a profile");
+                (a.von, p.menge(Normierung::Synthetisch).expect("stated"))
+            })
+            .collect();
+        assert_eq!(
+            mengen,
+            [(von, Decimal::from(3_500)), (mitte, Decimal::from(2_000))]
+        );
+    }
+
+    /// A quantity in another unit scales the customer's whole month.
+    #[test]
+    fn a_quantity_is_read_only_in_the_unit_of_its_procedure() {
+        let mut r = row(BK_A, "TLS", NB);
+        r.profile = vec!["HZ0".to_owned()];
+        r.jahresverbrauchsprognose = menge(3_500, "KWH");
+        r.temperatur_arbeit = menge(12, "KWHK");
+        let p = Profilbezug::aus(&r).expect("one profile");
+        assert_eq!(p.menge(Normierung::Profilschar), Ok(Decimal::from(12)));
+        assert!(p.menge(Normierung::AnhangD).is_err());
+        r.temperatur_arbeit = menge(-1, "KWHK");
+        assert!(
+            Profilbezug::aus(&r)
+                .unwrap()
+                .menge(Normierung::Profilschar)
+                .is_err()
+        );
+        r.temperatur_arbeit = None;
+        assert!(
+            Profilbezug::aus(&r)
+                .unwrap()
+                .menge(Normierung::Profilschar)
+                .is_err()
+        );
     }
 
     const NB: &str = "VERTEILNETZBETREIBER";
@@ -278,7 +406,7 @@ mod tests {
             }),
             ("Zeitreihentyp", |r| r.zeitreihentyp = None),
             ("SLS_TLS", |r| r.zeitreihentyp = Some("SLS_TLS".into())),
-            ("profile", |r| r.zeitreihentyp = Some("SLS".into())),
+            ("Lastprofile", |r| r.zeitreihentyp = Some("SLS".into())),
             ("aggregation", |r| r.aggregationszustaendigkeit = None),
             ("aggregation", |r| {
                 r.aggregationszustaendigkeit = Some("UNBEKANNT".into());

@@ -19,12 +19,13 @@ use mako_service::cedar::{CedarEnforcer, CedarPrincipal};
 
 const POLICY: &str = include_str!("../../../policies/netzbilanzd.cedar");
 const SERVER: &str = include_str!("../../../src/mabis/server.rs");
+const HANDLERS: [&str; 2] = [SERVER, include_str!("../../../src/mabis/normprofil.rs")];
 
 const TENANT: &str = "9900357000004";
 
 /// Whether `action` is one of the MaBiS module's.
 fn is_mabis(action: &str) -> bool {
-    action.ends_with("-mabis-run") || action == "record-biko-response"
+    action.contains("-mabis-") || action == "record-biko-response"
 }
 
 /// MaBiS actions named in a `permit` head, ignoring comment lines.
@@ -56,11 +57,12 @@ fn permitted_actions() -> Vec<String> {
 fn checked_actions() -> Vec<String> {
     let needle = "authorize(&cedar, &claims, \"";
     let mut out = Vec::new();
-    let mut rest = SERVER;
-    while let Some(i) = rest.find(needle) {
-        rest = &rest[i + needle.len()..];
-        let Some(end) = rest.find('"') else { break };
-        out.push(rest[..end].to_owned());
+    for mut rest in HANDLERS {
+        while let Some(i) = rest.find(needle) {
+            rest = &rest[i + needle.len()..];
+            let Some(end) = rest.find('"') else { break };
+            out.push(rest[..end].to_owned());
+        }
     }
     out.sort();
     out.dedup();
@@ -72,13 +74,13 @@ fn checked_actions() -> Vec<String> {
 fn the_parses_are_not_vacuous() {
     assert_eq!(
         permitted_actions().len(),
-        3,
+        4,
         "policy actions: {:?}",
         permitted_actions()
     );
     assert_eq!(
         checked_actions().len(),
-        3,
+        4,
         "checked actions: {:?}",
         checked_actions()
     );
@@ -143,19 +145,26 @@ fn principal(tenant: &str, roles: &[&str]) -> CedarPrincipal {
     }
 }
 
-/// The policy decides the three powers as three: the NB files, any role
+/// The policy decides the powers apart: the NB files and writes the
+/// profiles a filing is formed from, any role
 /// of the tenant reads and records, and nobody of another tenant does anything.
 #[test]
 fn the_policy_grants_each_power_to_whom_it_belongs() {
     let cedar = CedarEnforcer::from_policy_str(POLICY).expect("netzbilanzd.cedar parses");
     let allowed = |p: &CedarPrincipal, action: &str| cedar.check(p, action, TENANT).is_ok();
 
-    assert!(allowed(&principal(TENANT, &["NB"]), "trigger-mabis-run"));
+    for action in ["trigger-mabis-run", "write-mabis-profil"] {
+        assert!(allowed(&principal(TENANT, &["NB"]), action), "{action}");
+    }
     for roles in [&["LF"][..], &["MSB"], &["ESA"], &["UENB"]] {
         let p = principal(TENANT, roles);
         assert!(
             !allowed(&p, "trigger-mabis-run"),
             "{roles:?} has no standing to file a Summenzeitreihe"
+        );
+        assert!(
+            !allowed(&p, "write-mabis-profil"),
+            "{roles:?} does not form the Netzbetreiber's profiles"
         );
         assert!(allowed(&p, "read-mabis-run"), "{roles:?} reads run state");
         assert!(
@@ -167,6 +176,7 @@ fn the_policy_grants_each_power_to_whom_it_belongs() {
     let fremd = principal("9900012345678", &["NB", "UENB"]);
     for action in [
         "trigger-mabis-run",
+        "write-mabis-profil",
         "read-mabis-run",
         "record-biko-response",
     ] {

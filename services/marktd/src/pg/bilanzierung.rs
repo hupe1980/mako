@@ -3,7 +3,7 @@
 
 use mako_markt::{
     error::MdmError,
-    repository::{BilanzierungRecord, BilanzierungszuordnungRecord},
+    repository::{Bezugsmenge, BilanzierungRecord, BilanzierungszuordnungRecord},
 };
 use sqlx::{PgPool, Row, postgres::PgRow};
 use time::OffsetDateTime;
@@ -219,17 +219,18 @@ impl PgBilanzierungRepository {
                   SELECT b.malo_id, m.bilanzierungsgebiet, b.bilanzierungsbeginn,
                          b.bilanzierungsende, b.bilanzkreis,
                          b.data->>'zeitreihentyp' AS zeitreihentyp,
-                         b.aggregationszustaendigkeit,
+                         b.aggregationszustaendigkeit, g.nb_mp_id, b.data,
                          dense_rank() OVER (ORDER BY b.malo_id) AS rang
                   FROM bilanzierungen b
                   JOIN malo m ON m.malo_id = b.malo_id AND m.sparte = 'STROM'
+                  LEFT JOIN malo_grid g ON g.malo_id = b.malo_id AND g.tenant = b.tenant
                   WHERE b.tenant = $1
                     AND b.bilanzierungsbeginn < $3
                     AND (b.bilanzierungsende IS NULL OR b.bilanzierungsende > $2)
                     AND ($4::text IS NULL OR b.malo_id > $4)
               )
               SELECT malo_id, bilanzierungsgebiet, bilanzierungsbeginn, bilanzierungsende,
-                     bilanzkreis, zeitreihentyp, aggregationszustaendigkeit
+                     bilanzkreis, zeitreihentyp, aggregationszustaendigkeit, nb_mp_id, data
               FROM im_zeitraum
               WHERE rang <= $5
               ORDER BY malo_id, bilanzierungsbeginn",
@@ -244,6 +245,9 @@ impl PgBilanzierungRepository {
         .map_err(|e| MdmError::Internal(e.to_string()))?;
         rows.iter()
             .map(|row| {
+                let bo: rubo4e::current::Bilanzierung =
+                    serde_json::from_value(row.try_get("data")?)
+                        .map_err(|e| sqlx::Error::Decode(Box::new(e)))?;
                 Ok(BilanzierungszuordnungRecord {
                     malo_id: row.try_get("malo_id")?,
                     bilanzierungsgebiet: row.try_get("bilanzierungsgebiet")?,
@@ -252,6 +256,21 @@ impl PgBilanzierungRepository {
                     bilanzkreis: row.try_get("bilanzkreis")?,
                     zeitreihentyp: row.try_get("zeitreihentyp")?,
                     aggregationszustaendigkeit: row.try_get("aggregationszustaendigkeit")?,
+                    nb_mp_id: row.try_get("nb_mp_id")?,
+                    profile: bo
+                        .lastprofil
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter_map(|p| p.bezeichnung)
+                        .collect(),
+                    jahresverbrauchsprognose: bo
+                        .jahresverbrauchsprognose
+                        .as_ref()
+                        .and_then(Bezugsmenge::from_bo4e),
+                    temperatur_arbeit: bo
+                        .temperatur_arbeit
+                        .as_ref()
+                        .and_then(Bezugsmenge::from_bo4e),
                 })
             })
             .collect::<Result<Vec<_>, sqlx::Error>>()

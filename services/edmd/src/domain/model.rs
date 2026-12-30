@@ -1073,6 +1073,11 @@ pub struct MeterBillingPeriod {
     pub zaehlerstand_ende: Option<Decimal>,
     /// Worst quality flag across all reads contributing to this summary.
     pub quality: QualityFlag,
+    /// Whether an interval crossing an edge of the period was divided there by
+    /// the Tagesgewichte (§ 12 Abs. 2 StromGVV / GasGVV). The Zählerstand at
+    /// that edge is then computed, not read.
+    #[serde(default)]
+    pub abgegrenzt: bool,
     /// Who obtained the period's readings — set only when every billable
     /// reading states the same origin, `null` otherwise. The § 40 Abs. 2 Nr. 6
     /// EnWG Ablesungsart is read from it.
@@ -1454,6 +1459,7 @@ mod messtyp_wire_tests {
             zaehlerstand_anfang: None,
             zaehlerstand_ende: None,
             quality: QualityFlag::Measured,
+            abgegrenzt: false,
             ablesung_herkunft: None,
             lastprofil: None,
             profil_typ: None,

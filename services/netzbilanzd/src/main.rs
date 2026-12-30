@@ -33,6 +33,8 @@
 //! | `POST` | `/api/v1/mabis/sync` | File the BK-SZR of a month (MSCONS 13003) with the BIKO |
 //! | `GET`  | `/api/v1/mabis/runs[/{id}]` | Submission runs, one series per Bilanzkreis and Zeitreihentyp |
 //! | `PUT`  | `/api/v1/mabis/runs/{id}/retry` | Retry a failed run under a new version |
+//! | `PUT`  | `/api/v1/mabis/profile/{bezeichnung}` | Store a version of a normiertes Profil |
+//! | `GET`  | `/api/v1/mabis/profile` | The normierte Profile and the months each holds |
 //! | `POST` | `/api/v1/mabis/datenstatus` | Record the BIKO's Datenstatus (IFTSTA 21003) |
 //! | `POST` | `/api/v1/mabis/pruefmitteilung` | Record a Prüfmitteilung (IFTSTA 21003) |
 //! | `GET`  | `/api/v1/mabis/korrekturbedarf` | Open negative Prüfmitteilungen |

@@ -96,6 +96,7 @@ pub(crate) async fn enrich_gas_meter(
                 zaehlerstand_von,
                 zaehlerstand_bis,
                 is_estimated,
+                abgegrenzt,
                 coverage_pct,
             })) => {
                 meter.kwh_hs = kwh_hs;
@@ -115,6 +116,7 @@ pub(crate) async fn enrich_gas_meter(
                     meter.zaehlerstand_bis = zaehlerstand_bis;
                 }
                 meter.is_estimated |= is_estimated;
+                meter.abgegrenzt |= abgegrenzt;
                 meter.coverage_pct = coverage_pct;
                 enriched_from_edmd_period = true;
             }
@@ -290,8 +292,8 @@ fn billing_period_refused(err: &anyhow::Error) -> BillingError {
                 "METER_INTERVAL_CROSSES_PERIOD",
                 format!(
                     "MaLo {}: the reading interval {} – {} crosses an edge of {}..{}. Store a \
-                     reading at that date, or bill each side as its own period with its own \
-                     metered quantity",
+                     reading at that date, or a weight for every day of the interval, and edmd \
+                     divides it (PUT /api/v1/tagesgewichte/{{sparte}})",
                     field("malo_id"),
                     field("interval_from"),
                     field("interval_to"),

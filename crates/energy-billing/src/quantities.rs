@@ -67,7 +67,8 @@ pub enum Ablesungsart {
     /// Self-reported by the customer (Selbstablesung).
     Kundenselbstablesung,
     /// Estimated under § 40a Abs. 2 EnWG, or an Ersatzwert taken over under
-    /// § 40a Abs. 1 Satz 1 Nr. 1 EnWG.
+    /// § 40a Abs. 1 Satz 1 Nr. 1 EnWG, or computed at a price change between two
+    /// readings (§ 12 Abs. 2 StromGVV / GasGVV).
     Rechnerisch,
 }
 
@@ -140,8 +141,9 @@ pub struct MeterInput {
     /// there is any consumption to price.
     ///
     /// Stated on the invoice beside the readings themselves. `Rechnerisch`
-    /// implies [`Self::is_estimated`]; the two are kept separate because a
-    /// caller that knows only "this is an estimate" can still say so.
+    /// goes with [`Self::is_estimated`] or [`Self::abgegrenzt`]; they are kept
+    /// separate because a caller that knows only "this is an estimate" can
+    /// still say so.
     #[serde(default)]
     pub ablesungsart: Ablesungsart,
 
@@ -155,6 +157,12 @@ pub struct MeterInput {
     /// und optisch besonders hervorgehobenem Hinweis".
     #[serde(default)]
     pub is_estimated: bool,
+
+    /// `true` when the quantity is the part of a reading interval that lies in
+    /// this period, divided by days and season (§ 12 Abs. 2 StromGVV). The
+    /// interval was metered; the Zählerstand at the dividing date is computed.
+    #[serde(default)]
+    pub abgegrenzt: bool,
 
     /// `true` when the meter was replaced during this billing period (Zählerwechsel).
     ///
@@ -242,6 +250,10 @@ pub struct GasMeterInput {
     /// correction once a real reading arrives.
     #[serde(default)]
     pub is_estimated: bool,
+    /// The quantity is the part of a reading interval that lies in this period,
+    /// divided by days and season (§ 12 Abs. 2 GasGVV).
+    #[serde(default)]
+    pub abgegrenzt: bool,
 }
 
 /// Reason a metered water volume did not reach the sewer.

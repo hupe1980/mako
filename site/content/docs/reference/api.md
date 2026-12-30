@@ -25,12 +25,12 @@ typed tools as `mako-mcp-surface`.
 | `accountingd` | accountingd — Customer Account Ledger | 81 | [`accountingd.json`](https://hupe1980.github.io/mako/api/accountingd.json) | [guide](@/docs/services/accountingd.md) |
 | `agentd` | agentd — Advisory Agent Plane | 10 | [`agentd.json`](https://hupe1980.github.io/mako/api/agentd.json) | [guide](@/docs/services/agentd.md) |
 | `billingd` | billingd — multi-product billing | 37 | [`billingd.json`](https://hupe1980.github.io/mako/api/billingd.json) | [guide](@/docs/services/billingd.md) |
-| `edmd` | edmd — Energiedatenmanagement | 73 | [`edmd.json`](https://hupe1980.github.io/mako/api/edmd.json) | [guide](@/docs/services/edmd.md) |
+| `edmd` | edmd — Energiedatenmanagement | 75 | [`edmd.json`](https://hupe1980.github.io/mako/api/edmd.json) | [guide](@/docs/services/edmd.md) |
 | `einsd` | einsd — EEG/KWKG feed-in settlement | 41 | [`einsd.json`](https://hupe1980.github.io/mako/api/einsd.json) | [guide](@/docs/services/einsd.md) |
 | `invoicd` | invoicd — INVOIC check and settlement | 22 | [`invoicd.json`](https://hupe1980.github.io/mako/api/invoicd.json) | [guide](@/docs/services/invoicd.md) |
 | `makod` | makod — MaKo process engine | 23 | [`makod.json`](https://hupe1980.github.io/mako/api/makod.json) | [guide](@/docs/services/makod.md) |
 | `marktd` | marktd — Master Data Manager | 138 | [`marktd.json`](https://hupe1980.github.io/mako/api/marktd.json) | [guide](@/docs/services/marktd.md) |
-| `netzbilanzd` | netzbilanzd — Netzbilanzierung and Netzabrechnung | 55 | [`netzbilanzd.json`](https://hupe1980.github.io/mako/api/netzbilanzd.json) | [guide](@/docs/services/netzbilanzd.md) |
+| `netzbilanzd` | netzbilanzd — Netzbilanzierung and Netzabrechnung | 57 | [`netzbilanzd.json`](https://hupe1980.github.io/mako/api/netzbilanzd.json) | [guide](@/docs/services/netzbilanzd.md) |
 | `outputd` | outputd — document delivery evidence | 1 | [`outputd.json`](https://hupe1980.github.io/mako/api/outputd.json) | [guide](@/docs/services/outputd.md) |
 | `portald` | portald — Customer Portal | 18 | [`portald.json`](https://hupe1980.github.io/mako/api/portald.json) | [guide](@/docs/services/portald.md) |
 | `processd` | processd — process decisions | 53 | [`processd.json`](https://hupe1980.github.io/mako/api/processd.json) | [guide](@/docs/services/processd.md) |

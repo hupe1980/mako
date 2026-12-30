@@ -1566,7 +1566,7 @@ export const de = {
       NO_METER_DATA:
         "Für den Zeitraum fehlen Messwerte — fordere sie beim Messstellenbetreiber an.",
       METER_INTERVAL_CROSSES_PERIOD:
-        "Ein Messwert reicht über die Grenze des Zeitraums hinaus. Trag für diesen Tag einen Zählerstand oder einen Ersatzwert nach.",
+        "Ein Messwert reicht über die Grenze des Zeitraums hinaus. Trag für diesen Tag einen Zählerstand oder einen Ersatzwert nach, oder hinterlege Tagesgewichte: Dann wird der Verbrauch rechnerisch aufgeteilt.",
       INCOMPLETE_METER_DATA: "Die Messwerte sind lückenhaft — prüf die fehlenden Tage.",
       AMBIGUOUS_SUPPLY_PERIOD:
         "Zwei Vertragskomponenten desselben Lieferanten decken den Zeitraum ab. Kläre die Zuordnung und starte den Lauf erneut.",
@@ -1618,7 +1618,7 @@ export const de = {
       "Für einen anderen Befehl als den vorgeschlagenen braucht es eine Begründung.",
     command_not_allowed: "Dieser Befehl ist für den Klärfall nicht erlaubt.",
     interval_crosses_period:
-      "Ein Messwert reicht über die Grenze des Zeitraums hinaus. Trag für diesen Tag einen Zählerstand oder einen Ersatzwert nach.",
+      "Ein Messwert reicht über die Grenze des Zeitraums hinaus. Trag für diesen Tag einen Zählerstand oder einen Ersatzwert nach, oder hinterlege Tagesgewichte: Dann wird der Verbrauch rechnerisch aufgeteilt.",
     makod_refused:
       "Die Marktkommunikation nimmt diese Angaben nicht an. Den Grund findest du unter „Details“.",
     no_correction: "Für diesen Klärfall schlägt die Prozessüberwachung keine Korrektur vor.",

@@ -4478,6 +4478,59 @@ fn is_estimated_meter_produces_info_position() {
     );
 }
 
+/// A quantity divided between two readings names the method and its § 12 Abs. 2
+/// GVV. It is no estimate: „Korrektur nach realer Ablesung" promises a
+/// correction the metered total rules out.
+#[test]
+fn a_divided_quantity_states_how_it_was_divided() {
+    let strom = Quantities {
+        electricity: Some(MeterInput {
+            arbeitsmenge_kwh: dec!(1380),
+            abgegrenzt: true,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let gas = Quantities {
+        gas: Some(GasMeterInput {
+            kwh_hs: Some(dec!(1380)),
+            abgegrenzt: true,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    for (sparte, preis, quantities, norm) in [
+        (
+            "STROM",
+            "arbeitspreis_ct_per_kwh",
+            strom,
+            "§ 12 Abs. 2 StromGVV",
+        ),
+        (
+            "GAS",
+            "gas_arbeitspreis_ct_per_kwh_hs",
+            gas,
+            "§ 12 Abs. 2 GasGVV",
+        ),
+    ] {
+        let tariff: Product = serde_json::from_value(serde_json::json!({
+            "category": sparte, preis: "30.0",
+        }))
+        .unwrap();
+        let invoice = bill(&tariff, quantities);
+        invoice.assert_valid();
+        let hinweis: Vec<_> = invoice.positions_by_tag("abgrenzung").collect();
+        assert_eq!(hinweis.len(), 1, "{sparte}");
+        assert_eq!(hinweis[0].legal_basis.as_deref(), Some(norm));
+        assert!(!hinweis[0].description.contains("  "), "{sparte}");
+        assert_eq!(
+            invoice.positions_by_tag("schatzwert").count(),
+            0,
+            "{sparte}"
+        );
+    }
+}
+
 #[test]
 fn zaehler_replaced_produces_info_position() {
     let tariff: Product = serde_json::from_str(

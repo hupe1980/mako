@@ -46,12 +46,15 @@
 //                            — the quarter's figures the VNB publishes
 //   "compute-ausfallarbeit"— POST /api/v1/redispatch/ausfallarbeit/* — the
 //                            stateless BilAReM Kap.-3 calculators
-//   "read-mabis-run"       — GET  /api/v1/mabis/runs[/{id}], /korrekturbedarf
+//   "read-mabis-run"       — GET  /api/v1/mabis/runs[/{id}], /korrekturbedarf,
+//                            /profile
 //   "record-biko-response" — POST /api/v1/mabis/datenstatus, /pruefmitteilung —
 //                            records an inbound IFTSTA; files nothing
 //   "trigger-mabis-run"    — POST /api/v1/mabis/sync, PUT /runs/{id}/retry —
 //                            files a binding Summenzeitreihe (MSCONS 13003)
 //                            with the BIKO
+//   "write-mabis-profil"   — PUT  /api/v1/mabis/profile/{bezeichnung} — the
+//                            normiertes Profil the BK-SZR is formed from
 //   "manage-subscription"  — /api/v1/webhooks/endpoints[/{id}[/…]] and
 //                            /api/v1/webhooks/deliveries/{id}/replay (the
 //                            shared `mako_service::subscriptions` routes)
@@ -148,8 +151,8 @@ permit(
 
 // ── MaBiS ─────────────────────────────────────────────────────────────────────
 // A MaBiS submission is a binding filing to the BIKO under BK6-24-174 Anlage 3:
-// it settles the balance group and cannot be withdrawn once acked. The three
-// grants below are three different powers, and the middle one is not the
+// it settles the balance group and cannot be withdrawn once acked. The four
+// grants below are four different powers, and the middle one is not the
 // first.
 //
 // Reading run state is authorised within the tenant. Run history discloses
@@ -181,6 +184,18 @@ permit(
 permit(
     principal,
     action == Action::"trigger-mabis-run",
+    resource
+) when {
+    context.principal_tenant == context.resource_tenant &&
+    context.principal_roles.contains("NB")
+};
+
+// Storing a normiertes Profil: the NB alone, which forms and versions it
+// (Kap. 6.1). Its values scale every Marktlokation balanced on it, so writing
+// one is as good as writing the filing.
+permit(
+    principal,
+    action == Action::"write-mabis-profil",
     resource
 ) when {
     context.principal_tenant == context.resource_tenant &&

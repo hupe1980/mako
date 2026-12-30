@@ -50,6 +50,7 @@ EDMD_CONFIG=deploy/demo/edmd.toml cargo run -p edmd -- --check-config
 | `POST /api/v1/meter-reads/{rlm,gas,iot}/{malo_id}`, `/{malo_id}/bulk`, `/{malo_id}/substitute` | direct ingest and Ersatzwerte |
 | `GET /api/v1/energy/{malo_id}` | the canonical register-projected series |
 | `GET /api/v1/lastgang/{malo_id}`, `/zeitreihe/{malo_id}`, `/billing-period/{malo_id}` | raw and billing reads |
+| `PUT /api/v1/tagesgewichte/{sparte}` | the daily weights an interval is divided by at a price change (§ 12 Abs. 2 StromGVV / GasGVV) |
 | `/api/v1/zaehlerstandsgang/{malo_id}` | Zählerstandsgang |
 | `GET /api/v1/sharing/{community_id}/allocation`, `/api/v1/sharing/participants/{malo_id}/allocation` | community and participant shares for a complete quarter-hour window, optionally scoped to the contracted plant |
 | `/api/v1/reading-orders` | Ablesesteuerung |

@@ -94,6 +94,7 @@ pub mod clearingliste;
 pub mod fristen;
 pub mod ids;
 pub mod listenabgleich;
+pub mod normprofil;
 pub mod profile;
 pub mod summenzeitreihe;
 pub mod zeitreihen;
@@ -136,6 +137,7 @@ pub use zeitreihentyp::{Energierichtung, MaloZeitreihentyp};
 // Canonical balance-group topology IDs (defined in `ids`).
 pub use anforderung::{ABLEHNUNG_PID, all_pids as anforderung_pids};
 pub use ids::{BilanzierungsgebietId, BilanzkreisId, InvalidMabisZaehlpunkt, MabisZaehlpunktId};
+pub use normprofil::{Bezugseinheit, Normierung, NormierungError, in_monate, viertelstunden};
 pub use profile::{
     Bilanzierungsverfahren, ERSTLIEFERUNG_WERKTAGE, MabisProfilWorkflow, PROFIL_PIDS,
     ProfilCommand, ProfilData, ProfilEvent, ProfilState, Profilart, REKLAMATION_EBD,
@@ -144,7 +146,7 @@ pub use profile::{
 };
 pub use summenzeitreihe::{
     MABIS_SLOT, MaloSeriesError, SlotResolutionError, SumInterval, Summenzeitreihe,
-    SummenzeitreiheBuilder, SzrKombination,
+    SummenzeitreiheBuilder, SzrKombination, summierbar,
 };
 pub use zp_lifecycle::{
     MabisZpLifecycleWorkflow, TAEGLICHE_AAUEZ_ENDE, WORKFLOW_NAME as ZP_LIFECYCLE_WORKFLOW_NAME,

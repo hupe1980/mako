@@ -13,7 +13,7 @@ dependencies = [
 
 [[package]]
 name = "accountingd"
-version = "0.61.0"
+version = "0.62.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -152,7 +152,7 @@ dependencies = [
 
 [[package]]
 name = "agentd"
-version = "0.61.0"
+version = "0.62.0"
 dependencies = [
  "agentplane",
  "anyhow",
@@ -235,7 +235,6 @@ checksum = "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860"
 dependencies = [
  "cfg-if",
  "const-random",
- "getrandom 0.3.4",
  "getrandom 0.4.4",
  "once_cell",
  "serde",
@@ -1536,7 +1535,7 @@ dependencies = [
 
 [[package]]
 name = "billingd"
-version = "0.61.0"
+version = "0.62.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -3807,7 +3806,7 @@ dependencies = [
 
 [[package]]
 name = "dvgw-edi"
-version = "0.61.0"
+version = "0.62.0"
 dependencies = [
  "edifact",
  "rust_decimal",
@@ -3883,7 +3882,7 @@ dependencies = [
 
 [[package]]
 name = "edi-energy"
-version = "0.61.0"
+version = "0.62.0"
 dependencies = [
  "criterion",
  "edifact",
@@ -3926,7 +3925,7 @@ dependencies = [
 
 [[package]]
 name = "edmd"
-version = "0.61.0"
+version = "0.62.0"
 dependencies = [
  "anyhow",
  "arrow",
@@ -3995,7 +3994,7 @@ dependencies = [
 
 [[package]]
 name = "eeg-billing"
-version = "0.61.0"
+version = "0.62.0"
 dependencies = [
  "billing",
  "eeg",
@@ -4011,7 +4010,7 @@ dependencies = [
 
 [[package]]
 name = "einsd"
-version = "0.61.0"
+version = "0.62.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -4145,7 +4144,7 @@ dependencies = [
 
 [[package]]
 name = "energy-api"
-version = "0.61.0"
+version = "0.62.0"
 dependencies = [
  "axum",
  "base64ct",
@@ -4176,7 +4175,7 @@ dependencies = [
 
 [[package]]
 name = "energy-billing"
-version = "0.61.0"
+version = "0.62.0"
 dependencies = [
  "abgaben",
  "billing",
@@ -4249,7 +4248,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5033,7 +5032,7 @@ dependencies = [
 
 [[package]]
 name = "grid-billing"
-version = "0.61.0"
+version = "0.62.0"
 dependencies = [
  "abgaben",
  "bilarem",
@@ -5456,7 +5455,7 @@ dependencies = [
 
 [[package]]
 name = "hydrogen-market-messages"
-version = "0.61.0"
+version = "0.62.0"
 dependencies = [
  "bigdecimal",
  "serde",
@@ -6053,7 +6052,7 @@ dependencies = [
 
 [[package]]
 name = "invoic-checker"
-version = "0.61.0"
+version = "0.62.0"
 dependencies = [
  "billing",
  "energy-billing",
@@ -6068,7 +6067,7 @@ dependencies = [
 
 [[package]]
 name = "invoicd"
-version = "0.61.0"
+version = "0.62.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -6124,7 +6123,7 @@ checksum = "3640c1c38b8e4e43584d8df18be5fc6b0aa314ce6ebf51b53313d4306cca8e46"
 dependencies = [
  "hermit-abi",
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6926,7 +6925,7 @@ dependencies = [
 
 [[package]]
 name = "mako-as4"
-version = "0.61.0"
+version = "0.62.0"
 dependencies = [
  "asx",
  "thiserror 2.0.27",
@@ -6934,7 +6933,7 @@ dependencies = [
 
 [[package]]
 name = "mako-conformance"
-version = "0.61.0"
+version = "0.62.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -6960,7 +6959,7 @@ dependencies = [
 
 [[package]]
 name = "mako-emob"
-version = "0.61.0"
+version = "0.62.0"
 dependencies = [
  "hex",
  "mako-engine",
@@ -6977,7 +6976,7 @@ dependencies = [
 
 [[package]]
 name = "mako-engine"
-version = "0.61.0"
+version = "0.62.0"
 dependencies = [
  "criterion",
  "futures-util",
@@ -7000,14 +6999,14 @@ dependencies = [
 
 [[package]]
 name = "mako-events"
-version = "0.61.0"
+version = "0.62.0"
 dependencies = [
  "cloudevents-kit",
 ]
 
 [[package]]
 name = "mako-fristen"
-version = "0.61.0"
+version = "0.62.0"
 dependencies = [
  "time",
  "time-tz",
@@ -7015,7 +7014,7 @@ dependencies = [
 
 [[package]]
 name = "mako-gabi-gas"
-version = "0.61.0"
+version = "0.62.0"
 dependencies = [
  "dvgw-edi",
  "mako-engine",
@@ -7031,7 +7030,7 @@ dependencies = [
 
 [[package]]
 name = "mako-geli-gas"
-version = "0.61.0"
+version = "0.62.0"
 dependencies = [
  "anyhow",
  "edi-energy",
@@ -7047,7 +7046,7 @@ dependencies = [
 
 [[package]]
 name = "mako-gpke"
-version = "0.61.0"
+version = "0.62.0"
 dependencies = [
  "anyhow",
  "edi-energy",
@@ -7066,7 +7065,7 @@ dependencies = [
 
 [[package]]
 name = "mako-invoic"
-version = "0.61.0"
+version = "0.62.0"
 dependencies = [
  "edi-energy",
  "edifact",
@@ -7083,7 +7082,7 @@ dependencies = [
 
 [[package]]
 name = "mako-mabis"
-version = "0.61.0"
+version = "0.62.0"
 dependencies = [
  "edi-energy",
  "mako-engine",
@@ -7101,7 +7100,7 @@ dependencies = [
 
 [[package]]
 name = "mako-markt"
-version = "0.61.0"
+version = "0.62.0"
 dependencies = [
  "edi-energy",
  "mako-engine",
@@ -7123,7 +7122,7 @@ dependencies = [
 
 [[package]]
 name = "mako-messkonzept"
-version = "0.61.0"
+version = "0.62.0"
 dependencies = [
  "billing",
  "eeg-billing",
@@ -7137,7 +7136,7 @@ dependencies = [
 
 [[package]]
 name = "mako-nbw"
-version = "0.61.0"
+version = "0.62.0"
 dependencies = [
  "mako-fristen",
  "rubo4e",
@@ -7149,7 +7148,7 @@ dependencies = [
 
 [[package]]
 name = "mako-pruefung"
-version = "0.61.0"
+version = "0.62.0"
 dependencies = [
  "edi-energy",
  "mako-fristen",
@@ -7164,7 +7163,7 @@ dependencies = [
 
 [[package]]
 name = "mako-redispatch"
-version = "0.61.0"
+version = "0.62.0"
 dependencies = [
  "bilarem",
  "mako-engine",
@@ -7176,7 +7175,7 @@ dependencies = [
 
 [[package]]
 name = "mako-seed"
-version = "0.61.0"
+version = "0.62.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -7194,7 +7193,7 @@ dependencies = [
 
 [[package]]
 name = "mako-service"
-version = "0.61.0"
+version = "0.62.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -7243,7 +7242,7 @@ dependencies = [
 
 [[package]]
 name = "mako-test-support"
-version = "0.61.0"
+version = "0.62.0"
 dependencies = [
  "sqlx 0.9.1",
  "testcontainers",
@@ -7254,7 +7253,7 @@ dependencies = [
 
 [[package]]
 name = "mako-wasm"
-version = "0.61.0"
+version = "0.62.0"
 dependencies = [
  "edi-energy",
  "edifact",
@@ -7273,7 +7272,7 @@ dependencies = [
 
 [[package]]
 name = "mako-wim"
-version = "0.61.0"
+version = "0.62.0"
 dependencies = [
  "anyhow",
  "edi-energy",
@@ -7291,7 +7290,7 @@ dependencies = [
 
 [[package]]
 name = "makod"
-version = "0.61.0"
+version = "0.62.0"
 dependencies = [
  "anyhow",
  "asx",
@@ -7362,7 +7361,7 @@ dependencies = [
 
 [[package]]
 name = "makotest-native"
-version = "0.61.0"
+version = "0.62.0"
 dependencies = [
  "edi-energy",
  "edifact",
@@ -7379,7 +7378,7 @@ dependencies = [
 
 [[package]]
 name = "marktd"
-version = "0.61.0"
+version = "0.62.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -7497,9 +7496,9 @@ dependencies = [
 
 [[package]]
 name = "meterstore"
-version = "0.27.0"
+version = "0.28.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2627c695f1563917136f1132073b727640aec7d43b0912d3f08af988724680f3"
+checksum = "5bbf1ab1f21f54e8ef4a4c47d3eaf23da66531af3a3015cf52613fbfd34295bc"
 dependencies = [
  "arrow",
  "async-stream",
@@ -7673,7 +7672,7 @@ checksum = "13d2233c9842d08cfe13f9eac96e207ca6a2ea10b80259ebe8ad0268be27d2af"
 
 [[package]]
 name = "netzbilanzd"
-version = "0.61.0"
+version = "0.62.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -7792,7 +7791,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -8408,7 +8407,7 @@ dependencies = [
 
 [[package]]
 name = "outputd"
-version = "0.61.0"
+version = "0.62.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -9097,7 +9096,7 @@ dependencies = [
 
 [[package]]
 name = "portald"
-version = "0.61.0"
+version = "0.62.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -9280,7 +9279,7 @@ dependencies = [
 
 [[package]]
 name = "processd"
-version = "0.61.0"
+version = "0.62.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -9347,7 +9346,7 @@ dependencies = [
 
 [[package]]
 name = "productd"
-version = "0.61.0"
+version = "0.62.0"
 dependencies = [
  "abgaben",
  "anyhow",
@@ -9677,7 +9676,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -9886,7 +9885,7 @@ dependencies = [
 
 [[package]]
 name = "redispatch-xml"
-version = "0.61.0"
+version = "0.62.0"
 dependencies = [
  "quick-xml 0.42.0",
  "serde",
@@ -10522,7 +10521,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -10861,9 +10860,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.157"
+version = "1.0.158"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
+checksum = "32677bed4724cf5acfc0a6e253be59bdf934239bd35e0e5f7c67966db69bf39a"
 dependencies = [
  "foldhash 0.2.0",
  "indexmap 2.15.0",
@@ -11805,7 +11804,7 @@ dependencies = [
  "ed25519-dalek",
  "hmac-sha256",
  "http",
- "thiserror 1.0.69",
+ "thiserror 2.0.27",
  "time",
 ]
 
@@ -12074,10 +12073,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "once_cell",
  "rustix 1.1.7",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -12086,7 +12085,7 @@ version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8c27177b12a6399ffc08b98f76f7c9a1f4fe9fc967c784c5a071fa8d93cf7e1"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -12096,7 +12095,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "230a1b821ccbd75b185820a1f1ff7b14d21da1e442e22c0863ea5f08771a8874"
 dependencies = [
  "rustix 1.1.7",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -13723,7 +13722,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vertragd"
-version = "0.61.0"
+version = "0.62.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -14053,7 +14052,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.48.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

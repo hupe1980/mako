@@ -30,6 +30,10 @@ pub struct SubmissionRunRow {
     pub uenb_malo_count: i32,
     /// MaLos left out because their Aggregationsverantwortung rests.
     pub ruhend_malo_count: i32,
+    /// MaLos left out because they lie in another Netzbetreiber's grid.
+    pub fremdnetz_malo_count: i32,
+    /// Quarter-hours filed as zero for want of a true value or Ersatzwert.
+    pub nullwert_count: i32,
     pub interval_count: i32,
     pub total_kwh: Option<String>,
     pub has_substituted: bool,
@@ -145,6 +149,10 @@ pub struct RunFigures {
     pub uenb_malo_count: i32,
     /// MaLos left out because their Aggregationsverantwortung rests.
     pub ruhend_malo_count: i32,
+    /// MaLos left out because they lie in another Netzbetreiber's grid.
+    pub fremdnetz_malo_count: i32,
+    /// Quarter-hours filed as zero for want of a true value or Ersatzwert.
+    pub nullwert_count: i32,
     /// Quarter-hours over all series.
     pub interval_count: i32,
     /// Energy over all series.
@@ -172,7 +180,8 @@ pub async fn update_run_aggregated(
     sqlx::query(
         "UPDATE submission_runs
             SET malo_count = $2, uenb_malo_count = $3, ruhend_malo_count = $4,
-                interval_count = $5, total_kwh = $6, has_substituted = $7
+                interval_count = $5, total_kwh = $6, has_substituted = $7,
+                fremdnetz_malo_count = $8, nullwert_count = $9
           WHERE id = $1",
     )
     .bind(id)
@@ -182,6 +191,8 @@ pub async fn update_run_aggregated(
     .bind(f.interval_count)
     .bind(f.total_kwh.to_string())
     .bind(f.has_substituted)
+    .bind(f.fremdnetz_malo_count)
+    .bind(f.nullwert_count)
     .execute(pool)
     .await?;
     Ok(())
@@ -256,18 +267,23 @@ pub async fn mark_failed(
 }
 
 /// What one MaLo contributed to one series, for one span.
-pub struct MaloBeitrag<'a> {
-    pub malo_id: &'a str,
-    pub kombination: &'a SzrKombination,
+#[derive(Debug)]
+pub struct MaloBeitrag {
+    pub malo_id: String,
+    pub kombination: SzrKombination,
     pub von: OffsetDateTime,
     pub bis: OffsetDateTime,
     pub interval_count: i32,
     pub total_kwh: Decimal,
-    /// Substituted, estimated or preliminary values among them.
+    /// Ersatzwerte and corrected values among them.
     pub substituted_count: i32,
+    /// Quarter-hours filed as zero (Kap. 3.8.1).
+    pub nullwert_count: i32,
+    /// The normiertes Profil the energy was formed from.
+    pub profil: Option<String>,
 }
 
-/// Log a MaLo contribution to a submission run.
+/// Log what every MaLo contributed to a run.
 ///
 /// # Errors
 ///
@@ -275,27 +291,63 @@ pub struct MaloBeitrag<'a> {
 pub async fn insert_malo_log(
     pool: &PgPool,
     run_id: Uuid,
-    b: &MaloBeitrag<'_>,
+    beitraege: &[MaloBeitrag],
 ) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "INSERT INTO submission_malo_log
-         (run_id, malo_id, bilanzierungsgebiet_id, bilanzkreis_id, zeitreihentyp,
-          span_from, span_to, interval_count, total_kwh, substituted_count)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+    // One statement per block: a grid area has tens of thousands of MaLos, and
+    // a round trip for each outlasts the forming of the series.
+    for block in beitraege.chunks(5_000) {
+        fn spalte<T>(block: &[MaloBeitrag], f: impl Fn(&MaloBeitrag) -> T) -> Vec<T> {
+            block.iter().map(f).collect()
+        }
+        sqlx::query(
+            "INSERT INTO submission_malo_log
+             (run_id, malo_id, bilanzierungsgebiet_id, bilanzkreis_id, zeitreihentyp,
+              span_from, span_to, interval_count, total_kwh, substituted_count,
+              nullwert_count, profil)
+             SELECT $1, * FROM unnest(
+                 $2::text[], $3::text[], $4::text[], $5::text[], $6::timestamptz[],
+                 $7::timestamptz[], $8::int[], $9::text[], $10::int[], $11::int[], $12::text[])",
+        )
+        .bind(run_id)
+        .bind(spalte(block, |b| b.malo_id.clone()))
+        .bind(spalte(block, |b| {
+            b.kombination.bilanzierungsgebiet_id.to_string()
+        }))
+        .bind(spalte(block, |b| b.kombination.bilanzkreis_id.to_string()))
+        .bind(spalte(block, |b| b.kombination.zeitreihentyp.to_string()))
+        .bind(spalte(block, |b| b.von))
+        .bind(spalte(block, |b| b.bis))
+        .bind(spalte(block, |b| b.interval_count))
+        .bind(spalte(block, |b| b.total_kwh.to_string()))
+        .bind(spalte(block, |b| b.substituted_count))
+        .bind(spalte(block, |b| b.nullwert_count))
+        .bind(spalte(block, |b| b.profil.clone()))
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
+}
+
+/// The MaLos of a run with quarter-hours filed as zero, the most first, at most
+/// `limit`: the readings to chase before the clearing window closes.
+///
+/// # Errors
+///
+/// Propagates database errors.
+pub async fn malos_mit_nullwerten(
+    pool: &PgPool,
+    run_id: Uuid,
+    limit: i64,
+) -> Result<Vec<(String, i64)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT malo_id, sum(nullwert_count) AS n FROM submission_malo_log
+          WHERE run_id = $1 AND nullwert_count > 0
+          GROUP BY malo_id ORDER BY n DESC, malo_id LIMIT $2",
     )
     .bind(run_id)
-    .bind(b.malo_id)
-    .bind(b.kombination.bilanzierungsgebiet_id.as_ref())
-    .bind(b.kombination.bilanzkreis_id.as_ref())
-    .bind(b.kombination.zeitreihentyp.as_str())
-    .bind(b.von)
-    .bind(b.bis)
-    .bind(b.interval_count)
-    .bind(b.total_kwh.to_string())
-    .bind(b.substituted_count)
-    .execute(pool)
-    .await?;
-    Ok(())
+    .bind(limit)
+    .fetch_all(pool)
+    .await
 }
 
 /// List recent submission runs (latest first).
@@ -446,6 +498,24 @@ pub async fn monatsstand(
     .bind(period_from)
     .bind(period_to)
     .fetch_one(pool)
+    .await
+}
+
+/// The months with a run and none that filed them, oldest first.
+///
+/// # Errors
+///
+/// Propagates database errors.
+pub async fn monate_ohne_einreichung(
+    pool: &PgPool,
+    tenant: &str,
+) -> Result<Vec<(Date, Date)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT period_from, period_to FROM submission_runs WHERE tenant = $1
+          GROUP BY 1, 2 HAVING NOT bool_or(status = 'acked') ORDER BY 1",
+    )
+    .bind(tenant)
+    .fetch_all(pool)
     .await
 }
 

@@ -1704,6 +1704,10 @@ impl BillingProvider for GasProvider {
             });
         }
 
+        if meter.abgegrenzt {
+            positions.push(abgrenzungs_hinweis("GasGVV"));
+        }
+
         // A Steuerentlastung leaves the levy where it is and tells the customer
         // what to file — see `crate::steuer`.
         let hinweise = entlastungs_hinweise(
@@ -4030,6 +4034,10 @@ fn electricity_common_positions(
         });
     }
 
+    if meter.abgegrenzt {
+        positions.push(abgrenzungs_hinweis("StromGVV"));
+    }
+
     // ── Zählerwechsel notice ───────────────────────────────────────────────
     if meter.zaehler_replaced {
         positions.push(BillingPosition {
@@ -4434,6 +4442,30 @@ fn build_block_tariff_positions(
 }
 
 // ── NetzentgeltzuschussProvider ───────────────────────────────────────────────
+
+/// What a bill says about a quantity divided between two readings.
+///
+/// The reading interval was metered, so this is no § 40a Abs. 2 EnWG estimate
+/// and no correction follows; the method is a Berechnungsfaktor the bill states
+/// „in allgemein verständlicher Form“ (§ 40 Abs. 4 EnWG).
+fn abgrenzungs_hinweis(verordnung: &str) -> BillingPosition {
+    BillingPosition {
+        description: "Rechnerische Abgrenzung: Zum Stichtag liegt kein abgelesener Zählerstand \
+                      vor. Der gemessene Verbrauch zwischen zwei Ablesungen ist nach Tagen \
+                      aufgeteilt, unter Berücksichtigung der jahreszeitlichen Schwankungen bei \
+                      Haushaltskunden"
+            .to_owned(),
+        legal_basis: Some(format!("§ 12 Abs. 2 {verordnung}")),
+        quantity: Decimal::ZERO,
+        unit: String::new(),
+        unit_price_eur: Decimal::ZERO,
+        net_eur: Decimal::ZERO,
+        category: PositionCategory::Info,
+        tags: vec!["abgrenzung".to_owned()],
+        applicable_tax_rate: None,
+        trace: crate::position::PositionTrace::default(),
+    }
+}
 
 /// The § 118 Abs. 5b Satz 3 EnWG notice of an electricity invoice.
 ///

@@ -1087,7 +1087,7 @@ One envelope, `{ "error": { "code", "message", … } }`:
 | `VALIDATION_BLOCKED` | 422 | The engine refused; the body lists every blocking warning |
 | `SECT41A_NO_LASTGANG` | 422 | Dynamic tariff without interval data |
 | `NO_METER_DATA`, `NO_ACTIVE_PRODUCT` | 422 | edmd / productd has nothing |
-| `METER_INTERVAL_CROSSES_PERIOD` | 422 | A reading interval crosses the edge of the period, or of the part of it a tax or price change separates, such as 1 January 2027. `interval_from` and `interval_to` name it. Store a reading at that date in edmd, or bill each side as its own period with its own `meter` / `gas_meter` |
+| `METER_INTERVAL_CROSSES_PERIOD` | 422 | A reading interval crosses the edge of the period, or of the part of it a tax or price change separates, such as 1 January 2027. `interval_from` and `interval_to` name it. Store a reading at that date in edmd, or a weight for every day of the interval, and edmd [divides it](@/docs/services/edmd.md#between-two-readings) |
 | `TARIFSTAFFEL_OHNE_MENGE` | 422 | No Preisstaffel tier selectable (no or too low `jahresverbrauch_kwh`, or kW tiers) |
 | `MODEL_MISSING`, `XRECHNUNG_NOT_CONFORMANT`, `BT24_NOT_AN_INVOICE` | 422 | Stored EN 16931 model absent or inconsistent |
 | `MODEL_NOT_REPRESENTABLE` · `PAPIER_UNZULAESSIG` | 422 | No EN 16931 form; paper admissible · not admissible |

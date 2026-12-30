@@ -1468,6 +1468,39 @@ pub struct BilanzierungszuordnungRecord {
     pub zeitreihentyp: Option<String>,
     /// See [`BilanzierungRecord::aggregationszustaendigkeit`].
     pub aggregationszustaendigkeit: Option<String>,
+    /// MP-ID of the Netzbetreiber whose grid the Marktlokation is in; `None`
+    /// where no grid record says so.
+    pub nb_mp_id: Option<String>,
+    /// The `bezeichnung` of each BO4E `Lastprofil`, the Code des normierten
+    /// Profils. More than one where SLP and TLP share one meter.
+    #[serde(default)]
+    pub profile: Vec<String>,
+    /// BO4E `jahresverbrauchsprognose` (UTILMD `QTY+31`).
+    pub jahresverbrauchsprognose: Option<Bezugsmenge>,
+    /// BO4E `temperaturArbeit`: what a tagesparameterabhängige Marktlokation is
+    /// balanced on, told apart by its unit — kWh/K, kWh nach Anhang D or kW
+    /// (UTILMD `QTY+265` / `Z08` / `Z10`, MIG Strom S2.2 S. 146).
+    pub temperatur_arbeit: Option<Bezugsmenge>,
+}
+
+/// A quantity a Marktlokation is balanced on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bezugsmenge {
+    /// The value.
+    pub wert: rust_decimal::Decimal,
+    /// BO4E `Mengeneinheit`, e.g. `KWH`.
+    pub einheit: String,
+}
+
+impl Bezugsmenge {
+    /// `None` where the BO4E `Menge` lacks its value or its unit.
+    #[must_use]
+    pub fn from_bo4e(menge: &rubo4e::current::Menge) -> Option<Self> {
+        Some(Self {
+            wert: menge.wert?,
+            einheit: menge.einheit?.as_wire().to_owned(),
+        })
+    }
 }
 
 /// Why a [`BilanzierungRecord`] could not be built from a BO4E document.

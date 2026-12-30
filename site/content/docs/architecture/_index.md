@@ -433,7 +433,8 @@ The API serves `/health/live` and `/health/ready`. SDK traces identify services 
 
 `marktd` and `processd` register their gauges on the same registry; `invoicd`, `processd`'s
 read model, `edmd` and `accountingd` serve theirs from their own path on the same operations
-listener (`/invoicd/metrics`, `/obs/metrics`, `/edmd/metrics`, `/accountingd/metrics`), mounted
+listener (`/invoicd/metrics`, `/obs/metrics`, `/edmd/metrics`, `/accountingd/metrics`,
+`/netzbilanzd/metrics`), mounted
 through `Daemon::operations`. No metrics route is on the API port — none carries a token — and
 `cargo xtask check-runner-routes` holds every runner daemon to that.
 

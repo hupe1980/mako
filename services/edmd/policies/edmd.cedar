@@ -9,6 +9,7 @@
 //   "read-timeseries"     — GET /api/v1/deliveries/:malo_id
 //   "read-imbalance"      — GET /api/v1/imbalance/:malo_id/:year/:month
 //   "read-billing-period" — GET /api/v1/billing-period/:malo_id
+//   "write-tagesgewichte" — PUT /api/v1/tagesgewichte/:sparte
 //   "write-meter-reads"   — POST /api/v1/meter-reads/rlm/:malo_id (direct push)
 //   "write-esa-typ2"      — POST /api/v1/esa/typ2/:malo_id (Kapitel 4.6.2 SMGW push)
 //   "read-corrections"    — GET /api/v1/corrections/:malo_id
@@ -95,6 +96,20 @@ permit(
     context.principal_tenant == context.resource_tenant &&
     (context.principal_roles.contains("NB") ||
      context.principal_roles.contains("MSB") ||
+     context.principal_roles.contains("ADMIN"))
+};
+
+// The Erfahrungswerte a reading interval is divided by at a price change
+// (§ 12 Abs. 2 StromGVV / GasGVV). They decide what each customer pays under
+// which price, so the billing roles state them.
+permit(
+    principal,
+    action == Action::"write-tagesgewichte",
+    resource
+) when {
+    context.principal_tenant == context.resource_tenant &&
+    (context.principal_roles.contains("LF") ||
+     context.principal_roles.contains("NB") ||
      context.principal_roles.contains("ADMIN"))
 };
 

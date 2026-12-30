@@ -62,6 +62,17 @@ CREATE INDEX mdr_tenant        ON meter_data_receipts (tenant, malo_id);
 -- Pre-computed from meter_reads after each MSCONS ingest. Avoids on-the-fly
 -- aggregation in billing period API calls. All numeric columns are NUMERIC(18,5).
 
+-- The Erfahrungswerte for Haushaltskunden an interval is divided by at a date
+-- without a reading (§ 12 Abs. 2 StromGVV / GasGVV): one weight per day, of
+-- which only the ratio counts. A day is written once.
+CREATE TABLE tagesgewichte (
+    tenant   TEXT    NOT NULL,
+    sparte   TEXT    NOT NULL CHECK (sparte IN ('STROM','GAS')),
+    tag      DATE    NOT NULL,
+    gewicht  NUMERIC NOT NULL CHECK (gewicht >= 0),
+    PRIMARY KEY (tenant, sparte, tag)
+);
+
 CREATE TABLE meter_billing_periods (
     malo_id              TEXT          NOT NULL,
     period_from          DATE          NOT NULL,

@@ -8851,6 +8851,103 @@ export interface Api {
         };
       };
     };
+    "/svc/edmd/api/v1/tagesgewichte/{sparte}": {
+      get: {
+        parameters: {
+          path: {
+            sparte: string;
+          };
+        };
+        responses: {
+          200: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": EdmdTagesgewichtsbestand;
+            };
+          };
+          403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": EdmdApiError;
+            };
+          };
+          422: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": EdmdApiError;
+            };
+          };
+          500: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": EdmdApiError;
+            };
+          };
+        };
+      };
+      put: {
+        parameters: {
+          path: {
+            sparte: string;
+          };
+        };
+        requestBody: {
+          content: {
+            "application/json": EdmdTagesgewichteRequest;
+          };
+        };
+        responses: {
+          200: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": EdmdTagesgewichtsbestand;
+            };
+          };
+          403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": EdmdApiError;
+            };
+          };
+          409: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": EdmdApiError;
+            };
+          };
+          422: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": EdmdApiError;
+            };
+          };
+          500: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": EdmdApiError;
+            };
+          };
+        };
+      };
+    };
     "/svc/edmd/api/v1/timeseries/{malo_id}": {
       get: {
         parameters: {
@@ -19229,6 +19326,77 @@ export interface Api {
         };
       };
     };
+    "/svc/netzbilanzd/api/v1/mabis/profile": {
+      get: {
+        parameters: {};
+        responses: {
+          200: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdNormprofile;
+            };
+          };
+          403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdApiError;
+            };
+          };
+        };
+      };
+    };
+    "/svc/netzbilanzd/api/v1/mabis/profile/{bezeichnung}": {
+      put: {
+        parameters: {
+          path: {
+            bezeichnung: string;
+          };
+        };
+        requestBody: {
+          content: {
+            "application/json": NetzbilanzdNormprofilRequest;
+          };
+        };
+        responses: {
+          200: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdNormprofilGespeichert;
+            };
+          };
+          403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdApiError;
+            };
+          };
+          409: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdApiError;
+            };
+          };
+          422: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdApiError;
+            };
+          };
+        };
+      };
+    };
     "/svc/netzbilanzd/api/v1/mabis/pruefmitteilung": {
       post: {
         parameters: {};
@@ -28968,6 +29136,7 @@ export interface Api {
       "edmd.EndpointUpdate": EdmdEndpointUpdate;
       "edmd.ExternalRefRequest": EdmdExternalRefRequest;
       "edmd.GdprErasureRequest": EdmdGdprErasureRequest;
+      "edmd.Gewichtszeit": EdmdGewichtszeit;
       "edmd.Korrektur": EdmdKorrektur;
       "edmd.Korrekturen": EdmdKorrekturen;
       "edmd.Messwert": EdmdMesswert;
@@ -28986,6 +29155,8 @@ export interface Api {
       "edmd.SecretRotated": EdmdSecretRotated;
       "edmd.SubstituteRequest": EdmdSubstituteRequest;
       "edmd.Tag": EdmdTag;
+      "edmd.TagesgewichteRequest": EdmdTagesgewichteRequest;
+      "edmd.Tagesgewichtsbestand": EdmdTagesgewichtsbestand;
       "edmd.Tageszustand": EdmdTageszustand;
       "edmd.TestDelivery": EdmdTestDelivery;
       "edmd.TotalEstimate": EdmdTotalEstimate3;
@@ -29198,6 +29369,10 @@ export interface Api {
       "netzbilanzd.MarkPaidRequest": NetzbilanzdMarkPaidRequest;
       "netzbilanzd.Message": NetzbilanzdMessage1;
       "netzbilanzd.MonthlyWeather": NetzbilanzdMonthlyWeather;
+      "netzbilanzd.NormprofilBestand": NetzbilanzdNormprofilBestand;
+      "netzbilanzd.NormprofilGespeichert": NetzbilanzdNormprofilGespeichert;
+      "netzbilanzd.NormprofilRequest": NetzbilanzdNormprofilRequest;
+      "netzbilanzd.Normprofile": NetzbilanzdNormprofile;
       "netzbilanzd.Owner": NetzbilanzdOwner2;
       "netzbilanzd.Page_Delivery": NetzbilanzdPageDelivery;
       "netzbilanzd.Page_Endpoint": NetzbilanzdPageEndpoint;
@@ -29205,6 +29380,7 @@ export interface Api {
       "netzbilanzd.Parties": NetzbilanzdParties1;
       "netzbilanzd.Party": NetzbilanzdParty2;
       "netzbilanzd.Period": NetzbilanzdPeriod;
+      "netzbilanzd.Profiljahr": NetzbilanzdProfiljahr;
       "netzbilanzd.QuartalNachweis": NetzbilanzdQuartalNachweis;
       "netzbilanzd.QuartalRequest": NetzbilanzdQuartalRequest;
       "netzbilanzd.QuartalVersion": NetzbilanzdQuartalVersion;
@@ -31631,6 +31807,39 @@ export interface EdmdAllocationTrace {
    * One allocated quantity per quarter in chronological order.
    */
   values: string[];
+}
+/**
+ * The days of a Sparte that have a weight.
+ */
+export interface EdmdTagesgewichtsbestand {
+  /**
+   * `STROM` or `GAS`.
+   */
+  sparte: string;
+  /**
+   * Unbroken spans of days, oldest first.
+   */
+  zeiten: EdmdGewichtszeit[];
+}
+/**
+ * An unbroken span of days, both ends included.
+ */
+export interface EdmdGewichtszeit {
+  bis: BusinessDate;
+  von: BusinessDate;
+}
+/**
+ * `PUT /api/v1/tagesgewichte/{sparte}` body.
+ */
+export interface EdmdTagesgewichteRequest {
+  /**
+   * The day the first weight belongs to.
+   */
+  ab: BusinessDate;
+  /**
+   * One weight per day on end. Only their ratio counts.
+   */
+  werte: string[];
 }
 /**
  * The version-resolved series of a Marktlokation over a window.
@@ -36190,6 +36399,76 @@ export interface NetzbilanzdParty1 {
    * Role in the hydrogen market.
    */
   partnerRole: string;
+}
+/**
+ * Every normiertes Profil of the tenant.
+ */
+export interface NetzbilanzdNormprofile {
+  profile: NetzbilanzdNormprofilBestand[];
+}
+/**
+ * A normiertes Profil and the months it holds values for.
+ */
+export interface NetzbilanzdNormprofilBestand {
+  bezeichnung: string;
+  jahre: NetzbilanzdProfiljahr[];
+  normierung: string;
+  zeitreihentyp: string;
+}
+/**
+ * What a calendar year of a profile holds, in the highest version of each month.
+ */
+export interface NetzbilanzdProfiljahr {
+  jahr: number;
+  /**
+   * How many of its months have values.
+   */
+  monate: number;
+  /**
+   * The sum of those values.
+   */
+  summe?: Decimal | null;
+}
+/**
+ * `PUT /api/v1/mabis/profile/{bezeichnung}` body.
+ */
+export interface NetzbilanzdNormprofilRequest {
+  /**
+   * First day of the first month `werte` covers.
+   */
+  ab: BusinessDate;
+  /**
+   * How the profile is normalised: `SYNTHETISCH`, `ANALYTISCH`,
+   * `PROFILSCHAR`, `ANHANG_D`, `REFERENZ_LEISTUNG` or `REFERENZ_ARBEIT`.
+   */
+  normierung: string;
+  /**
+   * The version it was sent to the Lieferanten under (RFC 3339).
+   */
+  version: Instant;
+  /**
+   * One value per quarter-hour, whole calendar months on end.
+   */
+  werte: string[];
+  /**
+   * `SLS`, `TLS`, `SES` or `TES`.
+   */
+  zeitreihentyp: string;
+}
+/**
+ * A stored version of a normiertes Profil.
+ */
+export interface NetzbilanzdNormprofilGespeichert {
+  bezeichnung: string;
+  /**
+   * The calendar years these months belong to.
+   */
+  jahre: NetzbilanzdProfiljahr[];
+  /**
+   * The first day of each month stored.
+   */
+  monate: BusinessDate[];
+  version: Instant;
 }
 /**
  * The quarter hours of one plant to settle.

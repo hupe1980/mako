@@ -54,6 +54,19 @@ fn cross_tenant_is_always_denied() {
     }
 }
 
+/// Whoever bills states the weights a reading is divided by; the MSB does not
+/// decide which price a customer's energy falls under.
+#[test]
+fn the_billing_roles_write_the_tagesgewichte() {
+    let e = enforcer();
+    for (rolle, darf) in [("LF", true), ("NB", true), ("ADMIN", true), ("MSB", false)] {
+        let ok = e
+            .check(&principal(&[rolle]), "write-tagesgewichte", TENANT)
+            .is_ok();
+        assert_eq!(ok, darf, "{rolle}");
+    }
+}
+
 #[test]
 fn lf_cannot_write_measurement_data() {
     let e = enforcer();

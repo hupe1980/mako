@@ -10,7 +10,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.61.0"
+    "version": "0.62.0"
   },
   "paths": {
     "/api/v1/billing/audit": {
@@ -1459,6 +1459,110 @@
           "tool": "list_korrekturbedarf",
           "level": "read",
           "manual": true
+        }
+      }
+    },
+    "/api/v1/mabis/profile": {
+      "get": {
+        "tags": [
+          "mabis"
+        ],
+        "summary": "`GET /api/v1/mabis/profile` — the normierte Profile and the months of each\ncalendar year they hold values for.",
+        "operationId": "list_normprofile",
+        "responses": {
+          "200": {
+            "description": "Every profile with its years",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Normprofile"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cedar refused the action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mabis/profile/{bezeichnung}": {
+      "put": {
+        "tags": [
+          "mabis"
+        ],
+        "summary": "`PUT /api/v1/mabis/profile/{bezeichnung}` — store a version of a normiertes\nProfil for one or more calendar months.",
+        "description": "Zeitreihentyp and Normierung belong to the Bezeichnung: „Ändert sich das\nBilanzierungsverfahren …, der Zeitreihentyp … oder das Lastprofilverfahren …\neines normierten Profils ist ein neuer Bezeichner zu verwenden“ (Kap. 6.1,\nS. 58).",
+        "operationId": "put_normprofil",
+        "parameters": [
+          {
+            "name": "bezeichnung",
+            "in": "path",
+            "description": "The Code des normierten Profils, as the Marktlokationen's Lastprofil names it",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NormprofilRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Stored; the months, and what the year sums to",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NormprofilGespeichert"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cedar refused the action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`profile_redefined`, or `version_not_higher` than a stored one",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The values are no whole months, or `year_not_normalised`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
         }
       }
     },
@@ -4109,6 +4213,121 @@
         },
         "additionalProperties": false
       },
+      "NormprofilBestand": {
+        "type": "object",
+        "description": "A normiertes Profil and the months it holds values for.",
+        "required": [
+          "bezeichnung",
+          "zeitreihentyp",
+          "normierung",
+          "jahre"
+        ],
+        "properties": {
+          "bezeichnung": {
+            "type": "string"
+          },
+          "jahre": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Profiljahr"
+            }
+          },
+          "normierung": {
+            "type": "string"
+          },
+          "zeitreihentyp": {
+            "type": "string"
+          }
+        }
+      },
+      "NormprofilGespeichert": {
+        "type": "object",
+        "description": "A stored version of a normiertes Profil.",
+        "required": [
+          "bezeichnung",
+          "version",
+          "monate",
+          "jahre"
+        ],
+        "properties": {
+          "bezeichnung": {
+            "type": "string"
+          },
+          "jahre": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Profiljahr"
+            },
+            "description": "The calendar years these months belong to."
+          },
+          "monate": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "date"
+            },
+            "description": "The first day of each month stored."
+          },
+          "version": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "NormprofilRequest": {
+        "type": "object",
+        "description": "`PUT /api/v1/mabis/profile/{bezeichnung}` body.",
+        "required": [
+          "zeitreihentyp",
+          "normierung",
+          "version",
+          "ab",
+          "werte"
+        ],
+        "properties": {
+          "ab": {
+            "type": "string",
+            "format": "date",
+            "description": "First day of the first month `werte` covers."
+          },
+          "normierung": {
+            "type": "string",
+            "description": "How the profile is normalised: `SYNTHETISCH`, `ANALYTISCH`,\n`PROFILSCHAR`, `ANHANG_D`, `REFERENZ_LEISTUNG` or `REFERENZ_ARBEIT`."
+          },
+          "version": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The version it was sent to the Lieferanten under (RFC 3339)."
+          },
+          "werte": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "One value per quarter-hour, whole calendar months on end."
+          },
+          "zeitreihentyp": {
+            "type": "string",
+            "description": "`SLS`, `TLS`, `SES` or `TES`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "Normprofile": {
+        "type": "object",
+        "description": "Every normiertes Profil of the tenant.",
+        "required": [
+          "profile"
+        ],
+        "properties": {
+          "profile": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NormprofilBestand"
+            }
+          }
+        }
+      },
       "Owner": {
         "type": "string",
         "description": "Who owns an endpoint.",
@@ -4471,6 +4690,33 @@
           }
         },
         "additionalProperties": false
+      },
+      "Profiljahr": {
+        "type": "object",
+        "description": "What a calendar year of a profile holds, in the highest version of each month.",
+        "required": [
+          "jahr",
+          "monate"
+        ],
+        "properties": {
+          "jahr": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "monate": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many of its months have values."
+          },
+          "summe": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "decimal",
+            "description": "The sum of those values."
+          }
+        }
       },
       "QuartalNachweis": {
         "allOf": [

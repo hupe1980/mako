@@ -1131,6 +1131,7 @@ impl EdmdClient {
             // contributing reads to a worst-quality flag; anything that is not
             // a real measurement must be labeled as estimated on the bill.
             is_estimated: quality_is_estimated(&body),
+            abgegrenzt: ist_abgegrenzt(&body),
             metering_mode: metering_mode_from_messtyp(&body),
             // § 40 Abs. 2 Nr. 6 EnWG — the *Art* of the reading, as far as
             // edmd's data actually determines it.
@@ -1426,6 +1427,7 @@ impl EdmdClient {
             zaehlerstand_von: decimal_from_json(body.get("zaehlerstand_anfang")),
             zaehlerstand_bis: decimal_from_json(body.get("zaehlerstand_ende")),
             is_estimated: quality_is_estimated(&body),
+            abgegrenzt: ist_abgegrenzt(&body),
             coverage_pct: decimal_from_json(body.get("coverage_pct")),
         }))
     }
@@ -1502,6 +1504,8 @@ pub struct GasBillingPeriod {
     pub zaehlerstand_bis: Option<Decimal>,
     /// The period's worst quality flag was an estimate/Ersatzwert (§40a EnWG).
     pub is_estimated: bool,
+    /// edmd divided a reading interval at the period's edge (§ 12 Abs. 2 GasGVV).
+    pub abgegrenzt: bool,
     /// Share of the period covered by billable readings, 0–100. Below 100 the
     /// invoice rests in part on a § 40a Abs. 2 EnWG Verbrauchsschätzung.
     pub coverage_pct: Option<Decimal>,
@@ -1512,7 +1516,8 @@ pub struct GasBillingPeriod {
 /// MSCONS quality answers *how good* a value is, edmd's `ablesung_herkunft`
 /// *who obtained it*:
 ///
-/// - anything that is not a real measurement is `Rechnerisch`;
+/// - anything that is not a real measurement is `Rechnerisch`, and so is a
+///   Zählerstand computed between two readings;
 /// - a measured value on an iMSys or RLM meter is `Fernauslesung` by definition;
 /// - a measured **SLP** value the delivery marks as a customer read
 ///   (`STS+Z33`/`Z83`, served as `KUNDENSELBSTABLESUNG`) is
@@ -1525,7 +1530,7 @@ pub struct GasBillingPeriod {
 /// that the datum is missing upstream.
 fn ablesungsart_from(body: &serde_json::Value) -> energy_billing::Ablesungsart {
     use energy_billing::{Ablesungsart, MeteringMode};
-    if quality_is_estimated(body) {
+    if quality_is_estimated(body) || ist_abgegrenzt(body) {
         return Ablesungsart::Rechnerisch;
     }
     match metering_mode_from_messtyp(body) {
@@ -1544,6 +1549,11 @@ fn quality_is_estimated(body: &serde_json::Value) -> bool {
         body.get("quality").and_then(|v| v.as_str()),
         Some("ESTIMATED" | "SUBSTITUTED" | "CALCULATED" | "PRELIMINARY")
     )
+}
+
+/// Whether edmd divided a reading interval at an edge of the period.
+fn ist_abgegrenzt(body: &serde_json::Value) -> bool {
+    body.get("abgegrenzt").and_then(serde_json::Value::as_bool) == Some(true)
 }
 
 /// Map edmd's `messtyp` (SLP/RLM/IMSYS) onto the engine's `MeteringMode`.
@@ -2879,6 +2889,17 @@ mod ablesungsart_tests {
         assert_eq!(selbst, Ablesungsart::Kundenselbstablesung);
         assert!(selbst.label().is_some(), "the invoice states it");
         assert_eq!(ablesungsart_from(&period(None)), Ablesungsart::Unbekannt);
+    }
+
+    /// A Zählerstand computed between two readings is no measured one, though the
+    /// energy it divides was metered.
+    #[test]
+    fn a_divided_period_is_rechnerisch_and_no_estimate() {
+        let period = serde_json::json!({
+            "messtyp": "SLP", "quality": "MEASURED", "abgegrenzt": true,
+        });
+        assert_eq!(ablesungsart_from(&period), Ablesungsart::Rechnerisch);
+        assert!(!super::quality_is_estimated(&period));
     }
 
     /// The origin does not outrank the quality: a substituted value is
